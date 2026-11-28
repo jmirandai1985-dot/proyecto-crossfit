@@ -51,6 +51,11 @@ const MP_REASON_CHECKOUT =
     'approved y OTHE rejected. Es una limitación del checkout sandbox en este ' +
     'entorno; no se simula el pago con un mock.';
 
+// Estados desde los que el backend todavía permite cancelar el pago
+// (`ESTADOS_PAGO_CANCELABLES` de `backend/app/services/pagos.py`). UN pago
+// `aprobado` NO se toca: la plata existe y se devuelve con reembolso en MP.
+const ESTADOS_PAGO_CANCELABLES = ['iniciado', 'pendiente', 'en_proceso'];
+
 async function apiNueva(playwright) {
     const baseURL = process.env.E2E_BASE_URL || 'http://localhost';
     return playwright.request.newContext({
@@ -199,9 +204,66 @@ async function cancelarPago(api, token, pagoId) {
     return res;
 }
 
+// Cierra un pago del test SÓLO si sigue abierto. Idempotente: si ya está
+// cancelado/expirado/rechazado/aprobado no hace nada (y nunca toca un cobro
+// aprobado). Así la limpieza puede correr también después de una cancelación
+// que el propio test ya hizo.
+async function cerrarPagoSiSigueAbierto(api, token, pagoId) {
+    let estado;
+    try {
+        estado = (await estadoPago(api, token, pagoId)).estado;
+    } catch (error) {
+        console.warn(`[E2E] pago #${pagoId}: no se pudo leer el estado (${error.message})`);
+        return;
+    }
+    if (!ESTADOS_PAGO_CANCELABLES.includes(estado)) return;
+    await cancelarPago(api, token, pagoId);
+}
+
+// Registro POR TEST: cada test anota los pagos que creó y se cierran en el
+// `afterEach` —también cuando el test se salta a mitad (`test.skip`) o falla—.
+// Sólo se cancelan los ids capturados en ESE test, nunca un filtro amplio: el
+// guard de 5 minutos de "Ya tienes un pago en curso" queda libre para el
+// siguiente test y no se toca nada de corridas ajenas.
+function registroDePagos() {
+    const abiertos = [];
+    return {
+        anotar(api, token, pagoId) {
+            if (Number.isInteger(pagoId) && pagoId > 0) {
+                abiertos.push({ api, token, pagoId });
+            }
+        },
+        async limpiar() {
+            while (abiertos.length) {
+                const { api, token, pagoId } = abiertos.pop();
+                try {
+                    await cerrarPagoSiSigueAbierto(api, token, pagoId);
+                } catch (error) {
+                    // No se enmascara una falla del test: se deja rastro y se
+                    // sigue con el resto de los pagos anotados.
+                    console.warn(`[E2E] no se pudo cerrar el pago #${pagoId}: ${error.message}`);
+                }
+            }
+        },
+    };
+}
+
 
 test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
+    // Registro de los pagos que crea CADA test (se reinicia en el beforeEach y se
+    // cierra en el afterEach, ver `registroDePagos`).
+    let pagosDelTest;
+
     test.beforeEach(limpiarEstado);
+    test.beforeEach(() => {
+        pagosDelTest = registroDePagos();
+    });
+    // Playwright ejecuta los afterEach aunque el cuerpo del test aborte por
+    // `test.skip(...)` o por una falla: el pago capturado se cierra igual.
+    test.afterEach(async () => {
+        await pagosDelTest?.limpiar();
+        pagosDelTest = null;
+    });
 
     test('a) abandonar ANTES de Mercado Pago deja el intento `iniciado` y NO lo ve el admin', async ({ page, playwright }) => {
         test.setTimeout(180_000);
@@ -215,6 +277,9 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
 
         await bloquearCheckoutMP(page);
         const pago = await iniciarPagoAbandonando(page);
+        // Se anota apenas el pago existe: si una aserción posterior falla, el
+        // intento `iniciado` se cierra igual en el afterEach.
+        pagosDelTest.anotar(api, alumnoToken, pago.pago_id);
         expect(pago.pago_id, 'la preferencia real de MP se creó').toBeGreaterThan(0);
         expect(pago.init_point).toMatch(MP_URL);
 
@@ -270,6 +335,7 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
 
         await bloquearCheckoutMP(page);
         const primero = await iniciarPagoAbandonando(page);
+        pagosDelTest.anotar(api, alumnoToken, primero.pago_id);
         expect((await estadoPago(api, alumnoToken, primero.pago_id)).estado)
             .toBe('iniciado');
 
@@ -299,6 +365,7 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
             const cancel = await cancelarPago(api, alumnoToken, primero.pago_id);
             expect(cancel.ok()).toBeTruthy();
             const tercero = await iniciarPagoAbandonando(page);
+            pagosDelTest.anotar(api, alumnoToken, tercero.pago_id);
             expect(tercero.pago_id).not.toBe(primero.pago_id);
             await cancelarPago(api, alumnoToken, tercero.pago_id);
             test.skip(true, 'E2E_ESPERAR_GUARD_5MIN=0: no se esperaron los 5 min reales; se verificó la liberación por Cancelar.');
@@ -311,6 +378,7 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
         await page.waitForTimeout(310_000);
 
         const tercero = await iniciarPagoAbandonando(page);
+        pagosDelTest.anotar(api, alumnoToken, tercero.pago_id);
         expect(tercero.pago_id, 'el guard se liberó solo').not.toBe(primero.pago_id);
 
         // Al abrir el nuevo intento, `_cerrar_iniciados_vencidos` cerró el viejo.
@@ -336,6 +404,9 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
         await boton.click();
         const res = await captura;
         const pago = JSON.parse(res.body);
+        // Se anota ANTES de cualquier aserción/skip: si el sandbox no confirma el
+        // cobro, el intento `iniciado` se cierra igual y no bloquea al test c.
+        pagosDelTest.anotar(api, alumnoToken, pago.pago_id);
         expect(res.status, `POST /pagos/membresia: ${res.body}`).toBe(200);
 
         await page.waitForURL(MP_URL, { timeout: 120_000 });
@@ -410,6 +481,8 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
         await boton.click();
         const res = await captura;
         const pago = JSON.parse(res.body);
+        // Mismo criterio que en b): el intento queda anotado antes del skip.
+        pagosDelTest.anotar(api, alumnoToken, pago.pago_id);
         expect(res.status, `POST /pagos/membresia: ${res.body}`).toBe(200);
 
         await page.waitForURL(MP_URL, { timeout: 120_000 });
@@ -452,6 +525,7 @@ test.describe('Pago de membresía con Mercado Pago (sandbox real)', () => {
         await page.goto('/alumno/solicitar-plan');
         await bloquearCheckoutMP(page);
         const reintento = await iniciarPagoAbandonando(page);
+        pagosDelTest.anotar(api, alumnoToken, reintento.pago_id);
         expect(reintento.pago_id).toBeGreaterThan(0);
         expect(reintento.pago_id).not.toBe(pago.pago_id);
         await cancelarPago(api, alumnoToken, reintento.pago_id);
