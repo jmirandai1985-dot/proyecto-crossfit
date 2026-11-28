@@ -1,19 +1,107 @@
 import { test, expect } from '@playwright/test';
 import { creds, login, tokenDe } from '../helpers.js';
 
-// Día de mañana en la zona de Chile (número de día del mes): sirve para reservar
-// una clase FUTURA y no chocar con la de hoy, que el alumno ya puede tener
-// reservada de corridas anteriores de este mismo test.
-function diaDeManana() {
-  const hoyStr = new Intl.DateTimeFormat('en-CA', {
+// ─── Selección determinista de la clase a reservar ───────────────────────────
+// La grilla del Inicio (`GrillaReservaClases` + `utils/grillaReserva`) pinta los
+// próximos 7 días (HOY + 6) y DEDUPLICA las filas por
+// (disciplina, hora_inicio, hora_fin): la fila muestra la primera clase de cada
+// grupo. Por eso la clase se elige por GRUPO (fecha + esos tres campos) y no por
+// id, y se exige que TODO el grupo tenga cupo y que el alumno no tenga ninguna
+// reserva viva ahí: así la fila que se pinte siempre es reservable.
+const DIAS_GRILLA = 7;
+const FRANJA_MANANA_HASTA = 14;
+// Mismos estados de cancelación que el backend (`shared/estados.py` →
+// ESTADOS_CANCELADA): una reserva en estos estados no bloquea volver a reservar.
+const ESTADOS_CANCELADA = new Set(['cancelled', 'cancelada', 'cancelada_por_suspension']);
+
+// Día de HOY en el calendario chileno (mismo criterio que el Dashboard:
+// `hoyChileStr`), independiente de la zona horaria del navegador.
+function hoyChile() {
+  return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Santiago',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).format(new Date());
-  const d = new Date(`${hoyStr}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.getUTCDate();
+}
+
+// Próximos días que muestra la grilla (`getProximosDias`: HOY + 6, anclados a
+// mediodía UTC para que sumar días no se corra por la zona horaria).
+function proximosDiasGrilla() {
+  const base = new Date(`${hoyChile()}T12:00:00Z`);
+  const dias = [];
+  for (let i = 0; i < DIAS_GRILLA; i += 1) {
+    const d = new Date(base.getTime() + i * 24 * 60 * 60 * 1000);
+    dias.push({ fecha: d.toISOString().slice(0, 10), diaNum: d.getUTCDate() });
+  }
+  return dias;
+}
+
+// Clave de la FILA de la grilla. Un día puede tener clases distintas que
+// comparten disciplina y horario (la grilla muestra una sola fila por grupo).
+function claveGrupo(fecha, clase) {
+  return [
+    fecha,
+    clase.disciplina_nombre || '',
+    clase.hora_inicio || '',
+    clase.hora_fin || '',
+  ].join('|');
+}
+
+// Elige por API (GET /clases + GET /reservas, SÓLO lectura) una fila futura con
+// cupo disponible donde el alumno no tenga reserva activa. Devuelve null si no
+// hay ninguna (el test lo reporta en vez de fallar con un 400 del backend).
+async function elegirFilaReservable(request, auth) {
+  const dias = proximosDiasGrilla();
+  const hoy = dias[0].fecha;
+  const hasta = dias[dias.length - 1].fecha;
+
+  const resClases = await request.get(
+    `/api/v1/clases/?fecha_desde=${hoy}&fecha_hasta=${hasta}&limit=500`,
+    { headers: auth },
+  );
+  expect(resClases.ok(), 'GET /clases del rango que muestra la grilla').toBeTruthy();
+  const clases = (await resClases.json()) || [];
+
+  const resReservas = await request.get('/api/v1/reservas', { headers: auth });
+  expect(resReservas.ok(), 'GET /reservas del alumno').toBeTruthy();
+  const reservas = (await resReservas.json()) || [];
+
+  const clasesReservadas = new Set();
+  const gruposReservados = new Set();
+  reservas.forEach((r) => {
+    if (ESTADOS_CANCELADA.has(r.estado)) return;
+    clasesReservadas.add(r.clase_id);
+    if (r.clase_fecha) gruposReservados.add(claveGrupo(r.clase_fecha, r));
+  });
+
+  const grupos = new Map();
+  clases.forEach((clase) => {
+    const fecha = clase.fecha || clase.fecha_clase;
+    // Sólo días FUTUROS: hoy ya pasó (o está pasando) y no sirve para el flujo.
+    if (!fecha || fecha <= hoy || clase.cancelada) return;
+    const id = claveGrupo(fecha, clase);
+    const grupo = grupos.get(id) || {
+      id,
+      fecha,
+      diaNum: Number(fecha.slice(8, 10)),
+      disciplina_nombre: clase.disciplina_nombre || '',
+      hora_inicio: clase.hora_inicio || '',
+      hora_fin: clase.hora_fin || '',
+      reservable: true,
+    };
+    const sinTope = clase.cupo_maximo === null || clase.cupo_maximo === undefined;
+    const hayCupo = sinTope
+      || (clase.cupo_maximo || 0) > (clase.asistentes_confirmados || 0);
+    // La fila sirve sólo si TODAS sus clases tienen cupo y ninguna está reservada.
+    grupo.reservable = grupo.reservable && hayCupo && !clasesReservadas.has(clase.id);
+    grupos.set(id, grupo);
+  });
+
+  const candidatas = [...grupos.values()]
+    .filter((g) => g.reservable && !gruposReservados.has(g.id))
+    .sort((a, b) => `${a.fecha}T${a.hora_inicio}`.localeCompare(`${b.fecha}T${b.hora_inicio}`));
+  return candidatas[0] || null;
 }
 
 // Flujo: alumno reserva una clase disponible (UI), confirma que aparece en
@@ -37,22 +125,50 @@ test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', asy
   expect(antesRes.ok()).toBeTruthy();
   const idsAntes = new Set(((await antesRes.json()) || []).map((r) => r.id));
 
-  // 2. Reservar una clase de MAÑANA (día futuro). Se elige el día siguiente al de
-  //    hoy para que la reserva quede "reservada" y no choque con la clase de hoy,
-  //    que el alumno ya puede tener reservada de corridas anteriores del test.
-  const diaManana = page.locator('button').filter({
-    has: page.locator('span.block.text-lg', { hasText: new RegExp(`^${diaDeManana()}$`) }),
-  }).first();
-  await diaManana.waitFor({ state: 'visible', timeout: 45_000 });
-  await diaManana.click();
+  // 2. Elegir una clase FUTURA con cupo y SIN reserva activa del alumno. La
+  //    elección se hace por API (sólo GET: no escribe nada) y no asumiendo que
+  //    la primera clase de mañana está libre: el alumno de TEST acumula reservas
+  //    de corridas anteriores y el backend responde "El alumno ya tiene una
+  //    reserva activa para esta clase".
+  const fila = await elegirFilaReservable(request, auth);
+  expect(
+    fila,
+    'debería haber una clase futura (próximos 7 días) con cupo y sin reserva activa del alumno',
+  ).toBeTruthy();
 
-  // Las secciones MAÑANA/TARDE arrancan colapsadas: hay que abrir una para ver el
-  // botón "Reservar" de cada fila de la grilla.
-  const seccion = page.getByRole('button', { name: /MAÑANA/ }).first();
+  const botonDia = page.locator('button').filter({
+    has: page.locator('span.block.text-lg', {
+      hasText: new RegExp(`^${fila.diaNum}$`),
+    }),
+  }).first();
+  await botonDia.waitFor({ state: 'visible', timeout: 45_000 });
+  // La grilla abre sola el primer día con clases: si el día elegido YA está
+  // abierto, volver a tocarlo lo cerraría (y las franjas desaparecerían).
+  const yaAbierto = await botonDia.locator('span:has-text("abierto")').count();
+  if (!yaAbierto) {
+    await botonDia.click();
+  }
+
+  // Las secciones MAÑANA/TARDE arrancan colapsadas: hay que abrir la franja de la
+  // clase elegida (misma regla que `separarClasesPorFranja`: hora < 14 es MAÑANA).
+  const horaElegida = parseInt((fila.hora_inicio || '00:00').split(':')[0], 10);
+  const esManana = horaElegida < FRANJA_MANANA_HASTA;
+  const seccion = page.getByRole('button', { name: esManana ? /MAÑANA/ : /TARDE/ }).first();
   await seccion.waitFor({ state: 'visible', timeout: 20_000 });
   await seccion.click();
 
-  const reservar = page.getByRole('button', { name: 'Reservar' }).first();
+  // Fila de la grilla de ESCRITORIO (la tabla con el botón Reservar), identificada
+  // por disciplina + hora de inicio: es la misma fila que se eligió por API.
+  let filaGrilla = page.locator('tr').filter({
+    has: page.getByRole('button', { name: /^(Reservar|Lleno)$/ }),
+  });
+  if (fila.disciplina_nombre) {
+    filaGrilla = filaGrilla.filter({ hasText: fila.disciplina_nombre });
+  }
+  const reservar = filaGrilla
+    .filter({ hasText: fila.hora_inicio })
+    .first()
+    .getByRole('button', { name: 'Reservar' });
   await reservar.waitFor({ state: 'visible', timeout: 20_000 });
   await reservar.click();
 
@@ -75,6 +191,15 @@ test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', asy
   // puede ser 'reservada' o 'falto' según si la clase de hoy ya pasó, así que no se
   // aserta un valor fijo).
   expect(nueva.estado).toBe('confirmada');
+
+  // La reserva nueva es la de la FILA ELEGIDA (misma fecha, hora y disciplina), no
+  // "cualquier reserva nueva" del alumno: la elección se hizo por API antes de
+  // tocar la UI y la grilla respeta ese mismo grupo disciplina + horario.
+  expect(nueva.clase_fecha).toBe(fila.fecha);
+  expect(nueva.hora_inicio).toBe(fila.hora_inicio);
+  if (fila.disciplina_nombre) {
+    expect(nueva.disciplina_nombre).toBe(fila.disciplina_nombre);
+  }
 
   // 4. Confirmar que aparece en el "Historial de Reservas" (UI). Se usa el encabezado
   //    de la tarjeta (h3 "🏋️ <disciplina>") y no getByText, porque el chip del filtro
