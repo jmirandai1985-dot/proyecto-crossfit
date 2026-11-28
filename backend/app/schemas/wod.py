@@ -44,11 +44,11 @@ class WodMovimientoResponse(BaseModel):
     wod_id: int
     movimiento_id: int
     orden: int
-    series: Optional[int]
-    repeticiones: Optional[str]
-    peso: Optional[float]
-    tiempo: Optional[str]
-    notas: Optional[str]
+    series: Optional[int] = None
+    repeticiones: Optional[str] = None
+    peso: Optional[float] = None
+    tiempo: Optional[str] = None
+    notas: Optional[str] = None
     fase: Optional[str] = None
     # Nombre del movimiento (resuelto desde la relación con Movimiento)
     nombre: Optional[str] = None
@@ -196,14 +196,14 @@ class WodResponse(BaseModel):
     fecha: date
     hora_inicio: Optional[time] = None
     hora_fin: Optional[time] = None
-    titulo: Optional[str]
-    descripcion: Optional[str]
+    titulo: Optional[str] = None
+    descripcion: Optional[str] = None
     # Nuevos campos de texto libre
     calentamiento: Optional[str] = None
     fuerza_habilidad: Optional[str] = None
     wod_principal: Optional[str] = None
     tipo_metcon: Optional[str] = None
-    coach_id: Optional[int]
+    coach_id: Optional[int] = None
     estado: str
     activo: bool
     created_at: datetime

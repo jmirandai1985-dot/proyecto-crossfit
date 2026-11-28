@@ -45,7 +45,7 @@ class MovimientoListItem(BaseModel):
     """Esquema simplificado para listados de movimientos"""
     id: int
     nombre: str
-    descripcion: Optional[str]
+    descripcion: Optional[str] = None
     categoria: Optional[str] = None
     activo: bool
 

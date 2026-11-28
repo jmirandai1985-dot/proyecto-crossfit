@@ -22,7 +22,7 @@ class AuditoriaResponse(AuditoriaBase):
     """Esquema de respuesta para Auditoría"""
     id: int
     tenant_id: int
-    usuario_id: Optional[int]
+    usuario_id: Optional[int] = None
     fecha: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -31,10 +31,10 @@ class AuditoriaResponse(AuditoriaBase):
 class AuditoriaListItem(BaseModel):
     """Esquema simplificado para listados de auditoría"""
     id: int
-    usuario_id: Optional[int]
+    usuario_id: Optional[int] = None
     accion: str
     entidad: str
-    entidad_id: Optional[int]
+    entidad_id: Optional[int] = None
     fecha: datetime
 
     model_config = ConfigDict(from_attributes=True)

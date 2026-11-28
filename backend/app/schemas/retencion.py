@@ -46,10 +46,10 @@ class RetencionAlumnoListItem(BaseModel):
     """Esquema simplificado para listados de retención"""
     id: int
     alumno_id: int
-    coach_id: Optional[int]
+    coach_id: Optional[int] = None
     proxima_renovacion: date
     estado_plan: str
-    notas: Optional[str]
+    notas: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -59,11 +59,11 @@ class AlumnoEnRiesgo(BaseModel):
     id: int
     alumno_id: int
     alumno_nombre: str
-    coach_id: Optional[int]
+    coach_id: Optional[int] = None
     proxima_renovacion: date
     dias_para_renovacion: int
     estado_plan: str
-    notas: Optional[str]
+    notas: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

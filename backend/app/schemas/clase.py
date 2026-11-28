@@ -56,7 +56,7 @@ class ClaseListItem(BaseModel):
     hora_inicio: time
     hora_fin: time
     disciplina_id: int
-    coach_id: Optional[int]
+    coach_id: Optional[int] = None
     wod_id: Optional[int] = None
     # Título del WOD publicado en la clase: la tarjeta del panel Coach lo usa
     # para mostrar el nombre real en vez de "WOD #<id>". Sin declararlo acá, el

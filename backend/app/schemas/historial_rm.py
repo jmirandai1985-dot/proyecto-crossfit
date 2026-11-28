@@ -83,7 +83,7 @@ class HistorialRMListItem(BaseModel):
     km: Optional[float] = None
     calorias: Optional[int] = None
     fecha: date
-    notas: Optional[str]
+    notas: Optional[str] = None
     movimiento_nombre: Optional[str] = None
     # H-03: la categoría NORMALIZADA del movimiento viaja con cada fila, para que ninguna
     # pantalla tenga que adivinarla por el nombre (ahí "Sled Push" caía como `metabolico`
@@ -119,7 +119,7 @@ class RMPorMovimiento(BaseModel):
     km: Optional[float] = None
     calorias: Optional[int] = None
     fecha: date
-    notas: Optional[str]
+    notas: Optional[str] = None
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

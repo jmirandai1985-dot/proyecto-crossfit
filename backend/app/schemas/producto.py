@@ -150,7 +150,7 @@ class ProductoListItem(BaseModel):
     """Esquema simplificado para listados de productos"""
     id: int
     nombre: str
-    descripcion: Optional[str]
+    descripcion: Optional[str] = None
     precio: float
     stock: int
     stock_minimo: Optional[int] = None
