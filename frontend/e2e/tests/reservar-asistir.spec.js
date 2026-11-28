@@ -25,6 +25,46 @@ function hoyChile() {
   }).format(new Date());
 }
 
+// Contexto API SIN cookies, para hablar como OTRO usuario que el del navegador.
+//
+// Por qué hace falta: el fixture `request` comparte el cookie jar con el
+// contexto del navegador, y ahí vive la cookie httpOnly `access_token` del
+// ALUMNO. El backend da prioridad a la cookie sobre el header Bearer
+// (`app/core/dependencies.py::get_current_user`: "si la cookie está presente,
+// manda ella") y además exige CSRF en mutaciones autenticadas por cookie. Con
+// el fixture `request`, el PUT de asistencia con el Bearer del admin viajaba
+// con la cookie del alumno y respondía:
+//   403 {"detail":"CSRF: falta el header X-CSRF-Token o no coincide con la cookie"}
+// Mismo patrón que `apiNueva()` de pago-membresia.spec.js.
+async function apiSinCookies(playwright) {
+  return playwright.request.newContext({
+    baseURL: process.env.E2E_BASE_URL || 'http://localhost',
+    storageState: { cookies: [], origins: [] },
+  });
+}
+
+// Token del staff en un contexto APARTE y descartable: el propio login responde
+// con Set-Cookie `access_token`, y el APIRequestContext guarda esa cookie y la
+// reenvía en los requests siguientes (con lo que la mutación pasaría a ser "por
+// cookie" y exigiría CSRF). Por eso se pide el token acá y se usa en un contexto
+// que nunca se logueó (sólo Bearer, sin cookies).
+async function tokenStaff(playwright, admin) {
+  const api = await apiSinCookies(playwright);
+  try {
+    const res = await api.post('/api/v1/auth/login', {
+      data: { correo: admin.email, password: admin.password },
+    });
+    expect(res.ok(), 'login del admin para marcar asistencia').toBeTruthy();
+    const token = (await res.json()).access_token;
+    if (!token) {
+      console.log(`[E2E] login del admin sin access_token: ${res.status()} ${await res.text()}`);
+    }
+    return token;
+  } finally {
+    await api.dispose();
+  }
+}
+
 // Próximos días que muestra la grilla (`getProximosDias`: HOY + 6, anclados a
 // mediodía UTC para que sumar días no se corra por la zona horaria).
 function proximosDiasGrilla() {
@@ -109,7 +149,7 @@ async function elegirFilaReservable(request, auth) {
 // usa el panel de Asistencia (staff). Se usa ese endpoint (en vez del QR del
 // alumno) porque el check-in por QR sólo marca cuando la clase está "en curso"
 // (-60 min a fin) y no es determinístico para un test automatizado.
-test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', async ({ page, request }) => {
+test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', async ({ page, request, playwright }) => {
   const { alumno, admin } = creds();
 
   // 1. Login del alumno por UI.
@@ -212,18 +252,29 @@ test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', asy
 
   // 5. Marcar asistencia con el endpoint de check-in del panel (staff/admin,
   //    determinístico: el admin no tiene la restricción de "mismo día" del coach).
-  const adminLogin = await request.post('/api/v1/auth/login', {
-    data: { correo: admin.email, password: admin.password },
-  });
-  expect(adminLogin.ok(), 'login del admin para marcar asistencia').toBeTruthy();
-  const adminToken = (await adminLogin.json()).access_token;
-
-  const marca = await request.put(`/api/v1/reservas/${nueva.id}/asistencia`, {
-    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
-    data: { asistio: true },
-  });
-  expect(marca.ok(), 'marcar asistencia de la reserva').toBeTruthy();
-  expect((await marca.json()).asistio).toBe(true);
+  //    El staff se autentica en un contexto SIN cookies: si viajara la cookie del
+  //    alumno, el backend autenticaría como alumno y la mutación exigiría CSRF
+  //    (ver `apiSinCookies`).
+  const adminToken = await tokenStaff(playwright, admin);
+  // Contexto NUEVO (nunca logueado): viaja sólo el Bearer, sin cookie de sesión,
+  // así que la mutación no pasa por la vía cookie y no exige CSRF.
+  const apiStaff = await apiSinCookies(playwright);
+  try {
+    const marca = await apiStaff.put(`/api/v1/reservas/${nueva.id}/asistencia`, {
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      data: { asistio: true },
+    });
+    if (!marca.ok()) {
+      // Diagnóstico: antes, una falla del PUT no imprimía nada.
+      console.log(
+        `[E2E] PUT /reservas/${nueva.id}/asistencia -> ${marca.status()} ${await marca.text()}`,
+      );
+    }
+    expect(marca.ok(), 'marcar asistencia de la reserva').toBeTruthy();
+    expect((await marca.json()).asistio).toBe(true);
+  } finally {
+    await apiStaff.dispose();
+  }
 
   // 6. Verificación: la reserva queda con `asistio === true`.
   const trasMarca = await request.get('/api/v1/reservas', { headers: auth });
@@ -232,10 +283,22 @@ test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', asy
 
   // 7. Limpieza best-effort: cancelar la reserva creada para no acumular datos en
   //    corridas repetidas (restaura el cupo/crédito). No falla el test si no corre.
+  //    Se hace con un contexto SIN cookies y el Bearer del alumno: con la cookie,
+  //    el DELETE es una mutación autenticada por cookie y exige CSRF, así que
+  //    quedaba en 403 y la reserva se acumulaba entre corridas.
+  const apiAlumno = await apiSinCookies(playwright);
   try {
-    await request.delete(`/api/v1/reservas/${nueva.id}`, { headers: auth });
-  } catch {
+    const borrado = await apiAlumno.delete(`/api/v1/reservas/${nueva.id}`, { headers: auth });
+    if (!borrado.ok()) {
+      console.log(
+        `[E2E] DELETE /reservas/${nueva.id} -> ${borrado.status()} ${await borrado.text()}`,
+      );
+    }
+  } catch (error) {
     // best-effort: la corrida siguiente puede chocar con "ya reservada"; ver README.
+    console.log(`[E2E] DELETE /reservas/${nueva.id} falló: ${error.message}`);
+  } finally {
+    await apiAlumno.dispose();
   }
 });
 
