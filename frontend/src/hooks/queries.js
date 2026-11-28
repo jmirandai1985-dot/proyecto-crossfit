@@ -2893,6 +2893,20 @@ export function useMigracionActivacion() {
     });
 }
 
+// Alta MANUAL en el padrón de Activación ("+ Agregar alumno"): nombre + correo,
+// origen 'manual' y etapa 'sin_invitar' (no manda correos). El backend responde
+// 409 con el motivo (correo ya en el padrón / ya es cuenta de la app) y ese texto
+// se muestra tal cual en el modal; al crear se invalida la lista del panel.
+export function useCrearCandidatoManual() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (payload) => (
+            await api.post('/api/v1/migracion-boxmagic/activacion', payload)
+        ).data,
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.migracionActivacion }),
+    });
+}
+
 // Panel de RECUPERACIÓN de la migración BoxMagic (TEMPORAL): los alumnos inactivos del
 // box y el estado de la oferta que se les mandó (`GET .../recuperacion` devuelve
 // `alumnos` + `resumen`, ya calculados en el backend). Mismo patrón que
