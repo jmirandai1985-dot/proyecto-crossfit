@@ -43,6 +43,14 @@ GRUPO_ACTIVACION: Final[str] = "activacion"
 GRUPO_RECUPERACION: Final[str] = "recuperacion"
 GRUPOS_CANDIDATO: Final[tuple] = (GRUPO_ACTIVACION, GRUPO_RECUPERACION)
 
+# ── Origen de la fila del padrón (migración 095) ─────────────────────────────
+#   'boxmagic' -> la fila vino del Excel de BoxMagic (importador)
+#   'manual'   -> la agregó un admin a mano desde el panel de Activación
+# Se guarda para no confundir un alumno cargado a mano con el padrón histórico.
+ORIGEN_BOXMAGIC: Final[str] = "boxmagic"
+ORIGEN_MANUAL: Final[str] = "manual"
+ORIGENES_CANDIDATO: Final[tuple] = (ORIGEN_BOXMAGIC, ORIGEN_MANUAL)
+
 
 def normalizar_correo(valor) -> str:
     """Correo canónico del padrón: sin espacios alrededor y en MINÚSCULAS.
@@ -123,6 +131,11 @@ class CandidatoBoxmagic(Base):
     # `Usuario.correo_migracion_enviado_en` (migración 077) se llena el día que el
     # alumno crea su cuenta, y esta columna es la huella del envío ANTES de ese paso.
     correo_migracion_enviado_en = Column(TIMESTAMP(timezone=True), nullable=True)
+    # ── Migración 095: de dónde salió la fila ────────────────────────────────
+    # 'boxmagic' (Excel importado) | 'manual' (lo agregó un admin en el panel).
+    # `server_default` para que las 712 filas históricas queden como 'boxmagic'
+    # sin backfill aparte y para que el importador no tenga que escribirla.
+    origen = Column(String(20), nullable=False, server_default=ORIGEN_BOXMAGIC)
 
     __table_args__ = (
         # El UPSERT del importador se apoya en esta clave: un correo no se repite dos

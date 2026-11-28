@@ -107,7 +107,8 @@ from app.core.urls import url_frontend
 from app.db.database import get_db
 from app.models.candidato_boxmagic import (
     ESTADO_BOXMAGIC_ACTIVO, ESTADO_BOXMAGIC_COMPLETADO, GRUPO_ACTIVACION,
-    GRUPO_RECUPERACION, CandidatoBoxmagic, normalizar_correo,
+    GRUPO_RECUPERACION, ORIGEN_BOXMAGIC, ORIGEN_MANUAL, CandidatoBoxmagic,
+    normalizar_correo,
 )
 from app.models.configuracion import ConfiguracionNegocio
 from app.models.plan import Plan
@@ -375,6 +376,9 @@ def get_activacion(
             "nombre": candidato.nombre,
             "correo": candidato.correo,
             "estado_boxmagic": candidato.estado_boxmagic,
+            # Origen de la fila: 'boxmagic' (Excel) | 'manual' (cargado a mano).
+            # `getattr` para no romper fakes de tests viejos sin la columna.
+            "origen": getattr(candidato, "origen", ORIGEN_BOXMAGIC),
             "etapa": etapa,
             "plan_comprado": plan_nombre,
             "activado_hoy": activado_hoy,
@@ -387,6 +391,117 @@ def get_activacion(
             "por_etapa": por_etapa,
             "activados_hoy": total_activados_hoy,
         },
+    }
+
+
+class CandidatoManualIn(BaseModel):
+    """Alta MANUAL de un alumno en el padrón (botón "+ Agregar alumno").
+
+    Sólo `nombre` + `correo`: la etapa la deriva el panel (sin cuenta real el
+    candidato cae en `sin_invitar`) y el origen lo fija el endpoint (`manual`).
+    """
+
+    nombre: str = Field(..., min_length=1, max_length=150)
+    correo: EmailStr = Field(
+        ..., max_length=150,
+        description="Correo real del alumno (se guarda normalizado)")
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("nombre")
+    @classmethod
+    def _nombre_no_vacio(cls, valor):
+        limpio = " ".join(str(valor or "").split())
+        if not limpio:
+            raise ValueError("El nombre no puede estar vacío")
+        return limpio
+
+    @field_validator("correo")
+    @classmethod
+    def _correo_normalizado(cls, valor):
+        return normalizar_correo(str(valor))
+
+
+@router.post("/activacion", status_code=status.HTTP_201_CREATED)
+def crear_candidato_manual(
+    body: CandidatoManualIn,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Agrega a mano UN alumno al padrón del panel de Activación.
+
+    Reglas (las mismas que el resto del padrón, sin inventar etapas nuevas):
+
+      * entra con `origen='manual'` para distinguirlo del Excel de BoxMagic;
+      * `grupo='activacion'` y estado `Activo`, así lo toma el MISMO flujo de
+        tandas del envío masivo. Acá NO se manda ningún correo;
+      * sin cuenta real, el panel lo muestra en la etapa `sin_invitar`;
+      * si el correo ya está en el padrón (comparando sin mayúsculas ni
+        espacios) -> 409 con mensaje claro, no se duplica;
+      * si el correo ya es de una cuenta de usuario de la app -> 409 y NO se
+        crea la fila.
+    """
+    tenant_id = current_user["tenant_id"]
+    correo = normalizar_correo(str(body.correo))
+
+    repetido = (
+        db.query(CandidatoBoxmagic)
+        .filter(
+            CandidatoBoxmagic.tenant_id == tenant_id,
+            func.lower(func.trim(CandidatoBoxmagic.correo)) == correo,
+        )
+        .first()
+    )
+    if repetido is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Ese correo ya está en el padrón de migración "
+                    f"({repetido.nombre})."),
+        )
+
+    cuenta = (
+        db.query(Usuario)
+        .filter(
+            Usuario.tenant_id == tenant_id,
+            func.lower(func.trim(Usuario.correo)) == correo,
+        )
+        .first()
+    )
+    if cuenta is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Ese correo ya es de una cuenta de usuario de la app: "
+                    "no se agregó al padrón."),
+        )
+
+    candidato = CandidatoBoxmagic(
+        tenant_id=tenant_id,
+        nombre=body.nombre,
+        correo=correo,
+        estado_boxmagic=ESTADO_BOXMAGIC_ACTIVO,
+        grupo=GRUPO_ACTIVACION,
+        origen=ORIGEN_MANUAL,
+    )
+    db.add(candidato)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Carrera con el importador u otra alta: el UNIQUE (tenant_id, correo)
+        # manda. Mismo mensaje que la pre-consulta.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ese correo ya está en el padrón de migración.",
+        )
+    db.refresh(candidato)
+
+    return {
+        "candidato_id": candidato.id,
+        "nombre": candidato.nombre,
+        "correo": candidato.correo,
+        "origen": ORIGEN_MANUAL,
+        "estado_boxmagic": candidato.estado_boxmagic,
+        "etapa": "sin_invitar",
     }
 
 

@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Mail, Pencil, Send } from 'lucide-react';
+import { ChevronDown, ChevronUp, Mail, Pencil, Plus, Send } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import EditarCandidatoBoxmagic from '../../components/EditarCandidatoBoxmagic';
 import {
-    useEnviarActivacionMasiva, useGuardarCorreoCandidato, useMigracionActivacion,
+    useCrearCandidatoManual, useEnviarActivacionMasiva,
+    useGuardarCorreoCandidato, useMigracionActivacion,
 } from '../../hooks/queries';
 import {
     BLOQUE_ALUMNOS, ETAPAS_ACTIVACION, activadosHoy, badgeEtapa,
@@ -49,6 +50,8 @@ const MigracionActivacion = () => {
     const [busqueda, setBusqueda] = useState('');
     // Candidato abierto en el modal de corrección del padrón (nombre/correo).
     const [alumnoEditar, setAlumnoEditar] = useState(null);
+    // Modal "+ Agregar alumno" (alta manual en el padrón).
+    const [modalAgregar, setModalAgregar] = useState(false);
     // ── Envío masivo del correo de activación ──
     // "Faltan correos" arranca ABIERTO: es lo primero que el admin tiene que ver
     // antes de apretar el botón. El borrador del input se guarda por `candidato_id`
@@ -187,6 +190,7 @@ const MigracionActivacion = () => {
                             Desde acá se envía el correo de activación a los Activos.
                         </p>
                     </div>
+                    <div className="flex shrink-0 items-center gap-2">
                     <button
                         type="button"
                         onClick={() => refetch()}
@@ -203,6 +207,17 @@ const MigracionActivacion = () => {
                         />
                         Actualizar
                     </button>
+                    <button
+                        type="button"
+                        onClick={() => setModalAgregar(true)}
+                        title="Agregar un alumno al padrón de Activación (no envía correo)"
+                        data-testid="agregar-alumno"
+                        className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-orange-600 active:scale-[0.98]"
+                    >
+                        <Plus className="h-4 w-4" aria-hidden="true" />
+                        Agregar alumno
+                    </button>
+                    </div>
                 </div>
 
                 {isError && (
@@ -691,10 +706,111 @@ const MigracionActivacion = () => {
                         onClose={() => setAlumnoEditar(null)}
                     />
                 )}
+
+                {/* Alta manual: nombre + correo, origen 'manual' y etapa 'Sin invitar'.
+                    NO manda correo (el envío sigue por las tandas de arriba). */}
+                {modalAgregar && (
+                    <ModalAgregarAlumno onClose={() => setModalAgregar(false)} />
+                )}
             </div>
         </Layout>
     );
 };
+
+/**
+ * Modal "+ Agregar alumno": nombre + correo → `POST /migracion-boxmagic/activacion`.
+ *
+ * El backend es el que valida (nombre no vacío, formato, correo duplicado en el
+ * padrón o ya usado por una cuenta real) y su `detail` se muestra TAL CUAL acá.
+ * Al crear, el hook invalida la lista del panel y el modal se cierra. No envía
+ * ningún correo: eso queda para el flujo de tandas del panel.
+ */
+function ModalAgregarAlumno({ onClose }) {
+    const crear = useCrearCandidatoManual();
+    const [nombre, setNombre] = useState('');
+    const [correo, setCorreo] = useState('');
+    const error = crear.error?.response?.data?.detail || '';
+
+    const enviar = (evento) => {
+        evento.preventDefault();
+        crear.mutate(
+            { nombre: nombre.trim(), correo: correo.trim() },
+            { onSuccess: () => onClose() },
+        );
+    };
+
+    return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+            <form
+                onSubmit={enviar}
+                className="w-full max-w-md rounded-2xl border border-zinc-700 bg-zinc-900 p-5 shadow-xl"
+            >
+                <h2 className="text-lg font-bold text-zinc-100">Agregar alumno</h2>
+                <p className="mt-1 text-[13px] text-zinc-400">
+                    Entra al padrón con etapa “Sin invitar” y origen manual.
+                    No se envía ningún correo.
+                </p>
+
+                <label htmlFor="agregar-alumno-nombre" className="mt-4 block text-xs font-bold text-zinc-300">
+                    Nombre
+                </label>
+                <input
+                    id="agregar-alumno-nombre"
+                    data-testid="agregar-alumno-nombre"
+                    type="text"
+                    value={nombre}
+                    onChange={(e) => setNombre(e.target.value)}
+                    required
+                    maxLength={150}
+                    autoFocus
+                    className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-orange-500"
+                />
+
+                <label htmlFor="agregar-alumno-correo" className="mt-3 block text-xs font-bold text-zinc-300">
+                    Correo
+                </label>
+                <input
+                    id="agregar-alumno-correo"
+                    data-testid="agregar-alumno-correo"
+                    type="email"
+                    value={correo}
+                    onChange={(e) => setCorreo(e.target.value)}
+                    required
+                    maxLength={150}
+                    className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-orange-500"
+                />
+
+                {error && (
+                    <p
+                        data-testid="agregar-alumno-error"
+                        className="mt-3 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[13px] text-red-200"
+                    >
+                        {error}
+                    </p>
+                )}
+
+                <div className="mt-5 flex gap-3">
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        disabled={crear.isPending}
+                        className="flex-1 rounded-xl border border-zinc-700 px-4 py-2 text-sm font-bold text-zinc-200 transition hover:border-zinc-500 disabled:opacity-60"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="submit"
+                        disabled={crear.isPending}
+                        data-testid="agregar-alumno-confirmar"
+                        className="flex-1 rounded-xl bg-orange-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-orange-600 disabled:opacity-60"
+                    >
+                        {crear.isPending ? 'Agregando…' : 'Agregar a Activación'}
+                    </button>
+                </div>
+            </form>
+        </div>
+    );
+}
 
 export default MigracionActivacion;
 
