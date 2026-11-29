@@ -739,7 +739,7 @@ const ModalPublicarWod = ({
                                         onClick={() => setSoloMisHorarios((v) => !v)}
                                         className={tagBtn(soloMisHorarios)}
                                     >
-                                        Solo mis horarios
+                                        Ver solo mis horarios
                                     </button>
                                 </div>
                                 {horasPorFranja.map((f) => (
