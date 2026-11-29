@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
-    useCrearWodsBatch, useGuardarWod, usePrevisualizarSemana, useProgramarSemana,
-    usePublicarAvisoRapido,
+    useClasesRango, useCrearWodsBatch, useGuardarWod, usePrevisualizarSemana,
+    useProgramarSemana, usePublicarAvisoRapido,
 } from '../hooks/queries';
 import { useAuth } from '../context/AuthContext';
 import { hoyChileStr, semanaEnCurso } from '../utils/fecha';
@@ -53,8 +53,10 @@ const fechaDiaDe = (iso) => {
  *     compartido `franjasAsistencia`); "Todos los horarios" = sin `clase_ids` (el backend
  *     vincula todas las clases de cada fecha) y elegir horarios = `clase_ids` con la clase
  *     de cada día (un día marcado sin clase a ese horario NO se publica, y se avisa).
- * `clasesSemana` (opcional) es la semana del coach que ya tiene el panel: de ahí salen los
- * horarios a ofrecer. Sin ella el modal sigue funcionando con el horario de la clase.
+ * `clasesSemana` (opcional) es la semana del coach que ya tiene el panel: YA NO es la
+ * fuente de los horarios (sólo un respaldo mientras llega la consulta). Los horarios del
+ * paso 5 salen de la semana ELEGIDA completa del box (`useClasesRango`), porque el backend
+ * vincula el WOD a todas las clases de cada fecha + disciplina, sea de quien sea el coach.
  *   * ARCHIVO (.xlsx) → `POST /wods/semana-archivo` (vista previa, no escribe) y
  *     `POST /wods/programar-semana` (1 WOD por día + el aviso de cada día, todo junto).
  *
@@ -94,6 +96,10 @@ const ModalPublicarWod = ({
     //     ['HH:MM', …] = sólo esos horarios (se traducen a `clase_ids`).
     const [diasTocados, setDiasTocados] = useState(null);
     const [horasTocadas, setHorasTocadas] = useState(null);
+    // Filtro OPCIONAL del paso 5: "Solo mis horarios" (apagado por defecto = se ofrecen
+    // los horarios de la disciplina de TODOS los coaches, que es a quienes el backend
+    // les vincula el WOD).
+    const [soloMisHorarios, setSoloMisHorarios] = useState(false);
     const [form, setForm] = useState(() => ({ ...formularioMetconVacio(wodEdicion), aviso: '' }));
     // ── BLOQUE 3: "WOD con bloques" (varios metcons + RM en la misma clase) ──
     // Lista vacía = WOD simple (comportamiento histórico). En modo edición se
@@ -156,6 +162,14 @@ const ModalPublicarWod = ({
     const horaDe = (c) => String(c?.hora_inicio || '').slice(0, 5);
     const fechaDe = (c) => String(c?.fecha || '').slice(0, 10);
 
+    // ── Horarios de la SEMANA ELEGIDA, de TODOS los coaches ──────────────────
+    // La prop `clasesSemana` sale de `useClasesCoach(...)`: sólo las clases de ESTE coach
+    // y sólo la semana del panel. Por eso "Próxima semana" mostraba nada más que el
+    // horario de la clase de origen. El backend vincula el WOD a TODAS las clases de cada
+    // fecha + disciplina (sin mirar el coach), así que acá se pide lo mismo: la semana
+    // completa del box (lunes→domingo) por rango de fechas.
+    const clasesSemanaQ = useClasesRango(lunesDeLaSemana[0], lunesDeLaSemana[6]);
+
     // Días a publicar (los que el coach marca en la grilla). Si todavía no tocó nada,
     // arranca en el día de la clase SÓLO si ese día pertenece a la semana elegida.
     const fechas = useMemo(() => {
@@ -166,14 +180,43 @@ const ModalPublicarWod = ({
         return [...base].sort((a, b) => a.localeCompare(b));
     }, [diasTocados, fechaClase, lunesDeLaSemana]);
 
-    // Horarios de ESA disciplina en la semana en curso, agrupados por franja (Mañana/Tarde/
+    // Clases de ESA disciplina en la semana elegida. La consulta trae el box completo;
+    // `clasesSemana` queda SÓLO como respaldo mientras llega, recortada a la MISMA semana
+    // (la prop puede ser la semana que el panel está mirando, no la elegida en el modal).
+    // Se filtra por `disciplinaEfectiva` (la de la clase o, sin clase, la que el coach
+    // elige en el modal): con `clase` null, `clase?.disciplina_id` es `undefined` y la
+    // sección 5 quedaría sin horarios aunque el formulario manual ya tenga disciplina.
+    const clasesDisciplinaSemana = useMemo(() => {
+        const consulta = clasesSemanaQ.data;
+        const base = Array.isArray(consulta) && consulta.length > 0
+            ? consulta
+            : (clasesSemana || []);
+        return base.filter((c) => c?.disciplina_id === disciplinaEfectiva
+            && lunesDeLaSemana.includes(fechaDe(c)));
+    }, [clasesSemanaQ.data, clasesSemana, disciplinaEfectiva, lunesDeLaSemana]);
+
+    // La clase de origen SIEMPRE cuenta para el alcance: si la consulta no la trae (sin
+    // red, o una clase que no está en la semana consultada) su horario no desaparece.
+    const clasesParaPublicar = useMemo(() => {
+        const deLaClase = fechaClase && clase?.id
+            && lunesDeLaSemana.includes(fechaClase)
+            && Number(clase.disciplina_id) === Number(disciplinaEfectiva);
+        if (!deLaClase || clasesDisciplinaSemana.some((c) => c?.id === clase.id)) {
+            return clasesDisciplinaSemana;
+        }
+        return [...clasesDisciplinaSemana, clase];
+    }, [clasesDisciplinaSemana, clase, fechaClase, lunesDeLaSemana, disciplinaEfectiva]);
+
+    // Filtro OPCIONAL "Solo mis horarios" (apagado por defecto): recorta lo que se OFRECE
+    // en el paso 5. El alcance de la publicación no cambia: el WOD se vincula igual a todas
+    // las clases de esa fecha + disciplina.
+    const clasesDeLaDisciplina = useMemo(() => (soloMisHorarios
+        ? clasesParaPublicar.filter((c) => Number(c.coach_id) === Number(coachId))
+        : clasesParaPublicar), [clasesParaPublicar, soloMisHorarios, coachId]);
+
+    // Horarios de ESA disciplina en la semana elegida, agrupados por franja (Mañana/Tarde/
     // Noche) con el util compartido. El horario de la clase siempre está, aunque la lista de
     // la semana no lo traiga (así el modal nunca queda sin opciones).
-    // Se filtra por `disciplinaEfectiva` (la de la clase o, sin clase, la que el coach elige
-    // en el modal): con `clase` null, `clase?.disciplina_id` es `undefined` y la sección 5
-    // quedaría sin horarios aunque el formulario manual ya tenga disciplina.
-    const clasesDeLaDisciplina = useMemo(() => (clasesSemana || [])
-        .filter((c) => c?.disciplina_id === disciplinaEfectiva), [clasesSemana, disciplinaEfectiva]);
     const horasPorFranja = useMemo(() => {
         const set = new Set();
         clasesDeLaDisciplina.forEach((c) => { const h = horaDe(c); if (h) set.add(h); });
@@ -183,6 +226,18 @@ const ModalPublicarWod = ({
             .map((f) => ({ ...f, horas: horas.filter((h) => franjaDe(h) === f.id) }))
             .filter((f) => f.horas.length > 0);
     }, [clasesDeLaDisciplina, hora]);
+
+    // Un renglón por día de la semana elegida con los horarios que tiene esa disciplina (o
+    // el aviso de que ese día no hay clases): explica de un vistazo por qué una semana
+    // aparece "sin horarios" en vez de dejar el paso 5 vacío.
+    const horariosPorDia = useMemo(() => lunesDeLaSemana.map((fecha) => ({
+        fecha,
+        marca: DIAS_CORTOS[fechaDiaDe(fecha)],
+        horas: [...new Set(clasesDeLaDisciplina
+            .filter((c) => fechaDe(c) === fecha)
+            .map(horaDe).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    })), [lunesDeLaSemana, clasesDeLaDisciplina]);
+
     const horasElegidas = useMemo(
         () => horasTocadas ?? (hora ? [hora] : []), [horasTocadas, hora]);
 
@@ -219,14 +274,14 @@ const ModalPublicarWod = ({
         const claseIds = [];
         const diasSinClase = [];
         const publicables = fechas.filter((fecha) => {
-            const delDia = clasesDeLaDisciplina.filter((c) => fechaDe(c) === fecha
+            const delDia = clasesParaPublicar.filter((c) => fechaDe(c) === fecha
                 && horasElegidas.includes(horaDe(c)));
             if (delDia.length === 0) { diasSinClase.push(fecha); return false; }
             claseIds.push(...delDia.map((c) => c.id));
             return true;
         });
         return { fechas: publicables, claseIds, diasSinClase };
-    }, [fechas, horasElegidas, clasesDeLaDisciplina]);
+    }, [fechas, horasElegidas, clasesParaPublicar]);
 
     // Etiqueta del alcance (lo que se le cuenta al coach y lo que viaja en `onPublicado`).
     const etiquetaAlcance = horasElegidas.length === 0
@@ -638,6 +693,17 @@ const ModalPublicarWod = ({
                                     >
                                         Todos los horarios
                                     </button>
+                                    {/* Filtro de la LISTA, no del alcance: publicar el WOD lo
+                                        vincula igual a todas las clases de la fecha + disciplina. */}
+                                    <button
+                                        type="button"
+                                        data-testid="solo-mis-horarios"
+                                        aria-pressed={soloMisHorarios}
+                                        onClick={() => setSoloMisHorarios((v) => !v)}
+                                        className={tagBtn(soloMisHorarios)}
+                                    >
+                                        Solo mis horarios
+                                    </button>
                                 </div>
                                 {horasPorFranja.map((f) => (
                                     <div key={f.id} className="mt-2">
@@ -660,6 +726,39 @@ const ModalPublicarWod = ({
                                         </div>
                                     </div>
                                 ))}
+                                {/* Qué hay cada día de la semana elegida: sin esto, una
+                                    semana sin clases de la disciplina dejaba el paso 5 mudo. */}
+                                {disciplinaEfectiva ? (
+                                    <div className="mt-2.5 space-y-1" data-testid="horarios-por-dia">
+                                        {horariosPorDia.map((d) => (
+                                            <div key={d.fecha}
+                                                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
+                                                <span className="w-[58px] flex-none text-[10.5px] font-semibold text-zinc-400">
+                                                    {d.marca} {Number(d.fecha.slice(8, 10))}
+                                                </span>
+                                                {d.horas.length > 0 ? (
+                                                    <span className="flex flex-wrap gap-1">
+                                                        {d.horas.map((h) => (
+                                                            <span key={h}
+                                                                className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-200">
+                                                                {h}
+                                                            </span>
+                                                        ))}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-[10.5px] text-zinc-500"
+                                                        data-testid={`dia-sin-clases-${d.fecha}`}>
+                                                        Sin clases de esta disciplina ese día
+                                                    </span>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <p className="mt-2 text-[10.5px] text-zinc-500">
+                                        Elige la disciplina para ver sus horarios de la semana.
+                                    </p>
+                                )}
                                 <p className="mt-1.5 text-[10.5px] text-zinc-500">
                                     {horasElegidas.length === 0
                                         ? `Se publica en TODAS las clases de ${planPublicacion.fechas.length} día(s)`
