@@ -17,6 +17,7 @@ const MODAL = leer('../src/components/ModalPublicarWod.jsx');
 const FECHA = leer('../src/utils/fecha.js');
 const HOOKS = leer('../src/hooks/queries.js');
 const WODS_API = leer('../../backend/app/api/v1/wods.py');
+const CLASES_API = leer('../../backend/app/api/v1/clases.py');
 const SERVICIO = leer('../../backend/app/services/wod_semana.py');
 const AVISOS = leer('../../backend/app/services/avisos_marketing.py');
 
@@ -142,6 +143,29 @@ ok(DASH.includes('abrirEditarWod') && DASH.includes('wodEdicion={wodEdicion}'),
     'el panel lo abre desde la grilla (✏️) y desde el detalle del WOD');
 ok(DASH.includes('abrirCargaMasiva') && DASH.includes('soloArchivo={wodArchivo}'),
     'la carga masiva del Excel entra por el MISMO modal, sin clase');
+
+
+console.log('== 7. Aviso: el horario elegido YA tiene un WOD publicado ==');
+// Los horarios del modal salen de `useClasesRango` (GET /clases/), así que el
+// `wod_id`/`wod_titulo` de cada clase tiene que venir en ESA respuesta.
+ok(/c\.wod_id,/.test(CLASES_API) && /COALESCE\(w\.titulo, ''\) AS wod_titulo/.test(CLASES_API),
+    'GET /clases/ trae `wod_id` y `wod_titulo` (fuente del aviso)');
+ok(MODAL.includes('data-testid="wod-ya-publicado"'),
+    'el modal tiene el bloque de aviso "wod-ya-publicado"');
+ok(MODAL.includes('if (clasesSemanaQ.isLoading) return [];'),
+    'mientras la consulta de la semana carga, el aviso NO se muestra');
+ok(MODAL.includes('if (c?.wod_id == null) return;'),
+    'solo cuentan las clases que YA tienen WOD');
+ok(MODAL.includes('if (!h || !horasElegidas.includes(h)) return;'),
+    'y solo los horarios elegidos para publicar');
+ok(MODAL.includes('Ya hay un WOD publicado en {w.hora}: {w.titulo}'),
+    'el aviso lista hora y titulo ("Ya hay un WOD publicado en 18:00: Fuerza A")');
+// Paso 2 verificado: POST /wods/batch-create REASIGNA `clase.wod_id` (no duplica ni
+// da error). Por eso el aviso dice que el WOD actual se reemplaza.
+ok(WODS_API.includes('clase.wod_id = nueva_wod.id'),
+    'el backend reasigna clase.wod_id al publicar (el WOD anterior se reemplaza)');
+ok(MODAL.includes('Al publicar se reemplazará el WOD actual.'),
+    'y el aviso lo dice explicitamente');
 
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
