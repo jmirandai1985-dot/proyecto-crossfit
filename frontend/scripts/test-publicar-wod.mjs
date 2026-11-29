@@ -156,10 +156,12 @@ ok(MODAL.includes('if (clasesSemanaQ.isLoading) return [];'),
     'mientras la consulta de la semana carga, el aviso NO se muestra');
 ok(MODAL.includes('if (c?.wod_id == null) return;'),
     'solo cuentan las clases que YA tienen WOD');
-ok(MODAL.includes('if (!h || !horasElegidas.includes(h)) return;'),
-    'y solo los horarios elegidos para publicar');
-ok(MODAL.includes('Ya hay un WOD publicado en {w.hora}: {w.titulo}'),
-    'el aviso lista hora y titulo ("Ya hay un WOD publicado en 18:00: Fuerza A")');
+ok(MODAL.includes('if (!planPublicacion.fechas.includes(fecha)) return;'),
+    'solo mira los dias que de verdad se publican (planPublicacion.fechas)');
+ok(MODAL.includes('if (horasElegidas.length > 0 && !horasElegidas.includes(h)) return;'),
+    'sin horarios elegidos cuenta TODAS las clases de esos dias con WOD');
+ok(MODAL.includes('Ya hay un WOD publicado el {diaMes(w.fecha)} a las {w.hora}: {w.titulo}'),
+    'el aviso lista dia (dd/mm), hora y titulo ("... el 02/12 a las 18:00: Fuerza A")');
 // Paso 2 verificado: POST /wods/batch-create REASIGNA `clase.wod_id` (no duplica ni
 // da error). Por eso el aviso dice que el WOD actual se reemplaza.
 ok(WODS_API.includes('clase.wod_id = nueva_wod.id'),

@@ -167,6 +167,11 @@ const ModalPublicarWod = ({
         () => semanaEnCurso(hoy, offsetSemana), [hoy, offsetSemana]);
     const horaDe = (c) => String(c?.hora_inicio || '').slice(0, 5);
     const fechaDe = (c) => String(c?.fecha || '').slice(0, 10);
+    // Día corto dd/mm de una fecha ISO 'AAAA-MM-DD' (el aviso de WOD ya publicado).
+    const diaMes = (fecha) => {
+        const iso = String(fecha || '');
+        return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+    };
 
     // ── Horarios de la SEMANA ELEGIDA, de TODOS los coaches ──────────────────
     // La prop `clasesSemana` sale de `useClasesCoach(...)`: sólo las clases de ESTE coach
@@ -247,25 +252,6 @@ const ModalPublicarWod = ({
     const horasElegidas = useMemo(
         () => horasTocadas ?? (hora ? [hora] : []), [horasTocadas, hora]);
 
-    // ── Aviso: los horarios elegidos YA tienen un WOD publicado ──────────────
-    // Publicar otra vez NO duplica: `POST /wods/batch-create` reasigna
-    // `clase.wod_id` a la WOD nueva, así que el WOD anterior deja de estar vinculado.
-    // El coach tiene que saberlo ANTES de publicar. Mientras la consulta de la semana
-    // está cargando no se muestra nada: todavía no se puede afirmar que no haya WOD.
-    const wodsYaPublicados = useMemo(() => {
-        if (clasesSemanaQ.isLoading) return [];
-        const vistos = new Map();
-        clasesParaPublicar.forEach((c) => {
-            if (c?.wod_id == null) return;
-            const h = horaDe(c);
-            if (!h || !horasElegidas.includes(h)) return;
-            const titulo = String(c.wod_titulo || '').trim() || 'WOD publicado';
-            const clave = `${h}|${titulo}`;
-            if (!vistos.has(clave)) vistos.set(clave, { hora: h, titulo });
-        });
-        return [...vistos.values()].sort((a, b) => a.hora.localeCompare(b.hora));
-    }, [clasesSemanaQ.isLoading, clasesParaPublicar, horasElegidas]);
-
     const toggleDia = (fecha) => setDiasTocados(() => {
         const base = new Set(diasTocados ?? (fechaClase ? [fechaClase] : []));
         if (base.has(fecha)) base.delete(fecha); else base.add(fecha);
@@ -307,6 +293,32 @@ const ModalPublicarWod = ({
         });
         return { fechas: publicables, claseIds, diasSinClase };
     }, [fechas, horasElegidas, clasesParaPublicar]);
+
+    // ── Aviso: los días/horarios que se van a publicar YA tienen un WOD ───────
+    // Publicar otra vez NO duplica: `POST /wods/batch-create` reasigna
+    // `clase.wod_id` a la WOD nueva, así que el WOD anterior deja de estar vinculado.
+    // El coach tiene que verlo ANTES de publicar. Se miran SÓLO los días que de verdad
+    // se publican (`planPublicacion.fechas`, definido arriba) y, cuando no eligió
+    // horarios, se publica en TODAS las clases de esos días: ahí entran todas las que
+    // tengan WOD. Mientras la consulta de la semana carga no se muestra nada.
+    const wodsYaPublicados = useMemo(() => {
+        if (clasesSemanaQ.isLoading) return [];
+        const vistos = new Map();
+        clasesParaPublicar.forEach((c) => {
+            if (c?.wod_id == null) return;
+            const fecha = fechaDe(c);
+            if (!planPublicacion.fechas.includes(fecha)) return;
+            const h = horaDe(c);
+            if (!h) return;
+            if (horasElegidas.length > 0 && !horasElegidas.includes(h)) return;
+            const titulo = String(c.wod_titulo || '').trim() || 'WOD publicado';
+            const clave = `${fecha}|${h}|${titulo}`;
+            if (!vistos.has(clave)) vistos.set(clave, { fecha, hora: h, titulo });
+        });
+        return [...vistos.values()].sort((a, b) => (a.fecha === b.fecha
+            ? a.hora.localeCompare(b.hora)
+            : a.fecha.localeCompare(b.fecha)));
+    }, [clasesSemanaQ.isLoading, clasesParaPublicar, planPublicacion.fechas, horasElegidas]);
 
     // Etiqueta del alcance (lo que se le cuenta al coach y lo que viaja en `onPublicado`).
     const etiquetaAlcance = horasElegidas.length === 0
@@ -786,14 +798,14 @@ const ModalPublicarWod = ({
                                 )}
                                 {/* El WOD de la clase se REEMPLAZA al volver a publicar
                                     (POST /wods/batch-create reasigna `clase.wod_id`): el
-                                    aviso sale sólo si algún horario elegido ya tiene WOD. */}
+                                    aviso sale con los días/horas que se van a publicar. */}
                                 {wodsYaPublicados.length > 0 && (
                                     <div className="mt-2 rounded-xl border border-amber-700/60 bg-amber-900/20 px-3 py-2 text-[11px] leading-relaxed text-amber-100"
                                         data-testid="wod-ya-publicado">
                                         <p className="font-bold uppercase tracking-wide">Aviso</p>
                                         {wodsYaPublicados.map((w) => (
-                                            <p key={`${w.hora}-${w.titulo}`}>
-                                                Ya hay un WOD publicado en {w.hora}: {w.titulo}
+                                            <p key={`${w.fecha}-${w.hora}-${w.titulo}`}>
+                                                Ya hay un WOD publicado el {diaMes(w.fecha)} a las {w.hora}: {w.titulo}
                                             </p>
                                         ))}
                                         <p>Al publicar se reemplazará el WOD actual.</p>
