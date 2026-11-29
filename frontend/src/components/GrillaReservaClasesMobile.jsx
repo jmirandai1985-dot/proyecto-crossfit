@@ -170,28 +170,25 @@ const GrillaReservaClasesMobile = ({
                             const libre = cupos > 0;
                             // Pocos cupos = advertencia roja (sin tope no cuenta).
                             const pocosCupos = !sinTope && libre && cupos <= UMBRAL_POCOS_CUPOS;
-                            // WOD publicado en la clase (`wod_id`/`wod_titulo` de GET /clases/).
-                            // Sin WOD no se agrega ninguna línea a la tarjeta.
-                            const tituloWod = (clase.wod_titulo || '').trim();
+                            // WOD publicado en la clase (`wod_id` de GET /clases/): la
+                            // tarjeta ofrece SIEMPRE el botón "Ver WOD" (nunca el título del
+                            // WOD) y el detalle lo abre la pantalla que pasa `onVerWod`. Sin
+                            // `onVerWod` no se pinta nada: no queda un texto sin acción.
                             return (
                                 <div className="clase" key={clase.id} data-testid="ub-clase">
                                     <div className="ci">
                                         <span className="ch">{horaCorta(clase.hora_inicio)}</span>
                                         <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
                                         <span className="cc">{clase.coach_nombre ? `Con ${clase.coach_nombre}` : 'Coach por confirmar'}</span>
-                                        {clase.wod_id && (tituloWod || onVerWod) && (
-                                            onVerWod ? (
-                                                <button
-                                                    type="button"
-                                                    className="cw"
-                                                    data-testid={`ver-wod-${clase.id}`}
-                                                    onClick={() => onVerWod(clase)}
-                                                >
-                                                    {tituloWod || 'Ver WOD'}
-                                                </button>
-                                            ) : tituloWod ? (
-                                                <span className="cw">{tituloWod}</span>
-                                            ) : null
+                                        {clase.wod_id && onVerWod && (
+                                            <button
+                                                type="button"
+                                                className="cw"
+                                                data-testid={`ver-wod-${clase.id}`}
+                                                onClick={() => onVerWod(clase)}
+                                            >
+                                                Ver WOD
+                                            </button>
                                         )}
                                     </div>
                                     <div className="cq">

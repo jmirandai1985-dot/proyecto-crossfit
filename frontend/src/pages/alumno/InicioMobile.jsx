@@ -153,6 +153,9 @@ const InicioMobile = ({
     clasesPorDia = {},
     proximosDias = [],
     onReservar,
+    // Abre el detalle del WOD de una clase con WOD publicado: la grilla compartida
+    // pinta el botón "Ver WOD" sólo si esta prop llega (el modal vive en el Dashboard).
+    onVerWod,
     wodHoy = null,
 }) => {
     const navigate = useNavigate();
@@ -552,6 +555,7 @@ const InicioMobile = ({
                     proximosDias={proximosDias}
                     clasesPorDia={clasesPorDia}
                     onReservar={onReservar}
+                    onVerWod={onVerWod}
                 />
 
                 {/* -- Tienda Urban Box (vista rapida): productos reales del Bazar -- */}

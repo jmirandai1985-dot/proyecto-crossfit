@@ -144,28 +144,23 @@ const GrillaReservaClases = ({
                                             ? Infinity
                                             : (clase.cupo_maximo || 0) - (clase.asistentes_confirmados || 0);
                                         const libre = cuposLibres > 0;
-                                        // WOD publicado en la clase: `wod_id`/`wod_titulo` ya vienen
-                                        // en GET /clases/. Sin WOD no se muestra nada.
-                                        const tituloWod = (clase.wod_titulo || '').trim();
+                                        // WOD publicado en la clase: `wod_id` ya viene en
+                                        // GET /clases/. El botón dice SIEMPRE "Ver WOD" (nunca
+                                        // el título) y el detalle lo abre la pantalla que pasa
+                                        // `onVerWod`; sin `onVerWod` no se pinta nada.
                                         return (
                                             <tr key={clase.id} className="hover:bg-gray-50 transition-colors">
                                                 <td className="px-5 py-2.5 text-sm font-medium text-gray-900">
                                                     <div>{clase.disciplina_nombre || 'Clase'}</div>
-                                                    {clase.wod_id && (tituloWod || onVerWod) && (
-                                                        onVerWod ? (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => onVerWod(clase)}
-                                                                data-testid={`ver-wod-${clase.id}`}
-                                                                className="mt-0.5 block max-w-[240px] truncate text-left text-xs font-semibold text-emerald-700 hover:underline"
-                                                            >
-                                                                🏋️ {tituloWod || 'Ver WOD'}
-                                                            </button>
-                                                        ) : tituloWod ? (
-                                                            <span className="mt-0.5 block max-w-[240px] truncate text-xs font-semibold text-emerald-700">
-                                                                🏋️ {tituloWod}
-                                                            </span>
-                                                        ) : null
+                                                    {clase.wod_id && onVerWod && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onVerWod(clase)}
+                                                            data-testid={`ver-wod-${clase.id}`}
+                                                            className="mt-0.5 block max-w-[240px] truncate text-left text-xs font-semibold text-emerald-700 hover:underline"
+                                                        >
+                                                            Ver WOD
+                                                        </button>
                                                     )}
                                                 </td>
                                                 <td className="px-5 py-2.5 text-sm text-gray-600">🕐 {clase.hora_inicio} - {clase.hora_fin}</td>

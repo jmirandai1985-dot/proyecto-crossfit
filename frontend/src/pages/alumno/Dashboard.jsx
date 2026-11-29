@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
     useAsistenciaMes, useClasesRango, useCrearReserva,
     useMembresiaActiva, useNivelFuerza, useNivelGimnastico, useReservasConfirmadas,
-    useWodHoy,
+    useWodDetalle, useWodHoy,
 } from '../../hooks/queries';
 // TZ Chile: "hoy" y el calendario de la semana salen de utils/fecha.js (el navegador
 // puede estar en otra zona: con la fecha local, entre 20:00 y 23:59 CLT ya era mañana).
@@ -20,6 +20,9 @@ import InicioMobile from './InicioMobile';
 // selector de día + horarios + modal de confirmación salen de este componente,
 // así el Inicio y la pestaña nueva no duplican la lógica ni el JSX.
 import GrillaReservaClases, { ModalConfirmarReserva } from '../../components/GrillaReservaClases';
+// Detalle de SOLO LECTURA del WOD publicado en una clase: lo abre el botón "Ver WOD"
+// de las dos grillas (Inicio móvil y escritorio), igual que en "Agendar Reserva".
+import WodDetalleModal from '../../components/WodDetalleModal';
 import { agruparClasesPorDia, getProximosDias } from '../../utils/grillaReserva';
 
 // TZ Chile: día de HOY en el calendario chileno (no el del navegador/UTC).
@@ -76,8 +79,15 @@ const AlumnoDashboard = () => {
 
     // ─── Estados de la pantalla (UI) ───────────────────────────────────
     // La grilla (día expandido, filtro y franjas) maneja su propio estado dentro de
-    // `GrillaReservaClases`; acá sólo vive la clase elegida para el modal compartido.
+    // `GrillaReservaClases`; acá sólo viven la clase elegida para el modal compartido
+    // y la clase cuyo WOD se está mirando.
     const [claseSeleccionada, setClaseSeleccionada] = useState(null);
+    // Clase cuyo WOD el alumno quiere ver: el detalle se pide a GET /wods/{id}
+    // (la grilla sólo trae `wod_id`/`wod_titulo` en GET /clases/). Mismo patrón que
+    // `pages/alumno/AgendarReserva.jsx`. Se llama `wodDetalleQ` porque `wodQ` ya es
+    // el WOD del día (`useWodHoy`).
+    const [claseWod, setClaseWod] = useState(null);
+    const wodDetalleQ = useWodDetalle(claseWod?.wod_id);
 
     // La grilla de escritorio y el botón del Inicio móvil abren ESTE modal.
     const handleAbrirReserva = (clase) => setClaseSeleccionada(clase);
@@ -125,6 +135,7 @@ const AlumnoDashboard = () => {
                     clasesPorDia={clasesPorDia}
                     proximosDias={proximosDias}
                     onReservar={handleAbrirReserva}
+                    onVerWod={setClaseWod}
                     wodHoy={wodHoy}
                 />
             </div>
@@ -359,6 +370,7 @@ const AlumnoDashboard = () => {
                     proximosDias={proximosDias}
                     clasesPorDia={clasesPorDia}
                     onReservar={handleAbrirReserva}
+                    onVerWod={setClaseWod}
                 />
 
             </div>
@@ -370,6 +382,18 @@ const AlumnoDashboard = () => {
                 onCerrar={() => setClaseSeleccionada(null)}
                 onConfirmar={handleConfirmarReserva}
             />
+
+            {/* Detalle de SOLO LECTURA del WOD publicado en la clase elegida (botón
+                "Ver WOD" de la grilla): mismo modal y mismas props que "Agendar Reserva". */}
+            {claseWod && (
+                <WodDetalleModal
+                    wod={wodDetalleQ.data || null}
+                    clase={claseWod}
+                    loading={wodDetalleQ.isPending}
+                    error={wodDetalleQ.isError ? 'No se pudo cargar el WOD de esta clase.' : ''}
+                    onClose={() => setClaseWod(null)}
+                />
+            )}
         </Layout>
     );
 };
