@@ -609,6 +609,26 @@
     color: var(--ub-muted);
 }
 
+/* WOD publicado en la clase (línea bajo el coach). Es un botón cuando la pantalla
+   ofrece el detalle (Agendar Reserva); si no, se pinta como texto. */
+.ub-inicio .clase .cw {
+    max-width: 100%;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ub-orange);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.3;
+    text-align: left;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .ub-inicio .clase .cq {
     flex: none;
     display: flex;

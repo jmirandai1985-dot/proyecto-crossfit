@@ -6,8 +6,11 @@ import GrillaReservaClases, { ModalConfirmarReserva } from '../../components/Gri
 // el alumno ya ve en el Inicio móvil, extraída a un componente compartido para que
 // esta pestaña no muestre la tabla de escritorio apretada en el teléfono.
 import GrillaReservaClasesMobile from '../../components/GrillaReservaClasesMobile';
+import WodDetalleModal from '../../components/WodDetalleModal';
 import { useAuth } from '../../context/AuthContext';
-import { useClasesRango, useCrearReserva, useReservasConfirmadas } from '../../hooks/queries';
+import {
+    useClasesRango, useCrearReserva, useReservasConfirmadas, useWodDetalle,
+} from '../../hooks/queries';
 import { agruparClasesPorDia, getProximosDias } from '../../utils/grillaReserva';
 
 /**
@@ -24,6 +27,10 @@ import { agruparClasesPorDia, getProximosDias } from '../../utils/grillaReserva'
 const AgendarReserva = () => {
     const { usuario_id, tenant_id } = useAuth();
     const [claseSeleccionada, setClaseSeleccionada] = useState(null);
+    // Clase cuyo WOD el alumno quiere ver: el detalle se pide a GET /wods/{id}
+    // (la grilla sólo trae `wod_id`/`wod_titulo` en GET /clases/).
+    const [claseWod, setClaseWod] = useState(null);
+    const wodQ = useWodDetalle(claseWod?.wod_id);
 
     const proximosDias = getProximosDias();
     const fechaHasta = proximosDias[proximosDias.length - 1]?.fecha || proximosDias[0]?.fecha;
@@ -82,6 +89,7 @@ const AgendarReserva = () => {
                                 proximosDias={proximosDias}
                                 clasesPorDia={clasesPorDia}
                                 onReservar={setClaseSeleccionada}
+                                onVerWod={setClaseWod}
                                 suelto
                             />
                         </div>
@@ -92,6 +100,7 @@ const AgendarReserva = () => {
                                 proximosDias={proximosDias}
                                 clasesPorDia={clasesPorDia}
                                 onReservar={setClaseSeleccionada}
+                                onVerWod={setClaseWod}
                             />
                         </div>
                     </>
@@ -104,6 +113,17 @@ const AgendarReserva = () => {
                 onCerrar={() => setClaseSeleccionada(null)}
                 onConfirmar={confirmarReserva}
             />
+
+            {/* Detalle de SOLO LECTURA del WOD publicado en la clase elegida. */}
+            {claseWod && (
+                <WodDetalleModal
+                    wod={wodQ.data || null}
+                    clase={claseWod}
+                    loading={wodQ.isPending}
+                    error={wodQ.isError ? 'No se pudo cargar el WOD de esta clase.' : ''}
+                    onClose={() => setClaseWod(null)}
+                />
+            )}
         </Layout>
     );
 };

@@ -46,6 +46,7 @@ const GrillaReservaClasesMobile = ({
     proximosDias = [],
     clasesPorDia = {},
     onReservar,
+    onVerWod,
     titulo = TITULO_POR_DEFECTO,
     id = 'ub-clases',
     suelto = false,
@@ -169,12 +170,29 @@ const GrillaReservaClasesMobile = ({
                             const libre = cupos > 0;
                             // Pocos cupos = advertencia roja (sin tope no cuenta).
                             const pocosCupos = !sinTope && libre && cupos <= UMBRAL_POCOS_CUPOS;
+                            // WOD publicado en la clase (`wod_id`/`wod_titulo` de GET /clases/).
+                            // Sin WOD no se agrega ninguna línea a la tarjeta.
+                            const tituloWod = (clase.wod_titulo || '').trim();
                             return (
                                 <div className="clase" key={clase.id} data-testid="ub-clase">
                                     <div className="ci">
                                         <span className="ch">{horaCorta(clase.hora_inicio)}</span>
                                         <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
                                         <span className="cc">{clase.coach_nombre ? `Con ${clase.coach_nombre}` : 'Coach por confirmar'}</span>
+                                        {clase.wod_id && (tituloWod || onVerWod) && (
+                                            onVerWod ? (
+                                                <button
+                                                    type="button"
+                                                    className="cw"
+                                                    data-testid={`ver-wod-${clase.id}`}
+                                                    onClick={() => onVerWod(clase)}
+                                                >
+                                                    {tituloWod || 'Ver WOD'}
+                                                </button>
+                                            ) : tituloWod ? (
+                                                <span className="cw">{tituloWod}</span>
+                                            ) : null
+                                        )}
                                     </div>
                                     <div className="cq">
                                         <span className={`cupos${!libre ? ' no' : pocosCupos ? ' pocos' : ' ok'}`}>
