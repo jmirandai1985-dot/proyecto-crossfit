@@ -106,8 +106,14 @@ ok(MODAL.includes('const lunesDeLaSemana = useMemo(')
 ok(MODAL.includes('data-testid="wod-semana"')
     && MODAL.includes("'Esta semana'") && MODAL.includes("'Próxima semana'"),
     'el modal ofrece elegir Esta semana / Próxima semana');
-ok(MODAL.includes("fechaDiaDe(hoy) === 0 || fechaClaseYaPaso ? 'proxima' : 'esta'"),
-    'por defecto usa la próxima si hoy es domingo o la fecha de la clase ya pasó');
+ok(MODAL.includes("if (semanaEnCurso(hoy, 1).includes(fechaClase)) return 'proxima';"),
+    'si la clase cae en la proxima semana, el modal abre en "proxima"');
+ok(MODAL.includes("if (fechaDiaDe(hoy) === 0 || fechaClaseYaPaso) return 'proxima';"),
+    'y sigue abriendo en "proxima" si hoy es domingo o la fecha de la clase ya paso');
+ok(MODAL.includes("return 'esta';"),
+    'sin esos casos el default es "esta"');
+ok(!MODAL.includes("(fechaDiaDe(hoy) === 0 || fechaClaseYaPaso ? 'proxima' : 'esta')"),
+    'el ternario viejo (que ignoraba una clase futura de la proxima semana) ya no esta');
 ok(MODAL.includes("from '../utils/franjasAsistencia'") && MODAL.includes('franjaDe(h) === f.id'),
     'los horarios se agrupan por franja con el util compartido (Manana/Tarde/Noche)');
 ok(MODAL.includes('data-testid="alcance-todos"'),

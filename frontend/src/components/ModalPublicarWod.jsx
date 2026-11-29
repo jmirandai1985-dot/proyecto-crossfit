@@ -121,12 +121,18 @@ const ModalPublicarWod = ({
     const hora = (clase?.hora_inicio || '').slice(0, 5);
     // ── Semana a publicar: "Esta semana" / "Próxima semana" ───────────────────
     // La grilla mostraba SIEMPRE la semana de `fechaClase`; un domingo eso es la semana
-    // que termina y el coach no tenía cómo publicar la siguiente. El default es la
-    // próxima cuando hoy es domingo o la clase ya pasó; el coach puede cambiarla.
+    // que termina y el coach no tenía cómo publicar la siguiente. El default es la semana
+    // donde cae una clase FUTURA (si es la próxima, abre ahí); si no, la próxima cuando hoy
+    // es domingo o la clase ya pasó. El coach puede cambiarla.
     const hoy = useMemo(() => hoyChileStr(), []);
     const fechaClaseYaPaso = Boolean(fechaClase) && fechaClase < hoy;
-    const [semanaElegida, setSemanaElegida] = useState(
-        () => (fechaDiaDe(hoy) === 0 || fechaClaseYaPaso ? 'proxima' : 'esta'));
+    const [semanaElegida, setSemanaElegida] = useState(() => {
+        // Una clase que cae en la PRÓXIMA semana manda sobre el default: si no, el modal
+        // abría en "esta" y la clase elegida no quedaba marcada en la grilla.
+        if (semanaEnCurso(hoy, 1).includes(fechaClase)) return 'proxima';
+        if (fechaDiaDe(hoy) === 0 || fechaClaseYaPaso) return 'proxima';
+        return 'esta';
+    });
     const offsetSemana = semanaElegida === 'proxima' ? 1 : 0;
     // Disciplina del flujo: la de la clase; sin clase, la que el coach elige en el modal.
     const disciplinaEfectiva = clase?.disciplina_id
