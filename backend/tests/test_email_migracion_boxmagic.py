@@ -138,3 +138,29 @@ def test_devuelve_el_fallo_del_motor(monkeypatch):
     )
 
     assert ok is False
+
+
+# ── El MISMO escape aplica a las alertas (no sólo al correo de la migración) ──
+def test_ultimo_credito_escapa_el_nombre_del_alumno(monkeypatch):
+    """`send_alerta_ultimo_credito` interpola el nombre en el HTML: se escapa."""
+    capturado = {}
+
+    def _enviar_falso(destinatario, asunto, html, alumno_id=None, tipo="",
+                      **kwargs):
+        capturado.update({"destinatario": destinatario, "asunto": asunto,
+                          "html": html, "tipo": tipo, **kwargs})
+        return True
+
+    monkeypatch.setattr(email_service, "_enviar", _enviar_falso)
+
+    ok = email_service.send_alerta_ultimo_credito(
+        "Ana <b>X</b> & Co", "ana@test.com",
+        plan_nombre="Plan Full",
+        fecha_contratacion="11 de octubre de 2026",
+        fecha_vencimiento="9 de noviembre de 2026",
+        registrar=False)
+
+    assert ok is True
+    html = capturado["html"]
+    assert "¡Hola, Ana &lt;b&gt;X&lt;/b&gt; &amp; Co!" in html
+    assert "<b>X</b>" not in html

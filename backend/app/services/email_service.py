@@ -572,7 +572,7 @@ def enviar_email_bienvenida(alumno: dict, token_onboarding: str) -> bool:
     if not correo:
         return False
     titulo = "Bienvenido a tu nueva versión"
-    saludo = f"Hola {nombre.split()[0]}, tu camino hacia una mejor versi&oacute;n de ti comienza hoy."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, tu camino hacia una mejor versi&oacute;n de ti comienza hoy."
     cuerpo = ("En Urban Training Box no solo entrenamos el cuerpo: forjamos disciplina, constancia y car&aacute;cter. "
               "Tu primera sesi&oacute;n es el primer paso de una transformaci&oacute;n que vas a disfrutar cada d&iacute;a. "
               "El equipo te va a acompa&ntilde;ar, la comunidad te va a impulsar, y t&uacute; vas a descubrir de lo que eres capaz.")
@@ -598,7 +598,7 @@ def render_email_vencimiento_plan(nombre: str, plan: str, fecha_vencimiento) -> 
         fecha_fmt = str(fecha_vencimiento)
     plan = plan or "tu plan"
     titulo = "No dejes que el impulso se pierda"
-    saludo = f"Hola {nombre.split()[0]}, tu plan {plan} vence el <strong>{fecha_fmt}</strong>."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, tu plan {plan} vence el <strong>{fecha_fmt}</strong>."
     cuerpo = ("Cada sesi&oacute;n suma. Cada d&iacute;a de entrenamiento construye h&aacute;bitos que te sostienen "
               "cuando la motivaci&oacute;n baja. No dejes que el esfuerzo de estas semanas se detenga ahora: "
               "renueva tu plan y segu&iacute; avanzando con nosotros.")
@@ -631,7 +631,7 @@ def render_email_plan_sin_usar(nombre: str, plan: str, dias_desde_inicio: int) -
     primer_nombre = nombre.split()[0]
     plan = plan or "tu plan"
     titulo = "Tu plan ya está activo"
-    saludo = (f"Hola {primer_nombre}, activaste el plan <strong>{plan}</strong> hace "
+    saludo = (f"Hola {_escape_html(primer_nombre)}, activaste el plan <strong>{plan}</strong> hace "
               f"<strong>{dias_desde_inicio} días</strong> y todavía no reservaste tu primera "
               "clase.")
     cuerpo = ("Tu plan ya está corriendo, así que no dejes pasar los días sin estrenarlo: la "
@@ -656,7 +656,7 @@ def render_email_fidelizacion(nombre: str, dias_ausente: int) -> tuple:
     de un mes (o dejo de pagar) hay que ofrecerle coordinar la vuelta (`..._larga`).
     """
     titulo = "Tu box te está esperando"
-    saludo = f"Hola {nombre.split()[0]}, notamos que llevas <strong>{dias_ausente} d&iacute;as</strong> sin entrenar."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, notamos que llevas <strong>{dias_ausente} d&iacute;as</strong> sin entrenar."
     cuerpo = ("El descanso es parte del proceso, pero el impulso también se entrena. "
               "Tu lugar en Urban Training Box sigue esperándote: la comunidad, tu gente y tu propia mejora "
               "están listos para que vuelvas. Retoma donde lo dejaste, cada sesión cuenta.")
@@ -674,7 +674,7 @@ def render_email_fidelizacion_temprana(nombre: str, dias_ausente: int) -> tuple:
     """
     primer_nombre = nombre.split()[0]
     titulo = "Hace unos días que no te vemos"
-    saludo = (f"Hola {primer_nombre}, llevas <strong>{dias_ausente} días</strong> sin pasar por "
+    saludo = (f"Hola {_escape_html(primer_nombre)}, llevas <strong>{dias_ausente} días</strong> sin pasar por "
               "el box.")
     cuerpo = ("Una semana sin entrenar se nota, y también se recupera: vuelve a tu horario de "
               "siempre y el impulso vuelve con la primera sesión. Tu lugar, tu gente y tu "
@@ -696,7 +696,7 @@ def render_email_fidelizacion_larga(nombre: str, dias_ausente: int,
     """
     primer_nombre = nombre.split()[0]
     titulo = "Volver también es entrenar"
-    saludo = (f"Hola {primer_nombre}, pasaron <strong>{dias_ausente} días</strong> desde tu "
+    saludo = (f"Hola {_escape_html(primer_nombre)}, pasaron <strong>{dias_ausente} días</strong> desde tu "
               "última sesión.")
     if plan_vencido:
         saludo += (" Y hoy no tienes un plan vigente: las dos cosas se resuelven en la misma "
@@ -729,7 +729,7 @@ def render_email_riesgo_alto(nombre: str, dias_ausente: int) -> tuple:
     """
     primer_nombre = nombre.split()[0]
     titulo = "Nos importa cómo estás"
-    saludo = (f"Hola {primer_nombre}, hace <strong>{dias_ausente} días</strong> que no te vemos "
+    saludo = (f"Hola {_escape_html(primer_nombre)}, hace <strong>{dias_ausente} días</strong> que no te vemos "
               "y queremos saber cómo estás.")
     cuerpo = ("No es sólo por el entrenamiento: si algo se te complicó —el tiempo, el trabajo, el "
               "ánimo—, el equipo del box está para ayudarte a sostener el hábito que venías "
@@ -768,7 +768,7 @@ def render_email_beneficio(nombre: str, tipo: str, valor: int, vigente_hasta,
 
     if tipo == TIPO_BENEFICIO_DESCUENTO:
         titulo = "Un regalo del box para tu próximo plan"
-        saludo = (f"Hola {primer_nombre}, el box te dejó un <strong>{valor} % de "
+        saludo = (f"Hola {_escape_html(primer_nombre)}, el box te dejó un <strong>{valor} % de "
                   "descuento</strong> en tu próximo plan.")
         cuerpo = (f"Ya está en tu cuenta y lo puedes usar hasta el {hasta}. Cuando "
                   "solicites tu plan desde la app vas a ver el precio con el descuento "
@@ -780,10 +780,10 @@ def render_email_beneficio(nombre: str, tipo: str, valor: int, vigente_hasta,
         cuantas = f"{valor} clase" + ("" if valor == 1 else "s")
         titulo = "Tus clases de regalo ya están cargadas"
         if plan:
-            saludo = (f"Hola {primer_nombre}, el box te regaló <strong>{cuantas}</strong> "
+            saludo = (f"Hola {_escape_html(primer_nombre)}, el box te regaló <strong>{cuantas}</strong> "
                       f"y ya están sumadas a tu plan <strong>{plan}</strong>.")
         else:
-            saludo = (f"Hola {primer_nombre}, el box te regaló <strong>{cuantas}</strong> "
+            saludo = (f"Hola {_escape_html(primer_nombre)}, el box te regaló <strong>{cuantas}</strong> "
                       "y ya están cargadas en tu cuenta.")
         cuerpo = (f"Las puedes usar hasta el {hasta}, reservando desde la app como "
                   "cualquier otra clase: no hay nada que activar.")
@@ -838,7 +838,7 @@ def enviar_email_solicitud_admin(alumno: dict, tenant_id: int) -> bool:
         return False
     titulo = "Nueva solicitud de registro"
     saludo = "Un nuevo alumno solicitó su ingreso al box y está esperando tu revisión."
-    cuerpo = (f"<strong>{nombre}</strong> (<em>{correo_alumno}</em>) está pendiente de activación. "
+    cuerpo = (f"<strong>{_escape_html(nombre or '')}</strong> (<em>{correo_alumno}</em>) está pendiente de activación. "
               "Ingresa al panel de administración para aprobar o rechazar la solicitud.")
     url = url_frontend("/admin/alumnos-pendientes")
     html = _template(titulo, saludo, cuerpo, "Revisar solicitudes", url)
@@ -856,7 +856,7 @@ def enviar_email_activacion_alumno(alumno: dict, password: str) -> bool:
     if not correo:
         return False
     titulo = "¡Tu cuenta está activa!"
-    saludo = f"Hola {nombre.split()[0]}, tu cuenta en Urban Training Box fue activada y ya puedes ingresar."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, tu cuenta en Urban Training Box fue activada y ya puedes ingresar."
     cuerpo = ("Estas son tus credenciales de acceso. Recuerda que deberás cambiarlas en tu primer ingreso.<br/><br/>"
               f"<strong>Correo:</strong> {correo}<br/>"
               f"<strong>Contrase&ntilde;a provisional:</strong> {password}")
@@ -904,7 +904,7 @@ def send_solicitud_prueba_clase(nombre: str, correo: str, password_temporal: str
     if not correo:
         return False
     titulo = "¡Felicidades! Has tomado la mejor decisión de tu vida 🔥"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuerpo = (
         "<p>Queremos felicitarte. Acabas de tomar la mejor decisión: hoy comienza el camino hacia tu mejor versión.</p>"
         "<p>Estás a un paso de pisar el box y comprobar de lo que eres capaz. En Urban Training Box no solo venimos a entrenar; "
@@ -988,7 +988,7 @@ def send_bienvenida_activacion(nombre: str, correo: str, password: str, plan_nom
     if not correo:
         return False
     titulo = "¡Bienvenido a la manada! Tu cuenta en Urban Training Box ya está activa 🔥"
-    saludo = (f"¡Felicidades, {nombre}! El administrador ya validó tu comprobante y tu cuenta está 100% activa. "
+    saludo = (f"¡Felicidades, {_escape_html(nombre or '')}! El administrador ya validó tu comprobante y tu cuenta está 100% activa. "
               "Ya eres parte oficial de la manada Urban.")
     cuerpo = (
         "<p>Aquí tienes el resumen de tu contratación para que lo tengas siempre presente:</p>"
@@ -1013,8 +1013,8 @@ def send_renovacion_plan(nombre: str, correo: str, fecha_vencimiento: str, link_
     """Vencimiento próximo (3 días antes) - Recordatorio de renovación."""
     if not correo:
         return False
-    titulo = f"¡Atención, {nombre}! Tu plan en Urban Training Box está por vencer ⏳"
-    saludo = (f"¡Hola, {nombre}! Queremos avisarte que tu plan actual está a punto de agotarse o cumplir su fecha de vigencia "
+    titulo = f"¡Atención, {_escape_html(nombre or '')}! Tu plan en Urban Training Box está por vencer ⏳"
+    saludo = (f"¡Hola, {_escape_html(nombre or '')}! Queremos avisarte que tu plan actual está a punto de agotarse o cumplir su fecha de vigencia "
               "(Te quedan pocos días / clases disponibles).")
     cuerpo = (
         "<p>Para que no pierdas tu ritmo, tus horarios favoritos ni te quedes fuera de los WODs, te invitamos a renovar "
@@ -1034,8 +1034,8 @@ def send_alerta_inactividad(nombre: str, correo: str, registrar: bool = True) ->
     """Inactividad (7+ días sin asistencia) - Email motivacional de la manada."""
     if not correo:
         return False
-    titulo = f"¡Te echamos de menos en la manada, {nombre}! ¿Cuándo vuelves? 👀🏋️‍♂️"
-    saludo = f"¡Hola, {nombre}! Hemos notado que llevas unos días sin aparecer por el box y la barra se siente sola sin ti."
+    titulo = f"¡Te echamos de menos en la manada, {_escape_html(nombre or '')}! ¿Cuándo vuelves? 👀🏋️‍♂️"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}! Hemos notado que llevas unos días sin aparecer por el box y la barra se siente sola sin ti."
     cuerpo = (
         "<p>Sabemos que las semanas se ponen pesadas, pero la constancia es la que construye los verdaderos resultados. "
         "No dejes que la flojera le gane a tus metas.</p>"
@@ -1060,8 +1060,8 @@ def send_alerta_urgencia_renovacion(nombre: str, correo: str, registrar: bool = 
     """
     if not correo:
         return False
-    titulo = f"¡{nombre}, tu plan vence HOY a las 23:59! ⏳"
-    saludo = (f"¡Hola, {nombre}! Tu membresía en Urban Training Box vence HOY a las 23:59 "
+    titulo = f"¡{_escape_html(nombre or '')}, tu plan vence HOY a las 23:59! ⏳"
+    saludo = (f"¡Hola, {_escape_html(nombre or '')}! Tu membresía en Urban Training Box vence HOY a las 23:59 "
               "(hora de Chile): es tu ÚLTIMO día para usar las clases que te quedan.")
     cuerpo = (
         "<p>Hoy todavía puedes agendar y entrenar — el plan está vigente hasta las 23:59 de hoy. "
@@ -1100,7 +1100,7 @@ def send_alerta_ultimo_credito(nombre: str, correo: str, plan_nombre: str,
     vence_seguro = _escape_html(str(fecha_vencimiento or ""))
     clases_txt = f"{int(creditos)} clase" if int(creditos or 1) == 1 else f"{int(creditos)} clases"
     titulo = "⚠️ Te queda 1 crédito — ¡Aprovéchalo!"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuerpo = (
         f"<p>Te queda <strong>{clases_txt}</strong> de tu plan "
         f"<strong>{plan_seguro}</strong>, contratado el {contratado_seguro}, que vence "
@@ -1133,7 +1133,7 @@ def send_alerta_sin_creditos(nombre: str, correo: str, registrar: bool = True) -
     if not correo:
         return False
     titulo = "❌ Sin créditos — No puedes reservar"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuerpo = (
         "<p>Actualmente <strong>no tienes créditos disponibles</strong>, por lo que "
         "no podrás agendar nuevas clases.</p>"
@@ -1212,7 +1212,7 @@ def enviar_email_promocion_referidos_admin(
         return False
 
     titulo = "🎁 Un alumno alcanzó una promoción de referidos"
-    saludo = (f"{alumno_nombre} cumplió el umbral de la promoción "
+    saludo = (f"{_escape_html(alumno_nombre or '')} cumplió el umbral de la promoción "
               f"\"{nombre_promocion}\".")
     cuerpo = (
         f"<p><strong>Referidos convertidos:</strong> {umbral}<br/>"
@@ -1243,7 +1243,7 @@ def send_reset_password(nombre: str, correo: str, link: str, tenant_id: int = No
         return False
     nombre_corto = (nombre or "").strip().split()[0] or "atleta"
     titulo = "Restablece tu contraseña 🔑"
-    saludo = (f"¡Hola, {nombre_corto}! Recibimos una solicitud para restablecer "
+    saludo = (f"¡Hola, {_escape_html(nombre_corto)}! Recibimos una solicitud para restablecer "
               "la contraseña de tu cuenta en Urban Training Box.")
     cuerpo = (
         "<p>Haz clic en el botón para crear una nueva contraseña. El link es "
@@ -1265,8 +1265,8 @@ def send_confirmacion_renovacion_plan(nombre: str, correo: str, plan_nombre: str
     """Confirmación de renovación - Admin validó el comprobante y el plan se extendió."""
     if not correo:
         return False
-    titulo = f"¡Excelente decisión, {nombre}! Tu plan ha sido renovado con éxito 🚀"
-    saludo = (f"¡Felicidades, {nombre}! Vemos que te gusta el ritmo y eso es mentalidad de la manada. "
+    titulo = f"¡Excelente decisión, {_escape_html(nombre or '')}! Tu plan ha sido renovado con éxito 🚀"
+    saludo = (f"¡Felicidades, {_escape_html(nombre or '')}! Vemos que te gusta el ritmo y eso es mentalidad de la manada. "
               "El administrador ya validó tu comprobante de renovación y tu membresía ha sido extendida sin interrupciones.")
     cuerpo = (
         "<p>Aquí tienes los detalles actualizados de tu nuevo ciclo:</p>"
@@ -1293,8 +1293,8 @@ def send_confirmacion_plan(nombre: str, correo: str, plan_nombre: str,
     """
     if not correo:
         return False
-    titulo = f"¡{nombre}, tu plan ya está ACTIVO! 🚀"
-    saludo = (f"¡Felicidades, {nombre}! El administrador validó tu comprobante "
+    titulo = f"¡{_escape_html(nombre or '')}, tu plan ya está ACTIVO! 🚀"
+    saludo = (f"¡Felicidades, {_escape_html(nombre or '')}! El administrador validó tu comprobante "
               "y tu plan ya está activo.")
     cuerpo = (
         "<p>Aquí tienes el resumen de tu plan:</p>"
@@ -1323,8 +1323,8 @@ def send_confirmacion_plan_en_cola(nombre: str, correo: str, plan_nombre: str,
     """
     if not correo:
         return False
-    titulo = f"¡{nombre}, tu pago está confirmado y tu plan queda en cola! 🎯"
-    saludo = (f"¡Hola, {nombre}! Recibimos tu pago correctamente y tu plan "
+    titulo = f"¡{_escape_html(nombre or '')}, tu pago está confirmado y tu plan queda en cola! 🎯"
+    saludo = (f"¡Hola, {_escape_html(nombre or '')}! Recibimos tu pago correctamente y tu plan "
               f"<strong>{plan_nombre}</strong> quedó confirmado.")
     cuerpo = (
         "<p>Como todavía tienes un plan vigente, tu nueva membresía quedó "
@@ -1355,8 +1355,8 @@ def send_confirmacion_plan_activado_cola(nombre: str, correo: str, plan_nombre: 
     """
     if not correo:
         return False
-    titulo = f"¡{nombre}, tu plan ya está ACTIVO! 🚀"
-    saludo = (f"¡Hola, {nombre}! Tu plan anterior terminó y tu nueva membresía "
+    titulo = f"¡{_escape_html(nombre or '')}, tu plan ya está ACTIVO! 🚀"
+    saludo = (f"¡Hola, {_escape_html(nombre or '')}! Tu plan anterior terminó y tu nueva membresía "
               f"<strong>{plan_nombre}</strong> quedó activa automáticamente.")
     cuerpo = (
         "<p>Aquí tienes el resumen de tu nuevo ciclo:</p>"
@@ -1381,7 +1381,7 @@ def send_confirmacion_pedido(nombre: str, correo: str, producto_nombre: str,
     if not correo:
         return False
     titulo = "¡Compra confirmada! 🛍️"
-    saludo = f"Hola {nombre.split()[0]}, recibimos tu pedido del Bazar."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, recibimos tu pedido del Bazar."
     cuerpo = (
         f"<p><strong>Producto:</strong> {producto_nombre}<br/>"
         f"<strong>Cantidad:</strong> {cantidad}<br/>"
@@ -1474,7 +1474,7 @@ def render_email_clase_prueba(nombre: str, dias_inscrito: int) -> tuple:
     """
     asunto = "🎟️ Tu clase de prueba sigue disponible"
     titulo = "Tu clase de prueba te espera"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuando = ("hoy mismo" if dias_inscrito <= 0
               else f"hace {dias_inscrito} día{'s' if dias_inscrito != 1 else ''}")
     cuerpo = (
@@ -1492,7 +1492,7 @@ def render_email_contratar_plan(nombre: str) -> tuple:
     """Invitación a CONTRATAR un plan (alumno 🔵: ya tomó la prueba, sin plan)."""
     asunto = "🏆 ¿Seguimos entrenando con nosotros?"
     titulo = "Tu clase de prueba fue el primer paso"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuerpo = (
         "<p>¡Ya tomaste tu clase de prueba y esperamos que te haya gustado!</p>"
         "<p>Elige el plan que más te acomode, paga y sube tu comprobante: el equipo "
@@ -1512,7 +1512,7 @@ def render_email_invitacion_externa(nombre_invitado: str, nombre_coach: str) -> 
     """
     asunto = f"🥊 {nombre_invitado}, {nombre_coach} te invita a tu clase de prueba"
     titulo = "Tu clase de prueba te espera"
-    saludo = f"¡Hola, {nombre_invitado}!"
+    saludo = f"¡Hola, {_escape_html(nombre_invitado or '')}!"
     cuerpo = (
         f"<p><strong>{nombre_coach}</strong> te invita a tomar tu "
         "<strong>clase de prueba</strong> en Urban Training Box.</p>"
@@ -1533,7 +1533,7 @@ def render_email_aviso_retiro(nombre: str, producto: str, cantidad: int,
     """
     asunto = f"🎁 {nombre}, tu pedido te espera en el box"
     titulo = "Tu pedido está listo para retirar"
-    saludo = f"¡Hola, {nombre}!"
+    saludo = f"¡Hola, {_escape_html(nombre or '')}!"
     cuerpo = (
         f"<p><strong>{producto}</strong> x{cantidad} ya está validado y te espera "
         "en el mesón del box.</p>"
@@ -1669,7 +1669,7 @@ def render_email_promocion_recuperacion(nombre: str, tipo_beneficio: str,
     hasta = f"hasta el <strong>{fecha}</strong>" if fecha else "por tiempo limitado"
 
     titulo = "Te guardamos un lugar en el box"
-    saludo = (f"¡Hola {primer_nombre}! Hace tiempo que no te vemos entrenando con "
+    saludo = (f"¡Hola {_escape_html(primer_nombre)}! Hace tiempo que no te vemos entrenando con "
               "nosotros, y queremos que vuelvas — pero esta vez con algo que antes no "
               "tenías.")
     # El cierre cambia según el beneficio: "usa tu descuento" no le dice nada a quien se

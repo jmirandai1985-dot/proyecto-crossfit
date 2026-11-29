@@ -16,7 +16,7 @@ Tipos de correo:
 import logging
 from app.core.urls import url_frontend, url_backend  # B.2
 
-from app.services.email_service import _template, _enviar
+from app.services.email_service import _template, _enviar, _escape_html
 
 logger = logging.getLogger("uvicorn.email")
 
@@ -85,8 +85,8 @@ def _enviar_racha(nombre: str, correo: str, alumno_id: int, nivel: int,
         return False
     copy = RACHA_COPY[nivel]
     asunto = copy["asunto"].format(nombre=nombre.split()[0])
-    saludo = f"Hola {nombre.split()[0]}, queremos celebrarte hoy."
-    cuerpo = copy["cuerpo"].format(nombre=nombre.split()[0], mes=mes_nombre)
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, queremos celebrarte hoy."
+    cuerpo = copy["cuerpo"].format(nombre=_escape_html(nombre.split()[0]), mes=mes_nombre)
     html = _template(copy["titulo"], saludo, cuerpo,
                      "Ver mi progreso", url_frontend("/alumno/mi-progreso"))
     ok = _enviar(correo, asunto, html, alumno_id,
@@ -102,7 +102,7 @@ def enviar_email_cumplimiento(nombre: str, correo: str, alumno_id: int,
     if not correo:
         return False
     asunto = f"🔥 ¡{nombre.split()[0]}, cerraste el mes como un campeón!"
-    saludo = f"Hola {nombre.split()[0]}, cumpliste el 100% de asistencia durante {mes_nombre}."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, cumpliste el 100% de asistencia durante {mes_nombre}."
     cuerpo = (
         f"<p>Asististe a las <strong>{total_clases} clases</strong> que reservaste "
         f"en {mes_nombre}. Eso no es suerte: es constancia.</p>"
@@ -131,7 +131,7 @@ def enviar_email_acompanamiento(nombre: str, correo: str, alumno_id: int,
     if not correo:
         return False
     asunto = f"{nombre.split()[0]}, queremos ayudarte a retomar el ritmo"
-    saludo = f"Hola {nombre.split()[0]}, vimos tu asistencia de {mes_nombre}."
+    saludo = f"Hola {_escape_html(nombre.split()[0])}, vimos tu asistencia de {mes_nombre}."
     cuerpo = (
         f"<p>En {mes_nombre} asististe a <strong>{asistidas} de {total}</strong> "
         "clases que reservaste. Cualquier caída es parte del camino: lo que importa "
@@ -201,7 +201,7 @@ def enviar_email_reactivacion(nombre: str, correo: str, alumno_id: int,
     copy = REACTIVACION_COPY[variante]
     primer = nombre.split()[0]
     asunto = copy["asunto"]
-    saludo = f"Hola {primer},"
+    saludo = f"Hola {_escape_html(primer)},"
     cuerpo = "".join(f"<p>{p}</p>" for p in copy["parrafos"])
     cuerpo += "<p>— El equipo de Urban Training Box</p>"
 
