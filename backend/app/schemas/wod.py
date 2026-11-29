@@ -1,7 +1,7 @@
 """
 Schemas Pydantic para WOD
 """
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import date, datetime, time
 from typing import Optional, List
 
@@ -99,7 +99,10 @@ class WodCreate(BaseModel):
     hora_inicio: Optional[time] = None
     hora_fin: Optional[time] = None
     titulo: Optional[str] = None
-    descripcion: Optional[str] = None
+    # `wods.descripcion` es VARCHAR(500): el mismo tope que Disciplina/Movimiento.
+    # Sin esto un texto largo revienta al INSERT con un error de base (500) en vez
+    # de devolver un 422 claro.
+    descripcion: Optional[str] = Field(None, max_length=500)
     # Nuevos campos de texto libre
     calentamiento: Optional[str] = None
     fuerza_habilidad: Optional[str] = None
@@ -167,7 +170,7 @@ class SemanaArchivoResponse(BaseModel):
 
 class WodUpdate(BaseModel):
     titulo: Optional[str] = None
-    descripcion: Optional[str] = None
+    descripcion: Optional[str] = Field(None, max_length=500)
     estado: Optional[str] = None
     hora_inicio: Optional[time] = None
     hora_fin: Optional[time] = None
