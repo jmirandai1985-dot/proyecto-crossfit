@@ -46,7 +46,8 @@ from app.services import matricula_service
 from app.services import referidos_service as referidos
 from app.services.auditoria_service import registrar_auditoria
 from app.utils.planes import creditos_de_plan
-from app.utils.santiago import ahora_santiago, fin_de_plan_chile, hoy_santiago
+from app.utils.santiago import (ahora_santiago, fin_de_plan_chile, hoy_santiago,
+                                vigente_el_dia)
 
 logger = logging.getLogger(__name__)
 
@@ -758,6 +759,39 @@ def _registrar_plan_en_cola(db: Session, solicitud, plan, ahora, actor_id,
 
 
 
+def _cerrar_planes_no_usables(db: Session, solicitud, ahora) -> list[int]:
+    """Marca `vencido` los planes ACTIVOS del alumno que ya no dan acceso.
+
+    Se llama al activar un plan EN COLA, justo ANTES de crear la suscripción nueva:
+    el plan que dejó de ser usable —se le acabaron las clases
+    (`creditos_disponibles = 0`) o pasó su fecha de vencimiento en día CHILENO— tiene
+    que salir de `activo`, porque si no el alumno queda con DOS planes "vigentes" y
+    las métricas, el banner del Dashboard y la ficha siguen leyendo el viejo.
+
+    NO decide la cola ni cuándo se activa: eso sigue siendo sólo
+    `_plan_vigente_usable` / el job diario. Acá únicamente se limpia el estado del
+    plan que ya terminó. Devuelve los ids cerrados.
+    """
+    abiertas = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == solicitud.tenant_id,
+        Suscripcion.usuario_id == solicitud.alumno_id,
+        Suscripcion.estado == "activo",
+    ).all()
+
+    cerradas: list[int] = []
+    for sus in abiertas:
+        sin_creditos = sus.creditos_disponibles == 0
+        vencida = not vigente_el_dia(sus.fecha_expiracion, ahora)
+        if not (sin_creditos or vencida):
+            continue   # plan gratis/vigente con clases: no se toca (no es el que terminó)
+        sus.estado = "vencido"
+        cerradas.append(sus.id)
+        logger.info(
+            "Suscripción #%s del alumno %s marcada 'vencido' al activar el plan en cola",
+            sus.id, solicitud.alumno_id)
+    return cerradas
+
+
 def activar_planes_en_cola(db: Session) -> list[int]:
     """Activa las solicitudes EN COLA cuyo plan actual ya NO es usable.
 
@@ -787,6 +821,9 @@ def activar_planes_en_cola(db: Session) -> list[int]:
             continue
 
         ahora = ahora_santiago()
+        # El plan anterior se cierra ANTES de crear el nuevo: si sigue `activo`, el
+        # alumno queda con dos planes vigentes (y las métricas/banners leen el viejo).
+        _cerrar_planes_no_usables(db, solicitud, ahora)
         suscripcion = Suscripcion(
             tenant_id=solicitud.tenant_id,
             usuario_id=solicitud.alumno_id,
