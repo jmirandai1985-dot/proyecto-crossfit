@@ -621,12 +621,17 @@
     font-weight: 700;
     line-height: 1.3;
     text-align: left;
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 2px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* Sólo el <button> (cuando la pantalla ofrece abrir el detalle) se ve como enlace:
+   el <span> del Inicio no tiene acción, así que queda como texto. */
+.ub-inicio .clase button.cw {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
 }
 
 .ub-inicio .clase .cq {
