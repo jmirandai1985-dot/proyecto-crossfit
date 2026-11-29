@@ -55,11 +55,18 @@ export const horaCorta = (h) => {
 // la grilla móvil para deduplicar las clases del día elegido.
 export const agruparClasesRepetidas = (clases) => {
     const grupos = {};
+    // Mismo (disciplina, hora_inicio, hora_fin) puede tener VARIAS clases —una por
+    // coach—. La grilla pinta UN representante y la reserva usa SU `id`, así que gana
+    // el que trae el WOD (1º), si no el que trae coach (2º) y si no el primero. Se
+    // elige UN registro completo: nunca se combinan campos de dos clases distintas.
+    const prioridad = (c) => (c.wod_id != null ? 2 : (c.coach_nombre ? 1 : 0));
     (clases || []).forEach((c) => {
         const key = `${c.disciplina_nombre || ''}|${c.hora_inicio || ''}|${c.hora_fin || ''}`;
-        if (!grupos[key]) grupos[key] = c;
+        const actual = grupos[key];
+        if (!actual || prioridad(c) > prioridad(actual)) grupos[key] = c;
     });
-    return Object.values(grupos);
+    // Copia: la grilla no puede mutar los datos que vienen de la API.
+    return Object.values(grupos).map((c) => ({ ...c }));
 };
 
 // Helper: separa las clases del día en Mañana (<14:00) / Tarde (>=14:00),
