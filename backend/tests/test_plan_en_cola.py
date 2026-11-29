@@ -14,6 +14,8 @@ Estos tests son de INTEGRACIÓN contra la branch TEST (escriben y restauran):
        activa automáticamente.
   * C. la PRIMERA compra (sólo plan "Prueba" gratis) NO va a cola: se activa ya.
   * D. no se puede encolar un segundo plan mientras hay uno en cola.
+  * G. al activarse la cola, el plan anterior (sin clases o vencido) queda
+       `vencido` (no queda `activo` junto al nuevo).
 
 Correr (aislado):
     ENVIRONMENT=test py -3.12 -m pytest tests/test_plan_en_cola.py -q --noconftest
@@ -21,6 +23,7 @@ Correr (aislado):
 import sys
 from datetime import datetime, time as _time, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -30,6 +33,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from app.services import aprobacion_planes          # noqa: E402
+from app.models.plan import Plan                    # noqa: E402
 from app.models.suscripcion import Suscripcion      # noqa: E402
 from app.models.solicitud_plan import SolicitudPlan # noqa: E402
 from app.utils.santiago import SANTIAGO, hoy_santiago  # noqa: E402
@@ -338,4 +342,89 @@ def test_f_correo_plan_activado_cola_se_dispara(db):
         assert fila[0] == "simulado"
     finally:
         _limpiar(db, alumno_id=alumno, plan_ids=[plan_actual, plan_nuevo])
+
+
+# ── G. Al activar la cola, el plan anterior queda 'vencido' ───────────────────
+# Test PURO (sin base): la sesión es un doble con la misma forma que usa el job, así
+# esta regla se puede verificar sin escribir nada en TEST ni en PROD.
+class _QueryFalsa:
+    """Consulta falsa: `filter` se ignora y devuelve las filas del doble."""
+
+    def __init__(self, filas):
+        self._filas = list(filas)
+
+    def filter(self, *a, **k):
+        return self
+
+    def all(self):
+        return self._filas
+
+    def first(self):
+        return self._filas[0] if self._filas else None
+
+
+class _SesionSinBD:
+    """Sesión de mentira con la MISMA forma que usa `activar_planes_en_cola`.
+
+    `vieja` es la suscripción que el job tiene que cerrar; `agregadas` guarda lo que
+    el job crea (la suscripción nueva + la notificación del alumno).
+    """
+
+    def __init__(self, *, solicitud, plan, vieja):
+        self.solicitud, self.plan, self.vieja = solicitud, plan, vieja
+        self.agregadas = []
+        self._next_id = 500
+
+    def query(self, modelo):
+        if modelo is SolicitudPlan:
+            return _QueryFalsa([self.solicitud])
+        if modelo is Plan:
+            return _QueryFalsa([self.plan])
+        if modelo is Suscripcion:
+            return _QueryFalsa([self.vieja])
+        return _QueryFalsa([])   # Usuario: sin correo → no se intenta enviar nada
+
+    def add(self, obj):
+        if getattr(obj, "id", None) is None:
+            self._next_id += 1
+            obj.id = self._next_id
+        self.agregadas.append(obj)
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize("creditos,dias_expiracion,queda_vencida", [
+    (0, 10, True),    # se le acabaron las clases: el plan en cola arranca
+    (3, -1, True),    # pasó la fecha de vencimiento (día chileno)
+    (3, 10, False),   # sigue vigente CON clases: no es el plan que terminó
+])
+def test_g_activar_cola_marca_vencido_el_plan_anterior(monkeypatch, creditos,
+                                                       dias_expiracion, queda_vencida):
+    """El plan viejo sale de `activo` cuando la cola se activa.
+
+    Sin esto el alumno queda con DOS suscripciones `activo` y el banner del
+    Dashboard, el MRR y la ficha del alumno siguen leyendo el plan que ya terminó.
+    La regla de la cola no se toca: `_plan_vigente_usable` se aísla con monkeypatch
+    para verificar solamente el cierre del plan anterior.
+    """
+    vieja = SimpleNamespace(id=42, tenant_id=TENANT_ID, usuario_id=9, plan_id=1,
+                            estado="activo", creditos_disponibles=creditos,
+                            fecha_expiracion=_fecha(dias_expiracion))
+    plan = SimpleNamespace(id=2, nombre="Plan nuevo", creditos=12, duracion_dias=30,
+                           es_ilimitado=False, precio_clp=40000)
+    solicitud = SimpleNamespace(id=7, tenant_id=TENANT_ID, alumno_id=9, plan_id=2,
+                                estado="en_cola", pago_id=None)
+    db = _SesionSinBD(solicitud=solicitud, plan=plan, vieja=vieja)
+    monkeypatch.setattr(aprobacion_planes, "_plan_vigente_usable",
+                        lambda *a, **k: None)
+
+    creadas = aprobacion_planes.activar_planes_en_cola(db)
+
+    assert (vieja.estado == "vencido") is queda_vencida
+    nuevas = [s for s in db.agregadas if isinstance(s, Suscripcion)]
+    assert len(nuevas) == 1
+    assert nuevas[0].estado == "activo"
+    assert creadas == [nuevas[0].id]
+    assert solicitud.estado == "approved"
 
