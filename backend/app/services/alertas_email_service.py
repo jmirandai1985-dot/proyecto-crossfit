@@ -444,6 +444,7 @@ def enviar_alertas_sin_creditos(db, tenant_id: int = 1) -> dict:
           AND s.creditos_disponibles = 0
           AND {sql_usuario_real("u")}
           AND u.estado NOT IN ({lista_sql(ESTADOS_USUARIO_SIN_MRR)})
+          AND {_sql_sin_plan_en_cola()}
           AND {sql_fecha_en_chile("s.fecha_expiracion")} >= :hoy
         ORDER BY u.id
     """), {"tid": tenant_id, "hoy": hoy_santiago()}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
