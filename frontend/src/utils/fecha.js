@@ -97,18 +97,22 @@ export function sumarDiasInstante(desde, dias) {
 }
 
 /**
- * Los 7 días (lunes→domingo) de la semana EN CURSO a la que pertenece `fechaStr`.
+ * Los 7 días (lunes→domingo) de la semana a la que pertenece `fechaStr`.
  *
  * Es la MISMA regla que ya usa la grilla del panel del coach (`DashboardCoach`): la semana
  * empieza el LUNES y termina el domingo. Se calcula sobre la fecha anclada a mediodía UTC
  * (`fechaSolaAInstante`), así que ni el reloj ni la zona del navegador la corren un día.
- * La usa el modal "Publicar WOD" con "Aplicar a: la semana".
+ *
+ * `semanas` (OPCIONAL) desplaza el resultado N semanas: 0 = la semana de `fechaStr`
+ * (default histórico), 1 = la siguiente. Lo usa el modal "Publicar WOD" para ofrecer
+ * "Esta semana" / "Próxima semana" con la MISMA regla lunes→domingo.
  */
-export function semanaEnCurso(fechaStr) {
+export function semanaEnCurso(fechaStr, semanas = 0) {
     const base = fechaSolaAInstante(fechaStr || hoyChileStr());
     const diaSemana = base.getUTCDay();          // 0=domingo … 6=sábado
     const hastaLunes = (diaSemana + 6) % 7;      // lunes → 0
-    const lunes = base.getTime() - hastaLunes * 86400000;
+    const lunes = base.getTime() - hastaLunes * 86400000
+        + (Number(semanas) || 0) * 7 * 86400000;
     return Array.from({ length: 7 }, (_, i) =>
         new Date(lunes + i * 86400000).toISOString().slice(0, 10));
 }

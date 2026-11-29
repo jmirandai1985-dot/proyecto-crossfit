@@ -113,6 +113,15 @@ const ModalPublicarWod = ({
     // Sin clase (carga masiva del Excel) la semana es la de HOY: el archivo trae sus fechas.
     const fechaClase = clase?.fecha ? String(clase.fecha).split('T')[0] : hoyChileStr();
     const hora = (clase?.hora_inicio || '').slice(0, 5);
+    // ── Semana a publicar: "Esta semana" / "Próxima semana" ───────────────────
+    // La grilla mostraba SIEMPRE la semana de `fechaClase`; un domingo eso es la semana
+    // que termina y el coach no tenía cómo publicar la siguiente. El default es la
+    // próxima cuando hoy es domingo o la clase ya pasó; el coach puede cambiarla.
+    const hoy = useMemo(() => hoyChileStr(), []);
+    const fechaClaseYaPaso = Boolean(fechaClase) && fechaClase < hoy;
+    const [semanaElegida, setSemanaElegida] = useState(
+        () => (fechaDiaDe(hoy) === 0 || fechaClaseYaPaso ? 'proxima' : 'esta'));
+    const offsetSemana = semanaElegida === 'proxima' ? 1 : 0;
     // Disciplina del flujo: la de la clase; sin clase, la que el coach elige en el modal.
     const disciplinaEfectiva = clase?.disciplina_id
         ?? (disciplinaSel ? Number(disciplinaSel) : null);
@@ -142,15 +151,20 @@ const ModalPublicarWod = ({
     // tiene sentido el formulario manual.
     const modoEfectivo = esMetcon ? modo : 'manual';
 
-    const lunesDeLaSemana = useMemo(() => semanaEnCurso(fechaClase), [fechaClase]);
+    const lunesDeLaSemana = useMemo(
+        () => semanaEnCurso(hoy, offsetSemana), [hoy, offsetSemana]);
     const horaDe = (c) => String(c?.hora_inicio || '').slice(0, 5);
     const fechaDe = (c) => String(c?.fecha || '').slice(0, 10);
 
-    // Días a publicar (los que el coach marca en la grilla).
+    // Días a publicar (los que el coach marca en la grilla). Si todavía no tocó nada,
+    // arranca en el día de la clase SÓLO si ese día pertenece a la semana elegida.
     const fechas = useMemo(() => {
-        const base = diasTocados ?? (fechaClase ? [fechaClase] : []);
+        const porDefecto = fechaClase && lunesDeLaSemana.includes(fechaClase)
+            ? [fechaClase]
+            : [];
+        const base = diasTocados ?? porDefecto;
         return [...base].sort((a, b) => a.localeCompare(b));
-    }, [diasTocados, fechaClase]);
+    }, [diasTocados, fechaClase, lunesDeLaSemana]);
 
     // Horarios de ESA disciplina en la semana en curso, agrupados por franja (Mañana/Tarde/
     // Noche) con el util compartido. El horario de la clase siempre está, aunque la lista de
@@ -182,6 +196,17 @@ const ModalPublicarWod = ({
         if (base.has(h)) base.delete(h); else base.add(h);
         return [...base];
     });
+    const cambiarSemana = (semana) => {
+        if (semana === semanaElegida) return;
+        setSemanaElegida(semana);
+        // Lo marcado en la otra semana no puede seguir contando (quedaría fuera de la
+        // grilla): se conserva sólo lo que también pertenece a la semana nueva.
+        setDiasTocados((prev) => {
+            if (prev === null) return null;
+            const nueva = semanaEnCurso(hoy, semana === 'proxima' ? 1 : 0);
+            return prev.filter((fecha) => nueva.includes(fecha));
+        });
+    };
 
     /**
      * Qué se publica de verdad: los días marcados y, si eligió horarios, sólo las clases de
@@ -542,7 +567,27 @@ const ModalPublicarWod = ({
                                 Alcance de publicación
                             </p>
                             <div data-testid="wod-dias">
-                                <span className={ETIQUETA}>4 · Días donde publicar (semana actual)</span>
+                                <span className={ETIQUETA}>4 · Días donde publicar</span>
+                                <div className="mt-1.5 flex gap-1.5" role="group"
+                                    aria-label="Semana a publicar" data-testid="wod-semana">
+                                    {[['esta', 'Esta semana'], ['proxima', 'Próxima semana']]
+                                        .map(([id, etiqueta]) => (
+                                            <button
+                                                key={id}
+                                                type="button"
+                                                data-testid={`wod-semana-${id}`}
+                                                aria-pressed={semanaElegida === id}
+                                                onClick={() => cambiarSemana(id)}
+                                                className={tagBtn(semanaElegida === id)}
+                                            >
+                                                {etiqueta}
+                                            </button>
+                                        ))}
+                                </div>
+                                <p className="mt-1 text-[10.5px] text-zinc-500"
+                                    data-testid="wod-semana-rango">
+                                    {lunesDeLaSemana[0]} → {lunesDeLaSemana[6]}
+                                </p>
                                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                                     {lunesDeLaSemana.map((fecha) => {
                                         const marca = DIAS_CORTOS[fechaDiaDe(fecha)];
@@ -565,11 +610,13 @@ const ModalPublicarWod = ({
                                     })}
                                 </div>
                                 <div className="mt-1.5 flex gap-3 text-[10.5px] text-zinc-500">
-                                    <button type="button" data-testid="wod-dias-clase"
-                                        onClick={() => setDiasTocados(fechaClase ? [fechaClase] : [])}
-                                        className="underline hover:text-zinc-300">
-                                        Sólo el día de la clase
-                                    </button>
+                                    {fechaClase && lunesDeLaSemana.includes(fechaClase) && (
+                                        <button type="button" data-testid="wod-dias-clase"
+                                            onClick={() => setDiasTocados([fechaClase])}
+                                            className="underline hover:text-zinc-300">
+                                            Sólo el día de la clase
+                                        </button>
+                                    )}
                                     <button type="button" data-testid="wod-dias-semana"
                                         onClick={() => setDiasTocados(lunesDeLaSemana)}
                                         className="underline hover:text-zinc-300">

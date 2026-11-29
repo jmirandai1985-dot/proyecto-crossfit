@@ -100,8 +100,14 @@ ok(/def leer_archivo/.test(SERVICIO) && /load_workbook/.test(SERVICIO),
 console.log('== 6. Bloque 1: una sola UI de entrada (dias + horarios por franja) ==');
 ok(MODAL.includes('data-testid="wod-dias"') && MODAL.includes('data-testid={`wod-dia-${fecha}`}'),
     'el modo manual trae la grilla de dias de la semana (Lun-Dom)');
-ok(MODAL.includes('const lunesDeLaSemana = useMemo(() => semanaEnCurso(fechaClase)'),
-    'la grilla es la semana en curso del util compartido (lunes a domingo)');
+ok(MODAL.includes('const lunesDeLaSemana = useMemo(')
+    && MODAL.includes('semanaEnCurso(hoy, offsetSemana)'),
+    'la grilla sale del util compartido (lunes a domingo) con la semana elegida');
+ok(MODAL.includes('data-testid="wod-semana"')
+    && MODAL.includes("'Esta semana'") && MODAL.includes("'Próxima semana'"),
+    'el modal ofrece elegir Esta semana / Próxima semana');
+ok(MODAL.includes("fechaDiaDe(hoy) === 0 || fechaClaseYaPaso ? 'proxima' : 'esta'"),
+    'por defecto usa la próxima si hoy es domingo o la fecha de la clase ya pasó');
 ok(MODAL.includes("from '../utils/franjasAsistencia'") && MODAL.includes('franjaDe(h) === f.id'),
     'los horarios se agrupan por franja con el util compartido (Manana/Tarde/Noche)');
 ok(MODAL.includes('data-testid="alcance-todos"'),
