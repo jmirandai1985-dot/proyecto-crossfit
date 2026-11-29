@@ -205,9 +205,17 @@ def test_b_activacion_automatica_cuando_se_agotan_creditos(db):
             SolicitudPlan.id == solicitud).first()
         activas = [s for s in _suscripciones_de(db, plan_nuevo)
                    if s.estado == "activo"]
+        # `activar_planes_en_cola` procesa TODA la cola (igual que el cron), así que
+        # `creadas` puede incluir suscripciones de otros alumnos del seed de TEST:
+        # se comprueba sólo lo del alumno de este caso.
+        activas_del_alumno = db.query(Suscripcion).filter(
+            Suscripcion.usuario_id == alumno,
+            Suscripcion.estado == "activo",
+        ).all()
         assert fila.estado == "approved"
         assert len(activas) == 1
-        assert creadas == [activas[0].id]
+        assert activas[0].id in creadas
+        assert [s.id for s in activas_del_alumno] == [activas[0].id]
     finally:
         _limpiar(db, alumno_id=alumno, plan_ids=[plan_actual, plan_nuevo])
 
