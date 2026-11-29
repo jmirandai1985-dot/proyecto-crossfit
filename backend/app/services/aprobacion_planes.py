@@ -771,6 +771,8 @@ def _cerrar_planes_no_usables(db: Session, solicitud, ahora) -> list[int]:
     NO decide la cola ni cuándo se activa: eso sigue siendo sólo
     `_plan_vigente_usable` / el job diario. Acá únicamente se limpia el estado del
     plan que ya terminó. Devuelve los ids cerrados.
+
+    Una suscripción activa sin fecha de vencimiento se considera vencida (vigente_el_dia devuelve False con None).
     """
     abiertas = db.query(Suscripcion).filter(
         Suscripcion.tenant_id == solicitud.tenant_id,
