@@ -1,0 +1,1192 @@
+"""Limpieza FASE 1 de los datos ficticios de PROD, simulada en una rama de Neon.
+
+Qué hace (y qué NO hace)
+────────────────────────
+Esta fase **no limpia PROD**. El script sólo puede conectarse a la URL de una rama
+de Neon declarada en `LIMPIEZA_BRANCH_URL`, que no puede ser PROD ni TEST. Por
+defecto hace un dry-run (cuenta y reporta sin borrar). Con
+`--simular-transaccion` ejecuta los DELETE dentro de UNA transacción y termina
+siempre con ROLLBACK: sirve para medir los conteos reales y comprobar el orden de
+las FK, pero no persiste nada.
+
+Reglas duras (fail-closed):
+  * `--destino prod` aborta con código 2 en esta fase.
+  * Sin `LIMPIEZA_BRANCH_URL` aborta con código 2.
+  * La URL debe ser de Neon y NO puede contener el endpoint de PROD, el de TEST
+    ni uno retirado (se comparan contra las constantes de `app.core.config`).
+  * Nunca se borra ni actualiza nada fuera de la transacción de simulación.
+
+Códigos de salida:
+  0 OK · 2 configuración/guard · 3 protegido/allowlist/rol
+  4 error inesperado · 5 conteos fuera de umbral
+
+Uso (desde la raíz del repo):
+    py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch --dry-run
+    py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch \\
+        --simular-transaccion --manifest limpieza_ficticios.csv
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import importlib
+import os
+import re
+import sys
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+with contextlib.suppress(AttributeError, OSError):
+    # Consola de Windows: evita cp1252 al pipear la salida.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = BACKEND_DIR / "scripts"
+for _ruta in (str(BACKEND_DIR), str(SCRIPTS_DIR)):
+    if _ruta not in sys.path:
+        sys.path.insert(0, _ruta)
+
+# Fuente ÚNICA de las cuentas permanentes del instituto (mismo módulo que usan
+# los demás scripts de limpieza). Importarlo no abre conexiones.
+from cuentas_instituto import CUENTAS_INSTITUTO
+
+# ── Configuración de la limpieza ────────────────────────────────────────────
+TENANT_ID = 1
+# Misma marca que `seed_anual_prod.MARCA_TS` (constante del seed, no `now()`).
+MARCA_TS = datetime(2026, 10, 2, 4, 17, 3, 123456, tzinfo=UTC)
+MARCAS_TRANSACCION = ("DEMOPROD%", "DEMOPRODANUAL%", "MLSEED%")
+MAX_USUARIOS_DEFECTO = 700
+
+# Tablas que en una fase posterior se vaciarán COMPLETAS. En esta fase sólo se
+# reporta cuántas filas tiene cada una: no se vacía ninguna.
+TABLAS_VACIADO_COMPLETO = (
+    "daily_kpis",
+    "monthly_kpis",
+    "predictions_churn",
+    "predictions_forecast",
+    "segmentacion_alumnos",
+    "ml_modelos",
+)
+
+# Allowlist EXACTA de correos ficticios. Cualquier correo que no calce no se
+# toca; si por un bug llegara a la selección, el guard aborta con código 3.
+PATRONES_ALLOWLIST = (
+    re.compile(r"^demo\.prod\.[^@\s]+@example\.com$", re.IGNORECASE),
+    re.compile(r"^ml\.seed\.[^@\s]+@test\.local$", re.IGNORECASE),
+    re.compile(r"^seed\.[^@\s]+@urbanbox\.test$", re.IGNORECASE),
+    re.compile(r"^[^@\s]+@load\.test$", re.IGNORECASE),
+)
+
+# Protegidos además de las cuentas del instituto. Para Gmail se normaliza el
+# alias: se quitan los puntos del local y se ignora todo lo que va desde el
+# primer `+`, así cualquier alias (+alumno, +coach, …) sigue protegido.
+PROTEGIDOS_GMAIL = (
+    "perez.patricio89@gmail.com",
+    "sebamedina2022@gmail.com",
+)
+
+# Orden de borrado (hijos → padres). Es el invariante del script: cambiar el
+# orden puede romper una FK NO ACTION o dejar filas huérfanas.
+ORDEN_TABLAS = (
+    "notificaciones",
+    "notificaciones_enviadas",
+    "solicitudes_planes",
+    "asistencias",
+    "reservas",
+    "cobertura_emergencia",
+    "hitos_alumno",
+    "historial_rm",
+    "wod_resultados",
+    "beneficios",
+    "creditos_referido",
+    "premios_tramo_ciclo",
+    "promociones_referidos_detectadas",
+    "referidos_aplicados",
+    "codigos_referido",
+    "invitaciones",
+    "avisos_marketing",
+    "pagos_eventos",
+    "pagos",
+    "pedidos",
+    "suspensiones_plan",
+    "suscripciones",
+    "promociones_recuperacion",
+    "retencion_alumnos",
+    "churn_gestion",
+    "predictions_churn",
+    "segmentacion_alumnos",
+    "password_reset_tokens",
+    "auditoria",
+    "usuarios",
+    "transacciones_financieras",
+    "clases",
+)
+
+# Única tabla que el borrado de usuarios elimina por CASCADE y que no tiene un
+# paso explícito (sólo aplica a coaches; el guard 3 impide coaches en el set).
+TABLAS_CASCADA_SIN_PASO = ("coach_disciplinas",)
+
+EXIT_OK = 0
+EXIT_CONFIG = 2
+EXIT_PROTEGIDO = 3
+EXIT_INESPERADO = 4
+EXIT_CONTEO = 5
+
+
+class ErrorConfig(RuntimeError):
+    """Falta configuración o la URL no es la rama permitida."""
+
+
+class ErrorProtegido(RuntimeError):
+    """El set incluye un correo protegido, uno fuera de allowlist o un rol no permitido."""
+
+
+class ErrorConteo(RuntimeError):
+    """Un conteo quedó fuera del umbral esperado."""
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  PARTE PURA (los tests la ejercitan sin base de datos)
+# ══════════════════════════════════════════════════════════════════════════
+def normalizar_correo(correo) -> str:
+    """Correo canónico para comparar: sin espacios y en minúsculas."""
+    return str(correo or "").strip().lower()
+
+
+def motivo_allowlist(correo) -> str:
+    """Etiqueta legible del patrón de allowlist que acepta `correo`."""
+    c = normalizar_correo(correo)
+    for patron, etiqueta in zip(PATRONES_ALLOWLIST, (
+        "demo.prod.%@example.com",
+        "ml.seed.%@test.local",
+        "seed.%@urbanbox.test",
+        "%@load.test",
+    )):
+        if patron.match(c):
+            return etiqueta
+    return ""
+
+
+def correo_en_allowlist(correo) -> bool:
+    """True SOLO si el correo calza con uno de los cuatro patrones exactos."""
+    c = normalizar_correo(correo)
+    return bool(c) and any(p.match(c) for p in PATRONES_ALLOWLIST)
+
+
+def _clave_proteccion(correo) -> str:
+    """Clave de protección: Gmail sin puntos y sin alias `+…`; el resto exacto."""
+    c = normalizar_correo(correo)
+    if c.endswith("@gmail.com"):
+        local = c[: -len("@gmail.com")].replace(".", "")
+        return f"{local.split('+', 1)[0]}@gmail.com"
+    return c
+
+
+def correos_protegidos() -> frozenset:
+    """Claves de TODOS los correos que ningún borrado puede tocar."""
+    return frozenset(
+        {_clave_proteccion(c) for c in CUENTAS_INSTITUTO}
+        | {_clave_proteccion(c) for c in PROTEGIDOS_GMAIL}
+    )
+
+
+def es_correo_protegido(correo) -> bool:
+    """True para cuentas del instituto y para los Gmail protegidos (con alias)."""
+    if not correo:
+        return False
+    return _clave_proteccion(correo) in correos_protegidos()
+
+
+def correos_protegidos_en(correos: Iterable[str]) -> list:
+    """Subconjunto de `correos` que está protegido (en el orden recibido)."""
+    return [c for c in correos or () if es_correo_protegido(c)]
+
+
+def correos_fuera_de_allowlist(correos: Iterable[str]) -> list:
+    """Subconjunto de `correos` que NO calza con la allowlist exacta."""
+    return [c for c in correos or () if not correo_en_allowlist(c)]
+
+
+def _valor_rol(rol) -> str:
+    """Valor textual del rol (SQLAlchemy puede devolver el Enum miembro)."""
+    return str(getattr(rol, "value", rol) or "").strip().lower()
+
+
+def seleccionar_usuarios(filas: Sequence[dict], protegidos=None) -> list:
+    """Filtra filas de `usuarios` por allowlist exacta, excluyendo protegidos.
+
+    Recibe filas ya leídas de la base (dicts con id/correo/rol/created_at). La
+    regla de negocio vive acá, no en el SQL, para que el dry-run, la simulación
+    y los tests usen EXACTAMENTE el mismo criterio.
+    """
+    salida = []
+    for fila in filas or ():
+        correo = fila.get("correo")
+        if not correo_en_allowlist(correo):
+            continue
+        if es_correo_protegido(correo):
+            continue
+        if protegidos is not None and correo in protegidos:
+            continue
+        salida.append({
+            "id": fila.get("id"),
+            "correo": correo,
+            "rol": _valor_rol(fila.get("rol")),
+            "created_at": fila.get("created_at"),
+            "motivo": motivo_allowlist(correo),
+        })
+    return salida
+
+
+def usuarios_con_rol_no_permitido(filas: Iterable[dict]) -> list:
+    """Usuarios del set cuyo rol NO es `alumno` (administrador/coach/etc.)."""
+    return [f for f in filas or () if _valor_rol(f.get("rol")) != "alumno"]
+
+
+def validar_limite_usuarios(cantidad: int, maximo: int) -> None:
+    """Aborta con ErrorConteo si el conjunto supera `--max-usuarios`."""
+    if cantidad > maximo:
+        raise ErrorConteo(
+            f"el conjunto tiene {cantidad} usuarios ficticios y el máximo es {maximo}")
+
+
+def puede_borrarse_clase(clase, reservas_reales: int = 0,
+                         asistencias_reales: int = 0) -> bool:
+    """True si una clase del seed no tiene reservas ni asistencias REALES."""
+    return bool(clase) and int(reservas_reales) == 0 and int(asistencias_reales) == 0
+
+
+def clases_a_recalcular(reservas: Sequence[dict], clases_seed: Iterable[int]) -> set:
+    """Clases REALES cuyo aforo queda desincronizado al borrar reservas ficticias."""
+    seed = {int(c) for c in clases_seed or ()}
+    return {
+        int(r["clase_id"]) for r in reservas or ()
+        if r.get("clase_id") is not None and int(r["clase_id"]) not in seed
+    }
+
+
+@dataclass(frozen=True)
+class Paso:
+    """Un DELETE explícito del orden de borrado."""
+
+    tabla: str
+    where: str
+    params: dict
+    nota: str = ""
+
+
+def _filtro_ids(columnas: Sequence[str], ids: Sequence[int], nombre: str):
+    """`(col1 = ANY(:n) OR col2 = ANY(:n))`; None si no hay ids."""
+    ids = list(ids or ())
+    if not ids:
+        return None
+    where = "(" + " OR ".join(f"{c} = ANY(:{nombre})" for c in columnas) + ")"
+    return where, {nombre: ids}
+
+
+def _o_filtros(*filtros):
+    """Combina filtros con OR; devuelve `false` cuando no hay ninguno."""
+    usados = [f for f in filtros if f]
+    if not usados:
+        return "false", {}
+    where = "(" + " OR ".join(f[0] for f in usados) + ")"
+    params = {}
+    for _, p in usados:
+        params.update(p)
+    return where, params
+
+
+def construir_pasos(ids_usuarios: Sequence[int],
+                    ids_clases: Sequence[int],
+                    ids_candidatos: Sequence[int] = ()) -> tuple:
+    """Arma los DELETE en el orden de `ORDEN_TABLAS`, con sus WHERE y params.
+
+    Los ids van como arrays (`= ANY`), nunca interpolados en el SQL. Si un set
+    está vacío, ese paso queda con `WHERE false` y no borra nada.
+    """
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    c = sorted({int(x) for x in ids_clases or ()})
+    cand = sorted({int(x) for x in ids_candidatos or ()})
+    pasos = []
+
+    def agregar(tabla: str, filtro, nota: str = ""):
+        where, params = filtro if filtro else ("false", {})
+        pasos.append(Paso(tabla=tabla, where=where, params=params, nota=nota))
+
+    agregar("notificaciones", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("notificaciones_enviadas", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("solicitudes_planes",
+            _filtro_ids(("alumno_id", "aprobado_por"), u, "u"))
+    agregar("asistencias", _o_filtros(
+        _filtro_ids(("usuario_id",), u, "u"),
+        _filtro_ids(("clase_id",), c, "c")))
+    agregar("reservas", _o_filtros(
+        _filtro_ids(("alumno_id",), u, "u"),
+        _filtro_ids(("clase_id",), c, "c")))
+    agregar("cobertura_emergencia", _o_filtros(
+        _filtro_ids(("coach_id", "usuario_id", "coach_original_id"), u, "u"),
+        _filtro_ids(("clase_id",), c, "c")))
+    agregar("hitos_alumno", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("historial_rm", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("wod_resultados", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("beneficios", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("creditos_referido", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("premios_tramo_ciclo", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("promociones_referidos_detectadas",
+            _filtro_ids(("usuario_id",), u, "u"))
+    agregar("referidos_aplicados",
+            _filtro_ids(("usuario_invitador_id", "usuario_invitado_id"), u, "u"))
+    agregar("codigos_referido", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("invitaciones",
+            _filtro_ids(("enviado_por_usuario_id", "usuario_registrado_id"), u, "u"))
+    agregar("avisos_marketing", _filtro_ids(("creado_por",), u, "u"))
+    agregar("pagos_eventos", (
+        "pago_id IN (SELECT id FROM pagos WHERE usuario_id = ANY(:u))",
+        {"u": u},
+    ) if u else None)
+    agregar("pagos", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("pedidos", _filtro_ids(("alumno_id",), u, "u"))
+    # Hijo de suscripciones (FK CASCADE): se borra ANTES para que el conteo
+    # directo sea el real y no una cascada.
+    agregar("suspensiones_plan", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("suscripciones", _filtro_ids(("usuario_id",), u, "u"))
+    # Promociones del ficticio; las del candidato ficticio sólo si NO están
+    # ligadas a una cuenta real (así no se toca una promoción de un usuario real).
+    filtro_promo_usuario = _filtro_ids(("usuario_id",), u, "u")
+    filtro_promo_cand = _filtro_ids(("candidato_id",), cand, "cand")
+    if filtro_promo_cand:
+        filtro_promo_cand = (
+            f"({filtro_promo_cand[0]} AND usuario_id IS NULL)", filtro_promo_cand[1])
+    agregar("promociones_recuperacion",
+            _o_filtros(filtro_promo_usuario, filtro_promo_cand))
+    agregar("retencion_alumnos", _filtro_ids(("alumno_id",), u, "u"))
+    agregar("churn_gestion", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("predictions_churn", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("segmentacion_alumnos", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("password_reset_tokens", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("auditoria", _filtro_ids(("usuario_id",), u, "u"))
+    agregar("usuarios", _filtro_ids(("id",), u, "u"))
+    agregar("transacciones_financieras", (
+        ("tenant_id = :tenant AND (descripcion LIKE :m1 "
+         "OR descripcion LIKE :m2 OR descripcion LIKE :m3)"),
+        {"tenant": TENANT_ID, "m1": MARCAS_TRANSACCION[0],
+         "m2": MARCAS_TRANSACCION[1], "m3": MARCAS_TRANSACCION[2]},
+    ), nota="marcadores DEMOPROD/MLSEED")
+    if c:
+        # El NOT EXISTS sólo mira datos REALES: las reservas/asistencias de los
+        # ficticios se borran antes (y en dry-run todavía están). Así el conteo
+        # del dry-run coincide con el de la simulación sin perder el fail-safe.
+        filtro_real_r = " AND r.alumno_id <> ALL(:u)" if u else ""
+        filtro_real_a = " AND a.usuario_id <> ALL(:u)" if u else ""
+        params_clases = {"tenant": TENANT_ID, "c": c}
+        if u:
+            params_clases["u"] = u
+        agregar("clases", (
+            ("tenant_id = :tenant AND id = ANY(:c) "
+             "AND NOT EXISTS (SELECT 1 FROM reservas r WHERE r.clase_id = clases.id"
+             f"{filtro_real_r}) "
+             "AND NOT EXISTS (SELECT 1 FROM asistencias a WHERE a.clase_id = clases.id"
+             f"{filtro_real_a})"),
+            params_clases,
+        ))
+    else:
+        agregar("clases", None)
+
+    assert tuple(p.tabla for p in pasos) == ORDEN_TABLAS
+    return tuple(pasos)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  CONFIGURACIÓN Y GUARDS (sin abrir la conexión)
+# ══════════════════════════════════════════════════════════════════════════
+def _sanitizar(texto, url: str = "") -> str:
+    """Quita de un mensaje la URL completa y cualquier contraseña embebida."""
+    limpio = str(texto or "")
+    if url:
+        limpio = limpio.replace(url, "<URL oculta>")
+    # Cualquier URL postgres que venga embebida en un error (sin importar cuál).
+    limpio = re.sub(r"(?i)postgres(?:ql)?://\S+", "<URL oculta>", limpio)
+    limpio = re.sub(r"(?i)(password\s*=\s*)\S+", r"\1***", limpio)
+    return limpio
+
+
+def obtener_url_rama(env=None) -> str:
+    """Lee `LIMPIEZA_BRANCH_URL`; aborta si no está definida."""
+    valor = str((env or os.environ).get("LIMPIEZA_BRANCH_URL", "") or "").strip()
+    if not valor:
+        raise ErrorConfig(
+            "LIMPIEZA_BRANCH_URL no está definida. Abortando: esta fase sólo puede "
+            "conectarse a una rama de Neon declarada explícitamente.")
+    return valor
+
+
+def cargar_ids_entorno() -> dict:
+    """Lee de `app.core.config` los endpoints de PROD/TEST y los retirados."""
+    # Fail-safe: si el proceso no declara entorno, config ya asume TEST. Fijarlo
+    # evita el warning de arranque sin cambiar la URL de la rama (que es propia).
+    os.environ.setdefault("ENVIRONMENT", "test")
+    try:
+        config = importlib.import_module("app.core.config")
+    except Exception as exc:
+        raise ErrorConfig(
+            "no se pudo importar app.core.config para comparar los endpoints "
+            f"conocidos ({_sanitizar(exc)}). Revisá backend/.env.test.") from exc
+    prod = str(getattr(config, "PROD_BRANCH_ID", "") or "").strip()
+    prod_ids = tuple(str(x) for x in (getattr(config, "PROD_BRANCH_IDS", ()) or ()) if x)
+    test_ids = tuple(str(x) for x in (getattr(config, "TEST_BRANCH_IDS", ()) or ()) if x)
+    retirados = tuple(str(x) for x in (getattr(config, "ENDPOINTS_RETIRADOS", ()) or ()) if x)
+    ajustes = getattr(config, "settings", None)
+    urls = tuple(
+        str(getattr(ajustes, nombre, "") or "") for nombre in ("DATABASE_URL", "DIRECT_URL")
+        if ajustes is not None and getattr(ajustes, nombre, "")
+    )
+    if not prod:
+        raise ErrorConfig("app.core.config no declara PROD_BRANCH_ID")
+    return {"prod": prod, "prod_ids": prod_ids, "test_ids": test_ids,
+            "retirados": retirados, "urls": urls}
+
+
+def validar_url_rama(url: str, ids: dict) -> None:
+    """Fail-closed: la URL tiene que ser Neon y no puede ser PROD, TEST ni retirada."""
+    try:
+        partes = urlsplit(url)
+        host = (partes.hostname or "").lower()
+    except ValueError as exc:
+        raise ErrorConfig(f"LIMPIEZA_BRANCH_URL no es una URL válida: {exc}") from exc
+    if partes.scheme not in ("postgresql", "postgres"):
+        raise ErrorConfig("LIMPIEZA_BRANCH_URL debe ser una URL postgresql://")
+    if not host:
+        raise ErrorConfig("LIMPIEZA_BRANCH_URL no tiene host")
+    if "neon.tech" not in host:
+        raise ErrorConfig("LIMPIEZA_BRANCH_URL no apunta a un host de Neon")
+
+    if url in tuple(ids.get("urls") or ()):
+        raise ErrorConfig(
+            "LIMPIEZA_BRANCH_URL es la URL configurada del entorno actual "
+            "(DATABASE_URL/DIRECT_URL). Abortando: esta fase sólo admite una rama aparte.")
+
+    grupos = (
+        ("PROD", (ids.get("prod"),) + tuple(ids.get("prod_ids") or ())),
+        ("TEST", tuple(ids.get("test_ids") or ())),
+        ("retirada", tuple(ids.get("retirados") or ())),
+    )
+    for etiqueta, endpoints in grupos:
+        for endpoint in endpoints:
+            if endpoint and endpoint.lower() in host:
+                raise ErrorConfig(
+                    f"LIMPIEZA_BRANCH_URL apunta a la rama {etiqueta}. "
+                    "Abortando: esta fase no puede tocar PROD ni TEST.")
+
+
+def crear_engine(url: str):
+    """Engine aislado (NullPool) SOLO para la URL de la rama."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    return create_engine(
+        url, poolclass=NullPool, echo=False,
+        connect_args={"connect_timeout": 15},
+    )
+
+
+def _exec(conn, sql: str, params: dict | None = None):
+    """Ejecuta SQL fijo con parámetros (nunca interpola valores)."""
+    from sqlalchemy import text
+
+    return conn.execute(text(sql), params or {})
+
+
+def _scalar(conn, sql: str, params: dict | None = None) -> int:
+    """Primer valor de la consulta, convertido a int (0 si NULL)."""
+    return int(_exec(conn, sql, params).scalar() or 0)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  SELECCIÓN Y CONTEOS CONTRA LA RAMA
+# ══════════════════════════════════════════════════════════════════════════
+def leer_usuarios_tenant(conn) -> list:
+    """Todos los usuarios del tenant 1, con las columnas NO sensibles que usamos."""
+    filas = _exec(
+        conn,
+        "SELECT id, correo, rol, created_at FROM usuarios "
+        "WHERE tenant_id = :tenant ORDER BY id",
+        {"tenant": TENANT_ID},
+    ).fetchall()
+    return [{
+        "id": f.id,
+        "correo": f.correo,
+        "rol": _valor_rol(f.rol),
+        "created_at": f.created_at,
+    } for f in filas]
+
+
+def seleccionar_clases_seed(conn, ids_usuarios: Sequence[int]) -> dict:
+    """Clases con la marca del seed que NO tienen reservas ni asistencias reales.
+
+    "Real" = de un usuario que NO está en el set de ficticios. Las reservas y
+    asistencias de ficticios se borran antes de las clases, así que no cuentan.
+    Una sola consulta agregada: el seed puede tener miles de clases y no conviene
+    hacer dos subconsultas por cada una.
+    """
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    filtro_reservas = "WHERE r.alumno_id <> ALL(:u)" if u else ""
+    filtro_asistencias = "WHERE a.usuario_id <> ALL(:u)" if u else ""
+    sql = (
+        "SELECT c.id, COALESCE(rr.n, 0) AS reservas_reales, "
+        "COALESCE(aa.n, 0) AS asistencias_reales "
+        "FROM clases c "
+        "LEFT JOIN (SELECT r.clase_id, count(*) AS n FROM reservas r "
+        f"{filtro_reservas} GROUP BY r.clase_id) rr ON rr.clase_id = c.id "
+        "LEFT JOIN (SELECT a.clase_id, count(*) AS n FROM asistencias a "
+        f"{filtro_asistencias} GROUP BY a.clase_id) aa ON aa.clase_id = c.id "
+        "WHERE c.tenant_id = :tenant AND c.created_at = :marca ORDER BY c.id"
+    )
+    params = {"tenant": TENANT_ID, "marca": MARCA_TS}
+    if u:
+        params["u"] = u
+    filas = _exec(conn, sql, params).fetchall()
+
+    total, seleccionadas, excluidas = [], [], []
+    for fila in filas:
+        clase_id = int(fila.id)
+        reservas_reales = int(fila.reservas_reales or 0)
+        asistencias_reales = int(fila.asistencias_reales or 0)
+        total.append(clase_id)
+        if puede_borrarse_clase(clase_id, reservas_reales, asistencias_reales):
+            seleccionadas.append(clase_id)
+        else:
+            excluidas.append({
+                "id": clase_id,
+                "reservas_reales": reservas_reales,
+                "asistencias_reales": asistencias_reales,
+            })
+    return {"total": total, "seleccionadas": seleccionadas, "excluidas": excluidas}
+
+
+def contar_candidatos(conn) -> int:
+    """Filas de `candidatos_boxmagic` del tenant 1 (no se toca ninguna)."""
+    return _scalar(
+        conn, "SELECT count(*) FROM candidatos_boxmagic WHERE tenant_id = :tenant",
+        {"tenant": TENANT_ID})
+
+
+def ids_candidatos_de_correos(conn, correos: Sequence[str]) -> list:
+    """Ids del padrón cuyo correo normalizado está en `correos`."""
+    limpios = [normalizar_correo(c) for c in correos or () if c]
+    if not limpios:
+        return []
+    filas = _exec(
+        conn,
+        "SELECT id FROM candidatos_boxmagic WHERE tenant_id = :tenant "
+        "AND lower(trim(correo)) = ANY(:correos)",
+        {"tenant": TENANT_ID, "correos": limpios},
+    ).fetchall()
+    return [int(f.id) for f in filas]
+
+
+def contar_tokens_migracion(conn) -> int:
+    """Tokens del padrón del tenant 1 (no se borran en esta fase)."""
+    return _scalar(
+        conn,
+        "SELECT count(*) FROM tokens_migracion_boxmagic t "
+        "JOIN candidatos_boxmagic c ON c.id = t.candidato_id "
+        "WHERE c.tenant_id = :tenant",
+        {"tenant": TENANT_ID})
+
+
+def contar_promociones_candidatos_reales(conn, ids_candidatos_ficticios: Sequence[int]) -> int:
+    """Promociones de recuperación de candidatos REALES (no ficticios)."""
+    sql = ("SELECT count(*) FROM promociones_recuperacion "
+           "WHERE tenant_id = :tenant AND candidato_id IS NOT NULL")
+    params = {"tenant": TENANT_ID}
+    cand = sorted({int(x) for x in ids_candidatos_ficticios or ()})
+    if cand:
+        sql += " AND NOT (candidato_id = ANY(:cand))"
+        params["cand"] = cand
+    return _scalar(conn, sql, params)
+
+
+def promociones_de_ficticios_sobre_candidatos_reales(
+        conn, ids_usuarios: Sequence[int], ids_candidatos_ficticios: Sequence[int]) -> int:
+    """Filas que el borrado de usuarios arrastraría y que pertenecen a un candidato real."""
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    if not u:
+        return 0
+    sql = ("SELECT count(*) FROM promociones_recuperacion "
+           "WHERE tenant_id = :tenant AND usuario_id = ANY(:u) "
+           "AND candidato_id IS NOT NULL")
+    params = {"tenant": TENANT_ID, "u": u}
+    cand = sorted({int(x) for x in ids_candidatos_ficticios or ()})
+    if cand:
+        sql += " AND NOT (candidato_id = ANY(:cand))"
+        params["cand"] = cand
+    return _scalar(conn, sql, params)
+
+
+def contar_pasos(conn, pasos: Sequence[Paso]) -> dict:
+    """Filas que borraría cada paso (dry-run: SELECT count con el mismo WHERE)."""
+    return {
+        p.tabla: _scalar(
+            conn, f"SELECT count(*) FROM {p.tabla} WHERE {p.where}", p.params)
+        for p in pasos
+    }
+
+
+def ejecutar_pasos(conn, pasos: Sequence[Paso]) -> dict:
+    """Ejecuta los DELETE en orden y devuelve `{tabla: rowcount}`. NO hace commit."""
+    conteos = {}
+    for p in pasos:
+        r = _exec(conn, f"DELETE FROM {p.tabla} WHERE {p.where}", p.params)
+        conteos[p.tabla] = int(r.rowcount or 0)
+    return conteos
+
+
+def contar_tablas(conn, tablas: Sequence[str]) -> dict:
+    """Conteo total de cada tabla (para medir cascadas antes/después)."""
+    return {t: _scalar(conn, f"SELECT count(*) FROM {t}") for t in tablas}
+
+
+def estimar_cascada_dry_run(conn, ids_usuarios: Sequence[int]) -> dict:
+    """Estimación de cascadas que no tienen paso explícito (sólo coach_disciplinas)."""
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    if not u:
+        return {}
+    n = _scalar(
+        conn,
+        "SELECT count(*) FROM coach_disciplinas WHERE coach_id = ANY(:u)",
+        {"u": u})
+    return {"coach_disciplinas": n} if n else {}
+
+
+def contar_huerfanos(conn) -> dict:
+    """Filas de tablas clave que apuntan a un padre inexistente (calidad de datos)."""
+    consultas = {
+        "reservas_sin_alumno": (
+            "SELECT count(*) FROM reservas r LEFT JOIN usuarios u ON u.id = r.alumno_id "
+            "WHERE r.tenant_id = :tenant AND u.id IS NULL"),
+        "reservas_sin_clase": (
+            "SELECT count(*) FROM reservas r LEFT JOIN clases c ON c.id = r.clase_id "
+            "WHERE r.tenant_id = :tenant AND c.id IS NULL"),
+        "asistencias_sin_usuario": (
+            "SELECT count(*) FROM asistencias a LEFT JOIN usuarios u ON u.id = a.usuario_id "
+            "WHERE a.tenant_id = :tenant AND u.id IS NULL"),
+        "asistencias_sin_clase": (
+            "SELECT count(*) FROM asistencias a LEFT JOIN clases c ON c.id = a.clase_id "
+            "WHERE a.tenant_id = :tenant AND a.clase_id IS NOT NULL AND c.id IS NULL"),
+        "pagos_sin_usuario": (
+            "SELECT count(*) FROM pagos p LEFT JOIN usuarios u ON u.id = p.usuario_id "
+            "WHERE p.tenant_id = :tenant AND u.id IS NULL"),
+        "pedidos_sin_alumno": (
+            "SELECT count(*) FROM pedidos p LEFT JOIN usuarios u ON u.id = p.alumno_id "
+            "WHERE p.tenant_id = :tenant AND u.id IS NULL"),
+        "suscripciones_sin_usuario": (
+            "SELECT count(*) FROM suscripciones s LEFT JOIN usuarios u ON u.id = s.usuario_id "
+            "WHERE s.tenant_id = :tenant AND u.id IS NULL"),
+        "notificaciones_sin_alumno": (
+            "SELECT count(*) FROM notificaciones n LEFT JOIN usuarios u ON u.id = n.alumno_id "
+            "WHERE u.id IS NULL"),
+        "notificaciones_enviadas_sin_alumno": (
+            "SELECT count(*) FROM notificaciones_enviadas n LEFT JOIN usuarios u "
+            "ON u.id = n.alumno_id WHERE n.alumno_id IS NOT NULL AND u.id IS NULL"),
+        "auditoria_sin_usuario": (
+            "SELECT count(*) FROM auditoria a LEFT JOIN usuarios u ON u.id = a.usuario_id "
+            "WHERE a.tenant_id = :tenant AND a.usuario_id IS NOT NULL AND u.id IS NULL"),
+        "solicitudes_planes_sin_alumno": (
+            "SELECT count(*) FROM solicitudes_planes sp LEFT JOIN usuarios u "
+            "ON u.id = sp.alumno_id WHERE sp.tenant_id = :tenant AND u.id IS NULL"),
+        "beneficios_sin_alumno": (
+            "SELECT count(*) FROM beneficios b LEFT JOIN usuarios u ON u.id = b.alumno_id "
+            "WHERE b.tenant_id = :tenant AND u.id IS NULL"),
+    }
+    return {k: _scalar(conn, sql, {"tenant": TENANT_ID}) for k, sql in consultas.items()}
+
+
+
+
+def contar_referencias_colgantes(conn) -> dict:
+    """Referencias polimórficas que apuntan a una fila que ya no existe."""
+    return {
+        "transacciones_financieras": _scalar(
+            conn,
+            "SELECT count(*) FROM transacciones_financieras tf "
+            "WHERE tf.tenant_id = :tenant AND tf.referencia_id IS NOT NULL AND ("
+            " (tf.referencia_tipo = 'suscripcion' AND NOT EXISTS "
+            "   (SELECT 1 FROM suscripciones s WHERE s.id = tf.referencia_id))"
+            " OR (tf.referencia_tipo = 'pedido' AND NOT EXISTS "
+            "   (SELECT 1 FROM pedidos p WHERE p.id = tf.referencia_id)))",
+            {"tenant": TENANT_ID}),
+        "pagos": _scalar(
+            conn,
+            "SELECT count(*) FROM pagos pg "
+            "WHERE pg.tenant_id = :tenant AND pg.referencia_id IS NOT NULL AND ("
+            " (pg.referencia_tipo = 'suscripcion' AND NOT EXISTS "
+            "   (SELECT 1 FROM suscripciones s WHERE s.id = pg.referencia_id))"
+            " OR (pg.referencia_tipo = 'pedido' AND NOT EXISTS "
+            "   (SELECT 1 FROM pedidos p WHERE p.id = pg.referencia_id))"
+            " OR (pg.referencia_tipo = 'solicitud_plan' AND NOT EXISTS "
+            "   (SELECT 1 FROM solicitudes_planes sp WHERE sp.id = pg.referencia_id)))",
+            {"tenant": TENANT_ID}),
+    }
+
+
+def clases_reales_a_recalcular(conn, ids_usuarios: Sequence[int],
+                               ids_clases_seed: Sequence[int]) -> list:
+    """Clases reales con reservas de ficticios: su aforo queda por recalcular."""
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    if not u:
+        return []
+    sql = ("SELECT DISTINCT r.clase_id FROM reservas r "
+           "JOIN clases c ON c.id = r.clase_id "
+           "WHERE r.alumno_id = ANY(:u) AND c.tenant_id = :tenant")
+    params = {"u": u, "tenant": TENANT_ID}
+    c = sorted({int(x) for x in ids_clases_seed or ()})
+    if c:
+        sql += " AND NOT (r.clase_id = ANY(:c))"
+        params["c"] = c
+    filas = _exec(conn, sql, params).fetchall()
+    return sorted(int(f.clase_id) for f in filas)
+
+
+def contar_vaciados(conn) -> dict:
+    """Filas por tenant de las tablas que en una fase posterior se vaciarán."""
+    return {
+        t: _scalar(conn, f"SELECT count(*) FROM {t} WHERE tenant_id = :tenant",
+                   {"tenant": TENANT_ID})
+        for t in TABLAS_VACIADO_COMPLETO
+    }
+
+
+def conceptos_usuarios(filas: Sequence[dict], ids_ficticios: Iterable[int]) -> dict:
+    """Totales de usuarios del tenant 1: ficticios, reales (resto) y protegidos."""
+    ids_fict = {int(x) for x in ids_ficticios or ()}
+    ids_prot = {int(f["id"]) for f in filas or () if es_correo_protegido(f.get("correo"))}
+    total = len(filas or ())
+    return {
+        "ficticios": len(ids_fict),
+        "protegidos": len(ids_prot),
+        "reales": total - len(ids_fict | ids_prot),
+        "total": total,
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  SALIDA: MANIFIESTO Y TABLA
+# ══════════════════════════════════════════════════════════════════════════
+def _iso(valor) -> str:
+    """Fecha ISO para el manifiesto; cadena vacía si no hay valor."""
+    if hasattr(valor, "isoformat"):
+        return valor.isoformat()
+    return "" if valor is None else str(valor)
+
+
+def escribir_manifest(ruta, usuarios: Sequence[dict]) -> Path:
+    """CSV con id, correo, rol, created_at y motivo. Sin datos sensibles."""
+    destino = Path(ruta)
+    if destino.parent and str(destino.parent) not in ("", "."):
+        destino.parent.mkdir(parents=True, exist_ok=True)
+    with destino.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["id", "correo", "rol", "created_at", "motivo"])
+        for u in usuarios or ():
+            writer.writerow([
+                u.get("id"),
+                u.get("correo"),
+                u.get("rol"),
+                _iso(u.get("created_at")),
+                u.get("motivo") or motivo_allowlist(u.get("correo")),
+            ])
+    return destino
+
+
+def imprimir_tabla(encabezados: Sequence[str], filas: Sequence[Sequence]) -> None:
+    """Tabla de texto simple (sin dependencias externas)."""
+    datos = [[str(c) for c in fila] for fila in filas]
+    anchos = [len(str(h)) for h in encabezados]
+    for fila in datos:
+        for i, celda in enumerate(fila):
+            anchos[i] = max(anchos[i], len(celda))
+    print("  ".join(str(h).ljust(anchos[i]) for i, h in enumerate(encabezados)))
+    print("  ".join("-" * a for a in anchos))
+    for fila in datos:
+        print("  ".join(celda.ljust(anchos[i]) for i, celda in enumerate(fila)))
+
+
+def parsear_args(argv=None):
+    """CLI de la fase 1. `--destino` es obligatorio y `prod` se rechaza en main."""
+    parser = argparse.ArgumentParser(
+        description="Limpieza Fase 1 de datos ficticios (simulación en una rama de Neon).")
+    parser.add_argument("--destino", choices=("branch", "prod"), required=True,
+                        help="branch = rama de Neon; prod queda BLOQUEADO en esta fase.")
+    modo = parser.add_mutually_exclusive_group()
+    modo.add_argument("--dry-run", action="store_true",
+                      help="Cuenta y reporta sin borrar (modo por defecto).")
+    modo.add_argument("--simular-transaccion", action="store_true",
+                      help="Ejecuta los DELETE dentro de una transacción y hace ROLLBACK.")
+    parser.add_argument("--manifest", metavar="RUTA.csv", default=None,
+                        help="Escribe id, correo, rol, created_at y motivo.")
+    parser.add_argument("--max-usuarios", type=int, default=MAX_USUARIOS_DEFECTO,
+                        help=f"Máximo de usuarios ficticios (default {MAX_USUARIOS_DEFECTO}).")
+    return parser.parse_args(argv)
+
+
+
+def revisar_guards_usuarios(ficticios: Sequence[dict]) -> None:
+    """Guards 2, 3 y 4: protegidos, roles no permitidos y allowlist exacta."""
+    correos = [u.get("correo") for u in ficticios or ()]
+    protegidos = correos_protegidos_en(correos)
+    if protegidos:
+        raise ErrorProtegido(
+            f"el set incluye {len(protegidos)} correo(s) protegido(s): "
+            f"{', '.join(protegidos)}")
+    fuera = correos_fuera_de_allowlist(correos)
+    if fuera:
+        raise ErrorProtegido(
+            f"el set incluye {len(fuera)} correo(s) fuera de la allowlist: "
+            f"{', '.join(fuera)}")
+    roles = usuarios_con_rol_no_permitido(ficticios)
+    if roles:
+        detalle = ", ".join(
+            f"{u.get('correo')} ({u.get('rol')})" for u in roles)
+        raise ErrorProtegido(
+            f"el set incluye {len(roles)} usuario(s) con rol no permitido: {detalle}")
+
+
+def _movimientos_por_tabla(pasos: Sequence[Paso], directos: dict,
+                           cascada: dict) -> list:
+    """Filas de la tabla de salida: directas + cascada = total."""
+    tablas = []
+    for p in pasos:
+        if p.tabla not in tablas:
+            tablas.append(p.tabla)
+    for tabla, n in (cascada or {}).items():
+        if n and tabla not in tablas:
+            tablas.append(tabla)
+    return [
+        (t, int(directos.get(t, 0)), int((cascada or {}).get(t, 0)),
+         int(directos.get(t, 0)) + int((cascada or {}).get(t, 0)))
+        for t in tablas
+    ]
+
+
+def _imprimir_movimientos(pasos, directos, cascada) -> None:
+    filas = _movimientos_por_tabla(pasos, directos, cascada)
+    print("\n[tabla por tabla]")
+    imprimir_tabla(
+        ("tabla", "filas_directas", "filas_por_cascada", "total"),
+        filas + [("TOTAL", sum(f[1] for f in filas), sum(f[2] for f in filas),
+                  sum(f[3] for f in filas))])
+
+
+def _imprimir_usuarios(antes: dict, despues: dict, candidatos_antes: int,
+                       candidatos_despues: int) -> None:
+    print("\n[conteos de usuarios y padrón]")
+    imprimir_tabla(
+        ("concepto", "antes", "después"),
+        [
+            ("usuarios ficticios", antes["ficticios"], despues["ficticios"]),
+            ("usuarios reales (resto)", antes["reales"], despues["reales"]),
+            ("usuarios protegidos", antes["protegidos"], despues["protegidos"]),
+            ("total usuarios tenant 1", antes["total"], despues["total"]),
+            ("candidatos_boxmagic tenant 1", candidatos_antes, candidatos_despues),
+        ])
+
+
+def _imprimir_chequeos(huerfanos: dict, refs: dict, aforo: Sequence[int],
+                       clases_info: dict) -> None:
+    print("\n[chequeos]")
+    print(f"  huérfanos por tabla: {sum((huerfanos or {}).values())}")
+    for k, v in (huerfanos or {}).items():
+        if v:
+            print(f"    {k}: {v}")
+    print(f"  referencias colgantes: {sum((refs or {}).values())}")
+    for k, v in (refs or {}).items():
+        if v:
+            print(f"    {k}: {v}")
+    print(f"  clases reales con aforo a recalcular: {len(aforo)}")
+    if aforo:
+        muestra = ", ".join(str(i) for i in list(aforo)[:20])
+        print(f"    ids: {muestra}" + (" ..." if len(aforo) > 20 else ""))
+    print(f"  clases del seed: {len(clases_info.get('total') or [])} "
+          f"(borrables {len(clases_info.get('seleccionadas') or [])}, "
+          f"excluidas {len(clases_info.get('excluidas') or [])})")
+    for c in (clases_info.get("excluidas") or [])[:10]:
+        print(f"    excluida id={c['id']}: reservas_reales={c['reservas_reales']} "
+              f"asistencias_reales={c['asistencias_reales']}")
+
+
+def _imprimir_vaciados(antes: dict, despues: dict | None = None) -> None:
+    print("\n[vaciados completos: SOLO reporte, no se vacía nada en esta fase]")
+    filas = []
+    for tabla, n in (antes or {}).items():
+        filas.append((tabla, n, "-" if despues is None else despues.get(tabla, n)))
+    imprimir_tabla(("tabla", "filas tenant 1 (antes)", "tras simulación"), filas)
+
+
+def _muestra_usuarios(ficticios: Sequence[dict], limite: int = 20) -> None:
+    print(f"\n[usuarios ficticios] {len(ficticios)} (muestra de {min(limite, len(ficticios))})")
+    imprimir_tabla(
+        ("id", "correo", "rol", "created_at", "motivo"),
+        [(
+            u.get("id"), u.get("correo"), u.get("rol"), _iso(u.get("created_at")),
+            u.get("motivo"),
+        ) for u in list(ficticios)[:limite]])
+    if len(ficticios) > limite:
+        print(f"  ... y {len(ficticios) - limite} más (ver manifiesto)")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  PLAN: selección, guards y conteos previos
+# ══════════════════════════════════════════════════════════════════════════
+def preparar_plan(conn, args) -> dict:
+    """Selecciona el set, aplica los guards y deja los conteos previos."""
+    filas = leer_usuarios_tenant(conn)
+    ficticios = seleccionar_usuarios(filas)
+    revisar_guards_usuarios(ficticios)
+    validar_limite_usuarios(len(ficticios), args.max_usuarios)
+
+    ids_fict = [int(u["id"]) for u in ficticios]
+    correos_fict = [u["correo"] for u in ficticios]
+    clases_info = seleccionar_clases_seed(conn, ids_fict)
+    ids_clases = list(clases_info["seleccionadas"])
+
+    ids_cand_fict = ids_candidatos_de_correos(conn, correos_fict)
+    candidatos_antes = contar_candidatos(conn)
+    tokens_antes = contar_tokens_migracion(conn)
+    promos_reales_antes = contar_promociones_candidatos_reales(conn, ids_cand_fict)
+    promos_plan = promociones_de_ficticios_sobre_candidatos_reales(
+        conn, ids_fict, ids_cand_fict)
+    if promos_plan:
+        raise ErrorConteo(
+            f"el borrado tocaría {promos_plan} promoción(es) de recuperación de "
+            "candidatos REALES; se aborta antes de borrar.")
+
+    pasos = construir_pasos(ids_fict, ids_clases, ids_cand_fict)
+    antes = conceptos_usuarios(filas, ids_fict)
+
+    print("\n[selección]")
+    print(f"  tenant: {TENANT_ID}")
+    print(f"  usuarios ficticios (allowlist, sin protegidos): {len(ficticios)}")
+    print(f"  usuarios reales (resto): {antes['reales']}")
+    print(f"  usuarios protegidos (no se tocan): {antes['protegidos']}")
+    print(f"  clases del seed seleccionadas: {len(ids_clases)} "
+          f"(total marca {len(clases_info['total'])}, "
+          f"excluidas {len(clases_info['excluidas'])})")
+    print(f"  candidatos_boxmagic tenant 1: {candidatos_antes}")
+    print(f"  tokens_migracion_boxmagic tenant 1: {tokens_antes}")
+    print(f"  promociones_recuperacion de candidatos reales: {promos_reales_antes}")
+
+    if args.manifest:
+        ruta = escribir_manifest(args.manifest, ficticios)
+        print(f"\n[manifiesto] {ruta} ({len(ficticios)} filas, sin datos sensibles)")
+
+    _muestra_usuarios(ficticios)
+
+    return {
+        "filas": filas,
+        "ficticios": ficticios,
+        "ids_fict": ids_fict,
+        "clases_info": clases_info,
+        "ids_clases": ids_clases,
+        "pasos": pasos,
+        "ids_cand_fict": ids_cand_fict,
+        "candidatos_antes": candidatos_antes,
+        "tokens_antes": tokens_antes,
+        "promos_reales_antes": promos_reales_antes,
+        "antes": antes,
+    }
+
+
+def ejecutar_dry_run(conn, plan) -> int:
+    """Cuenta lo que se borraría, sin ejecutar ningún DELETE."""
+    directos = contar_pasos(conn, plan["pasos"])
+    cascada = estimar_cascada_dry_run(conn, plan["ids_fict"])
+    _imprimir_movimientos(plan["pasos"], directos, cascada)
+
+    antes = plan["antes"]
+    despues = {
+        "ficticios": 0,
+        "reales": antes["reales"],
+        "protegidos": antes["protegidos"],
+        "total": antes["total"] - len(plan["ids_fict"]),
+    }
+    _imprimir_usuarios(antes, despues, plan["candidatos_antes"],
+                       plan["candidatos_antes"])
+
+    huerfanos = contar_huerfanos(conn)
+    refs = contar_referencias_colgantes(conn)
+    aforo = clases_reales_a_recalcular(conn, plan["ids_fict"], plan["ids_clases"])
+    _imprimir_chequeos(huerfanos, refs, aforo, plan["clases_info"])
+    _imprimir_vaciados(contar_vaciados(conn))
+
+    print("\n[dry-run] no se ejecutó ningún DELETE ni UPDATE. "
+          "La cascada real se mide con --simular-transaccion.")
+    return EXIT_OK
+
+
+def ejecutar_simulacion(conn, plan) -> int:
+    """Ejecuta los DELETE en la transacción abierta y mide el resultado real.
+
+    NO hace commit: main hace ROLLBACK siempre, incluso si todo salió bien.
+    """
+    tablas = list(dict.fromkeys(
+        [p.tabla for p in plan["pasos"]] + list(TABLAS_CASCADA_SIN_PASO)))
+    tablas_antes = contar_tablas(conn, tablas)
+    huerfanos_antes = contar_huerfanos(conn)
+    refs_antes = contar_referencias_colgantes(conn)
+    aforo = clases_reales_a_recalcular(conn, plan["ids_fict"], plan["ids_clases"])
+    vaciados_antes = contar_vaciados(conn)
+
+    directos = ejecutar_pasos(conn, plan["pasos"])
+
+    tablas_despues = contar_tablas(conn, tablas)
+    cascada = {}
+    for tabla in tablas:
+        removidas = tablas_antes[tabla] - tablas_despues[tabla]
+        cascada[tabla] = max(0, removidas - int(directos.get(tabla, 0)))
+    _imprimir_movimientos(plan["pasos"], directos, cascada)
+
+    filas_despues = leer_usuarios_tenant(conn)
+    fict_restantes = seleccionar_usuarios(filas_despues)
+    conceptos_despues = conceptos_usuarios(
+        filas_despues, [int(u["id"]) for u in fict_restantes])
+    candidatos_despues = contar_candidatos(conn)
+    tokens_despues = contar_tokens_migracion(conn)
+    promos_reales_despues = contar_promociones_candidatos_reales(
+        conn, plan["ids_cand_fict"])
+
+    fallos = []
+    if fict_restantes:
+        fallos.append(f"quedaron {len(fict_restantes)} usuarios ficticios sin borrar")
+    if int(directos.get("clases", 0)) != len(plan["ids_clases"]):
+        fallos.append(
+            "no se borraron todas las clases del seed seleccionadas "
+            f"({directos.get('clases', 0)} de {len(plan['ids_clases'])})")
+    if conceptos_despues["protegidos"] != plan["antes"]["protegidos"]:
+        fallos.append("cambió el conteo de usuarios protegidos")
+    if conceptos_despues["reales"] != plan["antes"]["reales"]:
+        fallos.append("cambió el conteo de usuarios reales")
+    if candidatos_despues != plan["candidatos_antes"]:
+        fallos.append(
+            f"candidatos_boxmagic cambió: {plan['candidatos_antes']} -> {candidatos_despues}")
+    if tokens_despues != plan["tokens_antes"]:
+        fallos.append(
+            f"tokens_migracion_boxmagic cambió: {plan['tokens_antes']} -> {tokens_despues}")
+    if promos_reales_despues != plan["promos_reales_antes"]:
+        fallos.append(
+            "promociones_recuperacion de candidatos reales cambió: "
+            f"{plan['promos_reales_antes']} -> {promos_reales_despues}")
+
+    huerfanos_despues = contar_huerfanos(conn)
+    refs_despues = contar_referencias_colgantes(conn)
+    if sum(huerfanos_despues.values()) > sum(huerfanos_antes.values()):
+        fallos.append("aumentaron las filas huérfanas")
+    if sum(refs_despues.values()) > sum(refs_antes.values()):
+        fallos.append("aumentaron las referencias colgantes")
+
+    _imprimir_usuarios(plan["antes"], conceptos_despues,
+                       plan["candidatos_antes"], candidatos_despues)
+    _imprimir_chequeos(huerfanos_despues, refs_despues, aforo, plan["clases_info"])
+    _imprimir_vaciados(vaciados_antes, contar_vaciados(conn))
+
+    print("\n[guards de integridad]")
+    imprimir_tabla(
+        ("conteo", "antes", "después"),
+        [
+            ("candidatos_boxmagic", plan["candidatos_antes"], candidatos_despues),
+            ("tokens_migracion_boxmagic", plan["tokens_antes"], tokens_despues),
+            ("promociones de candidatos reales", plan["promos_reales_antes"],
+             promos_reales_despues),
+            ("huérfanos (total)", sum(huerfanos_antes.values()),
+             sum(huerfanos_despues.values())),
+            ("referencias colgantes (total)", sum(refs_antes.values()),
+             sum(refs_despues.values())),
+        ])
+
+    if fallos:
+        print("\n[conteos fuera de umbral]")
+        for motivo in fallos:
+            print(f"  - {motivo}")
+        print("[simulación] ROLLBACK: no se persiste ningún cambio.")
+        return EXIT_CONTEO
+
+    print("\n[simulación] DELETE ejecutados y verificados. "
+          "main hará ROLLBACK: no se persiste ningún cambio.")
+    return EXIT_OK
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  MAIN
+# ══════════════════════════════════════════════════════════════════════════
+def main(argv=None) -> int:
+    """Punto de entrada. Nunca hace commit ni toca una URL fuera de la rama."""
+    args = parsear_args(argv)
+    simular = bool(args.simular_transaccion)
+    print("=" * 74)
+    print("  LIMPIEZA FASE 1 - DATOS FICTICIOS (SIMULACIÓN EN RAMA DE NEON)")
+    print("=" * 74)
+    print(f"destino={args.destino}  modo={'simulación' if simular else 'dry-run'}")
+    print(f"tenant={TENANT_ID}  max_usuarios={args.max_usuarios}")
+
+    if args.destino == "prod":
+        print("[guard] ABORTADO: --destino prod está BLOQUEADO en la Fase 1.")
+        return EXIT_CONFIG
+    if args.max_usuarios <= 0:
+        print("[guard] ABORTADO: --max-usuarios debe ser mayor que 0.")
+        return EXIT_CONFIG
+
+    url = ""
+    try:
+        url = obtener_url_rama()
+        ids_entorno = cargar_ids_entorno()
+        validar_url_rama(url, ids_entorno)
+    except ErrorConfig as exc:
+        print(f"[guard] ABORTADO: {_sanitizar(exc, url)}")
+        return EXIT_CONFIG
+
+    try:
+        engine = crear_engine(url)
+    except Exception as exc:  # noqa: BLE001 - se reporta sin filtrar la URL
+        print(f"[error] no se pudo preparar la conexión: {_sanitizar(exc, url)}")
+        return EXIT_INESPERADO
+
+    conn = None
+    trans = None
+    try:
+        conn = engine.connect()
+        trans = conn.begin()
+        plan = preparar_plan(conn, args)
+        codigo = ejecutar_simulacion(conn, plan) if simular else ejecutar_dry_run(conn, plan)
+        if trans.is_active:
+            trans.rollback()
+        print("\n[rollback] transacción revertida: 0 cambios persistidos.")
+        return codigo
+    except ErrorProtegido as exc:
+        print(f"[guard] ABORTADO: {_sanitizar(exc, url)}")
+        return EXIT_PROTEGIDO
+    except ErrorConteo as exc:
+        print(f"[guard] ABORTADO (conteos): {_sanitizar(exc, url)}")
+        return EXIT_CONTEO
+    except ErrorConfig as exc:
+        print(f"[guard] ABORTADO: {_sanitizar(exc, url)}")
+        return EXIT_CONFIG
+    except Exception as exc:  # noqa: BLE001 - la fase 1 debe reportar y revertir
+        print(f"[error] {type(exc).__name__}: {_sanitizar(exc, url)}")
+        return EXIT_INESPERADO
+    finally:
+        if trans is not None and trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        with contextlib.suppress(Exception):
+            if conn is not None:
+                conn.close()
+        with contextlib.suppress(Exception):
+            engine.dispose()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
