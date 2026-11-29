@@ -122,7 +122,6 @@ def test_cada_alerta_cuenta_candidatos_dedup_enviados_fallidos(
     # Docena 1 deduplicada por ventana; la 2 ya reclamada por otra réplica; la 3 sale.
     db = FakeDB(rows=rows, enviados={(1, tipo)}, claims={(2, tipo, HOY)})
     monkeypatch.setattr(email_service, send_name, _send([], True))
-    monkeypatch.setattr(alertas, "_dias_restantes_mes", lambda: 5)
 
     with caplog.at_level(logging.INFO):
         res = getattr(alertas, funcion)(db, tenant_id=3)
@@ -137,15 +136,21 @@ def test_cada_alerta_cuenta_candidatos_dedup_enviados_fallidos(
     assert "0 fallidos" in caplog.text
 
 
-def test_ultimo_credito_ultimo_dia_del_mes_devuelve_conteos_en_cero(monkeypatch):
-    """El early-return (días_restantes=0) también trae los 4 conteos, en cero."""
+def test_ultimo_credito_ya_no_corta_por_fin_de_mes():
+    """El envío ya NO depende de los días del mes calendario.
+
+    Antes, el último día del mes el job se cortaba con `_dias_restantes_mes() == 0`
+    (y el correo hablaba de "días del mes"). Ahora el aviso es del PLAN (nombre,
+    contratación y vencimiento), así que el job corre siempre: sin candidatos los
+    cuatro conteos quedan en cero y la respuesta ya no trae `dias_restantes_mes`.
+    """
     db = FakeDB(rows=[])
-    monkeypatch.setattr(alertas, "_dias_restantes_mes", lambda: 0)
 
     res = alertas.enviar_alertas_ultimo_credito(db, tenant_id=3)
 
     assert res["candidatos"] == 0 and res["deduplicados"] == 0
     assert res["enviados"] == 0 and res["fallidos"] == 0
+    assert "dias_restantes_mes" not in res
 
 
 # ══════════════════════════════════════════════════════════════════════════════

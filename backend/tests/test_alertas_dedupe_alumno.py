@@ -56,9 +56,8 @@ CASOS = [
 
 
 @pytest.mark.parametrize("funcion,tipo", CASOS)
-def test_query_deduplica_por_alumno_y_filtra_rol(funcion, tipo, monkeypatch):
+def test_query_deduplica_por_alumno_y_filtra_rol(funcion, tipo):
     db = FakeDB()
-    monkeypatch.setattr(alertas, "_dias_restantes_mes", lambda: 5)
 
     getattr(alertas, funcion)(db, tenant_id=1)
 

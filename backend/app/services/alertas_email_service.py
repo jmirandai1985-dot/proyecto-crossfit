@@ -20,15 +20,14 @@ del 01/10 está vencido). Por eso acá NO se usa:
   * `fecha_expiracion > now()` — corta el último día a las 20:59 CLT.
 El día se cuenta con `hoy_santiago()` y, en el SQL, con `sql_fecha_en_chile()`.
 """
-import calendar
-from app.core.urls import url_frontend  # B.2
 import logging
 from datetime import timedelta
 
+from app.core.urls import url_frontend  # B.2
 from app.core.estados import sql_fecha_en_chile
 from app.services.metricas_service import sql_usuario_real
 from shared.estados import ESTADOS_USUARIO_SIN_MRR, lista_sql
-from app.utils.santiago import hoy_santiago
+from app.utils.santiago import dias_para_vencer, hoy_santiago
 
 logger = logging.getLogger("uvicorn.email")
 
@@ -40,6 +39,15 @@ LINK_RENOVAR = url_frontend("/alumno/solicitar-plan")
 def _formatear_fecha_es(fecha) -> str:
     from app.services.email_service import formatear_fecha_es
     return formatear_fecha_es(fecha)
+
+
+def _fecha_es(valor) -> str:
+    """Fecha del plan legible para el correo, o '' cuando no hay dato.
+
+    `None` NO puede llegar a `formatear_fecha_es` (devolvería el texto 'None' dentro
+    del HTML del correo): el llamador decide si la fecha existe.
+    """
+    return _formatear_fecha_es(valor) if valor else ""
 
 
 def _sql_sin_plan_en_cola() -> str:
@@ -336,34 +344,40 @@ def enviar_alertas_urgencia(db, tenant_id: int = 1) -> dict:
 # ═════════════════════════════════════════════════════════════════════════════
 # ALERTAS DE CRÉDITOS (fidelización) — últimas 2
 # ═════════════════════════════════════════════════════════════════════════════
-def _dias_restantes_mes() -> int:
-    """Días que faltan hasta el último día del mes actual (0 si hoy es el último).
-
-    El mes es el de CHILE (`hoy_santiago()`): de noche, en UTC el mes ya puede ser otro.
-    """
-    hoy = hoy_santiago()
-    ultimo_dia = calendar.monthrange(hoy.year, hoy.month)[1]
-    return ultimo_dia - hoy.day
-
-
 def enviar_alertas_ultimo_credito(db, tenant_id: int = 1) -> dict:
-    """EMAIL (último crédito): alumnos con EXACTAMENTE 1 crédito y días restantes
-    del mes > 0. Dedupe 7 días. Tipo registrado: 'ultimo_credito'."""
+    """EMAIL (último crédito): alumnos con EXACTAMENTE 1 crédito y plan vigente.
+
+    El correo habla del PLAN, no del mes calendario: el crédito se pierde cuando
+    vence el plan (o se acaban las clases), no el último día del mes. Por eso trae
+    el nombre del plan, la fecha de contratación y la de vencimiento, y si el
+    alumno ya compró el siguiente (`solicitudes_planes.estado = 'en_cola'`) lo dice:
+    así no se le pide que renueve una segunda vez.
+
+    Los días que le quedan al plan se calculan con la regla de día CHILENO del
+    sistema (`dias_para_vencer`), que es la que decide la vigencia en todo el
+    proyecto — nunca con los días del mes calendario (`_dias_restantes_mes`, que se
+    eliminó por eso).
+
+    Dedupe 7 días. Tipo registrado: 'ultimo_credito'.
+    """
     from sqlalchemy import text
     from app.services.email_service import send_alerta_ultimo_credito, espaciar_envio
 
-    dias_restantes = _dias_restantes_mes()
-    if dias_restantes <= 0:
-        return {"tipo": "ultimo_credito", "enviados": 0, "fallidos": 0,
-                "candidatos": 0, "deduplicados": 0,
-                "detalle_enviados": [], "detalle_fallidos": [],
-                "motivo": "Es el último día del mes (días_restantes=0)"}
-
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     rows = db.execute(text(f"""
-        SELECT DISTINCT ON (u.id) u.id, u.nombre, u.correo, s.creditos_disponibles
+        SELECT DISTINCT ON (u.id) u.id, u.nombre, u.correo, s.creditos_disponibles,
+               p.nombre AS plan_nombre, s.fecha_inicio, s.fecha_expiracion,
+               (SELECT p2.nombre
+                  FROM solicitudes_planes sp
+                  JOIN planes p2 ON p2.id = sp.plan_id
+                 WHERE sp.tenant_id = s.tenant_id
+                   AND sp.alumno_id = u.id
+                   AND sp.estado = 'en_cola'
+                 ORDER BY sp.id DESC
+                 LIMIT 1) AS plan_en_cola_nombre
         FROM suscripciones s
         JOIN usuarios u ON u.id = s.usuario_id
+        JOIN planes p ON p.id = s.plan_id
         WHERE s.tenant_id = :tid
           AND s.estado = 'activo'
           AND u.estado = 'activo'
@@ -372,7 +386,7 @@ def enviar_alertas_ultimo_credito(db, tenant_id: int = 1) -> dict:
           AND {sql_usuario_real("u")}
           AND u.estado NOT IN ({lista_sql(ESTADOS_USUARIO_SIN_MRR)})
           AND {sql_fecha_en_chile("s.fecha_expiracion")} >= :hoy
-        ORDER BY u.id
+        ORDER BY u.id, s.fecha_expiracion DESC
     """), {"tid": tenant_id, "hoy": hoy_santiago()}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
 
     enviados, fallidos = [], []
@@ -385,9 +399,19 @@ def enviar_alertas_ultimo_credito(db, tenant_id: int = 1) -> dict:
         if envio_id is None:
             deduplicados += 1
             continue  # otra réplica ya lo reclamó hoy
-        ok = send_alerta_ultimo_credito(r.nombre, r.correo,
-                                        r.creditos_disponibles, dias_restantes,
-                                        registrar=False)
+        # Días de CHILE que le quedan al plan (0 = vence hoy): la regla del sistema.
+        dias = dias_para_vencer(getattr(r, "fecha_expiracion", None))
+        logger.info(
+            "[alertas] ultimo_credito -> %s (su plan vence en %s día(s))", r.correo, dias)
+        disponibles = getattr(r, "creditos_disponibles", None)
+        ok = send_alerta_ultimo_credito(
+            r.nombre, r.correo,
+            plan_nombre=getattr(r, "plan_nombre", None),
+            fecha_contratacion=_fecha_es(getattr(r, "fecha_inicio", None)),
+            fecha_vencimiento=_fecha_es(getattr(r, "fecha_expiracion", None)),
+            plan_en_cola=getattr(r, "plan_en_cola_nombre", None),
+            creditos=disponibles if disponibles is not None else 1,
+            registrar=False)
         if ok:
             enviados.append(r.correo)
         else:
@@ -399,7 +423,6 @@ def enviar_alertas_ultimo_credito(db, tenant_id: int = 1) -> dict:
         f"{len(enviados)} enviados, {len(fallidos)} fallidos")
     return {"tipo": "ultimo_credito", "enviados": len(enviados), "fallidos": len(fallidos),
             "candidatos": candidatos, "deduplicados": deduplicados,
-            "dias_restantes_mes": dias_restantes,
             "detalle_enviados": enviados, "detalle_fallidos": fallidos}
 
 

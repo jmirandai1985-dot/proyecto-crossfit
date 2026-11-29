@@ -201,7 +201,6 @@ def test_cada_alerta_reclama_su_tipo_y_no_duplica_fila(funcion, send_name, tipo,
     db = FakeDB(rows=rows)
     llamadas = []
     monkeypatch.setattr(email_service, send_name, _send(llamadas, True))
-    monkeypatch.setattr(alertas, "_dias_restantes_mes", lambda: 5)
 
     res = getattr(alertas, funcion)(db, tenant_id=3)
 

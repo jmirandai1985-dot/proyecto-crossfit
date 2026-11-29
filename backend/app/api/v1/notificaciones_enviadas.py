@@ -261,6 +261,44 @@ def _resumen_plan(db: Session, sus) -> tuple:
     return nombre, creditos, fecha
 
 
+def _datos_plan_ultimo_credito(db: Session, alumno) -> dict:
+    """Datos del plan para reenviar el correo de ÚLTIMO CRÉDITO.
+
+    MISMA información que usa el job (`enviar_alertas_ultimo_credito`): nombre del
+    plan vigente, fecha de contratación, fecha de vencimiento (días de Chile, ya
+    formateadas como en el resto de los correos) y el nombre del plan en cola si el
+    alumno ya compró el siguiente. Ya no se calculan "días del mes calendario": el
+    crédito se pierde cuando vence el plan, no el último día del mes.
+    """
+    from app.models.plan import Plan
+    from app.models.solicitud_plan import SolicitudPlan
+    from app.services.email_service import formatear_fecha_es
+
+    sus = _suscripcion_activa(db, alumno.id)
+    datos = {"plan_nombre": None, "plan_en_cola": None, "creditos": 1,
+             "fecha_contratacion": "", "fecha_vencimiento": ""}
+    if sus:
+        plan = (db.query(Plan).filter(Plan.id == sus.plan_id).first()
+                if sus.plan_id else None)
+        datos["plan_nombre"] = plan.nombre if plan else None
+        disponibles = getattr(sus, "creditos_disponibles", None)
+        datos["creditos"] = disponibles if disponibles is not None else 1
+        if sus.fecha_inicio:
+            datos["fecha_contratacion"] = formatear_fecha_es(sus.fecha_inicio)
+        if sus.fecha_expiracion:
+            datos["fecha_vencimiento"] = formatear_fecha_es(sus.fecha_expiracion)
+
+    solicitud_cola = db.query(SolicitudPlan).filter(
+        SolicitudPlan.alumno_id == alumno.id,
+        SolicitudPlan.tenant_id == alumno.tenant_id,
+        SolicitudPlan.estado == "en_cola",
+    ).order_by(SolicitudPlan.id.desc()).first()
+    if solicitud_cola is not None:
+        plan_cola = db.query(Plan).filter(Plan.id == solicitud_cola.plan_id).first()
+        datos["plan_en_cola"] = plan_cola.nombre if plan_cola else "tu siguiente plan"
+    return datos
+
+
 def _dias_inactividad(db: Session, alumno) -> int:
     """Días reales sin asistencia.
 
@@ -406,11 +444,14 @@ def _reenviar_por_tipo(db: Session, reg, alumno) -> bool:
     if tipo == "vencimiento_inminente":
         return send_alerta_urgencia_renovacion(alumno.nombre, alumno.correo)
     if tipo == "ultimo_credito":
-        from app.services.alertas_email_service import _dias_restantes_mes
-        disponibles = getattr(sus, "creditos_disponibles", None)
-        return send_alerta_ultimo_credito(alumno.nombre, alumno.correo,
-                                          disponibles if disponibles is not None else 1,
-                                          max(1, _dias_restantes_mes()))
+        datos_plan = _datos_plan_ultimo_credito(db, alumno)
+        return send_alerta_ultimo_credito(
+            alumno.nombre, alumno.correo,
+            plan_nombre=datos_plan["plan_nombre"] or plan_nombre,
+            fecha_contratacion=datos_plan["fecha_contratacion"],
+            fecha_vencimiento=(datos_plan["fecha_vencimiento"] or fecha_vigencia),
+            plan_en_cola=datos_plan["plan_en_cola"],
+            creditos=datos_plan["creditos"])
     if tipo == "sin_creditos":
         return send_alerta_sin_creditos(alumno.nombre, alumno.correo)
     if tipo == "reset_password":

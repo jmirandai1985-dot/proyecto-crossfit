@@ -1078,22 +1078,43 @@ def send_alerta_urgencia_renovacion(nombre: str, correo: str, registrar: bool = 
     return ok
 
 
-def send_alerta_ultimo_credito(nombre: str, correo: str, creditos: int, dias_restantes: int,
+def send_alerta_ultimo_credito(nombre: str, correo: str, plan_nombre: str,
+                               fecha_contratacion: str, fecha_vencimiento: str,
+                               plan_en_cola: str = None, creditos: int = 1,
                                registrar: bool = True) -> bool:
-    """Último crédito: al alumno le queda 1 crédito y aún hay días del mes.
+    """Último crédito: al alumno le queda 1 clase del plan que tiene vigente.
+
+    El correo habla del PLAN, no del mes calendario (decir "aún quedan N días del
+    mes" era incorrecto: el crédito se pierde cuando vence el plan). Trae nombre,
+    fecha de contratación y de vencimiento —cualquier dato del plan se escapa antes
+    de entrar al HTML porque lo escribe el admin del box— y, si el alumno ya compró
+    el siguiente plan, el bloque que explica cuándo se activa.
 
     Disparador (orquestador): `enviar_alertas_ultimo_credito`
-    (créditos_disponibles == 1 AND días restantes del mes > 0).
+    (créditos_disponibles == 1 y plan vigente en día chileno).
     """
     if not correo:
         return False
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    contratado_seguro = _escape_html(str(fecha_contratacion or ""))
+    vence_seguro = _escape_html(str(fecha_vencimiento or ""))
+    clases_txt = f"{int(creditos)} clase" if int(creditos or 1) == 1 else f"{int(creditos)} clases"
     titulo = "⚠️ Te queda 1 crédito — ¡Aprovéchalo!"
     saludo = f"¡Hola, {nombre}!"
     cuerpo = (
-        f"<p>Te queda solo <strong>{creditos} crédito</strong> y aún quedan "
-        f"<strong>{dias_restantes} día(s)</strong> del mes.</p>"
+        f"<p>Te queda <strong>{clases_txt}</strong> de tu plan "
+        f"<strong>{plan_seguro}</strong>, contratado el {contratado_seguro}, que vence "
+        f"el {vence_seguro}. Úsala antes de esa fecha.</p>"
+    )
+    if plan_en_cola:
+        cuerpo += (
+            f"<p>Tu siguiente plan, <strong>{_escape_html(str(plan_en_cola))}</strong>, "
+            "está en cola y se activará al día siguiente de que se acaben las clases "
+            "de tu plan actual o termine su fecha de vencimiento.</p>"
+        )
+    cuerpo += (
         "<p>No esperes más: reserva tu clase y aprovecha tu crédito antes de que "
-        "el mes termine. Tu lugar en el box te está esperando.</p>"
+        "venza tu plan. Tu lugar en el box te está esperando.</p>"
     )
     html = _template(titulo, saludo, cuerpo, "Reservar mi clase",
                      url_frontend("/alumno/mis-reservas"))
