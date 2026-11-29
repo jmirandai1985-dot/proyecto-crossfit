@@ -1711,7 +1711,9 @@ def render_email_migracion_boxmagic(nombre: str, link: str) -> tuple:
     asunto = ("Tu cuenta de Urban Training Box ahora es digital - "
               "activa tu acceso aqui")
     titulo = "Tu cuenta ahora es digital"
-    saludo = f"Hola {nombre},"
+    # El nombre viene del padrón (texto libre): se escapa antes de insertarlo en el
+    # HTML. Sin esto, un nombre con `<`, `>` o `&` rompe el markup del correo.
+    saludo = f"Hola {_escape_html(nombre or '')},"
     # Texto aprobado por el box: se copia TAL CUAL (sin tildes ni cambios de
     # redacción). Va como un solo párrafo, igual que el resto de los correos.
     cuerpo = (

@@ -58,6 +58,17 @@ def test_boton_y_link_del_token():
     assert f'href="{LINK}"' in html
 
 
+def test_nombre_se_escapa_en_el_html():
+    """Un nombre con `<`, `>` o `&` no puede romper el markup del correo."""
+    nombre = "Ana <b>X</b> & Co"
+
+    _, html = email_service.render_email_migracion_boxmagic(nombre, LINK)
+
+    assert "Hola Ana &lt;b&gt;X&lt;/b&gt; &amp; Co," in html
+    assert "<b>X</b>" not in html
+    assert "<b>" not in html
+
+
 def test_usa_el_mismo_encabezado_de_marca():
     """Nada de un header propio: borde naranja, logo y pie vienen de `_template`."""
     _, html = email_service.render_email_migracion_boxmagic("Ana", LINK)
