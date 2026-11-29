@@ -423,6 +423,16 @@ const ModalPublicarWod = ({
                 body, params: { disciplina_id: disciplinaEfectiva },
             });
 
+            // Un WOD sin clases no lo ve NINGÚN alumno. El backend responde 409 en
+            // ese caso (entra por el `catch`); este guard cubre además cualquier 200
+            // que llegue sin vínculos, y deja el modal ABIERTO con el motivo en vez
+            // de cerrarlo con un "publicado en 0 clase(s)".
+            if ((resultado?.clases_vinculadas ?? 0) === 0) {
+                setError('El WOD no quedó publicado en ninguna clase: revisa el día, la '
+                    + 'disciplina y los horarios elegidos, e intenta de nuevo.');
+                return;
+            }
+
             let aviso = null;
             if (form.aviso.trim()) {
                 // El aviso rápido es el de HOY (backend fija la ventana): con "la semana"

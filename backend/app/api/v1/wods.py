@@ -1382,6 +1382,46 @@ def asignar_wod_batch(
     }
 
 
+def _clase_en_alcance(clase, fecha, disciplina_id) -> bool:
+    """¿Esta clase entra en el alcance (fecha + disciplina) de la publicación?
+
+    **Puro** (no consulta la base): recibe la clase ya cargada y devuelve el MISMO
+    criterio que aplica `crear_wods_batch` en las dos ramas (día completo y clases
+    elegidas), para que el vínculo y su validación no puedan divergir.
+
+    No mira al coach a propósito: el WOD es del HORARIO, no de una persona, así que
+    una clase con `coach_id` NULL (o con el coach de otro horario) también lo recibe.
+
+    Sin `disciplina_id` NO hay alcance posible: antes eso se traducía en
+    `disciplina_id IS NULL`, que no encuentra ninguna clase (la columna es NOT NULL)
+    y dejaba un WOD creado en 0 clases sin ningún error.
+    """
+    if disciplina_id is None:
+        return False
+    return (getattr(clase, "fecha", None) == fecha
+            and getattr(clase, "disciplina_id", None) == disciplina_id)
+
+
+def _exigir_disciplina_para_alcance(alcance: str, disciplina_id, rol: str = "") -> None:
+    """Publicar en TODAS las clases del día exige `disciplina_id`, sea quien sea.
+
+    Se valida ANTES de crear cualquier WOD: el alcance "día completo" se resuelve con
+    fecha + disciplina, así que sin disciplina no hay a qué clases vincular el WOD (y
+    el coach/admin se quedaba con un 200 y `clases_vinculadas: 0`). Para los coaches
+    el mensaje es el histórico; para el resto se explica el motivo.
+    """
+    if alcance != "dia_completo" or disciplina_id is not None:
+        return
+    if rol == "coach":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="disciplina_id es obligatorio para coaches")
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=("Publicar en TODAS las clases del día requiere disciplina_id: "
+                "sin él el WOD no se puede vincular a ninguna clase"))
+
+
 @router.post("/batch-create")
 def crear_wods_batch(
     body: schemas.WodBatchCreateRequest,
@@ -1461,6 +1501,13 @@ def crear_wods_batch(
                 status_code=404,
                 detail=f"Clase(s) no encontrada(s) en tu gimnasio: {ids_ajenos}")
 
+    # ── El WOD del día completo se vincula por fecha + disciplina ────────────
+    # Sin `disciplina_id` la consulta no encuentra ninguna clase (la columna es NOT
+    # NULL) y el lote terminaba en 200 con `clases_vinculadas: 0`: el admin creía
+    # haber publicado. Ahora es 400 para TODOS los roles (antes sólo el coach lo
+    # validaba, más abajo). El alcance "seleccion" no cambia: ahí ya viene la clase.
+    _exigir_disciplina_para_alcance(alcance, disciplina_id, rol)
+
     # Para coaches: validación OBLIGATORIA de pertenencia a la disciplina
     # (igual que POST /wods — misma validación, no reinventar).
     if rol == "coach":
@@ -1484,14 +1531,17 @@ def crear_wods_batch(
             nueva_wod = _crear_wod_obj(db, tenant_id, wd)
 
             # Vincular las clases de ESA fecha + disciplina activa
-            # (equivalente al POST /wods/batch que hoy hace el frontend por día)
+            # (equivalente al POST /wods/batch que hoy hace el frontend por día).
+            # Las dos ramas usan el MISMO predicado puro (`_clase_en_alcance`): no
+            # mira al coach, así que una clase con `coach_id` NULL —o con el coach de
+            # otro horario— también recibe el WOD.
             if alcance == "seleccion":
                 # "Solo esta hora": únicamente las clases elegidas que son de
                 # ESA fecha y ESA disciplina (el filtro por disciplina ya viene
                 # validado arriba con verificar_coach_disciplina).
                 clases_dia = [
                     c for c in clases_alcance
-                    if c.fecha == wd.fecha and c.disciplina_id == disciplina_id
+                    if _clase_en_alcance(c, wd.fecha, disciplina_id)
                 ]
                 if not clases_dia:
                     # Honestidad: mejor fallar de frente (y sin escribir nada)
@@ -1502,11 +1552,17 @@ def crear_wods_batch(
                                 f"en esa disciplina: no se publicó nada. Elige otra clase "
                                 f"o el alcance 'todas las horas'."))
             else:
-                clases_dia = db.query(Clase).filter(
-                    Clase.tenant_id == tenant_id,
-                    Clase.fecha == wd.fecha,
-                    Clase.disciplina_id == disciplina_id,
-                ).all()
+                # La consulta ya acota por fecha + disciplina (y por tenant); el
+                # predicado puro se aplica igual para que el vínculo y su validación
+                # sean UNA sola regla (y para descartar cualquier fila que no cuadre).
+                clases_dia = [
+                    c for c in db.query(Clase).filter(
+                        Clase.tenant_id == tenant_id,
+                        Clase.fecha == wd.fecha,
+                        Clase.disciplina_id == disciplina_id,
+                    ).all()
+                    if _clase_en_alcance(c, wd.fecha, disciplina_id)
+                ]
             clase_ids = []
             for clase in clases_dia:
                 clase.wod_id = nueva_wod.id
@@ -1514,6 +1570,14 @@ def crear_wods_batch(
                 if clase.coach_id is None:
                     clase.coach_id = coach_id
                 clase_ids.append(clase.id)
+            # Un WOD sin ninguna clase no se ve en NINGUNA pantalla del alumno: si la
+            # fecha + disciplina no encontró clases se rechaza el lote entero (el
+            # `except` de abajo hace el rollback: no quedan WODs sueltos).
+            if not clase_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(f"El WOD del {wd.fecha} no quedó en ninguna clase "
+                            f"(disciplina {disciplina_id})"))
             clases_total += len(clase_ids)
 
             creados.append({

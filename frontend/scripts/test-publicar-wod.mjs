@@ -170,5 +170,28 @@ ok(MODAL.includes('Al publicar se reemplazará el WOD actual.'),
     'y el aviso lo dice explicitamente');
 
 
+console.log('== 8. Un WOD sin clases es un ERROR, no un 200 ==');
+// Publicar "todas las clases del dia" sin `disciplina_id` filtraba
+// `disciplina_id IS NULL` (la columna es NOT NULL): 0 clases vinculadas y 200
+// OK con `clases_vinculadas: 0`. El coach/admin creia haber publicado.
+ok(WODS_API.includes('_exigir_disciplina_para_alcance(alcance, disciplina_id, rol)'),
+    'el endpoint exige disciplina_id ANTES de crear el WOD (para todos los roles)');
+ok(WODS_API.includes('requiere disciplina_id'),
+    'el 400 (no el coach) explica el motivo, no un mensaje generico');
+ok(WODS_API.includes('status_code=status.HTTP_409_CONFLICT')
+    && WODS_API.includes('en ninguna clase'),
+    'si un dia queda sin clases responde 409 (dentro del try: rollback total)');
+ok(WODS_API.includes('def _clase_en_alcance(')
+    && (WODS_API.match(/_clase_en_alcance\(c, wd\.fecha, disciplina_id\)/g) || []).length === 2,
+    'las dos ramas (dia completo / clases elegidas) usan el MISMO predicado puro');
+// El modal NO se cierra con "WOD publicado en 0 clase(s)": muestra el motivo.
+ok(MODAL.includes('(resultado?.clases_vinculadas ?? 0) === 0'),
+    'el modal no cierra si el backend no vinculo ninguna clase');
+ok(MODAL.includes('publicado en ninguna clase'),
+    'y deja el motivo a la vista en el propio modal');
+ok(/\(resultado\?\.clases_vinculadas \?\? 0\) === 0[\s\S]{0,300}?return;/.test(MODAL),
+    'el guard corta ANTES de avisar/cerrar (return dentro del try, no cierra)');
+
+
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);
