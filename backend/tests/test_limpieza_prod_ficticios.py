@@ -17,6 +17,7 @@ Correr (aislado, sin conftest ni servidor):
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import importlib.util
 import sqlite3
@@ -444,4 +445,143 @@ def test_el_script_no_hace_commit_y_solo_usa_la_url_de_la_rama():
     assert "app.db.database" not in fuente
     assert "LIMPIEZA_BRANCH_URL" in fuente
     assert "ROLLBACK" in fuente or "rollback" in fuente
+
+
+# ── G. Transacciones financieras colgantes ──────────────────────────────────
+def _db_colgantes(tmp_path):
+    """SQLite mínima con usuarios/suscripciones/transacciones/solicitudes."""
+    from sqlalchemy import create_engine as _ce
+    from sqlalchemy import text as _t
+
+    ruta = tmp_path / "colgantes.sqlite"
+    engine = _ce(f"sqlite:///{ruta}", poolclass=NullPool)
+    with engine.begin() as conn:
+        conn.execute(_t(
+            "CREATE TABLE usuarios (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL,"
+            " correo TEXT NOT NULL, rol TEXT NOT NULL, es_prueba INTEGER NOT NULL DEFAULT 0)"))
+        conn.execute(_t(
+            "CREATE TABLE suscripciones (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL,"
+            " usuario_id INTEGER NOT NULL)"))
+        conn.execute(_t(
+            "CREATE TABLE transacciones_financieras (id INTEGER PRIMARY KEY,"
+            " tenant_id INTEGER NOT NULL, tipo TEXT NOT NULL, categoria TEXT NOT NULL,"
+            " monto INTEGER NOT NULL, descripcion TEXT, referencia_tipo TEXT,"
+            " referencia_id INTEGER, fecha TEXT NOT NULL)"))
+        conn.execute(_t(
+            "CREATE TABLE solicitudes_planes (id INTEGER PRIMARY KEY,"
+            " tenant_id INTEGER NOT NULL, alumno_id INTEGER NOT NULL,"
+            " aprobado_por INTEGER, plan_id INTEGER, estado TEXT)"))
+        conn.execute(_t(
+            "INSERT INTO usuarios (id,tenant_id,correo,rol,es_prueba) VALUES "
+            "(1,1,'delete@example.com','alumno',0),"
+            "(2,1,'jesussport2022@gmail.com','alumno',0)"))
+        conn.execute(_t(
+            "INSERT INTO suscripciones (id,tenant_id,usuario_id) VALUES "
+            "(100,1,1),(200,1,2)"))
+        conn.execute(_t(
+            "INSERT INTO transacciones_financieras "
+            "(id,tenant_id,tipo,categoria,monto,descripcion,referencia_tipo,referencia_id,fecha) VALUES "
+            "(1000,1,'ingreso','membresia',64000,'Sub delete','suscripcion',100,'2026-10-08'),"
+            "(1001,1,'ingreso','membresia',44000,'Sub KEEP','suscripcion',200,'2026-10-09'),"
+            "(1002,1,'ingreso','membresia',1000,'DEMOPROD pago','suscripcion',100,'2026-10-10'),"
+            "(1003,1,'ingreso','membresia',1500,NULL,'suscripcion',100,'2026-10-11'),"
+            "(1004,1,'ingreso','membresia',2000,'Pedido','pedido',900,'2026-10-12'),"
+            "(1005,1,'ingreso','membresia',3000,'MLSEED pago','suscripcion',100,'2026-10-13'),"
+            "(2643,1,'ingreso','membresia',1500,'Suscripcion plan prueba (fanny carrasco)',"
+            "'solicitud_plan',170,'2026-11-21')"))
+        conn.execute(_t(
+            "INSERT INTO solicitudes_planes (id,tenant_id,alumno_id,aprobado_por,plan_id,estado) "
+            "VALUES (170,1,2,NULL,27,'approved')"))
+    return engine
+
+
+def test_transacciones_colgantes_solo_suscripcion_de_usuarios_en_borrado(tmp_path):
+    engine = _db_colgantes(tmp_path)
+    try:
+        with engine.connect() as conn:
+            filas = mod.seleccionar_transacciones_colgantes(conn, [1])
+    finally:
+        engine.dispose()
+
+    assert [f["id"] for f in filas] == [1000, 1003]
+    assert all(f["usuario_id"] == 1 for f in filas)
+    assert all(f["correo"] == "delete@example.com" for f in filas)
+    assert 2643 not in {f["id"] for f in filas}   # Fanny: solicitud_plan, no suscripcion
+
+
+def test_integracion_colgantes_borra_solo_lo_proyectado_y_rollback(tmp_path):
+    engine = _db_colgantes(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        filas = mod.seleccionar_transacciones_colgantes(conn, [1])
+        ids = [int(f["id"]) for f in filas]
+        assert ids == [1000, 1003]
+
+        borradas = mod.borrar_transacciones_colgantes(conn, ids)
+        mod.validar_guard_6(len(filas), borradas)
+        assert borradas == 2
+
+        restantes = {int(r.id) for r in conn.execute(text(
+            "SELECT id FROM transacciones_financieras ORDER BY id"))}
+        assert restantes == {1001, 1002, 1004, 1005, 2643}
+        assert conn.execute(text(
+            "SELECT count(*) FROM transacciones_financieras WHERE id=2643")).scalar() == 1
+        assert conn.execute(text(
+            "SELECT count(*) FROM solicitudes_planes WHERE id=170")).scalar() == 1
+
+        trans.rollback()
+        despues = {int(r.id) for r in conn.execute(text(
+            "SELECT id FROM transacciones_financieras"))}
+        assert {1000, 1003} <= despues
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_guard_6_aborta_si_la_cantidad_no_coincide():
+    mod.validar_guard_6(48, 48)
+    with pytest.raises(mod.ErrorColgantes):
+        mod.validar_guard_6(48, 47)
+    assert mod.EXIT_COLGANTES == 6
+
+
+def test_guard_7_aborta_si_quedan_referencias_colgantes():
+    mod.validar_guard_7({"transacciones_financieras": 0, "pagos": 0})
+    with pytest.raises(mod.ErrorReferencias):
+        mod.validar_guard_7({"transacciones_financieras": 1, "pagos": 0})
+    assert mod.EXIT_REFERENCIAS == 7
+
+
+
+def _main_con_preparar_que_falla(monkeypatch, exc):
+    monkeypatch.setenv(
+        "LIMPIEZA_BRANCH_URL",
+        "postgresql://usuario:secreto@ep-rama-test.neon.tech/db")
+    monkeypatch.setattr(mod, "cargar_ids_entorno", lambda: {
+        "prod": "ep-prod-falso", "prod_ids": ("ep-prod-falso",),
+        "test_ids": ("ep-test-falso",), "retirados": (), "urls": (),
+    })
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: create_engine("sqlite://", poolclass=NullPool))
+
+    def _falla(conn, args):
+        raise exc
+
+    monkeypatch.setattr(mod, "preparar_plan", _falla)
+    return mod.main(["--destino", "branch", "--dry-run"])
+
+
+def test_main_mapea_guard_6_a_codigo_6(monkeypatch):
+    assert _main_con_preparar_que_falla(
+        monkeypatch, mod.ErrorColgantes("no coincide")) == mod.EXIT_COLGANTES
+
+
+def test_main_mapea_guard_7_a_codigo_7(monkeypatch):
+    assert _main_con_preparar_que_falla(
+        monkeypatch, mod.ErrorReferencias("quedan colgantes")) == mod.EXIT_REFERENCIAS
 

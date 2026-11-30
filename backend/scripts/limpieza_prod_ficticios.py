@@ -151,6 +151,8 @@ EXIT_CONFIG = 2
 EXIT_PROTEGIDO = 3
 EXIT_INESPERADO = 4
 EXIT_CONTEO = 5
+EXIT_COLGANTES = 6
+EXIT_REFERENCIAS = 7
 
 
 class ErrorConfig(RuntimeError):
@@ -163,6 +165,14 @@ class ErrorProtegido(RuntimeError):
 
 class ErrorConteo(RuntimeError):
     """Un conteo quedó fuera del umbral esperado."""
+
+
+class ErrorColgantes(RuntimeError):
+    """El paso de transacciones colgantes no borró exactamente lo proyectado."""
+
+
+class ErrorReferencias(RuntimeError):
+    """Quedaron referencias colgantes después de la simulación."""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -771,6 +781,71 @@ def promociones_de_ficticios_sobre_candidatos_reales(
     return _scalar(conn, sql, params)
 
 
+def seleccionar_transacciones_colgantes(conn, ids_usuarios: Sequence[int]) -> list:
+    """Transacciones que quedarían colgantes por borrar suscripciones de `ids_usuarios`.
+
+    Sólo `referencia_tipo='suscripcion'`; nunca `solicitud_plan` (Fanny) ni
+    `pedido`. Excluye las transacciones con marcador DEMOPROD/MLSEED porque esas
+    las elimina el paso de marcadores existente.
+    """
+    u = sorted({int(x) for x in ids_usuarios or ()})
+    if not u:
+        return []
+    sql = (
+        "SELECT tf.id, tf.tipo, tf.monto, tf.fecha, tf.referencia_id, "
+        "       s.usuario_id, u.correo, u.rol "
+        "FROM transacciones_financieras tf "
+        "JOIN suscripciones s ON s.id = tf.referencia_id "
+        "JOIN usuarios u ON u.id = s.usuario_id "
+        "WHERE tf.tenant_id = :tenant "
+        "  AND s.tenant_id = :tenant "
+        "  AND u.tenant_id = :tenant "
+        "  AND tf.referencia_tipo = 'suscripcion' "
+        "  AND s.usuario_id IN :u "
+        "  AND (tf.descripcion IS NULL OR ("
+        "       tf.descripcion NOT LIKE 'DEMOPROD%' "
+        "       AND tf.descripcion NOT LIKE 'DEMOPRODANUAL%' "
+        "       AND tf.descripcion NOT LIKE 'MLSEED%')) "
+        "ORDER BY tf.id"
+    )
+    filas = _exec_in(conn, sql, {"tenant": TENANT_ID, "u": u}, ("u",)).fetchall()
+    return [dict(f._mapping) for f in filas]
+
+
+def borrar_transacciones_colgantes(conn, ids_transacciones: Sequence[int]) -> int:
+    """Borra SOLO las filas de transacciones_financieras indicadas. NO hace commit."""
+    ids = sorted({int(x) for x in ids_transacciones or ()})
+    if not ids:
+        return 0
+    r = _exec_in(
+        conn,
+        "DELETE FROM transacciones_financieras "
+        "WHERE tenant_id = :tenant AND id IN :ids "
+        "AND referencia_tipo = 'suscripcion'",
+        {"tenant": TENANT_ID, "ids": ids},
+        ("ids",),
+    )
+    return int(r.rowcount or 0)
+
+
+def validar_guard_6(esperadas: int, borradas: int) -> None:
+    """Guard 6: el DELETE de colgantes debe afectar exactamente lo proyectado."""
+    if int(esperadas) != int(borradas):
+        raise ErrorColgantes(
+            f"se proyectaron {esperadas} transacciones colgantes y se borraron "
+            f"{borradas}; abortando con código 6.")
+
+
+def validar_guard_7(refs_despues) -> None:
+    """Guard 7: después de la simulación no puede quedar ninguna referencia colgante."""
+    total = sum(int(v or 0) for v in (refs_despues or {}).values())
+    if total != 0:
+        detalle = ", ".join(f"{k}={v}" for k, v in (refs_despues or {}).items() if v)
+        raise ErrorReferencias(
+            f"quedaron {total} referencias colgantes después de la simulación "
+            f"({detalle}); abortando con código 7.")
+
+
 def contar_pasos(conn, pasos: Sequence[Paso]) -> dict:
     """Filas que borraría cada paso (dry-run: SELECT count con el mismo WHERE)."""
     return {
@@ -1126,6 +1201,20 @@ def _imprimir_vaciados(antes: dict, despues: dict | None = None) -> None:
     imprimir_tabla(("tabla", "filas tenant 1 (antes)", "tras simulación"), filas)
 
 
+def _imprimir_transacciones_colgantes(filas: Sequence[dict], monto_total) -> None:
+    """Lista COMPLETA de transacciones_financieras que se borrarán en el paso nuevo."""
+    print(f"\n[transacciones_financieras colgantes a borrar] "
+          f"filas={len(filas)} monto_total={monto_total}")
+    imprimir_tabla(
+        ("id", "tipo", "monto", "fecha", "referencia_id", "usuario_id",
+         "correo", "rol"),
+        [(
+            f.get("id"), f.get("tipo"), f.get("monto"), _iso(f.get("fecha")),
+            f.get("referencia_id"), f.get("usuario_id"), f.get("correo"),
+            _valor_rol(f.get("rol")),
+        ) for f in filas])
+
+
 def _imprimir_keep(keep: Sequence[dict]) -> None:
     """Muestra las 4 cuentas KEEP y el UPDATE que se haría en la transacción."""
     print(f"\n[KEEP] cuentas encontradas: {len(keep)} de {len(KEEP_EMAILS)}")
@@ -1186,6 +1275,12 @@ def preparar_plan(conn, args) -> dict:
     ids_keep = [int(u["id"]) for u in keep]
     correos_borrar = [u["correo"] for u in borrar]
 
+    transacciones_colgantes = seleccionar_transacciones_colgantes(conn, ids_borrar)
+    ids_transacciones_colgantes = [int(t["id"]) for t in transacciones_colgantes]
+    monto_transacciones_colgantes = sum(
+        int(t.get("monto") or 0) for t in transacciones_colgantes)
+    refs_antes = contar_referencias_colgantes(conn)
+
     clases_info = seleccionar_clases_seed(conn, ids_borrar)
     ids_clases = list(clases_info["seleccionadas"])
 
@@ -1222,6 +1317,10 @@ def preparar_plan(conn, args) -> dict:
         print(f"\n[manifiesto] {ruta} ({len(borrar)} filas, sin datos sensibles)")
 
     _imprimir_keep(keep)
+    _imprimir_transacciones_colgantes(
+        transacciones_colgantes, monto_transacciones_colgantes)
+    print(f"[colgantes] referencias colgantes actuales en BD: "
+          f"{sum(refs_antes.values())} {refs_antes}")
     _imprimir_lista_borrado(borrar)
 
     return {
@@ -1235,6 +1334,10 @@ def preparar_plan(conn, args) -> dict:
         "ids_seed": ids_seed,
         "ids_resto": ids_resto,
         "ids_keep": ids_keep,
+        "transacciones_colgantes": transacciones_colgantes,
+        "ids_transacciones_colgantes": ids_transacciones_colgantes,
+        "monto_transacciones_colgantes": monto_transacciones_colgantes,
+        "refs_antes": refs_antes,
         "clases_info": clases_info,
         "ids_clases": ids_clases,
         "pasos": pasos,
@@ -1249,6 +1352,9 @@ def preparar_plan(conn, args) -> dict:
 def ejecutar_dry_run(conn, plan) -> int:
     """Cuenta lo que se borraría, sin ejecutar ningún DELETE ni UPDATE."""
     directos = contar_pasos(conn, plan["pasos"])
+    directos["transacciones_financieras"] = (
+        int(directos.get("transacciones_financieras", 0))
+        + len(plan["transacciones_colgantes"]))
     cascada = estimar_cascada_dry_run(conn, plan["ids_borrar"])
     _imprimir_movimientos(plan["pasos"], directos, cascada)
 
@@ -1270,6 +1376,16 @@ def ejecutar_dry_run(conn, plan) -> int:
     _imprimir_chequeos(huerfanos, refs, aforo, plan["clases_info"])
     _imprimir_vaciados(contar_vaciados(conn))
 
+    refs_antes_total = sum(plan["refs_antes"].values())
+    print(f"\n[colgantes] transacciones a borrar: "
+          f"{len(plan['transacciones_colgantes'])} | monto_total="
+          f"{plan['monto_transacciones_colgantes']}")
+    print(f"[colgantes] referencias colgantes antes (actuales en BD): "
+          f"{refs_antes_total}")
+    print(f"[colgantes] referencias colgantes después (proyectado): "
+          f"{refs_antes_total}"
+          + ("  (si >0, la simulación abortará con código 7)"
+             if refs_antes_total else ""))
     print(f"\n[dry-run] KEEP: {len(plan['keep'])} cuenta(s) se marcarían "
           "es_prueba=true (UPDATE no ejecutado).")
     print("[dry-run] listado completo impreso arriba; no se ejecutó ningún "
@@ -1292,7 +1408,12 @@ def ejecutar_simulacion(conn, plan) -> int:
     keep_true_antes = sum(1 for u in plan["keep"] if u.get("es_prueba"))
 
     keep_marcadas = actualizar_keep(conn, plan["ids_keep"])
+    borradas_colgantes = borrar_transacciones_colgantes(
+        conn, plan["ids_transacciones_colgantes"])
+    validar_guard_6(len(plan["transacciones_colgantes"]), borradas_colgantes)
     directos = ejecutar_pasos(conn, plan["pasos"])
+    directos["transacciones_financieras"] = (
+        int(directos.get("transacciones_financieras", 0)) + borradas_colgantes)
 
     tablas_despues = contar_tablas(conn, tablas)
     cascada = {}
@@ -1351,10 +1472,18 @@ def ejecutar_simulacion(conn, plan) -> int:
 
     huerfanos_despues = contar_huerfanos(conn)
     refs_despues = contar_referencias_colgantes(conn)
+    validar_guard_7(refs_despues)
     if sum(huerfanos_despues.values()) > sum(huerfanos_antes.values()):
         fallos.append("aumentaron las filas huérfanas")
     if sum(refs_despues.values()) > sum(refs_antes.values()):
         fallos.append("aumentaron las referencias colgantes")
+
+    print("\n[colgantes]")
+    print(f"  transacciones borradas en el paso: {borradas_colgantes} "
+          f"(esperadas {len(plan['transacciones_colgantes'])})")
+    print(f"  monto eliminado: {plan['monto_transacciones_colgantes']}")
+    print(f"  referencias colgantes antes: {sum(refs_antes.values())} {refs_antes}")
+    print(f"  referencias colgantes después: {sum(refs_despues.values())} {refs_despues}")
 
     _imprimir_usuarios(plan["antes"], conceptos_despues,
                        plan["candidatos_antes"], candidatos_despues)
@@ -1368,6 +1497,8 @@ def ejecutar_simulacion(conn, plan) -> int:
             ("usuarios a borrar", plan["antes"]["a_borrar"],
              conceptos_despues["a_borrar"]),
             ("KEEP es_prueba=true", keep_true_antes, keep_true_despues),
+            ("transacciones colgantes borradas",
+             len(plan["transacciones_colgantes"]), borradas_colgantes),
             ("candidatos_boxmagic", plan["candidatos_antes"], candidatos_despues),
             ("tokens_migracion_boxmagic", plan["tokens_antes"], tokens_despues),
             ("promociones de candidatos reales", plan["promos_reales_antes"],
@@ -1385,7 +1516,8 @@ def ejecutar_simulacion(conn, plan) -> int:
         print("[simulación] ROLLBACK: no se persiste ningún cambio.")
         return EXIT_CONTEO
 
-    print(f"\n[simulación] UPDATE KEEP ({keep_marcadas}) + DELETE ejecutados y "
+    print(f"\n[simulación] UPDATE KEEP ({keep_marcadas}) + "
+          f"{borradas_colgantes} transacciones colgantes + DELETE ejecutados y "
           "verificados. main hará ROLLBACK: no se persiste ningún cambio.")
     return EXIT_OK
 
@@ -1442,6 +1574,12 @@ def main(argv=None) -> int:
     except ErrorConteo as exc:
         print(f"[guard] ABORTADO (conteos): {_sanitizar(exc, url)}")
         return EXIT_CONTEO
+    except ErrorColgantes as exc:
+        print(f"[guard 6] ABORTADO: {_sanitizar(exc, url)}")
+        return EXIT_COLGANTES
+    except ErrorReferencias as exc:
+        print(f"[guard 7] ABORTADO: {_sanitizar(exc, url)}")
+        return EXIT_REFERENCIAS
     except ErrorConfig as exc:
         print(f"[guard] ABORTADO: {_sanitizar(exc, url)}")
         return EXIT_CONFIG
