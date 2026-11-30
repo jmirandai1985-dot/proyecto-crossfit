@@ -26,8 +26,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.services import dashboard_admin as svc          # noqa: E402
-from app.utils.santiago import SANTIAGO                  # noqa: E402
+from app.services import dashboard_admin as svc
+from app.utils.santiago import SANTIAGO
 
 
 # ── Rango y días del mes ───────────────────────────────────────────────────
@@ -422,3 +422,115 @@ def test_ocupacion_por_clase_suma_asistentes_y_cupos():
     assert [c["pct"] for c in resultado["clases"]] == [40.0, 10.0]
     assert resultado["clases"][0]["hora_inicio"] == "18:00"
 
+
+# ── Cuentas de prueba (es_prueba) fuera de las cifras de NEGOCIO ────────────
+def test_es_pago_de_negocio_por_la_cuenta_del_pagador():
+    # Sin usuario asociado (dato viejo/huerfano) el cobro SE CONSERVA.
+    assert svc.es_pago_de_negocio(None) is True
+    assert svc.es_pago_de_negocio(False) is True
+    assert svc.es_pago_de_negocio(True) is False
+
+
+def test_predicado_sql_conserva_sin_usuario_y_excluye_prueba():
+    sql = str(svc._pagador_no_es_prueba())
+    assert "usuarios.id IS NULL" in sql
+    assert "usuarios.es_prueba IS false" in sql
+
+
+def _motor_negocio(tmp_path):
+    """SQLite temporal con las tablas que leen las cifras del mes.
+
+    Clona las columnas de los modelos (sin FKs ni CHECKs y con JSONB -> TEXT)
+    para que las consultas ORM del servicio corran tal cual.
+    """
+    from sqlalchemy import Column, MetaData, Table, Text, create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.pool import NullPool
+
+    from app.models.pago import Pago
+    from app.models.plan import Plan
+    from app.models.solicitud_plan import SolicitudPlan
+    from app.models.suscripcion import Suscripcion
+    from app.models.usuario import Usuario
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'negocio.sqlite'}",
+                           poolclass=NullPool)
+    metadatos = MetaData()
+    for modelo in (Usuario, Plan, SolicitudPlan, Pago, Suscripcion):
+        columnas = [
+            Column(col.name,
+                   Text() if isinstance(col.type, JSONB) else col.type,
+                   primary_key=col.primary_key, nullable=True)
+            for col in modelo.__table__.columns
+        ]
+        Table(modelo.__tablename__, metadatos, *columnas)
+    metadatos.create_all(engine)
+    return engine
+
+
+def _sembrar_negocio(engine):
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO usuarios (id, tenant_id, nombre, correo, es_prueba) "
+            "VALUES (1, 1, 'Alumno Real', 'real@box.test', 0),"
+            "       (2, 1, 'Cuenta Prueba', 'prueba@box.test', 1)"))
+        conn.execute(text(
+            "INSERT INTO planes (id, tenant_id, nombre, precio_clp) "
+            "VALUES (10, 1, 'Mensual', 30000)"))
+        conn.execute(text(
+            "INSERT INTO solicitudes_planes (id, tenant_id, plan_id) "
+            "VALUES (100, 1, 10)"))
+        conn.execute(text(
+            "INSERT INTO pagos (id, tenant_id, usuario_id, concepto, "
+            " referencia_tipo, referencia_id, monto_clp, moneda, estado, "
+            " proveedor, external_reference, pagado_en) VALUES "
+            "(1000, 1, 1, 'membresia', 'solicitud_plan', 100, 30000, 'CLP', "
+            " 'aprobado', 'mercadopago', 'ext-1000', '2026-11-10 12:00:00'),"
+            "(1001, 1, 2, 'membresia', 'solicitud_plan', 100, 99000, 'CLP', "
+            " 'aprobado', 'mercadopago', 'ext-1001', '2026-11-11 12:00:00'),"
+            "(1002, 1, 999, 'membresia', 'solicitud_plan', 100, 5000, 'CLP', "
+            " 'aprobado', 'mercadopago', 'ext-1002', '2026-11-12 12:00:00')"))
+def test_integracion_resumen_mes_excluye_solo_las_cuentas_de_prueba(tmp_path):
+    from sqlalchemy.orm import Session
+
+    engine = _motor_negocio(tmp_path)
+    _sembrar_negocio(engine)
+    session = Session(bind=engine)
+    try:
+        resumen = svc.resumen_ingreso_mes(session, 1, anio=2026, mes=11)
+        pagos = {p["pago_id"]: p for p in resumen["pagos"]}
+        # El cobro de la cuenta de prueba (1001) NO aparece; el del alumno real
+        # (1000) y el que no tiene usuario (1002, fila huerfana) SI.
+        assert set(pagos) == {1000, 1002}
+        assert pagos[1000]["alumno_id"] == 1
+        assert pagos[1002]["alumno_id"] == 999
+        assert pagos[1002]["nombre"] == "Alumno #999"
+        # El total del mes excluye SOLO los de prueba (30000 + 5000).
+        assert resumen["total_clp"] == 35000
+        assert resumen["total_membresia_clp"] == 35000
+        assert resumen["total_bazar_clp"] == 0
+        assert resumen["cantidad"] == 2
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_integracion_ranking_mes_excluye_la_cuenta_de_prueba(tmp_path):
+    from sqlalchemy.orm import Session
+
+    engine = _motor_negocio(tmp_path)
+    _sembrar_negocio(engine)
+    session = Session(bind=engine)
+    try:
+        ranking = svc.ranking_planes_mes(session, 1, anio=2026, mes=11)
+        assert ranking["total_altas"] == 2
+        assert len(ranking["planes"]) == 1
+        plan = ranking["planes"][0]
+        assert plan["plan_id"] == 10
+        assert plan["altas"] == 2
+        assert plan["total_clp"] == 35000
+    finally:
+        session.close()
+        engine.dispose()

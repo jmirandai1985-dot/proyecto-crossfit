@@ -18,6 +18,10 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   comparación con meses anteriores porque no existe snapshot histórico de
   créditos. Se cuenta UN plan por alumno (el que vence más tarde) para no sumar
   dos veces a la misma persona.
+* **Cuentas de prueba** (`usuarios.es_prueba = true`): sus cobros NO son negocio.
+  Se excluyen del ingreso del mes, de "Ventas Bazar", de "Membresías del mes" y
+  del ranking de planes; el MRR ya las excluía. Un pago SIN usuario se conserva
+  (la plata entró aunque la fila del alumno ya no exista).
 * **Planes de prueba**: no son membresías. No hay un flag dedicado en `planes`
   (`es_comercial` sigue en True para "Prueba"), así que se excluyen por NOMBRE
   (`prueba`/`test`/`trial`) tanto en el ranking como en el MRR: el plan de
@@ -34,8 +38,8 @@ Los cálculos puros (`dias_del_mes`, `agrupar_por_dia`, `serializar_ranking`,
 aislados en `tests/test_dashboard_admin.py`.
 """
 import calendar
+from collections.abc import Sequence
 from datetime import date, timedelta
-from typing import Optional, Sequence
 
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session, aliased
@@ -98,8 +102,21 @@ def _no_es_plan_prueba(columna):
     ])
 
 
-def rango_del_mes(anio: Optional[int] = None, mes: Optional[int] = None,
-                  hoy: Optional[date] = None) -> tuple[date, date, object, object]:
+# -- Cuentas de prueba en las cifras de NEGOCIO ------------------------------
+# `usuarios.es_prueba=true` son cuentas demo/testers: sus cobros no son negocio.
+# Los pagos SIN usuario (dato viejo/huerfano) SI se conservan: la plata entro.
+def es_pago_de_negocio(es_prueba) -> bool:
+    """Regla de negocio: el pago cuenta si el pagador no existe o no es de prueba."""
+    return es_prueba is not True
+
+
+def _pagador_no_es_prueba():
+    """Predicado SQL de la regla: `Usuario` NULL se conserva; prueba se excluye."""
+    return or_(Usuario.id.is_(None), Usuario.es_prueba.is_(False))
+
+
+def rango_del_mes(anio: int | None = None, mes: int | None = None,
+                  hoy: date | None = None) -> tuple[date, date, object, object]:
     """`(primer día, último día, inicio, fin)` del mes pedido, en Chile.
 
     Sin argumentos usa el MES EN CURSO de America/Santiago. Los bordes son
@@ -118,7 +135,7 @@ def rango_del_mes(anio: Optional[int] = None, mes: Optional[int] = None,
 
 
 def dias_del_mes(primer_dia: date, ultimo_dia: date,
-                 hoy: Optional[date] = None) -> list[date]:
+                 hoy: date | None = None) -> list[date]:
     """Días que muestra el panel: el mes en curso hasta HOY; un mes cerrado, completo.
 
     Incluir los días sin cobros (con total 0) es a propósito: el panel muestra
@@ -252,6 +269,9 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
     Reutiliza EXACTAMENTE los helpers de "Pagos del día" (`serializar_pago`,
     `suscripciones_por_pago`, `productos_por_pedido`): un cobro se pinta igual en
     el día y en el mes, sin dos definiciones del mismo dato.
+
+    Excluye los cobros de cuentas `es_prueba=true` (demo/testers); un pago sin
+    usuario asociado se conserva (la plata entró).
     """
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
     filas = (
@@ -261,6 +281,7 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
             SolicitudPlan.tenant_id == Pago.tenant_id,
         ))
         .outerjoin(Usuario, Usuario.id == Pago.usuario_id)
+        .filter(_pagador_no_es_prueba())
         .outerjoin(Plan, Plan.id == SolicitudPlan.plan_id)
         .filter(Pago.tenant_id == tenant_id)
         .filter(Pago.concepto.in_(CONCEPTOS_DEL_DIA))
@@ -298,8 +319,8 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
 
 
 def resumen_ingreso_mes(db: Session, tenant_id: int,
-                        anio: Optional[int] = None,
-                        mes: Optional[int] = None) -> dict:
+                        anio: int | None = None,
+                        mes: int | None = None) -> dict:
     """`GET /admin/ingreso-mes`: cobros aprobados del mes por día.
 
     Incluye TODOS los planes y las ventas del Bazar (las dos viven en `pagos`).
@@ -322,12 +343,14 @@ def resumen_ingreso_mes(db: Session, tenant_id: int,
 
 
 def ranking_planes_mes(db: Session, tenant_id: int,
-                       anio: Optional[int] = None,
-                       mes: Optional[int] = None) -> dict:
+                       anio: int | None = None,
+                       mes: int | None = None) -> dict:
     """`GET /admin/membresias-mes`: ranking de planes PAGADOS vendidos en el mes.
 
     Cuenta cobros de membresía APROBADOS (`pagos`) agrupados por plan y sólo
     incluye `planes.precio_clp > 0`: el plan de prueba gratis no es una venta.
+    Excluye los cobros de cuentas `es_prueba=true` (demo/testers); los de un pago
+    sin usuario se conservan.
     """
     primer_dia, ultimo_dia, inicio, fin = rango_del_mes(anio, mes)
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
@@ -370,6 +393,11 @@ def ranking_planes_mes(db: Session, tenant_id: int,
             plan_suscripcion.id == Suscripcion.plan_id,
             plan_suscripcion.tenant_id == Pago.tenant_id,
         ))
+        .outerjoin(Usuario, and_(
+            Usuario.id == Pago.usuario_id,
+            Usuario.tenant_id == Pago.tenant_id,
+        ))
+        .filter(_pagador_no_es_prueba())
         .filter(Pago.tenant_id == tenant_id)
         .filter(Pago.concepto == CONCEPTO_MEMBRESIA)
         .filter(Pago.estado == ESTADO_APROBADO)
@@ -427,7 +455,7 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
 
 
 def mrr_por_plan(db: Session, tenant_id: int,
-                 fecha: Optional[date] = None) -> dict:
+                 fecha: date | None = None) -> dict:
     """`GET /admin/mrr`: MRR de HOY, con fecha vigente y créditos disponibles.
 
     No hay comparación con el mes anterior: el saldo de créditos es actual y no
@@ -463,7 +491,7 @@ def mrr_por_plan(db: Session, tenant_id: int,
 
 # ── Alumnos ACTIVOS (la base del padrón y del riesgo) ───────────────────────
 def ids_alumnos_activos(db: Session, tenant_id: int,
-                        hoy: Optional[date] = None) -> set[int]:
+                        hoy: date | None = None) -> set[int]:
     """IDs de alumnos con una suscripción VIGENTE HOY (misma regla del Dashboard).
 
     "Activo" = alumno real (`rol='alumno'`, `es_prueba=false`), usuario en estado
@@ -523,7 +551,7 @@ def _filas_alumnos_activos(db: Session, tenant_id: int, hoy: date):
 
 def listar_alumnos_activos(db: Session, tenant_id: int,
                            limite: int = 10,
-                           hoy: Optional[date] = None) -> dict:
+                           hoy: date | None = None) -> dict:
     """`GET /admin/alumnos-activos`: total y los últimos `limite` alumnos activos.
 
     Un alumno puede tener más de una suscripción vigente: se cuenta UNA vez (la
@@ -562,8 +590,8 @@ def listar_alumnos_activos(db: Session, tenant_id: int,
 
 # ── Ocupación del mes POR CLASE (misma fórmula que la tarjeta) ───────────────
 def ocupacion_mes_por_clase(db: Session, tenant_id: int,
-                            anio: Optional[int] = None,
-                            mes: Optional[int] = None) -> dict:
+                            anio: int | None = None,
+                            mes: int | None = None) -> dict:
     """`GET /admin/ocupacion-mes`: asistencias reales / cupo, por clase realizada.
 
     Usa EXACTAMENTE los mismos predicados que
