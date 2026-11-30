@@ -120,6 +120,9 @@ from app.models.suscripcion import Suscripcion
 from app.models.token_migracion_boxmagic import TokenMigracionBoxmagic
 from app.models.usuario import RolUsuario, Usuario
 from app.services import beneficios_service, email_service
+# Hito del box para el bloqueo de Inteligencia de Negocio (6 meses desde la 1ª
+# activación real del padrón). Idempotente y dentro de la misma transacción.
+from app.services.bloqueo_bi import marcar_primera_activacion
 # "¿Hace cuánto no entrena?" = última asistencia REAL (`reservas.asistio`), la misma
 # fuente que el panel de Fidelización y la campaña de inactividad (ver
 # `services/asistencia_real.py`, bug "En riesgo = 251").
@@ -816,6 +819,10 @@ def completar_activacion(
     try:
         db.add(usuario)
         db.flush()
+        # Primera activación REAL del box (link del padrón): se guarda una sola
+        # vez y arranca la ventana de 6 meses del bloqueo de Inteligencia de
+        # Negocio. Va en esta misma transacción: si el alta falla, no queda hito.
+        marcar_primera_activacion(db, candidato.tenant_id, ahora)
         # Uso único del link y cierre del padrón: los tres cambios viajan juntos.
         fila.used_at = ahora
         candidato.estado_boxmagic = ESTADO_BOXMAGIC_COMPLETADO

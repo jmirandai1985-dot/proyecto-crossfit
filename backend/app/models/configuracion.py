@@ -41,6 +41,13 @@ class ConfiguracionNegocio(Base):
     # tiene fecha no se pisa) y sólo cuando el envío terminó con enviados > 0.
     migracion_completada_en = Column(TIMESTAMP(timezone=True), nullable=True)
 
+    # ── Migración 096: primera activación REAL del padrón (bloqueo de BI) ────
+    # Se escribe UNA sola vez en `completar_activacion()` (link del padrón
+    # BoxMagic) y NO se pisa: una segunda activación no reinicia el contador.
+    # Inteligencia de Negocio queda bloqueada 6 meses desde este instante;
+    # NULL = "todavía no se activó ningún alumno" (BI bloqueada sin fecha).
+    bi_primera_activacion_en = Column(TIMESTAMP(timezone=True), nullable=True)
+
     # ── Trazabilidad del último cambio (I1, migración 046) ───────────────────
     # Con DOS admins por box, "quién cambió la cuenta bancaria y cuándo" no puede vivir
     # sólo en `auditoria` (el admin que abre esta pantalla no lee la auditoría): el que
