@@ -9,28 +9,41 @@ defecto hace un dry-run (cuenta y reporta sin borrar). Con
 transacción y termina siempre con ROLLBACK: sirve para medir los conteos reales
 y comprobar el orden de las FK, pero no persiste nada.
 
+Con `--aplicar --confirmar "APLICAR RAMA"` (sólo con `--destino branch`) ejecuta
+ESE MISMO plan en UNA transacción y hace COMMIT únicamente si pasan todos los
+guards; después verifica el resultado en una conexión NUEVA y sólo entonces lo
+da por aplicado. Sin la frase exacta aborta antes de conectarse.
+
 Reglas de selección:
   * seed: correos de la allowlist (rol alumno) + resto: tenant 1 que NO es KEEP,
     NO está protegido y NO está en la allowlist. El resto puede tener cualquier
     rol; la guarda de rol sigue vigente SÓLO para el seed.
   * KEEP_EMAILS (4 cuentas) y protegidos nunca se borran; las KEEP se marcan
     `es_prueba=true` dentro de la misma transacción.
+  * El paso de colgantes tolera que `transacciones_financieras.id=2593` (borrada
+    a mano en la rama) ya no exista: proyecta y borra 48 o 47 según corresponda
+    y 2593 no se agrega a ninguna lista; sólo se compara contra lo proyectado.
 
 Reglas duras (fail-closed):
   * `--destino prod` aborta con código 2 en esta fase.
   * Sin `LIMPIEZA_BRANCH_URL` aborta con código 2.
+  * `--aplicar` sin `--confirmar "APLICAR RAMA"` aborta con código 8.
   * La URL debe ser de Neon y NO puede contener el endpoint de PROD, el de TEST
     ni uno retirado (se comparan contra las constantes de `app.core.config`).
-  * Nunca se borra ni actualiza nada fuera de la transacción de simulación.
+  * Sólo `--aplicar` confirmado persiste cambios (un único COMMIT). El dry-run y
+    la simulación terminan siempre en ROLLBACK.
 
 Códigos de salida:
   0 OK · 2 configuración/guard · 3 protegido/allowlist/rol
-  4 error inesperado · 5 conteos fuera de umbral
+  4 error inesperado · 5 conteos fuera de umbral · 6 colgantes · 7 referencias
+  8 confirmación de --aplicar faltante/incorrecta · 9 verificación post-COMMIT
 
 Uso (desde la raíz del repo):
     py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch --dry-run
     py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch \\
         --simular-transaccion --manifest limpieza_ficticios.csv
+    py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch \
+        --aplicar --confirmar "APLICAR RAMA"
 """
 from __future__ import annotations
 
@@ -67,6 +80,29 @@ TENANT_ID = 1
 MARCA_TS = datetime(2026, 10, 2, 4, 17, 3, 123456, tzinfo=UTC)
 MARCAS_TRANSACCION = ("DEMOPROD%", "DEMOPRODANUAL%", "MLSEED%")
 MAX_USUARIOS_DEFECTO = 700
+
+# Frase exacta que habilita el borrado real (`--aplicar`). Sin ella no hay red.
+CONFIRMAR_APLICAR = "APLICAR RAMA"
+
+# Paso de colgantes: la rama tenía 48 transacciones de suscripción sin respaldo.
+# `transacciones_financieras.id=2593` se borró a mano, así que 47 también es un
+# conteo válido. El id NO entra en ninguna lista de borrado: sólo se reporta la
+# tolerancia y el guard 6 sigue comparando contra lo proyectado en esta corrida.
+TRANSACCIONES_COLGANTES_ESPERADAS = 48
+TRANSACCION_BORRADA_MANUAL = 2593
+# Tras el paso de colgantes lo borrable es uno menos (nunca se proyecta 2593).
+TRANSACCIONES_COLGANTES_MINIMAS = TRANSACCIONES_COLGANTES_ESPERADAS - 1
+
+# Verificación post-COMMIT: conteos que la rama de limpieza debe dejar.
+KEEP_ESPERADAS = 4
+PROTEGIDOS_ESPERADOS = 9
+CANDIDATOS_BOXMAGIC_ESPERADOS = 716
+# Fanny (cuenta KEEP): su pago y su transacción de solicitud de plan son intocables.
+FANNY_USUARIO_ID = 9
+FANNY_CORREO = "jesussport2022@gmail.com"
+FANNY_PAGO_ID = 30
+FANNY_TRANSACCION_ID = 2643
+FANNY_REFERENCIA_TIPO = "solicitud_plan"
 
 # Tablas que en una fase posterior se vaciarán COMPLETAS. En esta fase sólo se
 # reporta cuántas filas tiene cada una: no se vacía ninguna.
@@ -153,6 +189,8 @@ EXIT_INESPERADO = 4
 EXIT_CONTEO = 5
 EXIT_COLGANTES = 6
 EXIT_REFERENCIAS = 7
+EXIT_CONFIRMACION = 8
+EXIT_VERIFICACION = 9
 
 
 class ErrorConfig(RuntimeError):
@@ -173,6 +211,14 @@ class ErrorColgantes(RuntimeError):
 
 class ErrorReferencias(RuntimeError):
     """Quedaron referencias colgantes después de la simulación."""
+
+
+class ErrorConfirmacion(RuntimeError):
+    """`--aplicar` se pidió sin la frase exacta de `--confirmar`."""
+
+
+class ErrorVerificacion(RuntimeError):
+    """La verificación post-COMMIT no cuadra con lo que la limpieza debía dejar."""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -846,6 +892,25 @@ def validar_guard_7(refs_despues) -> None:
             f"({detalle}); abortando con código 7.")
 
 
+def describir_colgantes(cantidad) -> str:
+    """Texto del paso de colgantes que tolera la ausencia de 2593 sin abortar.
+
+    48 es el total histórico de la rama; 47 es válido porque 2593 se borró a
+    mano. Cualquier otro conteo sólo se reporta: el guard 6 compara lo borrado
+    contra lo proyectado en esta corrida.
+    """
+    n = int(cantidad or 0)
+    if n == TRANSACCIONES_COLGANTES_ESPERADAS:
+        return f"esperadas {TRANSACCIONES_COLGANTES_ESPERADAS}"
+    if n == TRANSACCIONES_COLGANTES_MINIMAS:
+        return (f"esperadas {TRANSACCIONES_COLGANTES_ESPERADAS} o "
+                f"{TRANSACCIONES_COLGANTES_MINIMAS}: la "
+                f"{TRANSACCION_BORRADA_MANUAL} ya no existe y se tolera")
+    return (f"fuera del rango {TRANSACCIONES_COLGANTES_MINIMAS}-"
+            f"{TRANSACCIONES_COLGANTES_ESPERADAS}; el guard 6 compara contra lo "
+            "proyectado en esta corrida")
+
+
 def contar_pasos(conn, pasos: Sequence[Paso]) -> dict:
     """Filas que borraría cada paso (dry-run: SELECT count con el mismo WHERE)."""
     return {
@@ -950,6 +1015,102 @@ def contar_referencias_colgantes(conn) -> dict:
             "   (SELECT 1 FROM solicitudes_planes sp WHERE sp.id = pg.referencia_id)))",
             {"tenant": TENANT_ID}),
     }
+
+
+def verificar_fanny(conn) -> list:
+    """Fanny (usuario 9, KEEP) y su pago 30 / transacción 2643 deben seguir intactos.
+
+    Devuelve la lista de fallos (vacía = todo intacto). Sólo lee.
+    """
+    fallos = []
+    usuario = _exec(
+        conn,
+        "SELECT id, correo FROM usuarios WHERE tenant_id = :tenant AND id = :id",
+        {"tenant": TENANT_ID, "id": FANNY_USUARIO_ID},
+    ).fetchone()
+    if usuario is None:
+        fallos.append(f"Fanny: falta el usuario {FANNY_USUARIO_ID}")
+    elif normalizar_correo(usuario.correo) != FANNY_CORREO:
+        fallos.append(
+            f"Fanny: el usuario {FANNY_USUARIO_ID} tiene otro correo "
+            f"({usuario.correo})")
+
+    pago = _exec(
+        conn,
+        "SELECT id, usuario_id FROM pagos WHERE tenant_id = :tenant AND id = :id",
+        {"tenant": TENANT_ID, "id": FANNY_PAGO_ID},
+    ).fetchone()
+    if pago is None:
+        fallos.append(f"Fanny: falta el pago {FANNY_PAGO_ID}")
+    elif int(pago.usuario_id or 0) != FANNY_USUARIO_ID:
+        fallos.append(
+            f"Fanny: el pago {FANNY_PAGO_ID} quedó con usuario_id="
+            f"{pago.usuario_id}")
+
+    transaccion = _exec(
+        conn,
+        "SELECT id, referencia_tipo FROM transacciones_financieras "
+        "WHERE tenant_id = :tenant AND id = :id",
+        {"tenant": TENANT_ID, "id": FANNY_TRANSACCION_ID},
+    ).fetchone()
+    if transaccion is None:
+        fallos.append(f"Fanny: falta la transacción {FANNY_TRANSACCION_ID}")
+    elif (transaccion.referencia_tipo or "") != FANNY_REFERENCIA_TIPO:
+        fallos.append(
+            f"Fanny: la transacción {FANNY_TRANSACCION_ID} cambió de "
+            f"referencia_tipo ({transaccion.referencia_tipo})")
+    return fallos
+
+
+def verificar_post_commit(conn, plan, resultado) -> list:
+    """Relee la rama en una conexión NUEVA y confirma que el COMMIT dejó lo esperado.
+
+    Devuelve la lista de fallos (vacía = la limpieza quedó aplicada). No modifica
+    nada: es la verificación posterior al único COMMIT del modo `--aplicar`.
+    """
+    fallos = []
+    filas = leer_usuarios_tenant(conn)
+    clasificacion = clasificar_usuarios(filas)
+
+    restantes = clasificacion["borrar"]
+    if restantes:
+        fallos.append(
+            f"quedan {len(restantes)} usuarios a borrar (debe ser 0)")
+
+    keep = clasificacion["keep"]
+    if len(keep) != KEEP_ESPERADAS:
+        fallos.append(f"KEEP presentes {len(keep)}; se esperan {KEEP_ESPERADAS}")
+    sin_marca = [u.get("correo") for u in keep if not u.get("es_prueba")]
+    if sin_marca:
+        fallos.append(f"KEEP sin es_prueba=true: {', '.join(sin_marca)}")
+
+    protegidos_antes = {int(u["id"]) for u in plan.get("protegidos") or ()}
+    protegidos_ahora = {int(u["id"]) for u in clasificacion["protegidos"]}
+    faltan = sorted(protegidos_antes - protegidos_ahora)
+    if faltan:
+        fallos.append(f"protegidos faltantes tras el COMMIT: {faltan}")
+    if len(protegidos_ahora) != PROTEGIDOS_ESPERADOS:
+        fallos.append(
+            f"protegidos presentes {len(protegidos_ahora)}; se esperan "
+            f"{PROTEGIDOS_ESPERADOS}")
+
+    candidatos = contar_candidatos(conn)
+    if candidatos != CANDIDATOS_BOXMAGIC_ESPERADOS:
+        fallos.append(
+            f"candidatos_boxmagic {candidatos}; se esperan "
+            f"{CANDIDATOS_BOXMAGIC_ESPERADOS}")
+
+    refs = contar_referencias_colgantes(conn)
+    if sum(refs.values()) != 0:
+        fallos.append(f"referencias colgantes tras el COMMIT: {refs}")
+
+    if int(resultado.get("keep_marcadas", 0)) != KEEP_ESPERADAS:
+        fallos.append(
+            f"el UPDATE KEEP afectó {resultado.get('keep_marcadas')} filas; "
+            f"se esperan {KEEP_ESPERADAS}")
+
+    fallos.extend(verificar_fanny(conn))
+    return fallos
 
 
 def clases_reales_a_recalcular(conn, ids_usuarios: Sequence[int],
@@ -1064,11 +1225,30 @@ def parsear_args(argv=None):
                       help="Cuenta y reporta sin borrar (modo por defecto).")
     modo.add_argument("--simular-transaccion", action="store_true",
                       help="Ejecuta los DELETE dentro de una transacción y hace ROLLBACK.")
+    modo.add_argument("--aplicar", action="store_true",
+                      help="Ejecuta el plan y hace COMMIT si pasan los guards; "
+                           f"exige --confirmar '{CONFIRMAR_APLICAR}'.")
+    parser.add_argument("--confirmar", default="",
+                        help=f"Frase exacta requerida con --aplicar: '{CONFIRMAR_APLICAR}'.")
     parser.add_argument("--manifest", metavar="RUTA.csv", default=None,
                         help="Escribe id, correo, rol, created_at y motivo.")
     parser.add_argument("--max-usuarios", type=int, default=MAX_USUARIOS_DEFECTO,
                         help=f"Máximo de usuarios a borrar (default {MAX_USUARIOS_DEFECTO}).")
     return parser.parse_args(argv)
+
+
+def validar_confirmacion_aplicar(args) -> None:
+    """Gate de `--aplicar`: exige `--confirmar` idéntico a `APLICAR RAMA`.
+
+    Corre ANTES de leer la URL y de abrir la conexión: sin la frase exacta no
+    hay ningún intento de red.
+    """
+    if not getattr(args, "aplicar", False):
+        return
+    if str(getattr(args, "confirmar", "") or "") != CONFIRMAR_APLICAR:
+        raise ErrorConfirmacion(
+            "el modo --aplicar exige --confirmar "
+            f"\"{CONFIRMAR_APLICAR}\" (exacto). No se conectó a ninguna URL.")
 
 
 
@@ -1204,7 +1384,8 @@ def _imprimir_vaciados(antes: dict, despues: dict | None = None) -> None:
 def _imprimir_transacciones_colgantes(filas: Sequence[dict], monto_total) -> None:
     """Lista COMPLETA de transacciones_financieras que se borrarán en el paso nuevo."""
     print(f"\n[transacciones_financieras colgantes a borrar] "
-          f"filas={len(filas)} monto_total={monto_total}")
+          f"filas={len(filas)} ({describir_colgantes(len(filas))}) "
+          f"monto_total={monto_total}")
     imprimir_tabla(
         ("id", "tipo", "monto", "fecha", "referencia_id", "usuario_id",
          "correo", "rol"),
@@ -1393,10 +1574,13 @@ def ejecutar_dry_run(conn, plan) -> int:
     return EXIT_OK
 
 
-def ejecutar_simulacion(conn, plan) -> int:
-    """Ejecuta UPDATE KEEP + DELETE en la transacción y mide el resultado real.
+def ejecutar_plan_aplicado(conn, plan) -> dict:
+    """Ejecuta UPDATE KEEP + colgantes + DELETE y mide el resultado real.
 
-    NO hace commit: main hace ROLLBACK siempre, incluso si todo salió bien.
+    NO hace commit ni rollback: devuelve el resultado medido para que main
+    revierta (dry-run/simulación) o confirme con COMMIT (`--aplicar`). Levanta
+    ErrorReferencias (código 7) si el guard 7 falla; los demás fallos vuelven en
+    `resultado["fallos"]` con `resultado["codigo"] = EXIT_CONTEO`.
     """
     tablas = list(dict.fromkeys(
         [p.tabla for p in plan["pasos"]] + list(TABLAS_CASCADA_SIN_PASO)))
@@ -1513,12 +1697,121 @@ def ejecutar_simulacion(conn, plan) -> int:
         print("\n[conteos fuera de umbral]")
         for motivo in fallos:
             print(f"  - {motivo}")
-        print("[simulación] ROLLBACK: no se persiste ningún cambio.")
-        return EXIT_CONTEO
 
-    print(f"\n[simulación] UPDATE KEEP ({keep_marcadas}) + "
-          f"{borradas_colgantes} transacciones colgantes + DELETE ejecutados y "
-          "verificados. main hará ROLLBACK: no se persiste ningún cambio.")
+    return {
+        "codigo": EXIT_CONTEO if fallos else EXIT_OK,
+        "fallos": fallos,
+        "keep_marcadas": keep_marcadas,
+        "keep_true_antes": keep_true_antes,
+        "keep_true_despues": keep_true_despues,
+        "borradas_colgantes": borradas_colgantes,
+        "directos": directos,
+        "cascada": cascada,
+        "conceptos_despues": conceptos_despues,
+        "candidatos_despues": candidatos_despues,
+        "tokens_despues": tokens_despues,
+        "promos_reales_despues": promos_reales_despues,
+        "huerfanos_antes": huerfanos_antes,
+        "huerfanos_despues": huerfanos_despues,
+        "refs_antes": refs_antes,
+        "refs_despues": refs_despues,
+        "vaciados_antes": vaciados_antes,
+        "vaciados_despues": contar_vaciados(conn),
+    }
+
+
+def ejecutar_simulacion(conn, plan) -> int:
+    """Ejecuta el plan y deja que main haga ROLLBACK, incluso si todo salió bien."""
+    resultado = ejecutar_plan_aplicado(conn, plan)
+    if resultado["codigo"] != EXIT_OK:
+        print("[simulación] ROLLBACK: no se persiste ningún cambio.")
+        return resultado["codigo"]
+
+    print(f"\n[simulación] UPDATE KEEP ({resultado['keep_marcadas']}) + "
+          f"{resultado['borradas_colgantes']} transacciones colgantes + DELETE "
+          "ejecutados y verificados. main hará ROLLBACK: no se persiste ningún "
+          "cambio.")
+    return EXIT_OK
+
+
+def _imprimir_resumen_aplicado(plan, resultado) -> None:
+    """Resumen final del modo aplicar: conteos antes/después y lista de borrados."""
+    refs_antes = sum(plan["refs_antes"].values())
+    refs_despues = sum(resultado["refs_despues"].values())
+    colgantes = len(plan["transacciones_colgantes"])
+    print("\n" + "=" * 74)
+    print("  RESUMEN DE LA LIMPIEZA APLICADA (COMMIT EN LA RAMA)")
+    print("=" * 74)
+    print(f"  usuarios borrados: {plan['antes']['a_borrar']} "
+          f"(seed {plan['antes']['seed']} + resto {plan['antes']['resto']})")
+    print(f"  KEEP marcadas es_prueba=true: {resultado['keep_marcadas']} "
+          f"(antes {resultado['keep_true_antes']}, después "
+          f"{resultado['keep_true_despues']})")
+    print(f"  protegidos intactos: {resultado['conceptos_despues']['protegidos']}")
+    print(f"  transacciones colgantes: proyectadas {colgantes} "
+          f"({describir_colgantes(colgantes)}), borradas "
+          f"{resultado['borradas_colgantes']}, monto "
+          f"{plan['monto_transacciones_colgantes']}")
+    print(f"  referencias colgantes antes: {refs_antes} | después: {refs_despues}")
+    print(f"  candidatos_boxmagic: {plan['candidatos_antes']} -> "
+          f"{resultado['candidatos_despues']}")
+    print(f"  tokens_migracion_boxmagic: {plan['tokens_antes']} -> "
+          f"{resultado['tokens_despues']}")
+    _imprimir_movimientos(plan["pasos"], resultado["directos"],
+                          resultado["cascada"])
+    _imprimir_usuarios(plan["antes"], resultado["conceptos_despues"],
+                       plan["candidatos_antes"], resultado["candidatos_despues"])
+    _imprimir_vaciados(resultado["vaciados_antes"], resultado["vaciados_despues"])
+    _imprimir_lista_borrado(plan["borrar"])
+    print("\n[verificación] conexión nueva: usuarios a borrar=0, "
+          f"KEEP es_prueba=true={KEEP_ESPERADAS}, "
+          f"protegidos={PROTEGIDOS_ESPERADOS}, "
+          f"candidatos_boxmagic={CANDIDATOS_BOXMAGIC_ESPERADOS}, "
+          "referencias colgantes=0, Fanny intacta (usuario 9 / pago 30 / "
+          "transacción 2643).")
+    print("[aplicar] limpieza APLICADA en la rama (único COMMIT).")
+
+
+def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "") -> int:
+    """Modo `--aplicar`: ejecuta el plan, hace COMMIT y verifica en otra conexión.
+
+    Si un guard falla, revierte y devuelve su código. Si la verificación
+    post-COMMIT no cuadra, imprime el error y devuelve EXIT_VERIFICACION (9) sin
+    dar la limpieza por aplicada.
+    """
+    resultado = ejecutar_plan_aplicado(conn, plan)
+    if resultado["codigo"] != EXIT_OK:
+        if trans.is_active:
+            trans.rollback()
+        print("\n[aplicar] ROLLBACK: los guards no pasaron; 0 cambios persistidos.")
+        return resultado["codigo"]
+
+    trans.commit()
+    print(f"\n[aplicar] COMMIT: UPDATE KEEP ({resultado['keep_marcadas']}) + "
+          f"{resultado['borradas_colgantes']} transacciones colgantes + DELETE "
+          "persistidos en la rama.")
+
+    fallos = []
+    verif_conn = None
+    try:
+        verif_conn = engine.connect()
+        fallos = verificar_post_commit(verif_conn, plan, resultado)
+    except Exception as exc:  # noqa: BLE001 - la verificación no debe tumbar el proceso
+        fallos = [("no se pudo verificar en una conexión nueva: "
+                   f"{type(exc).__name__}: {_sanitizar(exc, url)}")]
+    finally:
+        with contextlib.suppress(Exception):
+            if verif_conn is not None:
+                verif_conn.close()
+
+    if fallos:
+        print("\n[verificación] ERROR (código 9): el COMMIT no dejó lo esperado.")
+        for motivo in fallos:
+            print(f"  - {motivo}")
+        print("[verificación] Revisar la rama: la limpieza NO se da por aplicada.")
+        return EXIT_VERIFICACION
+
+    _imprimir_resumen_aplicado(plan, resultado)
     return EXIT_OK
 
 
@@ -1526,13 +1819,15 @@ def ejecutar_simulacion(conn, plan) -> int:
 #  MAIN
 # ══════════════════════════════════════════════════════════════════════════
 def main(argv=None) -> int:
-    """Punto de entrada. Nunca hace commit ni toca una URL fuera de la rama."""
+    """Punto de entrada. Sólo `--aplicar` confirmado hace COMMIT, y sólo en la rama."""
     args = parsear_args(argv)
     simular = bool(args.simular_transaccion)
+    aplicar = bool(args.aplicar)
+    modo = "APLICAR" if aplicar else ("simulación" if simular else "dry-run")
     print("=" * 74)
     print("  LIMPIEZA FASE 1 - FICTICIOS + RESTO (KEEP PROTEGIDO)")
     print("=" * 74)
-    print(f"destino={args.destino}  modo={'simulación' if simular else 'dry-run'}")
+    print(f"destino={args.destino}  modo={modo}")
     print(f"tenant={TENANT_ID}  max_usuarios={args.max_usuarios}")
 
     if args.destino == "prod":
@@ -1541,6 +1836,11 @@ def main(argv=None) -> int:
     if args.max_usuarios <= 0:
         print("[guard] ABORTADO: --max-usuarios debe ser mayor que 0.")
         return EXIT_CONFIG
+    try:
+        validar_confirmacion_aplicar(args)
+    except ErrorConfirmacion as exc:
+        print(f"[guard] ABORTADO (código {EXIT_CONFIRMACION}): {_sanitizar(exc)}")
+        return EXIT_CONFIRMACION
 
     url = ""
     try:
@@ -1563,6 +1863,8 @@ def main(argv=None) -> int:
         conn = engine.connect()
         trans = conn.begin()
         plan = preparar_plan(conn, args)
+        if aplicar:
+            return _aplicar_y_verificar(engine, conn, trans, plan, url)
         codigo = ejecutar_simulacion(conn, plan) if simular else ejecutar_dry_run(conn, plan)
         if trans.is_active:
             trans.rollback()

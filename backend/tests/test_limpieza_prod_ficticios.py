@@ -9,21 +9,34 @@ Qué fija este archivo:
      administrativos, y el límite de usuarios se respeta.
   E. El orden de borrado es hijos → padres y los manifests no llevan datos
      sensibles.
-  F. El script NO tiene `.commit(` ni usa `settings.DATABASE_URL` ni
-     `app.db.database`: la fase 1 sólo puede hacer ROLLBACK.
+  F. El script NO usa `settings.DATABASE_URL` ni `app.db.database` y hace UN
+     único `.commit(`, dentro del modo `--aplicar` confirmado.
+  G. Transacciones colgantes: sólo suscripciones de usuarios del set, nunca las
+     de Fanny (solicitud_plan) ni solicitudes_planes ajenas.
+  H. `--aplicar` exige `--confirmar "APLICAR RAMA"` (código 8) antes de conectar
+     y sólo corre con `--destino branch`.
+  I. Integración (SQLite temporal, toca datos): el plan completo se aplica con
+     COMMIT, tolera la ausencia de 2593 (47 colgantes), verifica en una conexión
+     nueva y deja a Fanny intacta (usuario 9, pago 30, transacción 2643).
 
 Correr (aislado, sin conftest ni servidor):
     py -3.12 -m pytest backend/tests/test_limpieza_prod_ficticios.py -q --noconftest
+Correr sólo la integración de este archivo:
+    py -3.12 -m pytest backend/tests/test_limpieza_prod_ficticios.py -q --noconftest -k integracion
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import csv
 import importlib.util
+import json
+import re
 import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -437,14 +450,37 @@ def test_sanitizar_oculta_url_y_password():
     assert "postgresql://" not in texto_sin_param
 
 
-# ── F. La fase 1 no puede persistir nada ────────────────────────────────────
-def test_el_script_no_hace_commit_y_solo_usa_la_url_de_la_rama():
+# ── F. El único COMMIT vive en el modo aplicar confirmado ───────────────────
+def _rango_funcion(nombre: str) -> tuple:
+    """(primera, última) línea del `def nombre` del script, vía AST."""
+    arbol = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    for nodo in ast.walk(arbol):
+        if isinstance(nodo, ast.FunctionDef) and nodo.name == nombre:
+            return nodo.lineno, nodo.end_lineno
+    raise AssertionError(f"no se encontró la función {nombre} en el script")
+
+
+def test_el_script_solo_hace_commit_en_el_modo_aplicar_confirmado():
     fuente = SCRIPT.read_text(encoding="utf-8")
-    assert ".commit(" not in fuente
     assert "settings.DATABASE_URL" not in fuente
     assert "app.db.database" not in fuente
     assert "LIMPIEZA_BRANCH_URL" in fuente
-    assert "ROLLBACK" in fuente or "rollback" in fuente
+    assert "rollback" in fuente.lower()
+
+    lineas = fuente.splitlines()
+    commits = [i for i, linea in enumerate(lineas, 1) if ".commit(" in linea]
+    assert len(commits) == 1, commits
+    inicio, fin = _rango_funcion("_aplicar_y_verificar")
+    assert inicio <= commits[0] <= fin
+
+    # El gate de --confirmar corre antes de leer la URL: sin la frase no hay red.
+    linea_gate = next(
+        i for i, linea in enumerate(lineas, 1)
+        if "validar_confirmacion_aplicar(args)" in linea)
+    linea_url = next(
+        i for i, linea in enumerate(lineas, 1)
+        if linea.strip() == "url = obtener_url_rama()")
+    assert linea_gate < linea_url
 
 
 # ── G. Transacciones financieras colgantes ──────────────────────────────────
@@ -584,4 +620,478 @@ def test_main_mapea_guard_6_a_codigo_6(monkeypatch):
 def test_main_mapea_guard_7_a_codigo_7(monkeypatch):
     assert _main_con_preparar_que_falla(
         monkeypatch, mod.ErrorReferencias("quedan colgantes")) == mod.EXIT_REFERENCIAS
+
+
+# ── H. Modo --aplicar: gate de confirmación (sin conexión) ──────────────────
+def test_validar_confirmacion_exige_la_frase_exacta():
+    mod.validar_confirmacion_aplicar(
+        SimpleNamespace(aplicar=True, confirmar="APLICAR RAMA"))
+    for frase in ("", "APLICAR", "aplicar rama", "APLICAR RAMA ", "APLICAR  RAMA",
+                  "APLICAR RAMA!"):
+        with pytest.raises(mod.ErrorConfirmacion):
+            mod.validar_confirmacion_aplicar(
+                SimpleNamespace(aplicar=True, confirmar=frase))
+    # Sin --aplicar la frase no habilita nada ni molesta.
+    mod.validar_confirmacion_aplicar(
+        SimpleNamespace(aplicar=False, confirmar=""))
+
+
+def test_aplicar_sin_confirmar_aborta_con_codigo_8_sin_conectar(monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_BRANCH_URL", raising=False)
+
+    def _no_conectar(url):
+        raise AssertionError("--aplicar sin confirmar no debe crear el engine")
+
+    monkeypatch.setattr(mod, "crear_engine", _no_conectar)
+    assert mod.main(["--destino", "branch", "--aplicar"]) == mod.EXIT_CONFIRMACION
+    assert mod.EXIT_CONFIRMACION == 8
+    assert "confirmar" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("frase", ["", "APLICAR", "aplicar rama", "APLICAR RAMA ",
+                                   "APLICAR RAMA!"])
+def test_aplicar_con_confirmacion_incorrecta_aborta_con_codigo_8(
+        monkeypatch, frase, capsys):
+    monkeypatch.delenv("LIMPIEZA_BRANCH_URL", raising=False)
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: pytest.fail("no debe crear el engine sin la frase exacta"))
+    argumentos = ["--destino", "branch", "--aplicar"]
+    if frase:
+        argumentos += ["--confirmar", frase]
+    assert mod.main(argumentos) == mod.EXIT_CONFIRMACION
+    assert "código 8" in capsys.readouterr().out
+
+
+def test_aplicar_con_destino_prod_aborta_con_codigo_2(capsys):
+    assert mod.main(["--destino", "prod", "--aplicar",
+                     "--confirmar", "APLICAR RAMA"]) == mod.EXIT_CONFIG
+    assert mod.EXIT_CONFIG == 2
+    assert "BLOQUEADO" in capsys.readouterr().out
+
+
+def test_confirmar_solo_no_habilita_el_modo_aplicar(monkeypatch):
+    """Sin `--aplicar` la frase no cambia el modo: sigue siendo dry-run."""
+    monkeypatch.delenv("LIMPIEZA_BRANCH_URL", raising=False)
+    assert mod.main(["--destino", "branch", "--dry-run",
+                     "--confirmar", "APLICAR RAMA"]) == mod.EXIT_CONFIG
+
+
+def test_aplicar_no_commitea_si_un_guard_falla(monkeypatch):
+    eventos = []
+
+    class _Trans:
+        is_active = True
+
+        def rollback(self):
+            eventos.append("rollback")
+
+        def commit(self):
+            eventos.append("commit")
+
+    monkeypatch.setattr(mod, "ejecutar_plan_aplicado",
+                        lambda conn, plan: {"codigo": mod.EXIT_CONTEO})
+    codigo = mod._aplicar_y_verificar(None, None, _Trans(), {})
+    assert codigo == mod.EXIT_CONTEO
+    assert eventos == ["rollback"]
+
+
+def test_main_mapea_la_verificacion_post_commit_a_codigo_9(monkeypatch, capsys):
+    monkeypatch.setenv(
+        "LIMPIEZA_BRANCH_URL",
+        "postgresql://usuario:secreto@ep-rama-test.neon.tech/db")
+    monkeypatch.setattr(mod, "cargar_ids_entorno", lambda: {
+        "prod": "ep-prod-falso", "prod_ids": ("ep-prod-falso",),
+        "test_ids": ("ep-test-falso",), "retirados": (), "urls": (),
+    })
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: create_engine("sqlite://", poolclass=NullPool))
+    monkeypatch.setattr(mod, "preparar_plan", lambda conn, args: {"vacio": True})
+    monkeypatch.setattr(mod, "_aplicar_y_verificar",
+                        lambda *args, **kwargs: mod.EXIT_VERIFICACION)
+    assert mod.main(["--destino", "branch", "--aplicar",
+                     "--confirmar", "APLICAR RAMA"]) == mod.EXIT_VERIFICACION
+    assert mod.EXIT_VERIFICACION == 9
+
+
+def test_describir_colgantes_tolera_48_o_47():
+    assert "48" in mod.describir_colgantes(48)
+    texto_47 = mod.describir_colgantes(47)
+    assert "47" in texto_47
+    assert str(mod.TRANSACCION_BORRADA_MANUAL) in texto_47
+    # Un conteo inesperado sólo se reporta: no aborta por sí mismo.
+    assert "47" in mod.describir_colgantes(0)
+    assert mod.TRANSACCIONES_COLGANTES_MINIMAS == 47
+
+
+# ── I. Integración: aplicar completa sobre un esquema SQLite temporal ───────
+# El esquema replica las columnas que usan los pasos, los guards y los conteos.
+# No hay 2593: el caso cubre justamente su ausencia en la rama.
+def _traducir_sql_pg(sql: str, params) -> tuple:
+    """Traduce `= ANY(:x)` / `<> ALL(:x)` (PostgreSQL) a `json_each` (SQLite).
+
+    Lo usan SÓLO los tests locales: el script sigue hablando SQL de PostgreSQL.
+    """
+    valores = dict(params or {})
+    nombres = set()
+
+    def _sustituir(operador):
+        def _reemplazo(match):
+            nombre = match.group(1)
+            nombres.add(nombre)
+            return f"{operador} (SELECT value FROM json_each(:{nombre}))"
+        return _reemplazo
+
+    traducido = re.sub(r"= ANY\(:(\w+)\)", _sustituir("IN"), sql)
+    traducido = re.sub(r"<> ALL\(:(\w+)\)", _sustituir("NOT IN"), traducido)
+    for nombre in nombres:
+        valores[nombre] = json.dumps(valores[nombre])
+    # SQLite no adapta `datetime` sin avisar: en estos tests la marca sólo se
+    # compara contra una tabla vacía, así que basta el ISO.
+    for nombre, valor in list(valores.items()):
+        if isinstance(valor, datetime):
+            valores[nombre] = valor.isoformat()
+    return traducido, valores
+
+
+@pytest.fixture
+def pg_compatible(monkeypatch):
+    """Corre `_exec`/`_exec_in` del script sobre SQLite (sólo en estos tests)."""
+    from sqlalchemy import bindparam
+
+    def _exec_sqlite(conn, sql, params=None):
+        traducido, valores = _traducir_sql_pg(sql, params)
+        return conn.execute(text(traducido), valores)
+
+    def _exec_in_sqlite(conn, sql, params, nombres):
+        consulta = text(sql)
+        for nombre in nombres:
+            consulta = consulta.bindparams(bindparam(nombre, expanding=True))
+        return conn.execute(consulta, params or {})
+
+    monkeypatch.setattr(mod, "_exec", _exec_sqlite)
+    monkeypatch.setattr(mod, "_exec_in", _exec_in_sqlite)
+
+
+_ESQUEMA_LIMPIEZA = {
+    "usuarios": ("id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, "
+                 "correo TEXT NOT NULL, rol TEXT NOT NULL, created_at TEXT, "
+                 "es_prueba INTEGER NOT NULL DEFAULT 0"),
+    "notificaciones": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "notificaciones_enviadas": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "solicitudes_planes": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                           "alumno_id INTEGER, aprobado_por INTEGER, "
+                           "plan_id INTEGER, estado TEXT"),
+    "asistencias": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                    "usuario_id INTEGER, clase_id INTEGER"),
+    "reservas": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                 "alumno_id INTEGER, clase_id INTEGER"),
+    "cobertura_emergencia": ("id INTEGER PRIMARY KEY, coach_id INTEGER, "
+                             "usuario_id INTEGER, coach_original_id INTEGER, "
+                             "clase_id INTEGER"),
+    "hitos_alumno": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "historial_rm": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "wod_resultados": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "beneficios": "id INTEGER PRIMARY KEY, tenant_id INTEGER, alumno_id INTEGER",
+    "creditos_referido": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "premios_tramo_ciclo": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "promociones_referidos_detectadas": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "referidos_aplicados": ("id INTEGER PRIMARY KEY, usuario_invitador_id INTEGER, "
+                            "usuario_invitado_id INTEGER"),
+    "codigos_referido": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "invitaciones": ("id INTEGER PRIMARY KEY, enviado_por_usuario_id INTEGER, "
+                     "usuario_registrado_id INTEGER"),
+    "avisos_marketing": "id INTEGER PRIMARY KEY, creado_por INTEGER",
+    "pagos_eventos": "id INTEGER PRIMARY KEY, pago_id INTEGER",
+    "pagos": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, usuario_id INTEGER, "
+              "referencia_tipo TEXT, referencia_id INTEGER"),
+    "pedidos": "id INTEGER PRIMARY KEY, tenant_id INTEGER, alumno_id INTEGER",
+    "suspensiones_plan": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "suscripciones": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                      "usuario_id INTEGER"),
+    "promociones_recuperacion": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                                 "usuario_id INTEGER, candidato_id INTEGER"),
+    "retencion_alumnos": "id INTEGER PRIMARY KEY, alumno_id INTEGER",
+    "churn_gestion": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "predictions_churn": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                          "usuario_id INTEGER"),
+    "segmentacion_alumnos": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                             "usuario_id INTEGER"),
+    "password_reset_tokens": "id INTEGER PRIMARY KEY, usuario_id INTEGER",
+    "auditoria": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                  "usuario_id INTEGER"),
+    "transacciones_financieras": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                                  "tipo TEXT, categoria TEXT, monto INTEGER, "
+                                  "descripcion TEXT, referencia_tipo TEXT, "
+                                  "referencia_id INTEGER, fecha TEXT"),
+    "clases": "id INTEGER PRIMARY KEY, tenant_id INTEGER, created_at TEXT",
+    "coach_disciplinas": "id INTEGER PRIMARY KEY, coach_id INTEGER",
+    "candidatos_boxmagic": ("id INTEGER PRIMARY KEY, tenant_id INTEGER, "
+                            "correo TEXT"),
+    "tokens_migracion_boxmagic": "id INTEGER PRIMARY KEY, candidato_id INTEGER",
+    "daily_kpis": "id INTEGER PRIMARY KEY, tenant_id INTEGER",
+    "monthly_kpis": "id INTEGER PRIMARY KEY, tenant_id INTEGER",
+    "predictions_forecast": "id INTEGER PRIMARY KEY, tenant_id INTEGER",
+    "ml_modelos": "id INTEGER PRIMARY KEY, tenant_id INTEGER",
+}
+
+# La rama tiene 716 candidatos del padrón: no se toca ninguno.
+_CANDIDATOS_BOXMAGIC = 716
+# Colgantes históricos sin la 2593 (borrada a mano en la rama).
+_COLGANTES_SIN_2593 = 47
+
+
+def _crear_esquema(conn) -> None:
+    for tabla, columnas in _ESQUEMA_LIMPIEZA.items():
+        conn.execute(text(f"CREATE TABLE {tabla} ({columnas})"))
+
+
+def _sembrar_limpieza(conn) -> None:
+    """Un ficticio, 4 KEEP (Fanny = 9), 9 protegidos, 716 candidatos y colgantes."""
+    usuarios = [
+        (1, "demo.prod.1@example.com", "alumno"),
+        (2, "jesusmiranda26@gmail.com", "administrador"),
+        (3, "jmirandai1985@gmail.com", "alumno"),
+        (4, "jesusmirandaiturriaga@gmail.com", "alumno"),
+        (5, "demo.admin@urbanbox.cl", "administrador"),
+        (6, "demo.coach@urbanbox.cl", "coach"),
+        (7, "demo.alumno@urbanbox.cl", "alumno"),
+        (8, "perez.patricio89@gmail.com", "alumno"),
+        (9, "jesussport2022@gmail.com", "coach"),
+        (10, "perez.patricio89+alumno@gmail.com", "alumno"),
+        (11, "perez.patricio89+coach@gmail.com", "coach"),
+        (12, "sebamedina2022@gmail.com", "alumno"),
+        (13, "sebamedina2022+alumno@gmail.com", "alumno"),
+        (14, "perez.patricio.89+coach@gmail.com", "coach"),
+    ]
+    conn.execute(
+        text("INSERT INTO usuarios (id, tenant_id, correo, rol, created_at, es_prueba) "
+             "VALUES (:id, 1, :correo, :rol, '2026-11-01', 0)"),
+        [{"id": i, "correo": c, "rol": r} for i, c, r in usuarios])
+
+    conn.execute(text(
+        "INSERT INTO suscripciones (id, tenant_id, usuario_id) VALUES (2249, 1, 1)"))
+    conn.execute(
+        text("INSERT INTO transacciones_financieras (id, tenant_id, tipo, categoria, "
+             "monto, descripcion, referencia_tipo, referencia_id, fecha) "
+             "VALUES (:id, 1, 'ingreso', 'membresia', 1000, NULL, 'suscripcion', "
+             "2249, '2026-11-02')"),
+        [{"id": 1000 + i} for i in range(_COLGANTES_SIN_2593)])
+    conn.execute(text(
+        "INSERT INTO transacciones_financieras (id, tenant_id, tipo, categoria, "
+        "monto, descripcion, referencia_tipo, referencia_id, fecha) VALUES "
+        "(2000, 1, 'ingreso', 'membresia', 1000, 'DEMOPROD pago', 'suscripcion', "
+        "2249, '2026-11-03')"))
+    conn.execute(text(
+        "INSERT INTO transacciones_financieras (id, tenant_id, tipo, categoria, "
+        "monto, descripcion, referencia_tipo, referencia_id, fecha) VALUES "
+        "(2643, 1, 'ingreso', 'membresia', 54000, "
+        "'Suscripcion plan prueba (fanny carrasco)', 'solicitud_plan', 170, "
+        "'2026-11-21')"))
+    conn.execute(text(
+        "INSERT INTO solicitudes_planes (id, tenant_id, alumno_id, aprobado_por, "
+        "plan_id, estado) VALUES (170, 1, 9, NULL, 27, 'approved')"))
+    conn.execute(text(
+        "INSERT INTO pagos (id, tenant_id, usuario_id, referencia_tipo, "
+        "referencia_id) VALUES (30, 1, 9, 'solicitud_plan', 170)"))
+    conn.execute(
+        text("INSERT INTO candidatos_boxmagic (id, tenant_id, correo) "
+             "VALUES (:id, 1, :correo)"),
+        [{"id": i, "correo": f"padron{i}@box.test"}
+         for i in range(1, _CANDIDATOS_BOXMAGIC + 1)])
+
+
+def _db_limpieza(tmp_path):
+    """Engine SQLite temporal con el esquema completo y los datos de la rama."""
+    ruta = tmp_path / "limpieza.sqlite"
+    engine = create_engine(f"sqlite:///{ruta}", poolclass=NullPool)
+    with engine.begin() as conn:
+        _crear_esquema(conn)
+        _sembrar_limpieza(conn)
+    return engine
+
+
+def _args_plan(**extra):
+    base = {"max_usuarios": mod.MAX_USUARIOS_DEFECTO, "manifest": None}
+    base.update(extra)
+    return SimpleNamespace(**base)
+
+
+def test_plan_de_aplicacion_no_incluye_fanny_ni_solicitudes_planes(
+        tmp_path, pg_compatible):
+    engine = _db_limpieza(tmp_path)
+    try:
+        with engine.connect() as conn:
+            plan = mod.preparar_plan(conn, _args_plan())
+    finally:
+        engine.dispose()
+
+    assert plan["ids_borrar"] == [1]
+    assert mod.FANNY_USUARIO_ID not in plan["ids_borrar"]
+    assert mod.FANNY_TRANSACCION_ID not in plan["ids_transacciones_colgantes"]
+    assert len(plan["ids_transacciones_colgantes"]) == _COLGANTES_SIN_2593
+
+    pasos = {p.tabla: p for p in plan["pasos"]}
+    assert pasos["solicitudes_planes"].params["u"] == [1]
+    assert pasos["pagos"].params["u"] == [1]
+    assert pasos["suscripciones"].params["u"] == [1]
+    assert mod.FANNY_PAGO_ID not in pasos["pagos"].params["u"]
+    assert str(mod.FANNY_TRANSACCION_ID) not in str(
+        pasos["transacciones_financieras"].params)
+
+
+def test_integracion_aplicar_sin_2593_hace_commit_y_verifica(
+        tmp_path, pg_compatible):
+    """Aplica TODO el plan con COMMIT, con 47 colgantes y la 2593 ausente."""
+    engine = _db_limpieza(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert len(plan["ids_transacciones_colgantes"]) == _COLGANTES_SIN_2593
+        assert plan["antes"]["a_borrar"] == 1
+
+        resultado = mod.ejecutar_plan_aplicado(conn, plan)
+        assert resultado["codigo"] == mod.EXIT_OK, resultado["fallos"]
+        assert resultado["fallos"] == []
+        assert resultado["borradas_colgantes"] == _COLGANTES_SIN_2593
+        assert resultado["keep_marcadas"] == mod.KEEP_ESPERADAS
+        assert sum(resultado["refs_antes"].values()) == 0
+        assert sum(resultado["refs_despues"].values()) == 0
+        trans.commit()
+
+        with engine.connect() as verif:
+            assert mod.verificar_post_commit(verif, plan, resultado) == []
+            assert verif.execute(text(
+                "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 0
+            assert verif.execute(text(
+                "SELECT count(*) FROM usuarios WHERE es_prueba = 1")).scalar() == 4
+            assert verif.execute(text(
+                "SELECT count(*) FROM candidatos_boxmagic")).scalar() == 716
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras")).scalar() == 1
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras "
+                "WHERE id = :id AND referencia_tipo = 'solicitud_plan'"),
+                {"id": mod.FANNY_TRANSACCION_ID}).scalar() == 1
+            assert verif.execute(text(
+                "SELECT usuario_id FROM pagos WHERE id = :id"),
+                {"id": mod.FANNY_PAGO_ID}).scalar() == mod.FANNY_USUARIO_ID
+            assert verif.execute(text(
+                "SELECT referencia_id FROM pagos WHERE id = :id"),
+                {"id": mod.FANNY_PAGO_ID}).scalar() == 170
+            assert verif.execute(text(
+                "SELECT count(*) FROM solicitudes_planes")).scalar() == 1
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_integracion_verificacion_detecta_pago_de_fanny_borrado(
+        tmp_path, pg_compatible):
+    """Si el pago 30 desaparece, la verificación post-COMMIT lo reporta."""
+    engine = _db_limpieza(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        resultado = mod.ejecutar_plan_aplicado(conn, plan)
+        assert resultado["codigo"] == mod.EXIT_OK
+        trans.commit()
+
+        with engine.begin() as mutacion:
+            mutacion.execute(
+                text("DELETE FROM pagos WHERE id = :id"),
+                {"id": mod.FANNY_PAGO_ID})
+        with engine.connect() as verif:
+            fallos = mod.verificar_post_commit(verif, plan, resultado)
+        assert any(f"pago {mod.FANNY_PAGO_ID}" in f for f in fallos), fallos
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_integracion_simulacion_deja_la_base_intacta(tmp_path, pg_compatible):
+    """El mismo plan en modo simulación no persiste nada (ROLLBACK)."""
+    engine = _db_limpieza(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert mod.ejecutar_simulacion(conn, plan) == mod.EXIT_OK
+        trans.rollback()
+
+        with engine.connect() as verif:
+            assert verif.execute(text(
+                "SELECT count(*) FROM usuarios")).scalar() == 14
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras")).scalar() == 49
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_integracion_aplicar_y_verificar_hace_commit_y_resume(
+        tmp_path, pg_compatible, capsys):
+    """El orquestador del modo aplicar: COMMIT, verificación nueva y resumen."""
+    engine = _db_limpieza(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert mod._aplicar_y_verificar(engine, conn, trans, plan, "") == mod.EXIT_OK
+        assert not trans.is_active
+
+        salida = capsys.readouterr().out
+        assert "COMMIT" in salida
+        assert "APLICADA" in salida
+        assert "47" in salida
+        assert "usuarios borrados: 1" in salida
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 0
+        assert verif.execute(text(
+            "SELECT count(*) FROM transacciones_financieras "
+            "WHERE id = :id"), {"id": mod.FANNY_TRANSACCION_ID}).scalar() == 1
+
+
+def test_integracion_aplicar_y_verificar_devuelve_codigo_9_si_fanny_no_esta(
+        tmp_path, pg_compatible, capsys):
+    """Si la verificación post-COMMIT falla, el modo aplicar devuelve 9."""
+    engine = _db_limpieza(tmp_path)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        conn.execute(text("DELETE FROM pagos WHERE id = :id"),
+                     {"id": mod.FANNY_PAGO_ID})
+        codigo = mod._aplicar_y_verificar(engine, conn, trans, plan, "")
+        assert codigo == mod.EXIT_VERIFICACION
+        assert mod.EXIT_VERIFICACION == 9
+        salida = capsys.readouterr().out
+        assert "código 9" in salida
+        assert "NO se da por aplicada" in salida
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
 
