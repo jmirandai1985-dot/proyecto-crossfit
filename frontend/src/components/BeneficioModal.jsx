@@ -21,9 +21,11 @@
  *   - onClose():   cerrar.
  *   - onCreado(resultado): el beneficio quedó dado (para recargar la tabla/avisar en la pantalla).
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../services/api';
 import { fmtFechaChile } from '../utils/fecha';
+import { useAuth } from '../context/AuthContext';
+import { useConfiguracionBancaria, useGuardarConfiguracion } from '../hooks/queries';
 
 const ETIQUETA_CORREO = {
     enviado: '✅ Beneficio dado y correo enviado al alumno',
@@ -31,7 +33,7 @@ const ETIQUETA_CORREO = {
     fallido: '⚠️ El beneficio quedó dado, pero el correo no salió',
 };
 
-const BeneficioModal = ({ alumno, onClose, onCreado }) => {
+const BeneficioModal = ({ alumno, onClose, onCreado, tipoInicial = null }) => {
     // Lo que el backend sabe del alumno ANTES de crear nada.
     const [estado, setEstado] = useState(null);
     const [tipo, setTipo] = useState(null);
@@ -43,6 +45,17 @@ const BeneficioModal = ({ alumno, onClose, onCreado }) => {
     const [creando, setCreando] = useState(false);
     const [error, setError] = useState('');
     const [resultado, setResultado] = useState(null);
+
+    // ── Tope de descuento del box (antes vivía en Historial) ─────────────────
+    // El valor inicial sale del estado que ya trae el backend para este alumno;
+    // la configuración del box es sólo el respaldo si ese campo no viniera.
+    const { tenant_id } = useAuth();
+    const configQ = useConfiguracionBancaria(tenant_id);
+    const guardarConfig = useGuardarConfiguracion();
+    const [tope, setTope] = useState('');
+    const [guardandoTope, setGuardandoTope] = useState(false);
+    const [avisoTope, setAvisoTope] = useState('');
+    const topeRellenado = useRef(false);
 
     const alumnoId = alumno?.usuario_id;
     const nombre = alumno?.alumno_nombre || `alumno #${alumnoId}`;
@@ -58,7 +71,10 @@ const BeneficioModal = ({ alumno, onClose, onCreado }) => {
                 setEstado(data);
                 // Arranca en el primer tipo que el alumno PUEDE recibir hoy (sin regalo vivo).
                 const disponibles = (data.tipos || []).filter((t) => !data.avisos?.[t.id]);
-                const inicial = disponibles[0] || (data.tipos || [])[0];
+                // `tipoInicial` (pestaña "Dar beneficios") manda si el alumno puede
+                // recibirlo hoy; si no, se cae al primero disponible como siempre.
+                const pedido = disponibles.find((t) => t.id === tipoInicial);
+                const inicial = pedido || disponibles[0] || (data.tipos || [])[0];
                 if (inicial) {
                     setTipo(inicial.id);
                     setValor(inicial.unidad === 'pct'
@@ -76,7 +92,39 @@ const BeneficioModal = ({ alumno, onClose, onCreado }) => {
         };
         if (alumnoId) void cargar();  // fire-and-forget: la función ya pinta su propio error
         return () => { vivo = false; };
-    }, [alumnoId]);
+    }, [alumnoId, tipoInicial]);
+
+    // Rellena el tope UNA vez: un refetch no pisa lo que el admin escribe.
+    useEffect(() => {
+        if (topeRellenado.current) return;
+        const guardado = estado?.tope_descuento
+            ?? configQ.data?.beneficio_descuento_max_pct;
+        if (guardado === null || guardado === undefined) return;
+        topeRellenado.current = true;
+        setTope(String(guardado));
+    }, [estado, configQ.data]);
+
+    const guardarTope = async (e) => {
+        e.preventDefault();
+        const pct = Number(tope);
+        if (!Number.isInteger(pct) || pct < 0 || pct > 100) {
+            setAvisoTope('El tope debe ser un número entero entre 0 y 100.');
+            return;
+        }
+        setGuardandoTope(true);
+        setAvisoTope('');
+        try {
+            // Sólo el tope: el PUT aplica los campos enviados y no toca el resto.
+            await guardarConfig.mutateAsync({ beneficio_descuento_max_pct: pct });
+            // Se actualiza SÓLO el estado local del modal (no se recarga).
+            setEstado((prev) => (prev ? { ...prev, tope_descuento: pct } : prev));
+            setAvisoTope('Tope guardado.');
+        } catch (err) {
+            setAvisoTope(err.response?.data?.detail || 'No se pudo guardar el tope.');
+        } finally {
+            setGuardandoTope(false);
+        }
+    };
 
     const entradaTipo = (estado?.tipos || []).find((t) => t.id === tipo) || null;
     const aviso = tipo ? estado?.avisos?.[tipo] : null;
@@ -176,6 +224,50 @@ const BeneficioModal = ({ alumno, onClose, onCreado }) => {
                                     Beneficios.
                                 </div>
                             )}
+
+                            {/* ── Tope de descuento del box (misma política que los beneficios) ── */}
+                            <form onSubmit={guardarTope} data-testid="beneficio-tope-box"
+                                className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4">
+                                <div className="flex flex-wrap items-end justify-between gap-3">
+                                    <div>
+                                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                                            Tope de descuento del box
+                                        </p>
+                                        <p className="text-xs text-zinc-500 mt-1">
+                                            Máximo que puede regalar un beneficio sobre el próximo plan.
+                                            Se aplica a los beneficios NUEVOS.
+                                        </p>
+                                    </div>
+                                    <div className="flex items-end gap-2">
+                                        <div>
+                                            <label htmlFor="beneficio-tope-pct"
+                                                className="block text-xs text-zinc-400 mb-1">
+                                                Descuento máximo (%)
+                                            </label>
+                                            <input
+                                                id="beneficio-tope-pct"
+                                                data-testid="beneficio-tope-input"
+                                                type="number" min="0" max="100" step="1"
+                                                value={tope}
+                                                onChange={(e) => { setTope(e.target.value); setAvisoTope(''); }}
+                                                disabled={guardandoTope}
+                                                required
+                                                className="w-24 px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                                            />
+                                        </div>
+                                        <button type="submit" disabled={guardandoTope}
+                                            data-testid="beneficio-tope-guardar"
+                                            className="px-4 py-2 rounded-lg bg-orange-600 text-white text-sm font-semibold hover:bg-orange-500 disabled:opacity-50">
+                                            {guardandoTope ? 'Guardando…' : 'Guardar tope'}
+                                        </button>
+                                    </div>
+                                </div>
+                                {avisoTope && (
+                                    <p data-testid="beneficio-tope-aviso" className="mt-2 text-xs text-zinc-300">
+                                        {avisoTope}
+                                    </p>
+                                )}
+                            </form>
 
                             <div>
                                 <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500 mb-1">

@@ -15,6 +15,7 @@ import { ArquetipoBadge } from '../../components/kpis/ArquetipoBadge';
 import ModalEnviarCorreo from '../../components/ModalEnviarCorreo';
 import BeneficioModal from '../../components/BeneficioModal';
 import BeneficiosPanel from '../../components/BeneficiosPanel';
+import DarBeneficiosPanel from '../../components/DarBeneficiosPanel';
 import { TabBar } from '../../components/kpis/TabBar';
 import FidelizacionMovil from './FidelizacionMovil';
 import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail } from 'lucide-react';
@@ -112,6 +113,7 @@ const FILTROS = {
 // se conserva al cambiar de pestaña.
 const TABS = [
     { id: 'gestion', label: 'Gestión' },
+    { id: 'dar', label: 'Dar beneficios' },
     { id: 'beneficios', label: 'Historial de beneficios' },
 ];
 
@@ -201,6 +203,12 @@ const Fidelizacion = () => {
     const darBeneficio = (alumno) => {
         setMsg('');
         setAlumnoBeneficio({ fila: alumno });
+    };
+
+    // Pestaña 'Dar beneficios': la fila ya viene con el tipo elegido en el botón.
+    const darBeneficioDesdeLista = (fila, tipoId) => {
+        setMsg('');
+        setAlumnoBeneficio({ fila, tipoInicial: tipoId });
     };
 
     // El error de la carga del churn se suma al cartel de siempre (antes lo escribía
@@ -343,6 +351,11 @@ const Fidelizacion = () => {
                     <div className={`p-4 rounded-lg font-bold shadow-lg transition-all ${msgMostrar.includes('✅') ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                         {msgMostrar}
                     </div>
+                )}
+
+                {/* ── Pestaña Dar beneficios: elegir alumno y abrir el modal ── */}
+                {tab === 'dar' && (
+                    <DarBeneficiosPanel onDar={darBeneficioDesdeLista} />
                 )}
 
                 {/* ── Pestaña Historial de beneficios: seguimiento de lo otorgado ── */}
@@ -806,6 +819,7 @@ const Fidelizacion = () => {
             {alumnoBeneficio && (
                 <BeneficioModal
                     alumno={alumnoBeneficio.fila}
+                    tipoInicial={alumnoBeneficio.tipoInicial}
                     onClose={() => setAlumnoBeneficio(null)}
                     onCreado={beneficioDado}
                 />
