@@ -18,6 +18,12 @@ Qué fija este archivo:
   I. Integración (SQLite temporal, toca datos): el plan completo se aplica con
      COMMIT, tolera la ausencia de 2593 (47 colgantes), verifica en una conexión
      nueva y deja a Fanny intacta (usuario 9, pago 30, transacción 2643).
+  J. Modo PROD: `--destino prod` sólo admite `--simular-transaccion` o
+     `--aplicar` con `--confirmar "APLICAR PROD"` y `--respaldo` verificable
+     (código 10); la URL sale SÓLO de `LIMPIEZA_PROD_URL`, su endpoint debe ser
+     `PROD_HOST_ESPERADO` (nunca la rama de limpieza ni TEST) y no se imprime.
+  K. Integración PROD: con 2593 presente, el plan no la incluye y el apply la
+     conserva; sin ella el conteo baja sin abortar.
 
 Correr (aislado, sin conftest ni servidor):
     py -3.12 -m pytest backend/tests/test_limpieza_prod_ficticios.py -q --noconftest
@@ -118,7 +124,7 @@ def test_correos_protegidos_incluyen_instituto_y_alias_gmail():
 # ── B. Guards de configuración ──────────────────────────────────────────────
 def test_destino_prod_aborta_con_codigo_2(capsys):
     assert mod.main(["--destino", "prod"]) == mod.EXIT_CONFIG
-    assert "BLOQUEADO" in capsys.readouterr().out
+    assert "sólo admite --simular-transaccion" in capsys.readouterr().out
 
 
 def test_sin_limpieza_branch_url_aborta_con_codigo_2(monkeypatch, capsys):
@@ -477,10 +483,13 @@ def test_el_script_solo_hace_commit_en_el_modo_aplicar_confirmado():
     linea_gate = next(
         i for i, linea in enumerate(lineas, 1)
         if "validar_confirmacion_aplicar(args)" in linea)
+    linea_respaldo = next(
+        i for i, linea in enumerate(lineas, 1)
+        if "validar_respaldo(args.respaldo)" in linea)
     linea_url = next(
         i for i, linea in enumerate(lineas, 1)
-        if linea.strip() == "url = obtener_url_rama()")
-    assert linea_gate < linea_url
+        if "obtener_url_rama()" in linea and "url =" in linea)
+    assert linea_gate < linea_respaldo < linea_url
 
 
 # ── G. Transacciones financieras colgantes ──────────────────────────────────
@@ -663,11 +672,189 @@ def test_aplicar_con_confirmacion_incorrecta_aborta_con_codigo_8(
     assert "código 8" in capsys.readouterr().out
 
 
-def test_aplicar_con_destino_prod_aborta_con_codigo_2(capsys):
+def test_destino_prod_dry_run_aborta_con_codigo_2(monkeypatch, capsys):
+    """Un dry-run de PROD que no simula la transacción sigue bloqueado."""
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: pytest.fail("no debe conectar en un dry-run plano de PROD"))
+    assert mod.main(["--destino", "prod", "--dry-run"]) == mod.EXIT_CONFIG
+    assert "sólo admite --simular-transaccion" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("frase", ["", "APLICAR RAMA", "aplicar prod",
+                                   "APLICAR PROD ", "APLICAR PROD!"])
+def test_aplicar_prod_con_confirmacion_incorrecta_aborta_con_codigo_8(
+        monkeypatch, frase, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: pytest.fail("no debe crear el engine sin la frase de PROD"))
+    argumentos = ["--destino", "prod", "--aplicar"]
+    if frase:
+        argumentos += ["--confirmar", frase]
+    assert mod.main(argumentos) == mod.EXIT_CONFIRMACION
+    assert "APLICAR PROD" in capsys.readouterr().out
+
+
+def test_aplicar_prod_sin_respaldo_aborta_con_codigo_10(monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: pytest.fail("no debe crear el engine sin respaldo"))
     assert mod.main(["--destino", "prod", "--aplicar",
-                     "--confirmar", "APLICAR RAMA"]) == mod.EXIT_CONFIG
-    assert mod.EXIT_CONFIG == 2
-    assert "BLOQUEADO" in capsys.readouterr().out
+                     "--confirmar", "APLICAR PROD"]) == mod.EXIT_RESPALDO
+    assert mod.EXIT_RESPALDO == 10
+    assert "respaldo" in capsys.readouterr().out.lower()
+
+
+def test_aplicar_prod_con_respaldo_inexistente_aborta_con_codigo_10(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(mod, "crear_engine",
+                        lambda url: pytest.fail("no debe crear el engine"))
+    ruta = tmp_path / "no-existe.dump"
+    assert mod.main(["--destino", "prod", "--aplicar", "--confirmar",
+                     "APLICAR PROD", "--respaldo", str(ruta)]) == mod.EXIT_RESPALDO
+    assert "no existe" in capsys.readouterr().out
+
+
+def test_aplicar_prod_con_respaldo_vacio_aborta_con_codigo_10(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(mod, "crear_engine",
+                        lambda url: pytest.fail("no debe crear el engine"))
+    ruta = tmp_path / "vacio.dump"
+    ruta.write_bytes(b"")
+    assert mod.main(["--destino", "prod", "--aplicar", "--confirmar",
+                     "APLICAR PROD", "--respaldo", str(ruta)]) == mod.EXIT_RESPALDO
+    assert "vacío" in capsys.readouterr().out
+
+
+def test_aplicar_prod_con_pg_restore_fallido_aborta_con_codigo_10(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(mod, "crear_engine",
+                        lambda url: pytest.fail("no debe crear el engine"))
+    ruta = tmp_path / "respaldo.dump"
+    ruta.write_bytes(b"PGDMP")
+    monkeypatch.setattr(
+        mod, "_pg_restore_list",
+        lambda destino: SimpleNamespace(returncode=1, stdout="", stderr=""))
+    assert mod.main(["--destino", "prod", "--aplicar", "--confirmar",
+                     "APLICAR PROD", "--respaldo", str(ruta)]) == mod.EXIT_RESPALDO
+    assert "pg_restore" in capsys.readouterr().out
+
+
+def test_validar_respaldo_acepta_dump_verificado(tmp_path):
+    ruta = tmp_path / "respaldo.dump"
+    ruta.write_bytes(b"PGDMP")
+    llamadas = []
+
+    def _verificador(destino):
+        llamadas.append(destino)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    assert mod.validar_respaldo(ruta, ejecutar=_verificador) == ruta
+    assert mod.validar_respaldo(str(ruta), ejecutar=_verificador) == ruta
+    assert llamadas == [ruta, ruta]
+
+
+def test_validar_respaldo_falla_sin_ruta_y_sin_binario(tmp_path):
+    with pytest.raises(mod.ErrorRespaldo):
+        mod.validar_respaldo("", ejecutar=lambda destino: None)
+    ruta = tmp_path / "respaldo.dump"
+    ruta.write_bytes(b"PGDMP")
+
+    def _sin_binario(destino):
+        raise FileNotFoundError("pg_restore")
+
+    with pytest.raises(mod.ErrorRespaldo):
+        mod.validar_respaldo(ruta, ejecutar=_sin_binario)
+
+
+def test_respaldo_solo_aplica_a_prod(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_BRANCH_URL", raising=False)
+    ruta = tmp_path / "respaldo.dump"
+    ruta.write_bytes(b"PGDMP")
+    assert mod.main(["--destino", "branch", "--simular-transaccion",
+                     "--respaldo", str(ruta)]) == mod.EXIT_CONFIG
+    assert "sólo aplica a --destino prod" in capsys.readouterr().out
+
+
+def test_url_prod_solo_admite_el_endpoint_de_production():
+    host = mod.PROD_HOST_ESPERADO
+    rama = mod.PROD_HOST_PROHIBIDO
+    test = "ep-spring-thunder-argjp1mm"
+    retirado = "ep-winter-star-akwis51j"
+    aceptadas = (
+        f"postgresql://usuario:secreto@{host}/db",
+        f"postgresql://usuario:secreto@{host}.us-west-2.aws.neon.tech/db",
+    )
+    for url in aceptadas:
+        mod.validar_url_prod(url, IDS_FALSOS, env={})
+
+    rechazadas = (
+        # La rama de limpieza NUNCA es PROD.
+        f"postgresql://usuario:secreto@{rama}.us-west-2.aws.neon.tech/db",
+        # Pooler y sufijos del mismo endpoint tampoco.
+        f"postgresql://usuario:secreto@{host}-pooler.us-west-2.aws.neon.tech/db",
+        f"postgresql://usuario:secreto@otro-{host}.us-west-2.aws.neon.tech/db",
+        # Un host que empieza igual pero no es Neon.
+        f"postgresql://usuario:secreto@{host}.evil.example.com/db",
+        # TEST y endpoints retirados.
+        f"postgresql://usuario:secreto@{test}.us-west-2.aws.neon.tech/db",
+        f"postgresql://usuario:secreto@{retirado}.us-west-2.aws.neon.tech/db",
+        # Esquema incorrecto o sin host.
+        f"postgres://usuario:secreto@{host}/db",
+        f"mysql://usuario:secreto@{host}/db",
+        "postgresql://usuario:secreto@/db",
+    )
+    for url in rechazadas:
+        with pytest.raises(mod.ErrorConfig):
+            mod.validar_url_prod(url, IDS_FALSOS, env={})
+
+
+def test_url_prod_no_puede_ser_la_url_de_la_rama():
+    url = f"postgresql://usuario:secreto@{mod.PROD_HOST_ESPERADO}/db"
+    with pytest.raises(mod.ErrorConfig):
+        mod.validar_url_prod(url, IDS_FALSOS, env={"LIMPIEZA_BRANCH_URL": url})
+
+
+def test_sin_limpieza_prod_url_aborta_con_codigo_2(monkeypatch, capsys):
+    monkeypatch.delenv("LIMPIEZA_PROD_URL", raising=False)
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: pytest.fail("no debe conectar sin LIMPIEZA_PROD_URL"))
+    assert mod.main(["--destino", "prod", "--simular-transaccion"]) == mod.EXIT_CONFIG
+    assert "LIMPIEZA_PROD_URL no está definida" in capsys.readouterr().out
+
+
+def test_la_url_de_prod_no_se_imprime_en_la_salida(monkeypatch, capsys):
+    secreto = "secreto-prod-no imprimir"
+    url = f"postgresql://usuario:{secreto}@{mod.PROD_HOST_ESPERADO}/db"
+    monkeypatch.setenv("LIMPIEZA_PROD_URL", url)
+    monkeypatch.delenv("LIMPIEZA_BRANCH_URL", raising=False)
+    monkeypatch.setattr(mod, "cargar_ids_entorno", lambda: {
+        "prod": mod.PROD_HOST_ESPERADO,
+        "prod_ids": (mod.PROD_HOST_ESPERADO,),
+        "test_ids": ("ep-test-falso",), "retirados": (), "urls": (),
+    })
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda valor: create_engine("sqlite://", poolclass=NullPool))
+
+    def _plan_falla(conn, args):
+        raise mod.ErrorConteo("conteo de prueba: se corta antes de tocar datos")
+
+    monkeypatch.setattr(mod, "preparar_plan", _plan_falla)
+    assert mod.main(["--destino", "prod", "--simular-transaccion"]) == mod.EXIT_CONTEO
+
+    salida = capsys.readouterr().out
+    assert url not in salida
+    assert secreto not in salida
+    assert "postgresql://" not in salida
+    assert "conteo de prueba" in salida
 
 
 def test_confirmar_solo_no_habilita_el_modo_aplicar(monkeypatch):
@@ -847,7 +1034,7 @@ def _crear_esquema(conn) -> None:
         conn.execute(text(f"CREATE TABLE {tabla} ({columnas})"))
 
 
-def _sembrar_limpieza(conn) -> None:
+def _sembrar_limpieza(conn, con_2593: bool = False) -> None:
     """Un ficticio, 4 KEEP (Fanny = 9), 9 protegidos, 716 candidatos y colgantes."""
     usuarios = [
         (1, "demo.prod.1@example.com", "alumno"),
@@ -901,14 +1088,27 @@ def _sembrar_limpieza(conn) -> None:
         [{"id": i, "correo": f"padron{i}@box.test"}
          for i in range(1, _CANDIDATOS_BOXMAGIC + 1)])
 
+    if con_2593:
+        # Caso PROD: la 2593 existe ligada a la suscripción de una cuenta
+        # protegida. No cae en la regla de colgantes, así que se conserva y
+        # tampoco queda como referencia colgante.
+        conn.execute(text(
+            "INSERT INTO suscripciones (id, tenant_id, usuario_id) "
+            "VALUES (2250, 1, 8)"))
+        conn.execute(text(
+            "INSERT INTO transacciones_financieras (id, tenant_id, tipo, categoria, "
+            "monto, descripcion, referencia_tipo, referencia_id, fecha) VALUES "
+            "(2593, 1, 'ingreso', 'membresia', 54000, 'Suscripcion plan 2249', "
+            "'suscripcion', 2250, '2026-11-20')"))
 
-def _db_limpieza(tmp_path):
+
+def _db_limpieza(tmp_path, con_2593: bool = False):
     """Engine SQLite temporal con el esquema completo y los datos de la rama."""
     ruta = tmp_path / "limpieza.sqlite"
     engine = create_engine(f"sqlite:///{ruta}", poolclass=NullPool)
     with engine.begin() as conn:
         _crear_esquema(conn)
-        _sembrar_limpieza(conn)
+        _sembrar_limpieza(conn, con_2593=con_2593)
     return engine
 
 
@@ -1094,4 +1294,54 @@ def test_integracion_aplicar_y_verificar_devuelve_codigo_9_si_fanny_no_esta(
                 trans.rollback()
         conn.close()
         engine.dispose()
+
+
+def test_integracion_prod_aplicar_conserva_2593_presente(tmp_path, pg_compatible):
+    """En PROD la 2593 puede existir: no está en ninguna lista y el apply la deja."""
+    engine = _db_limpieza(tmp_path, con_2593=True)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert 2593 not in plan["ids_transacciones_colgantes"]
+        assert len(plan["ids_transacciones_colgantes"]) == _COLGANTES_SIN_2593
+
+        resultado = mod.ejecutar_plan_aplicado(conn, plan)
+        assert resultado["codigo"] == mod.EXIT_OK, resultado["fallos"]
+        assert resultado["borradas_colgantes"] == _COLGANTES_SIN_2593
+        trans.commit()
+
+        with engine.connect() as verif:
+            assert mod.verificar_post_commit(verif, plan, resultado) == []
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras "
+                "WHERE id = 2593")).scalar() == 1
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras")).scalar() == 2
+            assert verif.execute(text(
+                "SELECT count(*) FROM transacciones_financieras "
+                "WHERE id = :id"), {"id": mod.FANNY_TRANSACCION_ID}).scalar() == 1
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_integracion_prod_2593_no_aparece_en_el_plan_aunque_exista(
+        tmp_path, pg_compatible, capsys):
+    """El plan de PROD tampoco lista 2593 cuando la fila está presente."""
+    engine = _db_limpieza(tmp_path, con_2593=True)
+    try:
+        with engine.connect() as conn:
+            plan = mod.preparar_plan(conn, _args_plan())
+    finally:
+        engine.dispose()
+    mod._imprimir_transacciones_colgantes(
+        plan["transacciones_colgantes"], plan["monto_transacciones_colgantes"])
+    salida = capsys.readouterr().out
+    assert "\n2593" not in salida   # no aparece como fila del listado
+    assert "no entra en la lista" in salida
+    assert "filas=47" in salida
 

@@ -1,18 +1,27 @@
-"""Limpieza FASE 1 de los datos ficticios de PROD, simulada en una rama de Neon.
+"""Limpieza FASE 1 de los datos ficticios: ensayo en una rama de Neon o en PROD.
 
 Qué hace (y qué NO hace)
 ────────────────────────
-Esta fase **no limpia PROD**. El script sólo puede conectarse a la URL de una rama
-de Neon declarada en `LIMPIEZA_BRANCH_URL`, que no puede ser PROD ni TEST. Por
-defecto hace un dry-run (cuenta y reporta sin borrar). Con
+Esta fase trabaja en DOS destinos, cada uno con su URL y su modo:
+
+  * `--destino branch` (por defecto histórico): sólo se conecta a la rama de Neon
+    declarada en `LIMPIEZA_BRANCH_URL`, que no puede ser PROD ni TEST. Es donde se
+    ensaya todo.
+  * `--destino prod`: la rama `production`, leída SOLO de `LIMPIEZA_PROD_URL`
+    (nunca se imprime). Acepta dos modos y nada más: `--simular-transaccion`
+    (dry-run con ROLLBACK, sin confirmación) y `--aplicar --confirmar
+    "APLICAR PROD" --respaldo <ruta.dump>`. Cualquier otro uso aborta con 2.
+
+Por defecto hace un dry-run (cuenta y reporta sin borrar). Con
 `--simular-transaccion` ejecuta el UPDATE de KEEP y los DELETE dentro de UNA
 transacción y termina siempre con ROLLBACK: sirve para medir los conteos reales
 y comprobar el orden de las FK, pero no persiste nada.
 
-Con `--aplicar --confirmar "APLICAR RAMA"` (sólo con `--destino branch`) ejecuta
-ESE MISMO plan en UNA transacción y hace COMMIT únicamente si pasan todos los
-guards; después verifica el resultado en una conexión NUEVA y sólo entonces lo
-da por aplicado. Sin la frase exacta aborta antes de conectarse.
+Con `--aplicar` (frase `"APLICAR RAMA"` en branch, `"APLICAR PROD"` en prod)
+ejecuta ESE MISMO plan en UNA transacción y hace COMMIT únicamente si pasan todos
+los guards; después verifica el resultado en una conexión NUEVA y sólo entonces
+lo da por aplicado. Sin la frase exacta aborta antes de conectarse; en prod
+además exige `--respaldo` verificable con `pg_restore --list` (código 10).
 
 Reglas de selección:
   * seed: correos de la allowlist (rol alumno) + resto: tenant 1 que NO es KEEP,
@@ -20,16 +29,22 @@ Reglas de selección:
     rol; la guarda de rol sigue vigente SÓLO para el seed.
   * KEEP_EMAILS (4 cuentas) y protegidos nunca se borran; las KEEP se marcan
     `es_prueba=true` dentro de la misma transacción.
-  * El paso de colgantes tolera que `transacciones_financieras.id=2593` (borrada
-    a mano en la rama) ya no exista: proyecta y borra 48 o 47 según corresponda
-    y 2593 no se agrega a ninguna lista; sólo se compara contra lo proyectado.
+  * El paso de colgantes tolera que `transacciones_financieras.id=2593` exista o
+    no (en la rama se borró a mano): proyecta y borra lo que haya, 48 o 47, y
+    2593 no se agrega a ninguna lista. En PROD tampoco hay código que la borre o
+    la conserve por id: manda la misma regla de `referencia_tipo='suscripcion'`.
 
 Reglas duras (fail-closed):
-  * `--destino prod` aborta con código 2 en esta fase.
-  * Sin `LIMPIEZA_BRANCH_URL` aborta con código 2.
-  * `--aplicar` sin `--confirmar "APLICAR RAMA"` aborta con código 8.
-  * La URL debe ser de Neon y NO puede contener el endpoint de PROD, el de TEST
-    ni uno retirado (se comparan contra las constantes de `app.core.config`).
+  * `--destino prod` sin `--simular-transaccion` ni `--aplicar` aborta con 2.
+  * Sin `LIMPIEZA_BRANCH_URL` (branch) o `LIMPIEZA_PROD_URL` (prod) aborta con 2.
+  * La URL de PROD debe empezar por `postgresql://` y su endpoint tiene que ser
+    EXACTAMENTE `PROD_HOST_ESPERADO`; la rama `ep-shiny-night-aroj5u0g`, TEST y
+    los retirados se rechazan con 2.
+  * `--aplicar` sin la frase exacta del destino aborta con 8.
+  * `--aplicar` en prod sin respaldo verificable (`pg_restore --list`) aborta
+    con 10, antes de leer la URL y de conectarse.
+  * La URL de la rama no puede contener el endpoint de PROD, el de TEST ni uno
+    retirado (se comparan contra las constantes de `app.core.config`).
   * Sólo `--aplicar` confirmado persiste cambios (un único COMMIT). El dry-run y
     la simulación terminan siempre en ROLLBACK.
 
@@ -37,6 +52,7 @@ Códigos de salida:
   0 OK · 2 configuración/guard · 3 protegido/allowlist/rol
   4 error inesperado · 5 conteos fuera de umbral · 6 colgantes · 7 referencias
   8 confirmación de --aplicar faltante/incorrecta · 9 verificación post-COMMIT
+  10 respaldo de PROD faltante, inexistente o no verificable
 
 Uso (desde la raíz del repo):
     py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch --dry-run
@@ -44,6 +60,10 @@ Uso (desde la raíz del repo):
         --simular-transaccion --manifest limpieza_ficticios.csv
     py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino branch \
         --aplicar --confirmar "APLICAR RAMA"
+    py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino prod \
+        --simular-transaccion
+    py -3.12 backend/scripts/limpieza_prod_ficticios.py --destino prod \
+        --aplicar --confirmar "APLICAR PROD" --respaldo RUTA.dump
 """
 from __future__ import annotations
 
@@ -53,6 +73,7 @@ import csv
 import importlib
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -81,8 +102,23 @@ MARCA_TS = datetime(2026, 10, 2, 4, 17, 3, 123456, tzinfo=UTC)
 MARCAS_TRANSACCION = ("DEMOPROD%", "DEMOPRODANUAL%", "MLSEED%")
 MAX_USUARIOS_DEFECTO = 700
 
-# Frase exacta que habilita el borrado real (`--aplicar`). Sin ella no hay red.
+# Variables de entorno con las URLs. Sólo se leen; NUNCA se imprimen ni se
+# escriben en logs o manifiestos.
+VARIABLE_URL_RAMA = "LIMPIEZA_BRANCH_URL"
+VARIABLE_URL_PROD = "LIMPIEZA_PROD_URL"
+
+# Frase exacta que habilita el borrado real (`--aplicar`), por destino. Sin ella
+# no hay red.
 CONFIRMAR_APLICAR = "APLICAR RAMA"
+CONFIRMAR_APLICAR_PROD = "APLICAR PROD"
+
+# Endpoint DIRECTO de la rama `production` (mismo valor que
+# `app.core.config.PROD_BRANCH_ID`). Es el ÚNICO host aceptado en modo prod.
+PROD_HOST_ESPERADO = "ep-bitter-field-armkhpzr"
+# Rama de limpieza: jamás puede usarse como destino prod.
+PROD_HOST_PROHIBIDO = "ep-shiny-night-aroj5u0g"
+# Tiempo máximo de `pg_restore --list` al validar el respaldo.
+TIMEOUT_PG_RESTORE = 120
 
 # Paso de colgantes: la rama tenía 48 transacciones de suscripción sin respaldo.
 # `transacciones_financieras.id=2593` se borró a mano, así que 47 también es un
@@ -191,6 +227,7 @@ EXIT_COLGANTES = 6
 EXIT_REFERENCIAS = 7
 EXIT_CONFIRMACION = 8
 EXIT_VERIFICACION = 9
+EXIT_RESPALDO = 10
 
 
 class ErrorConfig(RuntimeError):
@@ -219,6 +256,10 @@ class ErrorConfirmacion(RuntimeError):
 
 class ErrorVerificacion(RuntimeError):
     """La verificación post-COMMIT no cuadra con lo que la limpieza debía dejar."""
+
+
+class ErrorRespaldo(RuntimeError):
+    """El respaldo de PROD falta, no existe, está vacío o no se puede inspeccionar."""
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -574,11 +615,21 @@ def _sanitizar(texto, url: str = "") -> str:
 
 def obtener_url_rama(env=None) -> str:
     """Lee `LIMPIEZA_BRANCH_URL`; aborta si no está definida."""
-    valor = str((env or os.environ).get("LIMPIEZA_BRANCH_URL", "") or "").strip()
+    valor = str((env or os.environ).get(VARIABLE_URL_RAMA, "") or "").strip()
     if not valor:
         raise ErrorConfig(
             "LIMPIEZA_BRANCH_URL no está definida. Abortando: esta fase sólo puede "
             "conectarse a una rama de Neon declarada explícitamente.")
+    return valor
+
+
+def obtener_url_prod(env=None) -> str:
+    """Lee `LIMPIEZA_PROD_URL`; aborta si no está definida (nunca la imprime)."""
+    valor = str((env or os.environ).get(VARIABLE_URL_PROD, "") or "").strip()
+    if not valor:
+        raise ErrorConfig(
+            "LIMPIEZA_PROD_URL no está definida. Abortando: el modo prod sólo se "
+            "conecta a la rama production declarada explícitamente en el entorno.")
     return valor
 
 
@@ -638,6 +689,112 @@ def validar_url_rama(url: str, ids: dict) -> None:
                 raise ErrorConfig(
                     f"LIMPIEZA_BRANCH_URL apunta a la rama {etiqueta}. "
                     "Abortando: esta fase no puede tocar PROD ni TEST.")
+
+
+def _etiqueta_endpoint(host: str) -> str:
+    """Primera etiqueta del host de Neon: `ep-x.region.aws.neon.tech` -> `ep-x`."""
+    return (host or "").split(".", 1)[0].strip().lower()
+
+
+def _host_es_prod(host: str) -> bool:
+    """True sólo para el endpoint de PROD: host exacto o etiqueta exacta en Neon.
+
+    `ep-bitter-field-armkhpzr-pooler…` y cualquier otro host que empiece igual
+    pero siga con `-` se rechazan: el único aceptado es el endpoint directo.
+    """
+    if host == PROD_HOST_ESPERADO:
+        return True
+    return host.endswith(".neon.tech") and _etiqueta_endpoint(host) == PROD_HOST_ESPERADO
+
+
+def validar_url_prod(url: str, ids: dict, env=None) -> None:
+    """Fail-closed: la URL de PROD debe ser la rama `production` y nada más.
+
+    Exige `postgresql://`, host directo `PROD_HOST_ESPERADO`, y rechaza la rama
+    de limpieza, TEST, los endpoints retirados y la URL de la rama. La URL nunca
+    se incluye en el mensaje de error.
+    """
+    valor = str(url or "")
+    if not valor.startswith("postgresql://"):
+        raise ErrorConfig("LIMPIEZA_PROD_URL debe empezar por postgresql://")
+    try:
+        host = (urlsplit(valor).hostname or "").lower()
+    except ValueError as exc:
+        raise ErrorConfig("LIMPIEZA_PROD_URL no es una URL válida") from exc
+    if not host:
+        raise ErrorConfig("LIMPIEZA_PROD_URL no tiene host")
+    if PROD_HOST_PROHIBIDO in host:
+        raise ErrorConfig(
+            "LIMPIEZA_PROD_URL apunta a la rama de limpieza "
+            f"'{PROD_HOST_PROHIBIDO}', que nunca puede ser PROD. Abortando.")
+    if not _host_es_prod(host):
+        raise ErrorConfig(
+            "LIMPIEZA_PROD_URL no apunta a PROD: el host debe ser "
+            f"'{PROD_HOST_ESPERADO}'. Abortando sin conectarse.")
+    for endpoint in (tuple(ids.get("test_ids") or ())
+                     + tuple(ids.get("retirados") or ())):
+        if endpoint and endpoint.lower() in host:
+            raise ErrorConfig(
+                "LIMPIEZA_PROD_URL apunta a TEST o a un endpoint retirado. "
+                "Abortando: el modo prod sólo admite la rama production.")
+    rama = str((env or os.environ).get(VARIABLE_URL_RAMA, "") or "").strip()
+    if rama and rama == valor:
+        raise ErrorConfig(
+            "LIMPIEZA_PROD_URL es la misma URL de LIMPIEZA_BRANCH_URL. "
+            "Abortando: la rama de limpieza nunca es PROD.")
+
+
+def _pg_restore_list(ruta: Path):
+    """Ejecuta `pg_restore --list` sobre el respaldo. Nunca imprime su contenido."""
+    return subprocess.run(
+        ["pg_restore", "--list", str(ruta)],
+        capture_output=True, text=True, timeout=TIMEOUT_PG_RESTORE, check=False,
+    )
+
+
+def validar_respaldo(ruta, ejecutar=None) -> Path:
+    """Exige un respaldo existente, no vacío y legible por `pg_restore --list`.
+
+    Sólo mira el tamaño y el código de salida: nunca abre ni imprime el dump.
+    Cualquier fallo levanta ErrorRespaldo (código 10) y ocurre antes de leer la
+    URL de PROD y de abrir cualquier conexión.
+    """
+    if not ruta:
+        raise ErrorRespaldo(
+            "--aplicar en prod exige --respaldo <ruta.dump>. No se conectó a PROD.")
+    try:
+        destino = Path(str(ruta)).expanduser()
+        existe = destino.is_file()
+        tamano = destino.stat().st_size if existe else 0
+    except OSError as exc:
+        raise ErrorRespaldo(
+            f"no se pudo verificar el respaldo indicado ({exc.strerror})."
+        ) from exc
+    if not existe:
+        raise ErrorRespaldo("el respaldo indicado no existe. No se conectó a PROD.")
+    if tamano <= 0:
+        raise ErrorRespaldo("el respaldo indicado está vacío. No se conectó a PROD.")
+
+    verificador = ejecutar or _pg_restore_list
+    try:
+        resultado = verificador(destino)
+    except FileNotFoundError as exc:
+        raise ErrorRespaldo(
+            "no se encontró el binario pg_restore; sin respaldo verificable no se "
+            "aplica nada en PROD.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ErrorRespaldo(
+            "pg_restore --list no terminó a tiempo; el respaldo no se pudo "
+            "verificar.") from exc
+    except OSError as exc:
+        raise ErrorRespaldo(
+            f"no se pudo ejecutar pg_restore --list ({exc.strerror}).") from exc
+    codigo = int(getattr(resultado, "returncode", 1) or 0)
+    if codigo != 0:
+        raise ErrorRespaldo(
+            f"pg_restore --list falló con código {codigo}; el respaldo no es "
+            "verificable y no se aplica nada en PROD.")
+    return destino
 
 
 def crear_engine(url: str):
@@ -905,7 +1062,8 @@ def describir_colgantes(cantidad) -> str:
     if n == TRANSACCIONES_COLGANTES_MINIMAS:
         return (f"esperadas {TRANSACCIONES_COLGANTES_ESPERADAS} o "
                 f"{TRANSACCIONES_COLGANTES_MINIMAS}: la "
-                f"{TRANSACCION_BORRADA_MANUAL} ya no existe y se tolera")
+                f"{TRANSACCION_BORRADA_MANUAL} no entra en la lista y se tolera "
+                "su ausencia")
     return (f"fuera del rango {TRANSACCIONES_COLGANTES_MINIMAS}-"
             f"{TRANSACCIONES_COLGANTES_ESPERADAS}; el guard 6 compara contra lo "
             "proyectado en esta corrida")
@@ -1215,11 +1373,12 @@ def imprimir_tabla(encabezados: Sequence[str], filas: Sequence[Sequence]) -> Non
 
 
 def parsear_args(argv=None):
-    """CLI de la fase 1. `--destino` es obligatorio y `prod` se rechaza en main."""
+    """CLI de la fase 1. `--destino` es obligatorio; prod exige su propio modo."""
     parser = argparse.ArgumentParser(
-        description="Limpieza Fase 1 de datos ficticios (simulación en una rama de Neon).")
+        description="Limpieza Fase 1 de datos ficticios (rama de Neon o PROD).")
     parser.add_argument("--destino", choices=("branch", "prod"), required=True,
-                        help="branch = rama de Neon; prod queda BLOQUEADO en esta fase.")
+                        help="branch = rama de Neon; prod = rama production "
+                             "(sólo --simular-transaccion o --aplicar confirmado).")
     modo = parser.add_mutually_exclusive_group()
     modo.add_argument("--dry-run", action="store_true",
                       help="Cuenta y reporta sin borrar (modo por defecto).")
@@ -1227,9 +1386,14 @@ def parsear_args(argv=None):
                       help="Ejecuta los DELETE dentro de una transacción y hace ROLLBACK.")
     modo.add_argument("--aplicar", action="store_true",
                       help="Ejecuta el plan y hace COMMIT si pasan los guards; "
-                           f"exige --confirmar '{CONFIRMAR_APLICAR}'.")
+                           f"exige --confirmar '{CONFIRMAR_APLICAR}' en branch y "
+                           f"'{CONFIRMAR_APLICAR_PROD}' + --respaldo en prod.")
     parser.add_argument("--confirmar", default="",
-                        help=f"Frase exacta requerida con --aplicar: '{CONFIRMAR_APLICAR}'.")
+                        help=f"Frase exacta con --aplicar: '{CONFIRMAR_APLICAR}' "
+                             f"(branch) o '{CONFIRMAR_APLICAR_PROD}' (prod).")
+    parser.add_argument("--respaldo", metavar="RUTA.dump", default=None,
+                        help="Respaldo de PROD verificable con pg_restore --list; "
+                             "obligatorio con --destino prod --aplicar.")
     parser.add_argument("--manifest", metavar="RUTA.csv", default=None,
                         help="Escribe id, correo, rol, created_at y motivo.")
     parser.add_argument("--max-usuarios", type=int, default=MAX_USUARIOS_DEFECTO,
@@ -1237,18 +1401,25 @@ def parsear_args(argv=None):
     return parser.parse_args(argv)
 
 
+def frase_confirmacion(destino) -> str:
+    """Frase exacta que habilita el borrado real según el destino."""
+    return CONFIRMAR_APLICAR_PROD if str(destino or "") == "prod" else CONFIRMAR_APLICAR
+
+
 def validar_confirmacion_aplicar(args) -> None:
-    """Gate de `--aplicar`: exige `--confirmar` idéntico a `APLICAR RAMA`.
+    """Gate de `--aplicar`: exige `--confirmar` idéntico a la frase del destino.
 
     Corre ANTES de leer la URL y de abrir la conexión: sin la frase exacta no
-    hay ningún intento de red.
+    hay ningún intento de red. Branch usa `APLICAR RAMA`; prod, `APLICAR PROD`.
     """
     if not getattr(args, "aplicar", False):
         return
-    if str(getattr(args, "confirmar", "") or "") != CONFIRMAR_APLICAR:
+    destino = str(getattr(args, "destino", "") or "")
+    frase = frase_confirmacion(destino)
+    if str(getattr(args, "confirmar", "") or "") != frase:
         raise ErrorConfirmacion(
-            "el modo --aplicar exige --confirmar "
-            f"\"{CONFIRMAR_APLICAR}\" (exacto). No se conectó a ninguna URL.")
+            f"el modo --aplicar con --destino {destino or '?'} exige --confirmar "
+            f"\"{frase}\" (exacto). No se conectó a ninguna URL.")
 
 
 
@@ -1734,13 +1905,18 @@ def ejecutar_simulacion(conn, plan) -> int:
     return EXIT_OK
 
 
-def _imprimir_resumen_aplicado(plan, resultado) -> None:
+def _etiqueta_destino(destino) -> str:
+    """Texto del destino para los mensajes: 'PROD' o 'la rama'."""
+    return "PROD" if str(destino or "") == "prod" else "la rama"
+
+
+def _imprimir_resumen_aplicado(plan, resultado, destino="branch") -> None:
     """Resumen final del modo aplicar: conteos antes/después y lista de borrados."""
     refs_antes = sum(plan["refs_antes"].values())
     refs_despues = sum(resultado["refs_despues"].values())
     colgantes = len(plan["transacciones_colgantes"])
     print("\n" + "=" * 74)
-    print("  RESUMEN DE LA LIMPIEZA APLICADA (COMMIT EN LA RAMA)")
+    print(f"  RESUMEN DE LA LIMPIEZA APLICADA (COMMIT EN {_etiqueta_destino(destino)})")
     print("=" * 74)
     print(f"  usuarios borrados: {plan['antes']['a_borrar']} "
           f"(seed {plan['antes']['seed']} + resto {plan['antes']['resto']})")
@@ -1769,15 +1945,17 @@ def _imprimir_resumen_aplicado(plan, resultado) -> None:
           f"candidatos_boxmagic={CANDIDATOS_BOXMAGIC_ESPERADOS}, "
           "referencias colgantes=0, Fanny intacta (usuario 9 / pago 30 / "
           "transacción 2643).")
-    print("[aplicar] limpieza APLICADA en la rama (único COMMIT).")
+    print(f"[aplicar] limpieza APLICADA en {_etiqueta_destino(destino)} "
+          "(único COMMIT).")
 
 
-def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "") -> int:
+def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "",
+                         destino: str = "branch") -> int:
     """Modo `--aplicar`: ejecuta el plan, hace COMMIT y verifica en otra conexión.
 
     Si un guard falla, revierte y devuelve su código. Si la verificación
     post-COMMIT no cuadra, imprime el error y devuelve EXIT_VERIFICACION (9) sin
-    dar la limpieza por aplicada.
+    dar la limpieza por aplicada. Es la misma ruta para branch y prod.
     """
     resultado = ejecutar_plan_aplicado(conn, plan)
     if resultado["codigo"] != EXIT_OK:
@@ -1811,7 +1989,7 @@ def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "") -> int:
         print("[verificación] Revisar la rama: la limpieza NO se da por aplicada.")
         return EXIT_VERIFICACION
 
-    _imprimir_resumen_aplicado(plan, resultado)
+    _imprimir_resumen_aplicado(plan, resultado, destino)
     return EXIT_OK
 
 
@@ -1819,10 +1997,11 @@ def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "") -> int:
 #  MAIN
 # ══════════════════════════════════════════════════════════════════════════
 def main(argv=None) -> int:
-    """Punto de entrada. Sólo `--aplicar` confirmado hace COMMIT, y sólo en la rama."""
+    """Punto de entrada. El único COMMIT exige destino, frase y respaldo válidos."""
     args = parsear_args(argv)
     simular = bool(args.simular_transaccion)
     aplicar = bool(args.aplicar)
+    prod = args.destino == "prod"
     modo = "APLICAR" if aplicar else ("simulación" if simular else "dry-run")
     print("=" * 74)
     print("  LIMPIEZA FASE 1 - FICTICIOS + RESTO (KEEP PROTEGIDO)")
@@ -1830,23 +2009,44 @@ def main(argv=None) -> int:
     print(f"destino={args.destino}  modo={modo}")
     print(f"tenant={TENANT_ID}  max_usuarios={args.max_usuarios}")
 
-    if args.destino == "prod":
-        print("[guard] ABORTADO: --destino prod está BLOQUEADO en la Fase 1.")
-        return EXIT_CONFIG
     if args.max_usuarios <= 0:
         print("[guard] ABORTADO: --max-usuarios debe ser mayor que 0.")
         return EXIT_CONFIG
+
+    # `--destino prod` ya no está bloqueado de plano, pero sólo admite dos modos:
+    # el dry-run de simulación (ROLLBACK) y el aplicar confirmado con respaldo.
+    # Cualquier otro uso (incluido el dry-run que no toca la base) aborta con 2.
+    if prod and not (simular or aplicar):
+        print("[guard] ABORTADO: --destino prod sólo admite --simular-transaccion "
+              f"(dry-run con ROLLBACK) o --aplicar --confirmar "
+              f"\"{CONFIRMAR_APLICAR_PROD}\" --respaldo <ruta.dump>.")
+        return EXIT_CONFIG
+    if not prod and args.respaldo:
+        print("[guard] ABORTADO: --respaldo sólo aplica a --destino prod.")
+        return EXIT_CONFIG
+
     try:
         validar_confirmacion_aplicar(args)
     except ErrorConfirmacion as exc:
         print(f"[guard] ABORTADO (código {EXIT_CONFIRMACION}): {_sanitizar(exc)}")
         return EXIT_CONFIRMACION
 
+    if aplicar and prod:
+        try:
+            respaldo = validar_respaldo(args.respaldo)
+        except ErrorRespaldo as exc:
+            print(f"[guard] ABORTADO (código {EXIT_RESPALDO}): {_sanitizar(exc)}")
+            return EXIT_RESPALDO
+        print(f"[respaldo] verificado con pg_restore --list: {respaldo}")
+
     url = ""
     try:
-        url = obtener_url_rama()
+        url = obtener_url_prod() if prod else obtener_url_rama()
         ids_entorno = cargar_ids_entorno()
-        validar_url_rama(url, ids_entorno)
+        if prod:
+            validar_url_prod(url, ids_entorno)
+        else:
+            validar_url_rama(url, ids_entorno)
     except ErrorConfig as exc:
         print(f"[guard] ABORTADO: {_sanitizar(exc, url)}")
         return EXIT_CONFIG
@@ -1864,7 +2064,7 @@ def main(argv=None) -> int:
         trans = conn.begin()
         plan = preparar_plan(conn, args)
         if aplicar:
-            return _aplicar_y_verificar(engine, conn, trans, plan, url)
+            return _aplicar_y_verificar(engine, conn, trans, plan, url, args.destino)
         codigo = ejecutar_simulacion(conn, plan) if simular else ejecutar_dry_run(conn, plan)
         if trans.is_active:
             trans.rollback()
