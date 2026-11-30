@@ -18,10 +18,17 @@ transacción y termina siempre con ROLLBACK: sirve para medir los conteos reales
 y comprobar el orden de las FK, pero no persiste nada.
 
 Con `--aplicar` (frase `"APLICAR RAMA"` en branch, `"APLICAR PROD"` en prod)
-ejecuta ESE MISMO plan en UNA transacción y hace COMMIT únicamente si pasan todos
-los guards; después verifica el resultado en una conexión NUEVA y sólo entonces
-lo da por aplicado. Sin la frase exacta aborta antes de conectarse; en prod
-además exige `--respaldo` verificable con `pg_restore --list` (código 10).
+ejecuta ESE MISMO plan en UNA transacción y verifica la integridad DENTRO de ella,
+después de los DELETE/UPDATE y ANTES del COMMIT: sólo si todo cuadra confirma; si
+algo falla hace ROLLBACK y sale con 9, así que nunca se persiste un estado
+inconsistente. Sin la frase exacta aborta antes de conectarse; en prod además
+exige `--respaldo` verificable con `pg_restore --list` (código 10).
+
+La verificación compara los conteos contra los medidos al INICIO de la misma
+ejecución (`candidatos_boxmagic` antes vs después, KEEP, protegidos, referencias
+colgantes y Fanny). `CANDIDATOS_BOXMAGIC_ESPERADOS` es sólo una referencia
+informativa de la rama de ensayo: no aborta nunca. Si una corrida real necesita un
+total exacto, se pasa `--candidatos-esperados N` y sólo entonces se valida.
 
 Reglas de selección:
   * seed: correos de la allowlist (rol alumno) + resto: tenant 1 que NO es KEEP,
@@ -51,7 +58,7 @@ Reglas duras (fail-closed):
 Códigos de salida:
   0 OK · 2 configuración/guard · 3 protegido/allowlist/rol
   4 error inesperado · 5 conteos fuera de umbral · 6 colgantes · 7 referencias
-  8 confirmación de --aplicar faltante/incorrecta · 9 verificación post-COMMIT
+  8 confirmación de --aplicar faltante/incorrecta · 9 verificación de integridad
   10 respaldo de PROD faltante, inexistente o no verificable
 
 Uso (desde la raíz del repo):
@@ -129,7 +136,9 @@ TRANSACCION_BORRADA_MANUAL = 2593
 # Tras el paso de colgantes lo borrable es uno menos (nunca se proyecta 2593).
 TRANSACCIONES_COLGANTES_MINIMAS = TRANSACCIONES_COLGANTES_ESPERADAS - 1
 
-# Verificación post-COMMIT: conteos que la rama de limpieza debe dejar.
+# Conteos de referencia de la rama de ensayo. KEEP y protegidos son guardas duras;
+# el padrón NO: en PROD es otro (129) y sólo se compara antes vs después, o contra
+# `--candidatos-esperados` cuando se pasa explícitamente.
 KEEP_ESPERADAS = 4
 PROTEGIDOS_ESPERADOS = 9
 CANDIDATOS_BOXMAGIC_ESPERADOS = 716
@@ -255,7 +264,7 @@ class ErrorConfirmacion(RuntimeError):
 
 
 class ErrorVerificacion(RuntimeError):
-    """La verificación post-COMMIT no cuadra con lo que la limpieza debía dejar."""
+    """La verificación de integridad (antes del COMMIT) no cuadra con lo esperado."""
 
 
 class ErrorRespaldo(RuntimeError):
@@ -1220,11 +1229,13 @@ def verificar_fanny(conn) -> list:
     return fallos
 
 
-def verificar_post_commit(conn, plan, resultado) -> list:
-    """Relee la rama en una conexión NUEVA y confirma que el COMMIT dejó lo esperado.
+def verificar_integridad(conn, plan, resultado, candidatos_esperados=None) -> list:
+    """Verifica la integridad DENTRO de la transacción, antes del COMMIT.
 
-    Devuelve la lista de fallos (vacía = la limpieza quedó aplicada). No modifica
-    nada: es la verificación posterior al único COMMIT del modo `--aplicar`.
+    Devuelve la lista de fallos (vacía = se puede confirmar). No modifica nada.
+    `candidatos_boxmagic` se compara contra el conteo real de ESTA ejecución
+    (`plan["candidatos_antes"]`) y, sólo si se pasó `--candidatos-esperados`,
+    también contra ese valor. La constante de la rama no aborta nunca.
     """
     fallos = []
     filas = leer_usuarios_tenant(conn)
@@ -1246,26 +1257,57 @@ def verificar_post_commit(conn, plan, resultado) -> list:
     protegidos_ahora = {int(u["id"]) for u in clasificacion["protegidos"]}
     faltan = sorted(protegidos_antes - protegidos_ahora)
     if faltan:
-        fallos.append(f"protegidos faltantes tras el COMMIT: {faltan}")
+        fallos.append(f"protegidos faltantes: {faltan}")
     if len(protegidos_ahora) != PROTEGIDOS_ESPERADOS:
         fallos.append(
             f"protegidos presentes {len(protegidos_ahora)}; se esperan "
             f"{PROTEGIDOS_ESPERADOS}")
 
+    candidatos_antes = int(plan.get("candidatos_antes") or 0)
     candidatos = contar_candidatos(conn)
-    if candidatos != CANDIDATOS_BOXMAGIC_ESPERADOS:
+    if candidatos != candidatos_antes:
         fallos.append(
-            f"candidatos_boxmagic {candidatos}; se esperan "
-            f"{CANDIDATOS_BOXMAGIC_ESPERADOS}")
+            f"candidatos_boxmagic cambió: antes {candidatos_antes}, "
+            f"después {candidatos}; la limpieza no debe tocar el padrón")
+    if candidatos_esperados is not None and candidatos != int(candidatos_esperados):
+        fallos.append(
+            f"candidatos_boxmagic {candidatos}; --candidatos-esperados pide "
+            f"{int(candidatos_esperados)}")
 
     refs = contar_referencias_colgantes(conn)
     if sum(refs.values()) != 0:
-        fallos.append(f"referencias colgantes tras el COMMIT: {refs}")
+        fallos.append(f"referencias colgantes tras los DELETE: {refs}")
 
     if int(resultado.get("keep_marcadas", 0)) != KEEP_ESPERADAS:
         fallos.append(
             f"el UPDATE KEEP afectó {resultado.get('keep_marcadas')} filas; "
             f"se esperan {KEEP_ESPERADAS}")
+
+    fallos.extend(verificar_fanny(conn))
+    return fallos
+
+
+def verificar_commit_informativo(conn, plan, resultado) -> list:
+    """Relee tras el COMMIT SÓLO como aviso: nunca cambia el código de salida.
+
+    Es una lectura: no escribe, no revierte y no puede dejar la base a medias.
+    Todos los abortos reales ocurren antes del COMMIT, en `verificar_integridad`.
+    """
+    fallos = []
+    candidatos = contar_candidatos(conn)
+    if candidatos != int(plan.get("candidatos_antes") or 0):
+        fallos.append(
+            f"candidatos_boxmagic {candidatos}; antes de aplicar "
+            f"{plan.get('candidatos_antes')}")
+
+    refs = contar_referencias_colgantes(conn)
+    if sum(refs.values()) != 0:
+        fallos.append(f"referencias colgantes tras el COMMIT: {refs}")
+
+    filas = leer_usuarios_tenant(conn)
+    restantes = clasificar_usuarios(filas)["borrar"]
+    if restantes:
+        fallos.append(f"quedan {len(restantes)} usuarios a borrar")
 
     fallos.extend(verificar_fanny(conn))
     return fallos
@@ -1398,6 +1440,11 @@ def parsear_args(argv=None):
                         help="Escribe id, correo, rol, created_at y motivo.")
     parser.add_argument("--max-usuarios", type=int, default=MAX_USUARIOS_DEFECTO,
                         help=f"Máximo de usuarios a borrar (default {MAX_USUARIOS_DEFECTO}).")
+    parser.add_argument("--candidatos-esperados", type=int, default=None,
+                        metavar="N",
+                        help="Opcional: exige ese total de candidatos_boxmagic en la "
+                             "verificación previa al COMMIT. Sin este argumento sólo "
+                             "se compara el conteo de antes contra el de después.")
     return parser.parse_args(argv)
 
 
@@ -1721,6 +1768,11 @@ def ejecutar_dry_run(conn, plan) -> int:
     }
     _imprimir_usuarios(antes, despues, plan["candidatos_antes"],
                        plan["candidatos_antes"])
+    if plan["candidatos_antes"] != CANDIDATOS_BOXMAGIC_ESPERADOS:
+        print(f"[dry-run] aviso: candidatos_boxmagic={plan['candidatos_antes']} "
+              f"(la rama de ensayo tenía {CANDIDATOS_BOXMAGIC_ESPERADOS}); es una "
+              "referencia informativa: la verificación compara antes vs después "
+              "y esta constante no aborta nada.")
 
     huerfanos = contar_huerfanos(conn)
     refs = contar_referencias_colgantes(conn)
@@ -1939,55 +1991,74 @@ def _imprimir_resumen_aplicado(plan, resultado, destino="branch") -> None:
                        plan["candidatos_antes"], resultado["candidatos_despues"])
     _imprimir_vaciados(resultado["vaciados_antes"], resultado["vaciados_despues"])
     _imprimir_lista_borrado(plan["borrar"])
-    print("\n[verificación] conexión nueva: usuarios a borrar=0, "
+    print("\n[verificación] DENTRO de la transacción (antes del COMMIT): "
+          "usuarios a borrar=0, "
           f"KEEP es_prueba=true={KEEP_ESPERADAS}, "
           f"protegidos={PROTEGIDOS_ESPERADOS}, "
-          f"candidatos_boxmagic={CANDIDATOS_BOXMAGIC_ESPERADOS}, "
+          f"candidatos_boxmagic={plan['candidatos_antes']}->"
+          f"{resultado['candidatos_despues']}, "
           "referencias colgantes=0, Fanny intacta (usuario 9 / pago 30 / "
           "transacción 2643).")
     print(f"[aplicar] limpieza APLICADA en {_etiqueta_destino(destino)} "
           "(único COMMIT).")
 
 
-def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "",
-                         destino: str = "branch") -> int:
-    """Modo `--aplicar`: ejecuta el plan, hace COMMIT y verifica en otra conexión.
+def _revertir(trans) -> None:
+    """ROLLBACK defensivo: nunca se confirma algo que no pasó la verificación."""
+    if trans is not None and getattr(trans, "is_active", False):
+        trans.rollback()
 
-    Si un guard falla, revierte y devuelve su código. Si la verificación
-    post-COMMIT no cuadra, imprime el error y devuelve EXIT_VERIFICACION (9) sin
-    dar la limpieza por aplicada. Es la misma ruta para branch y prod.
-    """
-    resultado = ejecutar_plan_aplicado(conn, plan)
-    if resultado["codigo"] != EXIT_OK:
-        if trans.is_active:
-            trans.rollback()
-        print("\n[aplicar] ROLLBACK: los guards no pasaron; 0 cambios persistidos.")
-        return resultado["codigo"]
 
-    trans.commit()
-    print(f"\n[aplicar] COMMIT: UPDATE KEEP ({resultado['keep_marcadas']}) + "
-          f"{resultado['borradas_colgantes']} transacciones colgantes + DELETE "
-          "persistidos en la rama.")
-
-    fallos = []
+def _releer_tras_commit(engine, plan, resultado, url: str = "") -> list:
+    """Avisos de la relectura posterior. SÓLO informa: no cambia el código de salida."""
+    avisos = []
     verif_conn = None
     try:
         verif_conn = engine.connect()
-        fallos = verificar_post_commit(verif_conn, plan, resultado)
-    except Exception as exc:  # noqa: BLE001 - la verificación no debe tumbar el proceso
-        fallos = [("no se pudo verificar en una conexión nueva: "
+        avisos = verificar_commit_informativo(verif_conn, plan, resultado)
+    except Exception as exc:  # noqa: BLE001 - la relectura no debe tumbar el proceso
+        avisos = [("no se pudo releer tras el COMMIT: "
                    f"{type(exc).__name__}: {_sanitizar(exc, url)}")]
     finally:
         with contextlib.suppress(Exception):
             if verif_conn is not None:
                 verif_conn.close()
+    return avisos
 
+
+def _aplicar_y_verificar(engine, conn, trans, plan, url: str = "",
+                         destino: str = "branch",
+                         candidatos_esperados=None) -> int:
+    """Modo `--aplicar`: plan + verificación DENTRO de la transacción, un solo COMMIT.
+
+    La verificación de integridad corre ANTES del COMMIT: si algo no cuadra se
+    hace ROLLBACK y se devuelve EXIT_VERIFICACION (9); nunca se confirma un
+    estado inconsistente. La relectura posterior es sólo informativa.
+    """
+    resultado = ejecutar_plan_aplicado(conn, plan)
+    if resultado["codigo"] != EXIT_OK:
+        _revertir(trans)
+        print("\n[aplicar] ROLLBACK: los guards no pasaron; 0 cambios persistidos.")
+        return resultado["codigo"]
+
+    fallos = verificar_integridad(conn, plan, resultado, candidatos_esperados)
     if fallos:
-        print("\n[verificación] ERROR (código 9): el COMMIT no dejó lo esperado.")
+        _revertir(trans)
+        print("\n[verificación] ERROR (código 9): la transacción no pasó la "
+              "verificación ANTES del COMMIT.")
         for motivo in fallos:
             print(f"  - {motivo}")
-        print("[verificación] Revisar la rama: la limpieza NO se da por aplicada.")
+        print("[verificación] ROLLBACK: no se confirmó nada; la base queda intacta.")
         return EXIT_VERIFICACION
+
+    trans.commit()
+    print(f"\n[aplicar] COMMIT: UPDATE KEEP ({resultado['keep_marcadas']}) + "
+          f"{resultado['borradas_colgantes']} transacciones colgantes + DELETE "
+          f"persistidos en {_etiqueta_destino(destino)} tras verificar dentro de "
+          "la misma transacción.")
+
+    for aviso in _releer_tras_commit(engine, plan, resultado, url):
+        print(f"[post-COMMIT][aviso] {aviso} (no cambia el código de salida)")
 
     _imprimir_resumen_aplicado(plan, resultado, destino)
     return EXIT_OK
@@ -2012,6 +2083,12 @@ def main(argv=None) -> int:
     if args.max_usuarios <= 0:
         print("[guard] ABORTADO: --max-usuarios debe ser mayor que 0.")
         return EXIT_CONFIG
+    if args.candidatos_esperados is not None and args.candidatos_esperados < 0:
+        print("[guard] ABORTADO: --candidatos-esperados no puede ser negativo.")
+        return EXIT_CONFIG
+    if args.candidatos_esperados is not None and not aplicar:
+        print("[aviso] --candidatos-esperados sólo se valida con --aplicar "
+              "(la verificación corre antes del COMMIT).")
 
     # `--destino prod` ya no está bloqueado de plano, pero sólo admite dos modos:
     # el dry-run de simulación (ROLLBACK) y el aplicar confirmado con respaldo.
@@ -2064,7 +2141,8 @@ def main(argv=None) -> int:
         trans = conn.begin()
         plan = preparar_plan(conn, args)
         if aplicar:
-            return _aplicar_y_verificar(engine, conn, trans, plan, url, args.destino)
+            return _aplicar_y_verificar(engine, conn, trans, plan, url,
+                                        args.destino, args.candidatos_esperados)
         codigo = ejecutar_simulacion(conn, plan) if simular else ejecutar_dry_run(conn, plan)
         if trans.is_active:
             trans.rollback()

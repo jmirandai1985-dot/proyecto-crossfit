@@ -16,14 +16,19 @@ Qué fija este archivo:
   H. `--aplicar` exige `--confirmar "APLICAR RAMA"` (código 8) antes de conectar
      y sólo corre con `--destino branch`.
   I. Integración (SQLite temporal, toca datos): el plan completo se aplica con
-     COMMIT, tolera la ausencia de 2593 (47 colgantes), verifica en una conexión
-     nueva y deja a Fanny intacta (usuario 9, pago 30, transacción 2643).
+     COMMIT, tolera la ausencia de 2593 (47 colgantes), verifica la integridad
+     DENTRO de la transacción y deja a Fanny intacta (usuario 9, pago 30,
+     transacción 2643).
   J. Modo PROD: `--destino prod` sólo admite `--simular-transaccion` o
      `--aplicar` con `--confirmar "APLICAR PROD"` y `--respaldo` verificable
      (código 10); la URL sale SÓLO de `LIMPIEZA_PROD_URL`, su endpoint debe ser
      `PROD_HOST_ESPERADO` (nunca la rama de limpieza ni TEST) y no se imprime.
   K. Integración PROD: con 2593 presente, el plan no la incluye y el apply la
      conserva; sin ella el conteo baja sin abortar.
+  L. Verificación previa al COMMIT: si falla hay ROLLBACK (nunca COMMIT) y código
+     != 0; `candidatos_boxmagic` se compara antes vs después (129 y cualquier otro
+     valor pasan sin mirar la constante 716) y `--candidatos-esperados N` sólo se
+     valida cuando se pasa.
 
 Correr (aislado, sin conftest ni servidor):
     py -3.12 -m pytest backend/tests/test_limpieza_prod_ficticios.py -q --noconftest
@@ -883,7 +888,7 @@ def test_aplicar_no_commitea_si_un_guard_falla(monkeypatch):
     assert eventos == ["rollback"]
 
 
-def test_main_mapea_la_verificacion_post_commit_a_codigo_9(monkeypatch, capsys):
+def test_main_mapea_la_verificacion_a_codigo_9(monkeypatch, capsys):
     monkeypatch.setenv(
         "LIMPIEZA_BRANCH_URL",
         "postgresql://usuario:secreto@ep-rama-test.neon.tech/db")
@@ -1034,8 +1039,9 @@ def _crear_esquema(conn) -> None:
         conn.execute(text(f"CREATE TABLE {tabla} ({columnas})"))
 
 
-def _sembrar_limpieza(conn, con_2593: bool = False) -> None:
-    """Un ficticio, 4 KEEP (Fanny = 9), 9 protegidos, 716 candidatos y colgantes."""
+def _sembrar_limpieza(conn, con_2593: bool = False,
+                      candidatos: int = _CANDIDATOS_BOXMAGIC) -> None:
+    """Un ficticio, 4 KEEP (Fanny = 9), 9 protegidos, N candidatos y colgantes."""
     usuarios = [
         (1, "demo.prod.1@example.com", "alumno"),
         (2, "jesusmiranda26@gmail.com", "administrador"),
@@ -1086,7 +1092,7 @@ def _sembrar_limpieza(conn, con_2593: bool = False) -> None:
         text("INSERT INTO candidatos_boxmagic (id, tenant_id, correo) "
              "VALUES (:id, 1, :correo)"),
         [{"id": i, "correo": f"padron{i}@box.test"}
-         for i in range(1, _CANDIDATOS_BOXMAGIC + 1)])
+         for i in range(1, candidatos + 1)])
 
     if con_2593:
         # Caso PROD: la 2593 existe ligada a la suscripción de una cuenta
@@ -1102,13 +1108,14 @@ def _sembrar_limpieza(conn, con_2593: bool = False) -> None:
             "'suscripcion', 2250, '2026-11-20')"))
 
 
-def _db_limpieza(tmp_path, con_2593: bool = False):
+def _db_limpieza(tmp_path, con_2593: bool = False,
+                 candidatos: int = _CANDIDATOS_BOXMAGIC):
     """Engine SQLite temporal con el esquema completo y los datos de la rama."""
     ruta = tmp_path / "limpieza.sqlite"
     engine = create_engine(f"sqlite:///{ruta}", poolclass=NullPool)
     with engine.begin() as conn:
         _crear_esquema(conn)
-        _sembrar_limpieza(conn, con_2593=con_2593)
+        _sembrar_limpieza(conn, con_2593=con_2593, candidatos=candidatos)
     return engine
 
 
@@ -1159,10 +1166,11 @@ def test_integracion_aplicar_sin_2593_hace_commit_y_verifica(
         assert resultado["keep_marcadas"] == mod.KEEP_ESPERADAS
         assert sum(resultado["refs_antes"].values()) == 0
         assert sum(resultado["refs_despues"].values()) == 0
+        # La verificación corre dentro de la transacción, antes del COMMIT.
+        assert mod.verificar_integridad(conn, plan, resultado) == []
         trans.commit()
 
         with engine.connect() as verif:
-            assert mod.verificar_post_commit(verif, plan, resultado) == []
             assert verif.execute(text(
                 "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 0
             assert verif.execute(text(
@@ -1193,7 +1201,7 @@ def test_integracion_aplicar_sin_2593_hace_commit_y_verifica(
 
 def test_integracion_verificacion_detecta_pago_de_fanny_borrado(
         tmp_path, pg_compatible):
-    """Si el pago 30 desaparece, la verificación post-COMMIT lo reporta."""
+    """Si el pago 30 desaparece, la verificación lo detecta ANTES del COMMIT."""
     engine = _db_limpieza(tmp_path)
     conn = engine.connect()
     trans = conn.begin()
@@ -1201,15 +1209,17 @@ def test_integracion_verificacion_detecta_pago_de_fanny_borrado(
         plan = mod.preparar_plan(conn, _args_plan())
         resultado = mod.ejecutar_plan_aplicado(conn, plan)
         assert resultado["codigo"] == mod.EXIT_OK
-        trans.commit()
+        conn.execute(text("DELETE FROM pagos WHERE id = :id"),
+                     {"id": mod.FANNY_PAGO_ID})
 
-        with engine.begin() as mutacion:
-            mutacion.execute(
-                text("DELETE FROM pagos WHERE id = :id"),
-                {"id": mod.FANNY_PAGO_ID})
-        with engine.connect() as verif:
-            fallos = mod.verificar_post_commit(verif, plan, resultado)
+        fallos = mod.verificar_integridad(conn, plan, resultado)
         assert any(f"pago {mod.FANNY_PAGO_ID}" in f for f in fallos), fallos
+        trans.rollback()
+
+        with engine.connect() as verif:
+            assert verif.execute(text(
+                "SELECT count(*) FROM pagos WHERE id = :id"),
+                {"id": mod.FANNY_PAGO_ID}).scalar() == 1
     finally:
         if trans.is_active:
             with contextlib.suppress(Exception):
@@ -1274,7 +1284,7 @@ def test_integracion_aplicar_y_verificar_hace_commit_y_resume(
 
 def test_integracion_aplicar_y_verificar_devuelve_codigo_9_si_fanny_no_esta(
         tmp_path, pg_compatible, capsys):
-    """Si la verificación post-COMMIT falla, el modo aplicar devuelve 9."""
+    """Si la verificación falla, el modo aplicar revierte y devuelve 9."""
     engine = _db_limpieza(tmp_path)
     conn = engine.connect()
     trans = conn.begin()
@@ -1285,15 +1295,28 @@ def test_integracion_aplicar_y_verificar_devuelve_codigo_9_si_fanny_no_esta(
         codigo = mod._aplicar_y_verificar(engine, conn, trans, plan, "")
         assert codigo == mod.EXIT_VERIFICACION
         assert mod.EXIT_VERIFICACION == 9
+        assert not trans.is_active
         salida = capsys.readouterr().out
         assert "código 9" in salida
-        assert "NO se da por aplicada" in salida
+        assert "ROLLBACK" in salida
+        assert "base queda intacta" in salida
     finally:
         if trans.is_active:
             with contextlib.suppress(Exception):
                 trans.rollback()
         conn.close()
         engine.dispose()
+
+    # El ROLLBACK dejó la base como estaba: ni el usuario ficticio ni el pago se
+    # borraron, y el COMMIT nunca ocurrió.
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 1
+        assert verif.execute(text(
+            "SELECT count(*) FROM pagos WHERE id = :id"),
+            {"id": mod.FANNY_PAGO_ID}).scalar() == 1
+        assert verif.execute(text(
+            "SELECT count(*) FROM transacciones_financieras")).scalar() == 49
 
 
 def test_integracion_prod_aplicar_conserva_2593_presente(tmp_path, pg_compatible):
@@ -1309,10 +1332,10 @@ def test_integracion_prod_aplicar_conserva_2593_presente(tmp_path, pg_compatible
         resultado = mod.ejecutar_plan_aplicado(conn, plan)
         assert resultado["codigo"] == mod.EXIT_OK, resultado["fallos"]
         assert resultado["borradas_colgantes"] == _COLGANTES_SIN_2593
+        assert mod.verificar_integridad(conn, plan, resultado) == []
         trans.commit()
 
         with engine.connect() as verif:
-            assert mod.verificar_post_commit(verif, plan, resultado) == []
             assert verif.execute(text(
                 "SELECT count(*) FROM transacciones_financieras "
                 "WHERE id = 2593")).scalar() == 1
@@ -1344,4 +1367,158 @@ def test_integracion_prod_2593_no_aparece_en_el_plan_aunque_exista(
     assert "\n2593" not in salida   # no aparece como fila del listado
     assert "no entra en la lista" in salida
     assert "filas=47" in salida
+
+
+@pytest.mark.parametrize("total", [129, 1, 3, 716])
+def test_integracion_candidatos_pasa_igual_antes_y_despues(
+        tmp_path, pg_compatible, total):
+    """Cualquier total del padrón pasa: se compara antes vs después, no 716."""
+    engine = _db_limpieza(tmp_path, candidatos=total)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert plan["candidatos_antes"] == total
+        assert mod._aplicar_y_verificar(engine, conn, trans, plan, "") == mod.EXIT_OK
+        assert not trans.is_active
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM candidatos_boxmagic")).scalar() == total
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 0
+
+
+def test_integracion_candidatos_distintos_antes_y_despues_aborta_sin_commit(
+        tmp_path, pg_compatible, capsys):
+    """Si el padrón cambia durante la transacción, ROLLBACK y código != 0."""
+    engine = _db_limpieza(tmp_path, candidatos=129)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        conn.execute(text(
+            "INSERT INTO candidatos_boxmagic (id, tenant_id, correo) "
+            "VALUES (900, 1, 'nuevo@box.test')"))
+
+        codigo = mod._aplicar_y_verificar(engine, conn, trans, plan, "")
+        assert codigo == mod.EXIT_CONTEO
+        assert codigo != 0
+        assert not trans.is_active
+        salida = capsys.readouterr().out
+        assert "candidatos_boxmagic cambió" in salida
+        assert "ROLLBACK" in salida
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 1
+        assert verif.execute(text(
+            "SELECT count(*) FROM candidatos_boxmagic")).scalar() == 129
+
+
+def test_verificar_integridad_ignora_la_constante_sin_argumento(
+        tmp_path, pg_compatible):
+    """Sin --candidatos-esperados la constante 716 no se evalúa."""
+    engine = _db_limpieza(tmp_path, candidatos=129)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        resultado = mod.ejecutar_plan_aplicado(conn, plan)
+        assert resultado["codigo"] == mod.EXIT_OK
+
+        assert mod.CANDIDATOS_BOXMAGIC_ESPERADOS == 716
+        assert mod.verificar_integridad(conn, plan, resultado) == []
+        assert mod.verificar_integridad(conn, plan, resultado, 129) == []
+        fallos = mod.verificar_integridad(conn, plan, resultado, 716)
+        assert any("--candidatos-esperados pide 716" in f for f in fallos), fallos
+        trans.rollback()
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+
+def test_integracion_candidatos_esperados_por_argumento_se_valida(
+        tmp_path, pg_compatible, capsys):
+    """Con --candidatos-esperados 716 y 129 reales: código 9 y ROLLBACK."""
+    engine = _db_limpieza(tmp_path, candidatos=129)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        codigo = mod._aplicar_y_verificar(engine, conn, trans, plan, "",
+                                          "prod", 716)
+        assert codigo == mod.EXIT_VERIFICACION
+        assert codigo != 0
+        assert not trans.is_active
+        assert "--candidatos-esperados pide 716" in capsys.readouterr().out
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 1
+
+
+def test_integracion_candidatos_esperados_correcto_pasa(tmp_path, pg_compatible):
+    """Con el total correcto por argumento, la verificación previa deja commitear."""
+    engine = _db_limpieza(tmp_path, candidatos=129)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert mod._aplicar_y_verificar(
+            engine, conn, trans, plan, "", "prod", 129) == mod.EXIT_OK
+        assert not trans.is_active
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
+
+    with engine.connect() as verif:
+        assert verif.execute(text(
+            "SELECT count(*) FROM usuarios WHERE id = 1")).scalar() == 0
+        assert verif.execute(text(
+            "SELECT count(*) FROM candidatos_boxmagic")).scalar() == 129
+
+
+def test_dry_run_avisa_por_la_constante_sin_abortar(tmp_path, pg_compatible, capsys):
+    """La constante 716 sólo deja un aviso informativo en el dry-run."""
+    engine = _db_limpieza(tmp_path, candidatos=129)
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        plan = mod.preparar_plan(conn, _args_plan())
+        assert plan["candidatos_antes"] == 129
+        assert mod.ejecutar_dry_run(conn, plan) == mod.EXIT_OK
+        salida = capsys.readouterr().out
+        assert "candidatos_boxmagic=129" in salida
+        assert "no aborta nada" in salida
+    finally:
+        if trans.is_active:
+            with contextlib.suppress(Exception):
+                trans.rollback()
+        conn.close()
+        engine.dispose()
 
