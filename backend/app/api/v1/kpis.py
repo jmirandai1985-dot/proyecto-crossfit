@@ -17,7 +17,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.core.dependencies import get_current_admin, get_current_user
+from app.core.dependencies import (get_current_admin, get_current_user,
+                                   require_bi_desbloqueada)
 from app.core.estados import dia_chile       # el DÍA de Chile (no el de la sesión de Postgres)
 from app.models.churn_gestion import ChurnGestion
 from app.models.daily_kpis import DailyKpi
@@ -45,6 +46,7 @@ from shared.estados import ESTADOS_USUARIO_SIN_MRR
 from app.services.asistencia_real import (asistencias_entre_por_alumno, sql_cte_asistencias,
                                           ultima_asistencia_por_alumno)
 from app.services.auditoria_service import registrar_auditoria
+from app.services.bloqueo_bi import estado_bi_tenant
 from app.utils.busqueda import columna_normalizada, normalizar
 from app.utils.santiago import hoy_santiago
 
@@ -414,6 +416,27 @@ def _generar_insight(filas: list, dias_por_alumno: dict) -> dict:
 
 
 # ── 1) GET /api/v1/kpis/diario (pestaña DIARIA) ──────────────────────────────
+# ── 0) GET /api/v1/kpis/estado-bi (bloqueo de Inteligencia de Negocio) ──────
+# Existe para que el frontend pueda consultar el estado SIN provocar el 423:
+# si la pestaña BI está bloqueada, se muestra el panel con la fecha en vez de
+# disparar los endpoints (que responderían 423).
+@router.get("/estado-bi")
+def get_estado_bi(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Estado del bloqueo de BI del tenant: bloqueada, fecha y motivo.
+
+    - `motivo='sin_activaciones'` -> todavía no se activó ningún alumno del
+      padrón (no hay fecha de desbloqueo).
+    - `motivo='ventana_minima_datos'` -> hay fecha y aún no se cumplen los 6
+      meses.
+    - `bloqueada=false` -> la pestaña está disponible (`desbloquea_en` queda
+      como la fecha en que se habilitó).
+    """
+    return estado_bi_tenant(db, current_user["tenant_id"])
+
+
 @router.get("/diario")
 def get_kpis_diario(
     fecha: date = Query(None, description="Fecha específica (YYYY-MM-DD); default: hoy"),
@@ -675,7 +698,8 @@ def _meta_serie(serie: dict) -> dict:
 @router.get("/estacionalidad")
 def get_estacionalidad(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
+    current_user: dict = Depends(require_bi_desbloqueada),
 ):
     """Perfil estacional del box: índice por mes del año (ene..dic) de ingresos y alumnos.
 
@@ -1012,7 +1036,8 @@ def actualizar_estado_gestion_churn(
 def get_predictions_forecast(
     meses: int = Query(3, description="Cuántos meses proyectar (default 3)"),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
+    current_user: dict = Depends(require_bi_desbloqueada),
 ):
     """Pronóstico de ingresos para los próximos N meses."""
     tenant_id = current_user["tenant_id"]
@@ -1055,7 +1080,8 @@ BLOQUES_HORARIOS = (
 @router.get("/financiero")
 def get_financiero(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
+    current_user: dict = Depends(require_bi_desbloqueada),
 ):
     """Bloque financiero del BI: ticket promedio por plan + vida promedio.
 
@@ -1252,7 +1278,8 @@ def get_financiero(
 @router.get("/bloques-horarios")
 def get_bloques_horarios(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
+    current_user: dict = Depends(require_bi_desbloqueada),
 ):
     """Oferta y asistencia por bloque horario (pico vs valle).
 
@@ -1345,7 +1372,8 @@ def get_bloques_horarios(
 @router.get("/cohortes")
 def get_cohortes(
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
+    # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
+    current_user: dict = Depends(require_bi_desbloqueada),
 ):
     """Cohortes de retención por MES DE ALTA del alumno (`usuarios.created_at`).
 

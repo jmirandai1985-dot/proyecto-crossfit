@@ -29,6 +29,7 @@ from app.core.urls import url_frontend, problemas_de_config, config_email_ok
 from app.core.static_publico import StaticFilesSinComprobantes
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.tenant_audit import TenantAuditMiddleware
+from app.services.bloqueo_bi import BloqueoBIError
 from app.utils.santiago import hoy_santiago   # HOY en Chile (la TZ del proceso es UTC)
 
 # ── Logger con sanitización de PII ──
@@ -164,6 +165,16 @@ app.add_middleware(
 # ---- RATE LIMITING GLOBAL (slowapi) ----
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+# ---- BLOQUEO DE INTELIGENCIA DE NEGOCIO: 423 con fecha y motivo del bloqueo ----
+# La dependency `require_bi_desbloqueada` levanta esta excepción en los 5
+# endpoints exclusivos del BI. El cuerpo NO es el `{"detail": ...}` estándar:
+# lleva también `desbloquea_en` y `motivo` para que el frontend pinte el panel
+# sin adivinar la fecha.
+@app.exception_handler(BloqueoBIError)
+async def bloqueo_bi_handler(request, exc: BloqueoBIError):
+    return JSONResponse(status_code=BloqueoBIError.status_code, content=exc.payload())
 
 
 # ---- SENTRY: capturar excepciones no manejadas de TODOS los endpoints ----

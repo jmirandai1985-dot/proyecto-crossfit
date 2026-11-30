@@ -20,6 +20,31 @@ import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
 import AvisoCarga from '../../components/AvisoCarga';
 
+// ── Bloqueo temporal de Inteligencia de Negocio (6 meses) ───────────────────
+// El backend responde `GET /kpis/estado-bi` sin 423 para que la pestaña pueda
+// avisar ANTES de disparar los endpoints de BI (que sí responden 423).
+const fmtFechaDesbloqueo = (iso) => {
+    if (!iso) return '';
+    const [year, month, day] = String(iso).split('-').map(Number);
+    if (!year || !month || !day) return String(iso);
+    // Mediodía local: evita que el cambio de zona mueva el día mostrado.
+    const fecha = new Date(year, month - 1, day, 12);
+    const texto = fecha.toLocaleDateString('es-CL', {
+        day: 'numeric', month: 'long', year: 'numeric',
+    });
+    return texto.charAt(0).toUpperCase() + texto.slice(1);
+};
+
+const textoBloqueoBi = (estado) => {
+    if (!estado || !estado.bloqueada) return '';
+    if (estado.motivo === 'sin_activaciones') {
+        return 'Inteligencia de negocio se habilita cuando se active el primer '
+            + 'alumno: necesita 6 meses de datos desde esa activación.';
+    }
+    return `Inteligencia de negocio se habilita el ${fmtFechaDesbloqueo(estado.desbloquea_en)}: `
+        + 'necesita 6 meses de datos desde la primera activación del box.';
+};
+
 const TABS = [
     { id: 'diario', label: 'Diario' },
     { id: 'mensual', label: 'Mensual' },
@@ -143,6 +168,9 @@ const AdminKpis = () => {
     // Tarjeta de KPI abierta en su detalle: `{ id, valor, unidad, nota }`. El texto sale del
     // catálogo `detallesKpi` (id = "<pestaña>:<dato>") y el valor se copia del que se está viendo.
     const [detalleKpi, setDetalleKpi] = useState(null);
+    // Estado del bloqueo de Inteligencia de Negocio (6 meses desde la 1ª
+    // activación). `null` = todavía consultando `/kpis/estado-bi`.
+    const [estadoBi, setEstadoBi] = useState(null);
 
     // ─── BI: SOLO LECTURA ────────────────────────────────────────────────
     // La gestión individual de alumnos vive en /admin/fidelizacion: acá las
@@ -329,11 +357,28 @@ const AdminKpis = () => {
         setLoading(false);
     }, [tenant_id]);
 
+    // ─── BI: estado del bloqueo (6 meses desde la primera activación) ────
+    // Se consulta al entrar para NO disparar los endpoints de BI mientras esté
+    // bloqueada. Si la consulta falla, se intenta el BI igual: los endpoints
+    // responden 423 y el panel de bloqueo lo explica.
+    useEffect(() => {
+        let vivo = true;
+        api.get('/api/v1/kpis/estado-bi')
+            .then((r) => { if (vivo) setEstadoBi(r.data || { bloqueada: false }); })
+            .catch(() => { if (vivo) setEstadoBi({ bloqueada: false, motivo: null }); });
+        return () => { vivo = false; };
+    }, []);
+
     useEffect(() => {
         if (activeTab === 'diario') cargarDiario();
         else if (activeTab === 'mensual') cargarMensual();
-        else cargarBi();
-    }, [activeTab, cargarDiario, cargarMensual, cargarBi]);
+        else if (!estadoBi) setLoading(true);            // aún consultando el estado
+        else if (estadoBi.bloqueada) {                   // BI bloqueada: ni una request
+            setLoading(false);
+            setSinDatos(false);
+            setError(null);
+        } else cargarBi();
+    }, [activeTab, estadoBi, cargarDiario, cargarMensual, cargarBi]);
 
     const dia = serieDiaria.length ? serieDiaria[serieDiaria.length - 1] : null;
     // El mes que se muestra es el ELEGIDO en el selector (no simplemente el último de
@@ -887,7 +932,24 @@ const AdminKpis = () => {
                 )}
 
                 {/* ══ TAB BI (Inteligencia de Negocio) ══ */}
-                {!loading && !error && !sinDatos && activeTab === 'bi' && (
+                {/* ── BI BLOQUEADA: 6 meses desde la primera activación ── */}
+                {activeTab === 'bi' && estadoBi?.bloqueada && (
+                    <div className="rounded-lg border border-zinc-700 bg-zinc-900 p-6"
+                        data-testid="bi-bloqueada">
+                        <h2 className="text-lg font-semibold text-white">Inteligencia de negocio</h2>
+                        <p className="mt-2 text-sm text-zinc-300" data-testid="bi-bloqueada-texto">
+                            {textoBloqueoBi(estadoBi)}
+                        </p>
+                        <p className="mt-3 text-[11px] leading-relaxed text-zinc-500">
+                            El pronóstico, el riesgo, la estacionalidad y el resto de los análisis
+                            se calculan con modelos que necesitan seis meses de datos reales del box.
+                            Los KPIs Diario y Mensual no se ven afectados.
+                        </p>
+                    </div>
+                )}
+
+                {!loading && !error && !sinDatos && activeTab === 'bi'
+                    && !estadoBi?.bloqueada && (
                     <div className="space-y-6" data-testid="tab-bi">
                         {/* Si GET /reportes/ falla, los alumnos activos y el ARPU de HOY
                             no tienen de dónde salir: se avisa con Reintentar en vez de

@@ -15,6 +15,7 @@ from app.core.cookies import COOKIE_ACCESS, METODOS_MUTACION, validar_csrf
 from app.models.coach_disciplina import CoachDisciplina
 from app.models.suscripcion import Suscripcion
 from app.models.plan import Plan
+from app.services.bloqueo_bi import BloqueoBIError, estado_bi_tenant
 
 # Esquema de seguridad HTTP Bearer
 # auto_error=False: no lanza 403 automáticamente si falta el header;
@@ -358,4 +359,24 @@ async def require_full_access(
                 "para desbloquear esta sección."
             ),
         )
+    return current_user
+
+
+# ── Bloqueo temporal de Inteligencia de Negocio (6 meses) ───────────────────
+async def require_bi_desbloqueada(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Exige que la ventana de 6 meses del BI ya haya pasado.
+
+    La fecha sale de `configuracion_negocio.bi_primera_activacion_en` (primer
+    alumno del padrón activado). Bloqueada -> **423 Locked** con `detail`,
+    `desbloquea_en` y `motivo` (lo traduce `main.py`); desbloqueada -> pasa.
+
+    Sólo la usan los endpoints EXCLUSIVOS del BI: `/kpis/diario`,
+    `/kpis/mensual`, `/kpis/churn` y Reportes siguen sin esta guarda.
+    """
+    estado = estado_bi_tenant(db, current_user.get("tenant_id"))
+    if estado.get("bloqueada"):
+        raise BloqueoBIError(estado)
     return current_user
