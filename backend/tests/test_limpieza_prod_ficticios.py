@@ -25,6 +25,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 
 BACKEND = Path(__file__).resolve().parents[1]
 SCRIPT = BACKEND / "scripts" / "limpieza_prod_ficticios.py"
@@ -209,6 +211,164 @@ def test_conceptos_usuarios_suman_total():
     assert c == {"ficticios": 2, "protegidos": 1, "reales": 2, "total": 5}
 
 
+# ── C bis. KEEP_EMAILS y regla "resto" ──────────────────────────────────────
+def _filas_keep_resto():
+    return [
+        {"id": 1, "correo": "jesusmiranda26@gmail.com",
+         "rol": "administrador", "created_at": "2026-01-01"},
+        {"id": 2, "correo": "jmirandai1985@gmail.com",
+         "rol": "alumno", "created_at": "2026-01-02"},
+        {"id": 3, "correo": "jesussport2022@gmail.com",
+         "rol": "coach", "created_at": "2026-01-03"},
+        {"id": 4, "correo": "jesusmirandaiturriaga@gmail.com",
+         "rol": "alumno", "created_at": "2026-01-04"},
+        {"id": 5, "correo": "demo.admin@urbanbox.cl",
+         "rol": "administrador", "created_at": "2026-01-05"},
+        {"id": 6, "correo": "perez.patricio89+coach@gmail.com",
+         "rol": "alumno", "created_at": "2026-01-06"},
+        {"id": 7, "correo": "demo.prod.1@example.com",
+         "rol": "alumno", "created_at": "2026-01-07"},
+        {"id": 8, "correo": "coach.real@example.com",
+         "rol": "coach", "created_at": "2026-01-08"},
+        {"id": 9, "correo": "admin.real@example.com",
+         "rol": "administrador", "created_at": "2026-01-09"},
+        {"id": 10, "correo": "alumno.real@example.com",
+         "rol": "alumno", "created_at": "2026-01-10"},
+    ]
+
+
+def test_keep_emails_son_exactamente_las_cuatro_y_normalizan():
+    assert mod.KEEP_EMAILS == (
+        "jesusmiranda26@gmail.com",
+        "jmirandai1985@gmail.com",
+        "jesussport2022@gmail.com",
+        "jesusmirandaiturriaga@gmail.com",
+    )
+    assert len(mod.KEEP_EMAILS) == 4
+    assert mod.es_keep_email(" JESUSMIRANDA26@GMAIL.COM ") is True
+    assert mod.es_keep_email("otro@gmail.com") is False
+
+
+def test_keep_y_protegidos_nunca_aparecen_en_la_lista_de_borrado():
+    clas = mod.clasificar_usuarios(_filas_keep_resto())
+    correos_borrar = {mod.normalizar_correo(u["correo"]) for u in clas["borrar"]}
+
+    for correo in mod.KEEP_EMAILS:
+        assert mod.normalizar_correo(correo) not in correos_borrar
+    for correo in ("demo.admin@urbanbox.cl",
+                   "perez.patricio89+coach@gmail.com"):
+        assert mod.normalizar_correo(correo) not in correos_borrar
+
+    assert [u["id"] for u in clas["keep"]] == [1, 2, 3, 4]
+    assert [u["id"] for u in clas["protegidos"]] == [5, 6]
+    assert [u["id"] for u in clas["seed"]] == [7]
+    assert [u["id"] for u in clas["resto"]] == [8, 9, 10]
+    assert [u["id"] for u in clas["borrar"]] == [7, 8, 9, 10]
+
+
+def test_un_coach_que_no_es_keep_ni_protegido_si_aparece_en_resto():
+    clas = mod.clasificar_usuarios(_filas_keep_resto())
+    assert "coach.real@example.com" in {u["correo"] for u in clas["resto"]}
+    assert "coach.real@example.com" in {u["correo"] for u in clas["borrar"]}
+    mod.revisar_guards_resto(clas["resto"])  # no aborta por rol
+    mod.revisar_guards_borrado(clas["borrar"])
+
+
+def test_rol_no_alumno_fuera_de_resto_sigue_abortando_con_codigo_3():
+    seed_coach = {
+        "id": 99, "correo": "demo.prod.99@example.com",
+        "rol": "coach", "created_at": "2026-01-01",
+    }
+    with pytest.raises(mod.ErrorProtegido):
+        mod.revisar_guards_usuarios([seed_coach])
+    assert mod.EXIT_PROTEGIDO == 3
+
+
+def test_conceptos_borrado_incluye_seed_resto_keep_y_protegidos():
+    clas = mod.clasificar_usuarios(_filas_keep_resto())
+    conceptos = mod.conceptos_borrado(
+        _filas_keep_resto(),
+        [u["id"] for u in clas["borrar"]],
+        [u["id"] for u in clas["keep"]],
+        [u["id"] for u in clas["seed"]],
+        [u["id"] for u in clas["resto"]],
+    )
+    assert conceptos == {
+        "a_borrar": 4,
+        "seed": 1,
+        "resto": 3,
+        "keep": 4,
+        "protegidos": 2,
+        "total": 10,
+    }
+
+
+def test_main_mapea_el_error_de_rol_a_codigo_3(monkeypatch):
+    monkeypatch.setenv(
+        "LIMPIEZA_BRANCH_URL",
+        "postgresql://usuario:secreto@ep-rama-test.neon.tech/db")
+    monkeypatch.setattr(mod, "cargar_ids_entorno", lambda: {
+        "prod": "ep-prod-falso", "prod_ids": ("ep-prod-falso",),
+        "test_ids": ("ep-test-falso",), "retirados": (), "urls": (),
+    })
+    monkeypatch.setattr(
+        mod, "crear_engine",
+        lambda url: create_engine("sqlite://", poolclass=NullPool))
+
+    def _falla_rol(conn, args):
+        raise mod.ErrorProtegido("rol no permitido en el seed")
+
+    monkeypatch.setattr(mod, "preparar_plan", _falla_rol)
+    assert mod.main(["--destino", "branch", "--dry-run"]) == mod.EXIT_PROTEGIDO
+
+
+def test_las_cuentas_keep_quedan_es_prueba_true_en_la_transaccion(tmp_path):
+    ruta = tmp_path / "keep.sqlite"
+    engine = create_engine(f"sqlite:///{ruta}", poolclass=NullPool)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE usuarios ("
+            " id INTEGER PRIMARY KEY,"
+            " tenant_id INTEGER NOT NULL,"
+            " correo TEXT NOT NULL,"
+            " es_prueba INTEGER NOT NULL DEFAULT 0)"))
+        for i, correo in enumerate(mod.KEEP_EMAILS, start=1):
+            conn.execute(text(
+                "INSERT INTO usuarios (id, tenant_id, correo, es_prueba) "
+                "VALUES (:id, 1, :correo, 0)"), {"id": i, "correo": correo})
+        conn.execute(text(
+            "INSERT INTO usuarios (id, tenant_id, correo, es_prueba) "
+            "VALUES (5, 1, 'otro@example.com', 0)"))
+
+    conn = engine.connect()
+    trans = conn.begin()
+    try:
+        assert mod.actualizar_keep(conn, [1, 2, 3, 4]) == 4
+        estado = mod.leer_keep_estado(conn, [1, 2, 3, 4])
+        assert all(fila["es_prueba"] is True for fila in estado)
+        assert mod.leer_keep_estado(conn, [5])[0]["es_prueba"] is False
+        trans.rollback()
+        estado_rollback = mod.leer_keep_estado(conn, [1, 2, 3, 4])
+        assert all(fila["es_prueba"] is False for fila in estado_rollback)
+    finally:
+        conn.close()
+        engine.dispose()
+
+
+def test_lista_de_borrado_es_completa_y_muestra_el_total(capsys):
+    filas = [{
+        "id": i, "correo": f"user{i:02d}@example.com", "rol": "alumno",
+        "created_at": f"2026-01-{i:02d}", "motivo": "resto",
+    } for i in range(1, 26)]
+
+    mod._imprimir_lista_borrado(filas)
+    salida = capsys.readouterr().out
+
+    assert "total a borrar: 25" in salida
+    for i in range(1, 26):
+        assert f"user{i:02d}@example.com" in salida
+    assert "KEEP en la lista de borrado: 0" in salida
+    assert "protegidos en la lista de borrado: 0" in salida
 
 # ── D. Orden de borrado y SQL ───────────────────────────────────────────────
 def test_orden_de_borrado_es_hijos_a_padres():

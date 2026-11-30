@@ -5,9 +5,16 @@ Qué hace (y qué NO hace)
 Esta fase **no limpia PROD**. El script sólo puede conectarse a la URL de una rama
 de Neon declarada en `LIMPIEZA_BRANCH_URL`, que no puede ser PROD ni TEST. Por
 defecto hace un dry-run (cuenta y reporta sin borrar). Con
-`--simular-transaccion` ejecuta los DELETE dentro de UNA transacción y termina
-siempre con ROLLBACK: sirve para medir los conteos reales y comprobar el orden de
-las FK, pero no persiste nada.
+`--simular-transaccion` ejecuta el UPDATE de KEEP y los DELETE dentro de UNA
+transacción y termina siempre con ROLLBACK: sirve para medir los conteos reales
+y comprobar el orden de las FK, pero no persiste nada.
+
+Reglas de selección:
+  * seed: correos de la allowlist (rol alumno) + resto: tenant 1 que NO es KEEP,
+    NO está protegido y NO está en la allowlist. El resto puede tener cualquier
+    rol; la guarda de rol sigue vigente SÓLO para el seed.
+  * KEEP_EMAILS (4 cuentas) y protegidos nunca se borran; las KEEP se marcan
+    `es_prueba=true` dentro de la misma transacción.
 
 Reglas duras (fail-closed):
   * `--destino prod` aborta con código 2 en esta fase.
@@ -87,6 +94,15 @@ PATRONES_ALLOWLIST = (
 PROTEGIDOS_GMAIL = (
     "perez.patricio89@gmail.com",
     "sebamedina2022@gmail.com",
+)
+
+# Cuentas que se CONSERVAN y se marcan es_prueba=true. Exactamente estas 4:
+# no entran en la regla "resto" ni en la lista de borrado.
+KEEP_EMAILS = (
+    "jesusmiranda26@gmail.com",
+    "jmirandai1985@gmail.com",
+    "jesussport2022@gmail.com",
+    "jesusmirandaiturriaga@gmail.com",
 )
 
 # Orden de borrado (hijos → padres). Es el invariante del script: cambiar el
@@ -211,6 +227,14 @@ def correos_fuera_de_allowlist(correos: Iterable[str]) -> list:
     return [c for c in correos or () if not correo_en_allowlist(c)]
 
 
+KEEP_EMAILS_NORMALIZADOS = frozenset(normalizar_correo(c) for c in KEEP_EMAILS)
+
+
+def es_keep_email(correo) -> bool:
+    """True para las 4 cuentas KEEP (comparación por correo normalizado)."""
+    return normalizar_correo(correo) in KEEP_EMAILS_NORMALIZADOS
+
+
 def _valor_rol(rol) -> str:
     """Valor textual del rol (SQLAlchemy puede devolver el Enum miembro)."""
     return str(getattr(rol, "value", rol) or "").strip().lower()
@@ -230,6 +254,8 @@ def seleccionar_usuarios(filas: Sequence[dict], protegidos=None) -> list:
             continue
         if es_correo_protegido(correo):
             continue
+        if es_keep_email(correo):
+            continue
         if protegidos is not None and correo in protegidos:
             continue
         salida.append({
@@ -242,16 +268,92 @@ def seleccionar_usuarios(filas: Sequence[dict], protegidos=None) -> list:
     return salida
 
 
+def seleccionar_keep(filas: Sequence[dict]) -> list:
+    """Filas de las 4 cuentas KEEP (se conservan; se marcan es_prueba=true)."""
+    salida = []
+    for fila in filas or ():
+        correo = fila.get("correo")
+        if not es_keep_email(correo):
+            continue
+        salida.append({
+            "id": fila.get("id"),
+            "correo": correo,
+            "rol": _valor_rol(fila.get("rol")),
+            "created_at": fila.get("created_at"),
+            "es_prueba": bool(fila.get("es_prueba")),
+        })
+    return salida
+
+
+def seleccionar_resto(filas: Sequence[dict]) -> list:
+    """Regla 'resto': NO KEEP, NO protegido y NO allowlist de seed.
+
+    Puede incluir cualquier rol (alumno, coach, administrador). Es una excepción
+    deliberada y ACOTADA a esta regla: la guarda de rol del seed sigue vigente.
+    """
+    salida = []
+    for fila in filas or ():
+        correo = fila.get("correo")
+        if es_keep_email(correo):
+            continue
+        if es_correo_protegido(correo):
+            continue
+        if correo_en_allowlist(correo):
+            continue
+        salida.append({
+            "id": fila.get("id"),
+            "correo": correo,
+            "rol": _valor_rol(fila.get("rol")),
+            "created_at": fila.get("created_at"),
+            "motivo": "resto (fuera de allowlist/KEEP/protegidos)",
+        })
+    return salida
+
+
+def seleccionar_protegidos(filas: Sequence[dict]) -> list:
+    """Filas protegidas (cuentas del instituto + Pato/Sebastián y alias)."""
+    salida = []
+    for fila in filas or ():
+        if not es_correo_protegido(fila.get("correo")):
+            continue
+        salida.append({
+            "id": fila.get("id"),
+            "correo": fila.get("correo"),
+            "rol": _valor_rol(fila.get("rol")),
+            "created_at": fila.get("created_at"),
+        })
+    return salida
+
+
+def clasificar_usuarios(filas: Sequence[dict]) -> dict:
+    """Divide el tenant 1 en seed / resto / KEEP / protegidos y lista a borrar."""
+    seed = seleccionar_usuarios(filas)
+    resto = seleccionar_resto(filas)
+    keep = seleccionar_keep(filas)
+    protegidos = seleccionar_protegidos(filas)
+
+    borrar = []
+    vistos = set()
+    for usuario in seed + resto:
+        clave = usuario.get("id")
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        borrar.append(usuario)
+    return {"seed": seed, "resto": resto, "keep": keep,
+            "protegidos": protegidos, "borrar": borrar}
+
+
 def usuarios_con_rol_no_permitido(filas: Iterable[dict]) -> list:
     """Usuarios del set cuyo rol NO es `alumno` (administrador/coach/etc.)."""
     return [f for f in filas or () if _valor_rol(f.get("rol")) != "alumno"]
 
 
 def validar_limite_usuarios(cantidad: int, maximo: int) -> None:
-    """Aborta con ErrorConteo si el conjunto supera `--max-usuarios`."""
+    """Aborta con ErrorConteo si el conjunto a borrar supera `--max-usuarios`."""
     if cantidad > maximo:
         raise ErrorConteo(
-            f"el conjunto tiene {cantidad} usuarios ficticios y el máximo es {maximo}")
+            f"el conjunto a borrar tiene {cantidad} usuarios y el máximo es {maximo}")
 
 
 def puede_borrarse_clase(clase, reservas_reales: int = 0,
@@ -500,6 +602,16 @@ def _exec(conn, sql: str, params: dict | None = None):
     return conn.execute(text(sql), params or {})
 
 
+def _exec_in(conn, sql: str, params: dict, nombres: Sequence[str]):
+    """Igual que `_exec`, pero expande `IN :lista` (PostgreSQL y SQLite)."""
+    from sqlalchemy import bindparam, text
+
+    stmt = text(sql)
+    for nombre in nombres:
+        stmt = stmt.bindparams(bindparam(nombre, expanding=True))
+    return conn.execute(stmt, params or {})
+
+
 def _scalar(conn, sql: str, params: dict | None = None) -> int:
     """Primer valor de la consulta, convertido a int (0 si NULL)."""
     return int(_exec(conn, sql, params).scalar() or 0)
@@ -512,7 +624,7 @@ def leer_usuarios_tenant(conn) -> list:
     """Todos los usuarios del tenant 1, con las columnas NO sensibles que usamos."""
     filas = _exec(
         conn,
-        "SELECT id, correo, rol, created_at FROM usuarios "
+        "SELECT id, correo, rol, created_at, es_prueba FROM usuarios "
         "WHERE tenant_id = :tenant ORDER BY id",
         {"tenant": TENANT_ID},
     ).fetchall()
@@ -521,7 +633,39 @@ def leer_usuarios_tenant(conn) -> list:
         "correo": f.correo,
         "rol": _valor_rol(f.rol),
         "created_at": f.created_at,
+        "es_prueba": bool(f.es_prueba),
     } for f in filas]
+
+
+def actualizar_keep(conn, ids_keep: Sequence[int]) -> int:
+    """UPDATE es_prueba=true para las cuentas KEEP. NO hace commit."""
+    ids = sorted({int(x) for x in ids_keep or ()})
+    if not ids:
+        return 0
+    r = _exec_in(
+        conn,
+        "UPDATE usuarios SET es_prueba = TRUE "
+        "WHERE tenant_id = :tenant AND id IN :ids",
+        {"tenant": TENANT_ID, "ids": ids},
+        ("ids",),
+    )
+    return int(r.rowcount or 0)
+
+
+def leer_keep_estado(conn, ids_keep: Sequence[int]) -> list:
+    """Estado actual de es_prueba para las cuentas KEEP."""
+    ids = sorted({int(x) for x in ids_keep or ()})
+    if not ids:
+        return []
+    filas = _exec_in(
+        conn,
+        "SELECT id, correo, es_prueba FROM usuarios "
+        "WHERE tenant_id = :tenant AND id IN :ids ORDER BY id",
+        {"tenant": TENANT_ID, "ids": ids},
+        ("ids",),
+    ).fetchall()
+    return [{"id": f.id, "correo": f.correo, "es_prueba": bool(f.es_prueba)}
+            for f in filas]
 
 
 def seleccionar_clases_seed(conn, ids_usuarios: Sequence[int]) -> dict:
@@ -773,6 +917,25 @@ def conceptos_usuarios(filas: Sequence[dict], ids_ficticios: Iterable[int]) -> d
     }
 
 
+def conceptos_borrado(filas: Sequence[dict], ids_borrar: Iterable[int],
+                      ids_keep: Iterable[int], ids_seed: Iterable[int] = (),
+                      ids_resto: Iterable[int] = ()) -> dict:
+    """Conteos del dry-run nuevo: seed, resto, KEEP, protegidos y total."""
+    ids_b = {int(x) for x in ids_borrar or ()}
+    ids_k = {int(x) for x in ids_keep or ()}
+    ids_s = {int(x) for x in ids_seed or ()}
+    ids_r = {int(x) for x in ids_resto or ()}
+    ids_p = {int(f["id"]) for f in filas or () if es_correo_protegido(f.get("correo"))}
+    return {
+        "a_borrar": len(ids_b),
+        "seed": len(ids_s),
+        "resto": len(ids_r),
+        "keep": len(ids_k),
+        "protegidos": len(ids_p),
+        "total": len(filas or ()),
+    }
+
+
 # ══════════════════════════════════════════════════════════════════════════
 #  SALIDA: MANIFIESTO Y TABLA
 # ══════════════════════════════════════════════════════════════════════════
@@ -829,7 +992,7 @@ def parsear_args(argv=None):
     parser.add_argument("--manifest", metavar="RUTA.csv", default=None,
                         help="Escribe id, correo, rol, created_at y motivo.")
     parser.add_argument("--max-usuarios", type=int, default=MAX_USUARIOS_DEFECTO,
-                        help=f"Máximo de usuarios ficticios (default {MAX_USUARIOS_DEFECTO}).")
+                        help=f"Máximo de usuarios a borrar (default {MAX_USUARIOS_DEFECTO}).")
     return parser.parse_args(argv)
 
 
@@ -853,6 +1016,38 @@ def revisar_guards_usuarios(ficticios: Sequence[dict]) -> None:
             f"{u.get('correo')} ({u.get('rol')})" for u in roles)
         raise ErrorProtegido(
             f"el set incluye {len(roles)} usuario(s) con rol no permitido: {detalle}")
+
+
+def revisar_guards_resto(resto: Sequence[dict]) -> None:
+    """La regla resto permite cualquier rol, pero NUNCA KEEP/protegido/allowlist."""
+    correos = [u.get("correo") for u in resto or ()]
+    protegidos = correos_protegidos_en(correos)
+    if protegidos:
+        raise ErrorProtegido(
+            f"la regla resto incluye {len(protegidos)} correo(s) protegido(s): "
+            f"{', '.join(protegidos)}")
+    keep = [c for c in correos if es_keep_email(c)]
+    if keep:
+        raise ErrorProtegido(
+            f"la regla resto incluye {len(keep)} cuenta(s) KEEP: {', '.join(keep)}")
+    allowlist = [c for c in correos if correo_en_allowlist(c)]
+    if allowlist:
+        raise ErrorProtegido(
+            f"la regla resto incluye {len(allowlist)} correo(s) de allowlist: "
+            f"{', '.join(allowlist)}")
+
+
+def revisar_guards_borrado(borrar: Sequence[dict]) -> None:
+    """Fail-closed final: KEEP y protegidos no pueden estar en la lista de borrado."""
+    keep = [u.get("correo") for u in borrar or () if es_keep_email(u.get("correo"))]
+    if keep:
+        raise ErrorProtegido(
+            f"la lista de borrado incluye {len(keep)} cuenta(s) KEEP: {', '.join(keep)}")
+    protegidos = correos_protegidos_en(u.get("correo") for u in borrar or ())
+    if protegidos:
+        raise ErrorProtegido(
+            f"la lista de borrado incluye {len(protegidos)} correo(s) protegido(s): "
+            f"{', '.join(protegidos)}")
 
 
 def _movimientos_por_tabla(pasos: Sequence[Paso], directos: dict,
@@ -887,9 +1082,14 @@ def _imprimir_usuarios(antes: dict, despues: dict, candidatos_antes: int,
     imprimir_tabla(
         ("concepto", "antes", "después"),
         [
-            ("usuarios ficticios", antes["ficticios"], despues["ficticios"]),
-            ("usuarios reales (resto)", antes["reales"], despues["reales"]),
-            ("usuarios protegidos", antes["protegidos"], despues["protegidos"]),
+            ("usuarios a borrar (seed + resto)", antes["a_borrar"], despues["a_borrar"]),
+            ("  seed allowlist", antes["seed"], despues["seed"]),
+            ("  resto (fuera de allowlist/KEEP/protegidos)", antes["resto"],
+             despues["resto"]),
+            ("usuarios KEEP (se conservan, es_prueba=true)", antes["keep"],
+             despues["keep"]),
+            ("usuarios protegidos (se conservan)", antes["protegidos"],
+             despues["protegidos"]),
             ("total usuarios tenant 1", antes["total"], despues["total"]),
             ("candidatos_boxmagic tenant 1", candidatos_antes, candidatos_despues),
         ])
@@ -926,52 +1126,90 @@ def _imprimir_vaciados(antes: dict, despues: dict | None = None) -> None:
     imprimir_tabla(("tabla", "filas tenant 1 (antes)", "tras simulación"), filas)
 
 
-def _muestra_usuarios(ficticios: Sequence[dict], limite: int = 20) -> None:
-    print(f"\n[usuarios ficticios] {len(ficticios)} (muestra de {min(limite, len(ficticios))})")
+def _imprimir_keep(keep: Sequence[dict]) -> None:
+    """Muestra las 4 cuentas KEEP y el UPDATE que se haría en la transacción."""
+    print(f"\n[KEEP] cuentas encontradas: {len(keep)} de {len(KEEP_EMAILS)}")
+    imprimir_tabla(
+        ("id", "correo", "rol", "created_at", "es_prueba_actual"),
+        [(
+            u.get("id"), u.get("correo"), u.get("rol"), _iso(u.get("created_at")),
+            "true" if u.get("es_prueba") else "false",
+        ) for u in keep])
+    presentes = {normalizar_correo(u.get("correo")) for u in keep}
+    faltantes = [c for c in KEEP_EMAILS if normalizar_correo(c) not in presentes]
+    if faltantes:
+        print(f"  [aviso] KEEP no encontradas en el tenant 1: {', '.join(faltantes)}")
+    print(f"  UPDATE usuarios SET es_prueba = true para {len(keep)} cuenta(s) KEEP "
+          "(misma transacción; dry-run lo muestra y no persiste).")
+
+
+def _imprimir_lista_borrado(borrar: Sequence[dict]) -> None:
+    """Lista COMPLETA (sin muestra) de usuarios a borrar, con total y verificación."""
+    print(f"\n[lista completa de usuarios a borrar] {len(borrar)}")
     imprimir_tabla(
         ("id", "correo", "rol", "created_at", "motivo"),
         [(
             u.get("id"), u.get("correo"), u.get("rol"), _iso(u.get("created_at")),
             u.get("motivo"),
-        ) for u in list(ficticios)[:limite]])
-    if len(ficticios) > limite:
-        print(f"  ... y {len(ficticios) - limite} más (ver manifiesto)")
+        ) for u in borrar])
+    print(f"[lista] total a borrar: {len(borrar)}")
+    keep_en_lista = [u for u in borrar if es_keep_email(u.get("correo"))]
+    prot_en_lista = [u for u in borrar if es_correo_protegido(u.get("correo"))]
+    print(f"[lista] KEEP en la lista de borrado: {len(keep_en_lista)} (debe ser 0)")
+    print(f"[lista] protegidos en la lista de borrado: {len(prot_en_lista)} "
+          "(debe ser 0)")
 
 
 # ══════════════════════════════════════════════════════════════════════════
 #  PLAN: selección, guards y conteos previos
 # ══════════════════════════════════════════════════════════════════════════
 def preparar_plan(conn, args) -> dict:
-    """Selecciona el set, aplica los guards y deja los conteos previos."""
+    """Selecciona seed + resto, aplica guards y deja los conteos previos."""
     filas = leer_usuarios_tenant(conn)
-    ficticios = seleccionar_usuarios(filas)
-    revisar_guards_usuarios(ficticios)
-    validar_limite_usuarios(len(ficticios), args.max_usuarios)
+    clasificacion = clasificar_usuarios(filas)
+    seed = clasificacion["seed"]
+    resto = clasificacion["resto"]
+    keep = clasificacion["keep"]
+    protegidos = clasificacion["protegidos"]
+    borrar = clasificacion["borrar"]
 
-    ids_fict = [int(u["id"]) for u in ficticios]
-    correos_fict = [u["correo"] for u in ficticios]
-    clases_info = seleccionar_clases_seed(conn, ids_fict)
+    # La guarda de rol se mantiene SÓLO para el seed/allowlist. La regla resto
+    # permite cualquier rol, pero nunca KEEP/protegido/allowlist.
+    revisar_guards_usuarios(seed)
+    revisar_guards_resto(resto)
+    revisar_guards_borrado(borrar)
+    validar_limite_usuarios(len(borrar), args.max_usuarios)
+
+    ids_borrar = [int(u["id"]) for u in borrar]
+    ids_seed = [int(u["id"]) for u in seed]
+    ids_resto = [int(u["id"]) for u in resto]
+    ids_keep = [int(u["id"]) for u in keep]
+    correos_borrar = [u["correo"] for u in borrar]
+
+    clases_info = seleccionar_clases_seed(conn, ids_borrar)
     ids_clases = list(clases_info["seleccionadas"])
 
-    ids_cand_fict = ids_candidatos_de_correos(conn, correos_fict)
+    ids_cand_fict = ids_candidatos_de_correos(conn, correos_borrar)
     candidatos_antes = contar_candidatos(conn)
     tokens_antes = contar_tokens_migracion(conn)
     promos_reales_antes = contar_promociones_candidatos_reales(conn, ids_cand_fict)
     promos_plan = promociones_de_ficticios_sobre_candidatos_reales(
-        conn, ids_fict, ids_cand_fict)
+        conn, ids_borrar, ids_cand_fict)
     if promos_plan:
         raise ErrorConteo(
             f"el borrado tocaría {promos_plan} promoción(es) de recuperación de "
             "candidatos REALES; se aborta antes de borrar.")
 
-    pasos = construir_pasos(ids_fict, ids_clases, ids_cand_fict)
-    antes = conceptos_usuarios(filas, ids_fict)
+    pasos = construir_pasos(ids_borrar, ids_clases, ids_cand_fict)
+    antes = conceptos_borrado(filas, ids_borrar, ids_keep, ids_seed, ids_resto)
 
     print("\n[selección]")
     print(f"  tenant: {TENANT_ID}")
-    print(f"  usuarios ficticios (allowlist, sin protegidos): {len(ficticios)}")
-    print(f"  usuarios reales (resto): {antes['reales']}")
-    print(f"  usuarios protegidos (no se tocan): {antes['protegidos']}")
+    print(f"  seed allowlist (rol alumno): {len(seed)}")
+    print(f"  resto (cualquier rol): {len(resto)}")
+    print(f"  total a borrar: {len(borrar)}")
+    print(f"  KEEP (se conservan, es_prueba=true): {len(keep)}")
+    print(f"  protegidos (se conservan): {len(protegidos)}")
     print(f"  clases del seed seleccionadas: {len(ids_clases)} "
           f"(total marca {len(clases_info['total'])}, "
           f"excluidas {len(clases_info['excluidas'])})")
@@ -980,15 +1218,23 @@ def preparar_plan(conn, args) -> dict:
     print(f"  promociones_recuperacion de candidatos reales: {promos_reales_antes}")
 
     if args.manifest:
-        ruta = escribir_manifest(args.manifest, ficticios)
-        print(f"\n[manifiesto] {ruta} ({len(ficticios)} filas, sin datos sensibles)")
+        ruta = escribir_manifest(args.manifest, borrar)
+        print(f"\n[manifiesto] {ruta} ({len(borrar)} filas, sin datos sensibles)")
 
-    _muestra_usuarios(ficticios)
+    _imprimir_keep(keep)
+    _imprimir_lista_borrado(borrar)
 
     return {
         "filas": filas,
-        "ficticios": ficticios,
-        "ids_fict": ids_fict,
+        "seed": seed,
+        "resto": resto,
+        "keep": keep,
+        "protegidos": protegidos,
+        "borrar": borrar,
+        "ids_borrar": ids_borrar,
+        "ids_seed": ids_seed,
+        "ids_resto": ids_resto,
+        "ids_keep": ids_keep,
         "clases_info": clases_info,
         "ids_clases": ids_clases,
         "pasos": pasos,
@@ -1001,34 +1247,38 @@ def preparar_plan(conn, args) -> dict:
 
 
 def ejecutar_dry_run(conn, plan) -> int:
-    """Cuenta lo que se borraría, sin ejecutar ningún DELETE."""
+    """Cuenta lo que se borraría, sin ejecutar ningún DELETE ni UPDATE."""
     directos = contar_pasos(conn, plan["pasos"])
-    cascada = estimar_cascada_dry_run(conn, plan["ids_fict"])
+    cascada = estimar_cascada_dry_run(conn, plan["ids_borrar"])
     _imprimir_movimientos(plan["pasos"], directos, cascada)
 
     antes = plan["antes"]
     despues = {
-        "ficticios": 0,
-        "reales": antes["reales"],
+        "a_borrar": 0,
+        "seed": 0,
+        "resto": 0,
+        "keep": antes["keep"],
         "protegidos": antes["protegidos"],
-        "total": antes["total"] - len(plan["ids_fict"]),
+        "total": antes["total"] - antes["a_borrar"],
     }
     _imprimir_usuarios(antes, despues, plan["candidatos_antes"],
                        plan["candidatos_antes"])
 
     huerfanos = contar_huerfanos(conn)
     refs = contar_referencias_colgantes(conn)
-    aforo = clases_reales_a_recalcular(conn, plan["ids_fict"], plan["ids_clases"])
+    aforo = clases_reales_a_recalcular(conn, plan["ids_borrar"], plan["ids_clases"])
     _imprimir_chequeos(huerfanos, refs, aforo, plan["clases_info"])
     _imprimir_vaciados(contar_vaciados(conn))
 
-    print("\n[dry-run] no se ejecutó ningún DELETE ni UPDATE. "
-          "La cascada real se mide con --simular-transaccion.")
+    print(f"\n[dry-run] KEEP: {len(plan['keep'])} cuenta(s) se marcarían "
+          "es_prueba=true (UPDATE no ejecutado).")
+    print("[dry-run] listado completo impreso arriba; no se ejecutó ningún "
+          "DELETE ni UPDATE. La cascada real se mide con --simular-transaccion.")
     return EXIT_OK
 
 
 def ejecutar_simulacion(conn, plan) -> int:
-    """Ejecuta los DELETE en la transacción abierta y mide el resultado real.
+    """Ejecuta UPDATE KEEP + DELETE en la transacción y mide el resultado real.
 
     NO hace commit: main hace ROLLBACK siempre, incluso si todo salió bien.
     """
@@ -1037,9 +1287,11 @@ def ejecutar_simulacion(conn, plan) -> int:
     tablas_antes = contar_tablas(conn, tablas)
     huerfanos_antes = contar_huerfanos(conn)
     refs_antes = contar_referencias_colgantes(conn)
-    aforo = clases_reales_a_recalcular(conn, plan["ids_fict"], plan["ids_clases"])
+    aforo = clases_reales_a_recalcular(conn, plan["ids_borrar"], plan["ids_clases"])
     vaciados_antes = contar_vaciados(conn)
+    keep_true_antes = sum(1 for u in plan["keep"] if u.get("es_prueba"))
 
+    keep_marcadas = actualizar_keep(conn, plan["ids_keep"])
     directos = ejecutar_pasos(conn, plan["pasos"])
 
     tablas_despues = contar_tablas(conn, tablas)
@@ -1050,25 +1302,42 @@ def ejecutar_simulacion(conn, plan) -> int:
     _imprimir_movimientos(plan["pasos"], directos, cascada)
 
     filas_despues = leer_usuarios_tenant(conn)
-    fict_restantes = seleccionar_usuarios(filas_despues)
-    conceptos_despues = conceptos_usuarios(
-        filas_despues, [int(u["id"]) for u in fict_restantes])
+    clas_despues = clasificar_usuarios(filas_despues)
+    borrar_restantes = clas_despues["borrar"]
+    keep_despues = clas_despues["keep"]
+    conceptos_despues = conceptos_borrado(
+        filas_despues,
+        [int(u["id"]) for u in borrar_restantes],
+        [int(u["id"]) for u in keep_despues])
+    keep_true_despues = sum(1 for u in keep_despues if u.get("es_prueba"))
+
     candidatos_despues = contar_candidatos(conn)
     tokens_despues = contar_tokens_migracion(conn)
     promos_reales_despues = contar_promociones_candidatos_reales(
         conn, plan["ids_cand_fict"])
 
     fallos = []
-    if fict_restantes:
-        fallos.append(f"quedaron {len(fict_restantes)} usuarios ficticios sin borrar")
+    if borrar_restantes:
+        fallos.append(
+            f"quedaron {len(borrar_restantes)} usuarios a borrar sin borrar")
+    if conceptos_despues["a_borrar"] != 0:
+        fallos.append("el conteo de usuarios a borrar después no es 0")
+    if conceptos_despues["keep"] != plan["antes"]["keep"]:
+        fallos.append("cambió el conteo de usuarios KEEP")
+    if conceptos_despues["protegidos"] != plan["antes"]["protegidos"]:
+        fallos.append("cambió el conteo de usuarios protegidos")
+    if conceptos_despues["total"] != plan["antes"]["total"] - plan["antes"]["a_borrar"]:
+        fallos.append("el total de usuarios no bajó exactamente por los borrados")
+    if keep_marcadas != len(plan["ids_keep"]):
+        fallos.append(
+            f"UPDATE KEEP afectó {keep_marcadas} filas; se esperaban "
+            f"{len(plan['ids_keep'])}")
+    if keep_true_despues != len(keep_despues):
+        fallos.append("alguna cuenta KEEP quedó con es_prueba != true")
     if int(directos.get("clases", 0)) != len(plan["ids_clases"]):
         fallos.append(
             "no se borraron todas las clases del seed seleccionadas "
             f"({directos.get('clases', 0)} de {len(plan['ids_clases'])})")
-    if conceptos_despues["protegidos"] != plan["antes"]["protegidos"]:
-        fallos.append("cambió el conteo de usuarios protegidos")
-    if conceptos_despues["reales"] != plan["antes"]["reales"]:
-        fallos.append("cambió el conteo de usuarios reales")
     if candidatos_despues != plan["candidatos_antes"]:
         fallos.append(
             f"candidatos_boxmagic cambió: {plan['candidatos_antes']} -> {candidatos_despues}")
@@ -1096,6 +1365,9 @@ def ejecutar_simulacion(conn, plan) -> int:
     imprimir_tabla(
         ("conteo", "antes", "después"),
         [
+            ("usuarios a borrar", plan["antes"]["a_borrar"],
+             conceptos_despues["a_borrar"]),
+            ("KEEP es_prueba=true", keep_true_antes, keep_true_despues),
             ("candidatos_boxmagic", plan["candidatos_antes"], candidatos_despues),
             ("tokens_migracion_boxmagic", plan["tokens_antes"], tokens_despues),
             ("promociones de candidatos reales", plan["promos_reales_antes"],
@@ -1113,8 +1385,8 @@ def ejecutar_simulacion(conn, plan) -> int:
         print("[simulación] ROLLBACK: no se persiste ningún cambio.")
         return EXIT_CONTEO
 
-    print("\n[simulación] DELETE ejecutados y verificados. "
-          "main hará ROLLBACK: no se persiste ningún cambio.")
+    print(f"\n[simulación] UPDATE KEEP ({keep_marcadas}) + DELETE ejecutados y "
+          "verificados. main hará ROLLBACK: no se persiste ningún cambio.")
     return EXIT_OK
 
 
@@ -1126,7 +1398,7 @@ def main(argv=None) -> int:
     args = parsear_args(argv)
     simular = bool(args.simular_transaccion)
     print("=" * 74)
-    print("  LIMPIEZA FASE 1 - DATOS FICTICIOS (SIMULACIÓN EN RAMA DE NEON)")
+    print("  LIMPIEZA FASE 1 - FICTICIOS + RESTO (KEEP PROTEGIDO)")
     print("=" * 74)
     print(f"destino={args.destino}  modo={'simulación' if simular else 'dry-run'}")
     print(f"tenant={TENANT_ID}  max_usuarios={args.max_usuarios}")
