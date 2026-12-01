@@ -185,12 +185,14 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
             notificacion_previa: str | None = None,
             tramos_previos: list[int] | None = None,
             alumno_g9_previo: int | None = None,
-            horarios_previos: list[int] | None = None) -> list[tuple[str, int]]:
+            horarios_previos: list[int] | None = None,
+            correos_previos: list[str] | None = None) -> list[tuple[str, int]]:
     """Borra el seed previo respetando las FKs sin ON DELETE CASCADE.
 
-    Sólo toca filas del seed (correos `carga_k6_*`, producto `CARGA_K6*`, WODs
-    `K6 G13*`): nunca alumnos reales del box. `usuarios` va al final porque casi
-    todo cuelga de él; `horarios_coach.coach_id`, `notificaciones.alumno_id` y
+    Sólo toca filas del seed (correos `carga_k6_*`, el del pagador de prueba de
+    MP que llega en `correos_previos`, producto `CARGA_K6*`, WODs `K6 G13*`):
+    nunca alumnos reales del box. `usuarios` va al final porque casi todo
+    cuelga de él; `horarios_coach.coach_id`, `notificaciones.alumno_id` y
     `solicitudes_planes` NO tienen CASCADE y hay que borrarlos a mano.
 
     `notificacion_previa` y `tramos_previos` salen del load_config anterior: son
@@ -210,6 +212,14 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     EXTRA del día (G7/G13): cada clase estrena el suyo para no violar
     `uq_clases_horario_base_fecha`, y la limpieza los borra por id (el horario
     REAL que el box ya tenía jamás entra a esa lista).
+
+    `correos_previos` son los correos del seed anterior que NO llevan el
+    prefijo (`carga_k6_`): hoy el del COMPRADOR de prueba de Mercado Pago,
+    que es el alumno de G9 y vive en otro dominio (`test_user_*@testuser.com`).
+    Se borra por correo normalizado ADEMÁS de por id, porque el
+    `alumno_g9_id` guardado puede no coincidir con la fila viva (config
+    perdido o corrida interrumpida) y `uq_correo_por_tenant` haría fallar
+    la siembra.
     """
     # Horarios que creó este seed: el base (si lo creó) y uno por clase extra del
     # mismo día (G7/G13). El horario REAL reusado nunca queda en el config.
@@ -219,11 +229,21 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     params = {"t": tenant_id, "p": f"{PREFIJO_CORREO}%", "p2": "CARGA_K6%",
               "hs": horarios_seed or [-1], "nid": notificacion_previa or "",
               "tramos": list(tramos_previos or []),
+              # Correos del seed anterior sin prefijo
+              # (`test_user_*@testuser.com` del pagador de MP), normalizados;
+              # lista vacía -> sentinel (nunca es un correo real) para no mandar
+              # un array sin tipo a Postgres.
+              "extra": (sorted({(c or "").strip().lower()
+                                for c in (correos_previos or []) if c})
+                        or ["<sin-correo-previo>"]),
               "g9": alumno_g9_previo or -1}
     # El alumno de G9 puede tener un correo SIN el prefijo (comprador de prueba
-    # de MP): además del LIKE se borra por el id que dejó el seed anterior.
+    # de MP): además del LIKE se borra por el id que dejó el seed anterior y por
+    # el correo normalizado (`test_user_*@testuser.com`), porque ese id puede
+    # estar desfasado. `sel_usuarios` alimenta TODOS los hijos por usuario.
     sel_usuarios = ("SELECT id FROM usuarios WHERE tenant_id = :t "
-                    "AND (correo LIKE :p OR id = :g9)")
+                    "AND (correo LIKE :p OR id = :g9 "
+                    "OR lower(trim(correo)) = ANY(:extra))")
     sel_candidatos = ("SELECT id FROM candidatos_boxmagic "
                       "WHERE tenant_id = :t AND correo LIKE :p")
     pasos: list[tuple[str, str]] = [
@@ -255,7 +275,8 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
          % sel_usuarios),
         ("notificaciones_enviadas",
          "DELETE FROM notificaciones_enviadas WHERE alumno_id IN (%s) "
-         "OR destinatario_correo LIKE :p" % sel_usuarios),
+         "OR destinatario_correo LIKE :p "
+         "OR lower(trim(destinatario_correo)) = ANY(:extra)" % sel_usuarios),
         ("pedidos", "DELETE FROM pedidos WHERE alumno_id IN (%s)" % sel_usuarios),
         ("reservas", "DELETE FROM reservas WHERE alumno_id IN (%s)" % sel_usuarios),
         ("asistencias",
@@ -289,7 +310,8 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
         ("horarios (creados por el seed)",
          "DELETE FROM horarios WHERE tenant_id = :t AND id = ANY(:hs)"),
         ("usuarios", "DELETE FROM usuarios WHERE tenant_id = :t "
-         "AND (correo LIKE :p OR id = :g9)"),
+         "AND (correo LIKE :p OR id = :g9 "
+         "OR lower(trim(correo)) = ANY(:extra))"),
         ("candidatos_boxmagic (G12)",
          "DELETE FROM candidatos_boxmagic WHERE tenant_id = :t AND correo LIKE :p"),
         ("wods del escenario G13",
@@ -757,6 +779,15 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     correos_extra = ([correo_g9, correo_g11a] + correos_g11_inv
                      + correos_g13 + correos_g14)
     ruts_extra = ruts_libres(db, tenant["id"], len(correos_extra))
+    # El correo del pagador de prueba de MP no lleva el prefijo `carga_k6_`:
+    # si sobrevivió a la limpieza (load_config perdido) `insertar_lote`
+    # chocaría con `uq_correo_por_tenant`. Opción más simple: REUSAR la fila
+    # existente (UPDATE a los valores del seed) en vez de borrarla a mano, así
+    # no hay que arrastrar sus hijos ni pelear con las FKs.
+    g9_existente = db.execute(text(
+        "SELECT id FROM usuarios WHERE tenant_id = :t "
+        "AND lower(trim(correo)) = :c"),
+        {"t": tenant["id"], "c": correo_g9.strip().lower()}).scalar()
     extras = []
     for k, correo in enumerate(correos_extra):
         es_pendiente = correo in correos_g14
@@ -770,14 +801,32 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
             # (su Prueba no clasifica fuerza: no los usa el motor de niveles).
             peso=None if (es_pendiente or es_invitado) else 70.0,
             genero="M" if k % 2 else "F"))
+    n_extra_usuarios = len(extras)
+    fila_g9 = next(f for f in extras if f["correo"] == correo_g9)
+    if g9_existente:
+        # No se toca `rol` ni `es_prueba`: si la fila es de una corrida anterior
+        # ya es 'alumno', y si es un comprador real/de prueba de MP no
+        # corresponde cambiarle el rol desde el seed (sus hijos los borra
+        # `limpiar()` por correo).
+        db.execute(text(
+            "UPDATE usuarios SET nombre = :n, password_hash = :ph, "
+            "activo = TRUE, estado = 'activo', "
+            "cambiar_password_al_login = FALSE, "
+            "peso_kg = :peso, genero = :g WHERE id = :id"), {
+            "n": fila_g9["nombre"], "ph": fila_g9["password_hash"],
+            "peso": fila_g9["peso_kg"], "g": fila_g9["genero"],
+            "id": g9_existente})
+        extras = [f for f in extras if f["correo"] != correo_g9]
+        log(f"  G9: se reusa el alumno {g9_existente} ({correo_g9}); "
+            f"no se duplica")
     insertar_lote(db, "usuarios", extras, casts={"rol": "rol_usuario"})
-    log(f"  flujos G9-G14: {len(extras)} usuarios (1 G9, 1 invitador G11, "
+    log(f"  flujos G9-G14: {n_extra_usuarios} usuarios (1 G9, 1 invitador G11, "
         f"{N_G11} invitados, {N_G13} de G13, {N_G14} pendiente_activacion)")
 
     ids_extra = {r[0]: r[1] for r in db.execute(text(
         "SELECT correo, id FROM usuarios WHERE tenant_id = :t "
         "AND correo = ANY(:c)"), {"t": tenant["id"], "c": correos_extra})}
-    alumno_g9 = ids_extra[correo_g9]
+    alumno_g9 = g9_existente or ids_extra[correo_g9]
     invitador_g11 = ids_extra[correo_g11a]
     invitados_g11 = [ids_extra[c] for c in correos_g11_inv]
     alumnos_g13 = [ids_extra[c] for c in correos_g13]
@@ -1212,6 +1261,10 @@ def main() -> int:
     horarios_previos = seed_previo.get("horarios_extra") or []
     notificacion_previa = seed_previo.get("mp_notificacion_id")
     tramos_previos = seed_previo.get("tramos_g11_creados") or []
+    # Correos del seed anterior fuera del prefijo (pagador de MP = alumno G9).
+    correos_previos = [c for c in (seed_previo.get("mp_test_user_email"),
+                                   (seed_previo.get("alumno_g9") or {}).get("correo"))
+                       if c]
 
     with SessionLocal() as db:
         tenant = resolver_tenant(db, args.subdominio)
@@ -1224,7 +1277,8 @@ def main() -> int:
                            notificacion_previa=notificacion_previa,
                            tramos_previos=tramos_previos,
                            alumno_g9_previo=seed_previo.get("alumno_g9_id"),
-                           horarios_previos=horarios_previos)
+                           horarios_previos=horarios_previos,
+                           correos_previos=correos_previos)
         for nombre, filas in borradas:
             if filas:
                 log(f"  - {nombre}: {filas}")
