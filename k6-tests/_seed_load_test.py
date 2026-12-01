@@ -184,7 +184,8 @@ def ruts_libres(conn, tenant_id: int, cantidad: int) -> list[str]:
 def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
             notificacion_previa: str | None = None,
             tramos_previos: list[int] | None = None,
-            alumno_g9_previo: int | None = None) -> list[tuple[str, int]]:
+            alumno_g9_previo: int | None = None,
+            horarios_previos: list[int] | None = None) -> list[tuple[str, int]]:
     """Borra el seed previo respetando las FKs sin ON DELETE CASCADE.
 
     Sólo toca filas del seed (correos `carga_k6_*`, producto `CARGA_K6*`, WODs
@@ -204,9 +205,19 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     `suscripciones.aprobado_por`. Las filas PROPIAS del seed se borran; donde sólo
     lo referencian (una solicitud o suscripción de un alumno real aprobada por el
     admin del seed) se pone NULL.
+
+    `horarios_previos` son los horarios_base que el seed creó para las clases
+    EXTRA del día (G7/G13): cada clase estrena el suyo para no violar
+    `uq_clases_horario_base_fecha`, y la limpieza los borra por id (el horario
+    REAL que el box ya tenía jamás entra a esa lista).
     """
+    # Horarios que creó este seed: el base (si lo creó) y uno por clase extra del
+    # mismo día (G7/G13). El horario REAL reusado nunca queda en el config.
+    horarios_seed = sorted({int(h) for h in
+                            [horario_id_previo, *(horarios_previos or [])]
+                            if h})
     params = {"t": tenant_id, "p": f"{PREFIJO_CORREO}%", "p2": "CARGA_K6%",
-              "h": horario_id_previo or -1, "nid": notificacion_previa or "",
+              "hs": horarios_seed or [-1], "nid": notificacion_previa or "",
               "tramos": list(tramos_previos or []),
               "g9": alumno_g9_previo or -1}
     # El alumno de G9 puede tener un correo SIN el prefijo (comprador de prueba
@@ -272,9 +283,11 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
          "DELETE FROM clases WHERE coach_id IN (%s)" % sel_usuarios),
         ("horarios_coach (del coach del seed)",
          "DELETE FROM horarios_coach WHERE coach_id IN (%s)" % sel_usuarios),
-        # Sólo se borra el horario si lo creó este seed (queda anotado en el config).
-        ("horarios (creado por el seed)",
-         "DELETE FROM horarios WHERE id = :h AND tenant_id = :t"),
+        # Sólo los horarios que creó este seed: el base y uno por cada clase EXTRA
+        # del mismo día (G7/G13), porque `uq_clases_horario_base_fecha` no admite
+        # dos clases CrossFit/Gap con el mismo (horario_base_id, fecha).
+        ("horarios (creados por el seed)",
+         "DELETE FROM horarios WHERE tenant_id = :t AND id = ANY(:hs)"),
         ("usuarios", "DELETE FROM usuarios WHERE tenant_id = :t "
          "AND (correo LIKE :p OR id = :g9)"),
         ("candidatos_boxmagic (G12)",
@@ -557,6 +570,21 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
              "hi": ini_t, "hf": fin_t, "c": n_alumnos + 20}).scalar_one()
         horario_id = horario_creado
 
+    # `clases` tiene un índice único parcial por (horario_base_id, fecha) para
+    # CrossFit/Gap: cada clase EXTRA del mismo día necesita su propio horario_base.
+    # Se crean acá y se anotan para que `limpiar()` los borre (load_config).
+    horarios_extra: list[int] = []
+
+    def _horario_para_clase_extra(hi, hf, cupo) -> int:
+        nuevo = db.execute(text(
+            "INSERT INTO horarios (tenant_id, disciplina_id, dia_semana, "
+            "hora_inicio, hora_fin, cupo_maximo, activo) "
+            "VALUES (:t, :d, :ds, :hi, :hf, :c, TRUE) RETURNING id"),
+            {"t": tenant["id"], "d": disciplina_id, "ds": hoy.weekday(),
+             "hi": hi, "hf": hf, "c": cupo}).scalar_one()
+        horarios_extra.append(nuevo)
+        return nuevo
+
     clase_id = db.execute(text(
         "INSERT INTO clases (tenant_id, horario_base_id, coach_id, disciplina_id, "
         "fecha, hora_inicio, hora_fin, cupo_maximo, asistentes_confirmados, "
@@ -596,12 +624,15 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
         fin_g7_dt = ahora + timedelta(minutes=135)
     ini_g7_t = ini_g7_dt.time().replace(second=0, microsecond=0)
     fin_g7_t = fin_g7_dt.time().replace(second=0, microsecond=0)
+    # Horario propio de G7: la clase de hoy ya usa el horario base para esa fecha
+    # y el índice único no admite repetir (horario_base_id, fecha).
+    horario_g7 = _horario_para_clase_extra(ini_g7_t, fin_g7_t, n_alumnos + 20)
     clase_g7_id = db.execute(text(
         "INSERT INTO clases (tenant_id, horario_base_id, coach_id, disciplina_id, "
         "fecha, hora_inicio, hora_fin, cupo_maximo, asistentes_confirmados, "
         "cancelada) VALUES (:t, :h, :c, :d, :f, :hi, :hf, :cupo, :conf, FALSE) "
         "RETURNING id"),
-        {"t": tenant["id"], "h": horario_id, "c": coach_id, "d": disciplina_id,
+        {"t": tenant["id"], "h": horario_g7, "c": coach_id, "d": disciplina_id,
          "f": hoy, "hi": ini_g7_t, "hf": fin_g7_t, "cupo": n_alumnos + 20,
          "conf": min(n_alumnos, N_G7_ALUMNOS)}).scalar_one()
 
@@ -788,14 +819,18 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
         {"t": tenant["id"], "f": hoy, "c": coach_id}).scalar_one()
 
     def _insertar_clase_g13(cupo: int, confirmados: int, wod_id):
+        # Mismo motivo que G7: cada clase del día estrena su horario_base (el
+        # índice único parcial no admite dos clases CrossFit/Gap el mismo día
+        # con el mismo horario_base_id).
+        horario_clase = _horario_para_clase_extra(ini_t, fin_t, cupo)
         return db.execute(text(
             "INSERT INTO clases (tenant_id, horario_base_id, coach_id, "
             "disciplina_id, fecha, hora_inicio, hora_fin, cupo_maximo, "
             "asistentes_confirmados, cancelada, wod_id) "
             "VALUES (:t, :h, :c, :d, :f, :hi, :hf, :cupo, :conf, FALSE, :w) "
             "RETURNING id"),
-            {"t": tenant["id"], "h": horario_id, "c": coach_id, "d": disciplina_id,
-             "f": hoy, "hi": ini_t, "hf": fin_t, "cupo": cupo,
+            {"t": tenant["id"], "h": horario_clase, "c": coach_id,
+             "d": disciplina_id, "f": hoy, "hi": ini_t, "hf": fin_t, "cupo": cupo,
              "conf": confirmados, "w": wod_id}).scalar_one()
 
     clase_g13 = _insertar_clase_g13(N_G13 + 5, N_G13, wod_g13)
@@ -902,6 +937,7 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     return {"ahora": ahora, "hoy": hoy, "admin_id": admin_id, "coach_id": coach_id,
             "alumnos": alumnos, "clase_id": clase_id,
             "horario_creado": horario_creado, "admin_correo": admin_correo,
+            "horarios_extra": horarios_extra,
             "coach_correo": coach_correo, "producto_id": producto_id,
             "pedido_codigo_id": pedido_codigo_id, "codigo_retiro": codigo_retiro,
             "pedido_pendiente_id": pedido_pendiente_id,
@@ -1071,6 +1107,7 @@ def construir_config(*, base_url: str, tenant: dict, plan: dict, disco: dict,
             "n_grupo_vol": min(N_VOL, n_alumnos),
             "filas_historial_rm": disco["filas_rm"],
             "horario_creado": disco["horario_creado"],
+            "horarios_extra": disco["horarios_extra"],
             "n_solicitudes_pending": len(disco["solicitudes"]),
             "n_pendientes_activacion": len(disco["pendientes"]),
             # Se guardan para que la PRÓXIMA limpieza borre exactamente lo que
@@ -1172,6 +1209,7 @@ def main() -> int:
     previo = leer_json(cfg_path)
     seed_previo = previo.get("seed") or {}
     horario_previo = seed_previo.get("horario_creado")
+    horarios_previos = seed_previo.get("horarios_extra") or []
     notificacion_previa = seed_previo.get("mp_notificacion_id")
     tramos_previos = seed_previo.get("tramos_g11_creados") or []
 
@@ -1185,7 +1223,8 @@ def main() -> int:
         borradas = limpiar(db, tenant["id"], horario_previo,
                            notificacion_previa=notificacion_previa,
                            tramos_previos=tramos_previos,
-                           alumno_g9_previo=seed_previo.get("alumno_g9_id"))
+                           alumno_g9_previo=seed_previo.get("alumno_g9_id"),
+                           horarios_previos=horarios_previos)
         for nombre, filas in borradas:
             if filas:
                 log(f"  - {nombre}: {filas}")
