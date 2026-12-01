@@ -619,8 +619,9 @@ Además de lo de §1, `_seed_load_test.py` ahora:
 - **crea la escalera de tramos 1/2/3 para el tenant de TEST** (`tramos_referido`)
   si esos umbrales faltan — es **dato de prueba**, se documenta acá y se borra
   en la limpieza por los ids guardados en `seed.tramos_g11_creados`;
-- elige un pago REAL de la cuenta TEST de MP (lectura) para el `data.id` del
-  webhook y genera un `notificacion_id` nuevo;
+- crea el pago de G9 en `pagos` (`estado='pendiente'`, `concepto='membresia'` y
+  `payment_id` propio `carga_k6_pago_*`) más un `notificacion_id` nuevo: nunca
+  usa ids REALES de Mercado Pago y `limpiar()` los borra por ese prefijo;
 - limpia TODO lo anterior en cada corrida (usuarios `carga_k6_*`, candidatos,
   promociones, tramos y eventos del seed anterior, WODs `K6 G13*`/`G13 K6*`).
 
@@ -669,11 +670,13 @@ datos de prueba (medidos en la corrida completa del 2026-11-13):
    (`tramos_referidos_service.umbral_mas_alto(3, tramos)` = SÓLO el tramo 3) y
    que el ciclo no haya generado 3 premios; no inventan el premio que el job
    todavía no emitió.
-5. **G9a usa un pago REAL de MP como `data.id`.** El webhook relee
-   `payment().get(id)`: con un id inventado el evento queda `resultado='error'`
-   (pendiente de reconciliación) en vez de cerrar como `desconocido`. La
-   consulta es de SÓLO lectura y la hace el seed (fallback:
-   `MP_PAYMENT_ID_FALLBACK`).
+5. **G9 mide firma + idempotencia, no un cobro.** El `data.id` del aviso es el
+   `payment_id` que genera el seed (`carga_k6_pago_*`), que MP no conoce: el
+   webhook relee `payment().get(id)`, deja el evento `resultado='error'`
+   (`procesado_en=NULL`, pendiente de reconciliación) y responde `pendiente`;
+   los N-1 reintentos responden `duplicado`. El pago sembrado queda `pendiente`
+   (nunca `aprobado`), así el escenario no mide el atajo de una fila ya cobrada
+   ni toca el dinero de nadie.
 6. **G9a crea `preapproval`s `pending` en la cuenta TEST de MP** (uno por 200).
    Es el mismo efecto que un doble clic real; se cancelan desde el panel de MP.
    No se cobra nada: el checkout no se abre.

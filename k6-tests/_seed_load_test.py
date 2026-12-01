@@ -64,6 +64,10 @@ from app.services.codigos_retiro import generar_codigo_unico  # noqa: E402
 from app.services.referidos_service import asignar_codigo_referido  # noqa: E402
 
 PREFIJO_CORREO = "carga_k6_"
+# Prefijo del `payment_id` que genera el seed para el pago de G9b: es lo que
+# identifica sus filas en `pagos`/`pagos_eventos` (y lo que borra `limpiar`),
+# así el escenario NUNCA usa un id REAL de Mercado Pago.
+PREFIJO_PAGO = "carga_k6_pago_"
 PRODUCTO_NOMBRE = "CARGA_K6 Bazar"
 PASSWORD = settings.TEST_SEED_PASSWORD  # la usan test_500_logins.js y scenario_e_mix.js
 if not PASSWORD:
@@ -124,12 +128,6 @@ PREFIJO_G11_ALTA = "carga_k6_g11_alta_"
 PREFIJO_G12 = "carga_k6_g12_"
 # Tipos de premio válidos del enum `tipo_premio_referido` (para la escalera G11).
 TRAMOS_G11 = ((1, "dias_gratis", 1), (2, "dias_gratis", 3), (3, "mes_gratis", None))
-# Id de un pago REAL de la cuenta TEST de Mercado Pago, sólo como fallback si la
-# consulta de sólo lectura falla (`_ultimo_pago_mp`). El webhook RELÉE el pago en
-# MP; con un id que MP no conoce el evento queda `resultado='error'` pendiente de
-# reconciliación, con uno real cierra como `desconocido` (no hay fila en `pagos`).
-MP_PAYMENT_ID_FALLBACK = "186288429133"
-
 
 NOMBRES = ["Josefa", "Matias", "Camila", "Benjamin", "Antonia", "Vicente",
            "Florencia", "Diego", "Martina", "Ignacio", "Catalina", "Tomas",
@@ -236,6 +234,10 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     `alumno_g9_id` guardado puede no coincidir con la fila viva (config
     perdido o corrida interrumpida) y `uq_correo_por_tenant` haría fallar
     la siembra.
+
+    El pago de G9b y sus webhooks se borran por el prefijo del `payment_id`
+    (`carga_k6_pago_*`): así nunca entra un cobro REAL del box, ni siquiera si
+    un load_config viejo trae un id de producción en `mp_payment_id`.
     """
     # Horarios que creó este seed: el base (si lo creó) y uno por clase extra del
     # mismo día (G7/G13). El horario REAL reusado nunca queda en el config.
@@ -332,6 +334,16 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
          "DELETE FROM horarios WHERE tenant_id = :t "
          "AND (EXTRACT(MICROSECOND FROM hora_inicio) <> 0 "
          "OR EXTRACT(MICROSECOND FROM hora_fin) <> 0)"),
+        # ── G9b: webhooks y pago del seed (ANTES de `usuarios`, que los
+        # cascadea) ── El pago se reconoce por el `payment_id` del seed
+        # (`carga_k6_pago_*`), nunca por un id del config: así un cobro REAL
+        # del box no entra al DELETE aunque el load_config viejo traiga uno.
+        ("pagos_eventos (G9b del seed)",
+         "DELETE FROM pagos_eventos WHERE notificacion_id = :nid "
+         "OR recurso_id LIKE :p "
+         "OR pago_id IN (SELECT id FROM pagos WHERE payment_id LIKE :p)"),
+        ("pagos (del seed)",
+         "DELETE FROM pagos WHERE tenant_id = :t AND payment_id LIKE :p"),
         ("usuarios", "DELETE FROM usuarios WHERE tenant_id = :t "
          "AND (correo LIKE :p OR id = :g9 "
          "OR lower(trim(correo)) = ANY(:extra))"),
@@ -342,8 +354,6 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
          "AND (titulo LIKE 'K6 G13%' OR titulo LIKE 'G13 K6%')"),
         ("tramos_referido (G11, sólo los del seed)",
          "DELETE FROM tramos_referido WHERE id = ANY(:tramos)"),
-        ("pagos_eventos (G9b, webhook de la corrida anterior)",
-         "DELETE FROM pagos_eventos WHERE notificacion_id = :nid"),
         ("productos", "DELETE FROM productos WHERE tenant_id = :t AND nombre LIKE :p2"),
     ]
     hechas: list[tuple[str, int]] = []
@@ -462,38 +472,6 @@ def _mp_test_user(previo: str | None = None, timeout: float = 20.0) -> str | Non
             f"({type(error).__name__}: {error}); G9a usará el correo carga_k6_* "
             f"y medirá el fail-closed (503)")
         return None
-
-
-def _ultimo_pago_mp(timeout: float = 8.0) -> str | None:
-    """Id de un pago REAL de la cuenta TEST de MP (SÓLO LECTURA, GET /v1/payments).
-
-    G9b manda un webhook firmado con ese `data.id`: el backend RELÉE el pago en
-    MP (`payment().get`), así que con un id inventado el evento queda
-    `resultado='error'` y pendiente de reconciliación. Con uno real el evento
-    cierra como `desconocido` (no hay fila en `pagos` para ese
-    `external_reference`) sin tocar datos de negocio, que es lo que se quiere
-    medir. Nunca crea ni modifica nada en MP; si falla, se usa el fallback.
-    """
-    token = (settings.MERCADOPAGO_ACCESS_TOKEN or "").strip()
-    if not token or not settings.MERCADOPAGO_HABILITADO:
-        return None
-    try:
-        import httpx
-        respuesta = httpx.get(
-            "https://api.mercadopago.com/v1/payments/search",
-            params={"sort": "date_created", "criteria": "desc", "limit": 1},
-            headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
-        if respuesta.status_code != 200:
-            raise RuntimeError(f"HTTP {respuesta.status_code}")
-        resultados = (respuesta.json() or {}).get("results") or []
-        if resultados and resultados[0].get("id") is not None:
-            return str(resultados[0]["id"])
-        return None
-    except Exception as error:  # noqa: BLE001 - el seed no depende de MP
-        log(f"  AVISO: no se pudo leer un pago de MP ({type(error).__name__}: "
-            f"{error}); se usa el id de respaldo {MP_PAYMENT_ID_FALLBACK}")
-        return None
-
 
 
 # ── Siembra ───────────────────────────────────────────────────────────────────
@@ -1005,14 +983,34 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     log(f"  G11: escalera {umbrales} (creados por el seed: "
         f"{tramos_g11_creados}, umbral a verificar: {tramo_g11_umbral})")
 
-    # ── 8f) G9b: notificación y pago para el webhook firmado ──
+    # ── 8f) G9b: pago sembrado + notificación para el webhook firmado ──
     # `notificacion_id` es UNIQUE en `pagos_eventos`: si el seed reusara el de la
     # corrida anterior, TODOS los reintentos verían "duplicado" y no se mediría
     # nada. La limpieza borra el anterior (está en load_config.json).
-    mp_payment_id = _ultimo_pago_mp() or MP_PAYMENT_ID_FALLBACK
+    #
+    # El pago NACE `pendiente` y con un `payment_id` que genera el seed
+    # (`carga_k6_pago_*`): antes se reusaba un id REAL de Mercado Pago (o el de la
+    # copia de producción) y, si en `pagos` había una fila ya `aprobada` con ese
+    # id, el webhook respondía "duplicado" sin aplicar nada — se medía el atajo,
+    # no la idempotencia. Con un id propio MP no lo conoce: el backend relee el
+    # pago, NO lo aprueba y el evento queda `error` (`procesado_en=NULL`), el
+    # fail-closed esperado; los reintentos sí tienen que dar "duplicado".
+    mp_payment_id = f"{PREFIJO_PAGO}{uuid.uuid4().hex[:20]}"
     mp_notificacion_id = str(uuid.uuid4())
-    log(f"  G9b: webhook con data.id={mp_payment_id} "
-        f"(notificacion_id={mp_notificacion_id})")
+    susc_g9 = db.execute(text(
+        "SELECT id FROM suscripciones WHERE tenant_id = :t AND usuario_id = :u "
+        "ORDER BY id DESC LIMIT 1"),
+        {"t": tenant["id"], "u": alumno_g9}).scalar()
+    pago_g9_id = db.execute(text(
+        "INSERT INTO pagos (tenant_id, usuario_id, concepto, referencia_tipo, "
+        "referencia_id, monto_clp, moneda, estado, proveedor, payment_id, "
+        "external_reference) VALUES (:t, :u, 'membresia', 'suscripcion', :r, "
+        ":m, 'CLP', 'pendiente', 'mercadopago', :pid, :ref) RETURNING id"),
+        {"t": tenant["id"], "u": alumno_g9, "r": susc_g9,
+         "m": max(int(plan["precio_clp"] or 0), 1000),
+         "pid": mp_payment_id, "ref": str(uuid.uuid4())}).scalar_one()
+    log(f"  G9b: pago {pago_g9_id} 'pendiente' "
+        f"(payment_id={mp_payment_id}, notif {mp_notificacion_id})")
 
 
 
@@ -1038,6 +1036,7 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
             "mp_test_user_email": mp_payer,
             "mp_payment_id": mp_payment_id,
             "mp_notificacion_id": mp_notificacion_id,
+            "pago_g9_id": pago_g9_id,
             "correos_g10": correos_g10,
             "invitador_g11": {"alumno_id": invitador_g11,
                               "correo": correo_g11a},
@@ -1197,6 +1196,7 @@ def construir_config(*, base_url: str, tenant: dict, plan: dict, disco: dict,
             # creó este seed (no una escalera real del box ni un evento ajeno).
             "tramos_g11_creados": disco["tramos_g11_creados"],
             "mp_notificacion_id": disco["mp_notificacion_id"],
+            "pago_g9_id": disco["pago_g9_id"],
             # Para la limpieza: el alumno de G9 puede NO tener el prefijo
             # `carga_k6_` (usa el correo del comprador de prueba de MP).
             "alumno_g9_id": disco["alumno_g9"]["alumno_id"],

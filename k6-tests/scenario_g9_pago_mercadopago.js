@@ -29,8 +29,9 @@
 //     idempotencia (`pagos_eventos.notificacion_id` UNIQUE): el 1º aviso se
 //     procesa y los siguientes tienen que responder `{"status":"duplicado"}`
 //     — nunca aplicar/cobrar dos veces. El pago NO se cobra acá: el backend
-//     relee `payment().get(data.id)` en MP y, como no hay fila en `pagos` para
-//     ese `external_reference`, cierra el evento como `desconocido`.
+//     relee `payment().get(data.id)` en MP, el seed genera un id propio
+//     (`carga_k6_pago_*`) que MP no conoce y el evento queda `pendiente`;
+//     los reintentos sí responden `duplicado`.
 import http from 'k6/http';
 import { check } from 'k6';
 import { Counter } from 'k6/metrics';
@@ -144,7 +145,11 @@ export function intencion() {
       res.status !== 200
       || (typeof suscripcionId === 'number'
           && typeof initPoint === 'string' && initPoint.length > 0),
-    'sin 5xx': (r) => r.status < 500,
+    // 503 es el estado ESPERADO de ESTE endpoint mientras
+    // MP_SUSCRIPCION_RECURRENTE_HABILITADA no sea true (el backend responde
+    // 503 fail-closed); cualquier otro 5xx sigue siendo falla.
+    'sin 5xx (503 de suscripción recurrente apagada es esperado)': (r) =>
+      r.status < 500 || r.status === 503,
   });
 }
 

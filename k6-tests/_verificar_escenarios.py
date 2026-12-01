@@ -559,15 +559,20 @@ def verificar_g9(db, cfg: dict, tokens: list[dict]) -> None:
         info(f"evento {ev[0]}: tipo={ev[1]} recurso={ev[2]} "
              f"procesado_en={ev[5]}")
 
-    # El webhook NUNCA crea un cobro nuevo: la plata se aplica sobre una fila
-    # de `pagos` que ya existe (por `external_reference`). El pago de MP usado
-    # en el aviso no es de este box, así que no debe haber fila ni cobro.
+    # El webhook NUNCA crea un cobro ni aprueba uno ajeno: la plata se aplica
+    # sobre la fila de `pagos` que sembró este seed (`payment_id` con prefijo
+    # `carga_k6_pago_`). MP no conoce ese id, así que el pago sigue abierto y
+    # no puede aparecer una segunda fila por el aviso.
     pago_mp = cfg.get("mp_webhook_payment_id")
     if pago_mp:
-        cobros = escalar(db, "SELECT count(*) FROM pagos WHERE payment_id = :p",
-                         p=str(pago_mp))
-        check("el webhook no creó ni cobró dos veces un pago", cobros == 0,
-              f"{cobros} filas en pagos con payment_id={pago_mp}")
+        cobros = filas(db, "SELECT id, estado FROM pagos WHERE payment_id = :p",
+                       p=str(pago_mp))
+        check("el pago del seed existe UNA sola vez (no se duplicó)",
+              len(cobros) == 1,
+              f"{len(cobros)} filas en pagos con payment_id={pago_mp}")
+        check("el webhook no aprobó el pago del seed",
+              all(fila[1] != "aprobado" for fila in cobros),
+              f"estados={[fila[1] for fila in cobros]}")
 
 
 # ── G10: alumno nuevo end-to-end ──────────────────────────────────────────────
