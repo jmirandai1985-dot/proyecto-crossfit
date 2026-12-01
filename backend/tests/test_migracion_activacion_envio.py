@@ -18,6 +18,8 @@ Cubre:
     (`PAUSA_ENTRE_TANDAS_S`) entre tanda y tanda;
   * la primera corrida con enviados > 0 guarda `migracion_completada_en`, y una
     segunda corrida NO pisa la fecha existente;
+  * un segundo disparo mientras hay una corrida ACTIVA no agenda otro trabajo
+    (lock de proceso: `_lock_corrida`), y el lock se libera siempre al terminar;
   * 403 para un usuario que no es admin.
 
     cd backend && py -3.12 -m pytest tests/test_migracion_activacion_envio.py -q --noconftest
@@ -303,4 +305,46 @@ def test_reanudable_salta_a_los_que_ya_recibieron(monkeypatch):
     datos = r.json()
     assert (datos["omitidos"], datos["pendientes"]) == (1, 1)
     assert set(enviados) == {"vieja@test.com"}
+
+
+def test_doble_disparo_no_agenda_otra_corrida(monkeypatch):
+    """Con una corrida en curso, un segundo POST no agenda otro trabajo."""
+    sesion, enviados, _ = _preparar(
+        monkeypatch, [_candidato(71, "Ana", "ana@test.com")])
+
+    assert migracion_boxmagic._lock_corrida.acquire(blocking=False)
+    try:
+        r = _cliente(sesion).post(RUTA)
+    finally:
+        migracion_boxmagic._lock_corrida.release()
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert datos["programado"] is False
+    assert (datos["pendientes"], datos["tandas"]) == (0, 0)
+    assert "en curso" in datos["mensaje"]
+    # No se agregó la tarea: ni un correo ni un token nuevo.
+    assert enviados == {}
+    assert sesion.added == []
+
+
+def test_lock_se_libera_al_terminar(monkeypatch):
+    """La corrida suelta `_lock_corrida` al terminar, incluso si revienta."""
+    _preparar(monkeypatch, [_candidato(81, "Ana", "ana@test.com")])
+    migracion_boxmagic.enviar_activaciones_en_tandas(TENANT)
+    assert migracion_boxmagic._lock_corrida.locked() is False
+
+    # Segunda corrida que falla a mitad de tanda: el finally debe soltar el lock.
+    _preparar(monkeypatch, [_candidato(82, "Beto", "beto@test.com")])
+
+    def _revienta(db, candidato, tenant_id):
+        raise RuntimeError("falla simulada del envío")
+
+    monkeypatch.setattr(migracion_boxmagic,
+                        "_enviar_activacion_a_candidato", _revienta)
+
+    resumen = migracion_boxmagic.enviar_activaciones_en_tandas(TENANT)
+
+    assert resumen["enviados"] == 0
+    assert migracion_boxmagic._lock_corrida.locked() is False
 

@@ -390,10 +390,10 @@ const MigracionActivacion = () => {
                             className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12.5px] text-emerald-200"
                             data-testid="resultado-envio-migracion"
                         >
-                            {resultadoEnvio.programado ? (
-                                // El envío corre en segundo plano y en tandas: el
-                                // backend devuelve el PLAN (cuántos correos, cuántas
-                                // tandas), no los conteos finales.
+                            {resultadoEnvio.mensaje ? (
+                                // El backend manda el texto del caso (programado,
+                                // "ya hay un envío en curso" o sin pendientes): se
+                                // muestra tal cual, sea programado o no.
                                 resultadoEnvio.mensaje
                             ) : (
                                 <>

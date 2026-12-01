@@ -92,6 +92,7 @@ real: ese vínculo es por correo y cambiarlo rompería el LEFT JOIN.
 import hashlib
 import logging
 import secrets
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
@@ -136,6 +137,13 @@ from app.utils.santiago import fin_del_dia_chile, hoy_santiago
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Un solo trabajo de envío de activación a la vez por proceso: si el admin
+# repite el clic mientras corre una tanda, el segundo disparo NO agenda otro
+# trabajo (cada corrida recalcula pendientes por su cuenta y el mismo alumno
+# recibiría el correo dos veces). Ver `enviar_activaciones_en_tandas` /
+# `enviar_activacion_masiva`.
+_lock_corrida = threading.Lock()
 
 # Embudo, de la etapa MENOS avanzada a la MÁS avanzada: es el orden en que se
 # publica `resumen.por_etapa`, que siempre trae las CINCO claves (aunque estén en 0)
@@ -585,12 +593,14 @@ def _enviar_activacion_a_candidato(db: Session, candidato, tenant_id: int) -> st
     saltearlo por "token vigente"; si el INSERT del token choca (colisión de
     hash, prácticamente imposible) se omite sin mandar correo.
     """
-    # Se lee ANTES del commit: `expire_on_commit` invalida los atributos del ORM
-    # y leerlos después dispararía un SELECT por candidato.
+    # Se leen ANTES del primer commit: `expire_on_commit` invalida los atributos
+    # del ORM y leerlos después dispararía un SELECT por candidato.
+    candidato_id = candidato.id
+    nombre = candidato.nombre
     correo = normalizar_correo(candidato.correo)
     token = secrets.token_urlsafe(32)
     fila_token = TokenMigracionBoxmagic(
-        candidato_id=candidato.id,
+        candidato_id=candidato_id,
         token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
         expires_at=datetime.now(timezone.utc) + VIGENCIA_TOKEN_MIGRACION,
     )
@@ -604,13 +614,13 @@ def _enviar_activacion_a_candidato(db: Session, candidato, tenant_id: int) -> st
     link = url_frontend(f"/migracion/activar?token={token}")
     try:
         ok = email_service.enviar_email_migracion_boxmagic(
-            {"id": None, "nombre": candidato.nombre, "correo": correo,
+            {"id": None, "nombre": nombre, "correo": correo,
              "tenant_id": tenant_id},
             link)
     except Exception as e:  # noqa: BLE001 — una fila no puede cortar la tanda
         logger.warning(
             f"[migracion_activacion] no se pudo enviar el correo al candidato "
-            f"{candidato.id}: {e}")
+            f"{candidato_id}: {e}")
         ok = False
 
     if ok:
@@ -638,8 +648,16 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
     """
     resumen = {"enviados": 0, "fallidos": 0, "omitidos": 0, "tandas": 0,
                "total": 0}
-    db = _nueva_sesion()
+    if not _lock_corrida.acquire(blocking=False):
+        # Ya hay una corrida en curso (doble clic, u otro worker del mismo
+        # proceso): esta no calcula pendientes ni manda nada.
+        logger.warning(
+            f"[migracion_activacion] ya hay un envío de activación en curso, "
+            f"se omite · tenant {tenant_id}")
+        return resumen
+    db = None
     try:
+        db = _nueva_sesion()
         ahora = datetime.now(timezone.utc)
         candidatos = _candidatos_activos(db, tenant_id)
         pendientes, omitidos = _pendientes_de_envio(
@@ -677,13 +695,18 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
             f"{resumen['tandas']} tanda(s)")
         return resumen
     except Exception as e:  # noqa: BLE001 — el background no puede tumbar nada
-        db.rollback()
+        if db is not None:
+            db.rollback()
         logger.error(
             f"[migracion_activacion] el envío en tandas se cortó · "
             f"tenant {tenant_id}: {e}", exc_info=True)
         return resumen
     finally:
-        db.close()
+        if db is not None:
+            db.close()
+        # El lock se libera SIEMPRE (éxito, error o retorno temprano del
+        # cuerpo): si quedara tomado, ningún envío volvería a correr.
+        _lock_corrida.release()
 
 
 @router.post("/activacion/enviar")
@@ -711,13 +734,23 @@ def enviar_activacion_masiva(
     pendientes, omitidos = _pendientes_de_envio(
         candidatos, con_token_vigente, ahora)
     tamano = email_service.TAMANO_TANDA_ACTIVACION
-    tandas = -(-len(pendientes) // tamano)
 
-    if pendientes:
-        background_tasks.add_task(enviar_activaciones_en_tandas, tenant_id)
+    # Doble clic / segundo disparo mientras corre una tanda: NO se agenda otro
+    # trabajo. Cada corrida recalcula pendientes por su cuenta, así que dos
+    # trabajos a la vez le mandarían el mismo correo dos veces al alumno.
+    en_curso = bool(pendientes) and _lock_corrida.locked()
+    if en_curso:
+        tandas = 0
+    else:
+        tandas = -(-len(pendientes) // tamano)
+        if pendientes:
+            background_tasks.add_task(enviar_activaciones_en_tandas, tenant_id)
 
     pausas = max(tandas - 1, 0) * email_service.PAUSA_ENTRE_TANDAS_S
-    if pendientes:
+    if en_curso:
+        mensaje = ("Ya hay un envío de activación en curso. Espera a que "
+                   "termine antes de volver a pedirlo.")
+    elif pendientes:
         mensaje = (
             f"Envío programado: {len(pendientes)} correos en {tandas} tanda(s) "
             f"de {tamano} con {email_service.PAUSA_ENTRE_TANDAS_S // 60} min de "
@@ -728,7 +761,7 @@ def enviar_activacion_masiva(
                    "el suyo (o no tienen correo en el padrón).")
 
     return {
-        "programado": bool(pendientes),
+        "programado": bool(pendientes) and not en_curso,
         # `enviados`/`fallidos` quedan en 0 porque el envío ya NO ocurre dentro
         # de esta petición: el avance real se ve en el padrón (etapa
         # `correo_enviado`) y en el log del servidor.
@@ -736,7 +769,7 @@ def enviar_activacion_masiva(
         "fallidos": 0,
         "omitidos": omitidos,
         "total": len(candidatos),
-        "pendientes": len(pendientes),
+        "pendientes": 0 if en_curso else len(pendientes),
         "tandas": tandas,
         "segundos_estimados": pausas,
         "mensaje": mensaje,
