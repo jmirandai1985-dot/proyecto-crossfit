@@ -197,6 +197,13 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     `notificacion_id` del webhook es UNIQUE — si quedara, G9b siempre vería
     "duplicado"— y los tramos de la escalera G11 se borran sólo si los creó este
     seed, para no tocar una escalera real del box).
+
+    Orden de FKs a `usuarios.id` SIN CASCADE (las que bloquean el DELETE final):
+    `notificaciones.alumno_id`, `notificaciones_enviadas.alumno_id`,
+    `solicitudes_planes.alumno_id` y `.aprobado_por`, y
+    `suscripciones.aprobado_por`. Las filas PROPIAS del seed se borran; donde sólo
+    lo referencian (una solicitud o suscripción de un alumno real aprobada por el
+    admin del seed) se pone NULL.
     """
     params = {"t": tenant_id, "p": f"{PREFIJO_CORREO}%", "p2": "CARGA_K6%",
               "h": horario_id_previo or -1, "nid": notificacion_previa or "",
@@ -226,9 +233,13 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
         ("wod_resultados (G13)",
          "DELETE FROM wod_resultados WHERE alumno_id IN (%s)" % sel_usuarios),
         # ── los de siempre ──
-        ("solicitudes_planes (alumno/aprobador)",
-         "DELETE FROM solicitudes_planes WHERE alumno_id IN (%s) "
-         "OR aprobado_por IN (%s)" % (sel_usuarios, sel_usuarios)),
+        ("solicitudes_planes (del seed)",
+         "DELETE FROM solicitudes_planes WHERE alumno_id IN (%s)" % sel_usuarios),
+        # `aprobado_por` no tiene CASCADE: si el admin del seed aprobó la solicitud
+        # de un alumno REAL, la fila se conserva y sólo se suelta la referencia.
+        ("solicitudes_planes (aprobador del seed)",
+         "UPDATE solicitudes_planes SET aprobado_por = NULL "
+         "WHERE aprobado_por IN (%s)" % sel_usuarios),
         ("notificaciones", "DELETE FROM notificaciones WHERE alumno_id IN (%s)"
          % sel_usuarios),
         ("notificaciones_enviadas",
@@ -249,6 +260,12 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
          "OR usuario_registrado_id IN (%s)" % (sel_usuarios, sel_usuarios)),
         ("suscripciones",
          "DELETE FROM suscripciones WHERE usuario_id IN (%s)" % sel_usuarios),
+        # Misma regla que solicitudes: la FK `suscripciones_aprobado_por_fkey` no
+        # tiene CASCADE, así que la suscripción de un alumno real aprobada por el
+        # admin del seed se queda y sólo se limpia el aprobador.
+        ("suscripciones (aprobador del seed)",
+         "UPDATE suscripciones SET aprobado_por = NULL "
+         "WHERE aprobado_por IN (%s)" % sel_usuarios),
         ("coach_disciplinas (G13)",
          "DELETE FROM coach_disciplinas WHERE coach_id IN (%s)" % sel_usuarios),
         ("clases (del coach del seed)",
