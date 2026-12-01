@@ -2,12 +2,20 @@
 
 SIN BD y SIN red: app mínima con el router REAL, `get_db` falsa y los helpers de
 consulta monkeypatcheados (mismo patrón que `test_migracion_candidato_edicion.py`).
+El trabajo en segundo plano (`BackgroundTasks`) lo ejecuta el TestClient dentro
+del mismo `POST`, así que las aserciones de efectos siguen siendo síncronas.
 Cubre:
+  * el endpoint sólo PROGRAMA: responde `{programado, pendientes, tandas, ...}`
+    y deja el envío al trabajo en segundo plano;
   * sólo se manda a los Activos con correo (omite los que no tienen email);
   * el token se guarda SOLO como hash sha256 del que viaja en el link;
   * un candidato con token vigente no recibe un segundo correo (idempotencia);
+  * REANUDABLE: un candidato con `correo_migracion_enviado_en` reciente tampoco
+    recibe otro correo (marca de envío por alumno); una marca vieja sí se
+    reenvía, igual que antes;
   * un envío fallido invalida el token y NO marca `correo_migracion_enviado_en`;
-  * `{enviados, fallidos, omitidos, total}` cuadra;
+  * los correos salen en tandas de `TAMANO_TANDA_ACTIVACION` con UNA pausa
+    (`PAUSA_ENTRE_TANDAS_S`) entre tanda y tanda;
   * la primera corrida con enviados > 0 guarda `migracion_completada_en`, y una
     segunda corrida NO pisa la fecha existente;
   * 403 para un usuario que no es admin.
@@ -16,7 +24,7 @@ Cubre:
 """
 import hashlib
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -51,13 +59,14 @@ class _ConsultaConfig:
 
 
 class _SesionFalsa:
-    """Sólo lo que toca el endpoint: config y la cola de `add`/`commit`."""
+    """Sólo lo que tocan el endpoint y el trabajo en segundo plano."""
 
     def __init__(self, config=None):
         self.config = config
         self.added = []
         self.commits = 0
         self.rollbacks = 0
+        self.cerrada = False
 
     def query(self, modelo):
         if modelo is ConfiguracionNegocio:
@@ -75,6 +84,11 @@ class _SesionFalsa:
 
     def refresh(self, obj):
         pass
+
+    def close(self):
+        # El trabajo en segundo plano cierra SU sesión al terminar: acá es
+        # no-op para que el test siga viendo lo que quedó guardado.
+        self.cerrada = True
 
 
 def _candidato(id_, nombre, correo, estado="Activo"):
@@ -118,6 +132,12 @@ def _preparar(monkeypatch, candidatos, con_token=None, enviar_ok=None,
                         lambda db, ahora: set(con_token or ()))
     monkeypatch.setattr(migracion_boxmagic, "url_frontend",
                         lambda path: "https://app.test" + path)
+    # El trabajo en segundo plano abre SU PROPIA sesión: en el test es la
+    # misma falsa (no hay base) para poder mirar lo que quedó guardado.
+    monkeypatch.setattr(migracion_boxmagic, "_nueva_sesion", lambda: sesion)
+    esperas = []
+    monkeypatch.setattr(migracion_boxmagic, "_esperar_entre_tandas",
+                        lambda: esperas.append(datetime.now(timezone.utc)))
 
     enviados = {}
 
@@ -130,7 +150,7 @@ def _preparar(monkeypatch, candidatos, con_token=None, enviar_ok=None,
     monkeypatch.setattr(email_service, "enviar_email_migracion_boxmagic",
                         _enviar_falso)
     _sin_espera(monkeypatch)
-    return sesion, enviados
+    return sesion, enviados, esperas
 
 
 def test_envia_solo_a_los_que_tienen_correo_y_cuadra_los_conteos(monkeypatch):
@@ -140,12 +160,20 @@ def test_envia_solo_a_los_que_tienen_correo_y_cuadra_los_conteos(monkeypatch):
         _candidato(3, "Sin Correo", ""),
         _candidato(4, "Ya Tiene Token", "token@test.com"),
     ]
-    sesion, enviados = _preparar(monkeypatch, candidatos, con_token=[4])
+    sesion, enviados, esperas = _preparar(
+        monkeypatch, candidatos, con_token=[4])
 
     r = _cliente(sesion).post(RUTA)
 
     assert r.status_code == 200, r.text
-    assert r.json() == {"enviados": 2, "fallidos": 0, "omitidos": 2, "total": 4}
+    datos = r.json()
+    # El endpoint sólo PROGRAMA: los conteos de envío los hace el background.
+    assert datos["programado"] is True
+    assert (datos["total"], datos["pendientes"], datos["omitidos"],
+            datos["tandas"]) == (4, 2, 2, 1)
+    assert (datos["enviados"], datos["fallidos"]) == (0, 0)
+    # Una sola tanda -> ninguna pausa entre tandas.
+    assert esperas == []
     assert set(enviados) == {"ana@test.com", "beto@test.com"}
     assert candidatos[0].correo_migracion_enviado_en is not None
     assert candidatos[1].correo_migracion_enviado_en is not None
@@ -155,7 +183,7 @@ def test_envia_solo_a_los_que_tienen_correo_y_cuadra_los_conteos(monkeypatch):
 
 def test_guarda_solo_el_hash_del_token_que_viaja_en_el_link(monkeypatch):
     candidato = _candidato(11, "Ana", "ana@test.com")
-    sesion, enviados = _preparar(monkeypatch, [candidato])
+    sesion, enviados, esperas = _preparar(monkeypatch, [candidato])
 
     r = _cliente(sesion).post(RUTA)
 
@@ -176,13 +204,15 @@ def test_guarda_solo_el_hash_del_token_que_viaja_en_el_link(monkeypatch):
 
 def test_envio_fallido_invalida_el_token_y_no_marca_al_candidato(monkeypatch):
     candidato = _candidato(21, "Falla", "falla@test.com")
-    sesion, _ = _preparar(
+    sesion, _, _ = _preparar(
         monkeypatch, [candidato], enviar_ok=lambda correo: False)
 
     r = _cliente(sesion).post(RUTA)
 
     assert r.status_code == 200, r.text
-    assert r.json() == {"enviados": 0, "fallidos": 1, "omitidos": 0, "total": 1}
+    datos = r.json()
+    assert datos["programado"] is True
+    assert (datos["pendientes"], datos["omitidos"], datos["tandas"]) == (1, 0, 1)
     assert candidato.correo_migracion_enviado_en is None
     filas = [o for o in sesion.added
              if isinstance(o, TokenMigracionBoxmagic)]
@@ -193,7 +223,7 @@ def test_envio_fallido_invalida_el_token_y_no_marca_al_candidato(monkeypatch):
 
 def test_primera_corrida_guarda_la_fecha_del_box(monkeypatch):
     config = ConfiguracionNegocio(tenant_id=TENANT)
-    sesion, _ = _preparar(
+    sesion, _, _ = _preparar(
         monkeypatch, [_candidato(31, "Ana", "ana@test.com")], config=config)
 
     r = _cliente(sesion).post(RUTA)
@@ -206,7 +236,7 @@ def test_si_ya_hay_fecha_no_se_pisa(monkeypatch):
     anterior = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
     config = ConfiguracionNegocio(tenant_id=TENANT,
                                   migracion_completada_en=anterior)
-    sesion, _ = _preparar(
+    sesion, _, _ = _preparar(
         monkeypatch, [_candidato(41, "Ana", "ana@test.com")], config=config)
 
     r = _cliente(sesion).post(RUTA)
@@ -217,21 +247,60 @@ def test_si_ya_hay_fecha_no_se_pisa(monkeypatch):
 
 def test_sin_enviados_no_marca_la_migracion(monkeypatch):
     config = ConfiguracionNegocio(tenant_id=TENANT)
-    sesion, _ = _preparar(
+    sesion, _, _ = _preparar(
         monkeypatch, [_candidato(51, "Sin Correo", "")], config=config)
 
     r = _cliente(sesion).post(RUTA)
 
     assert r.status_code == 200, r.text
-    assert r.json()["enviados"] == 0
+    datos = r.json()
+    assert datos["programado"] is False
+    assert datos["pendientes"] == 0
+    assert "No hay correos por enviar" in datos["mensaje"]
     assert config.migracion_completada_en is None
 
 
 @pytest.mark.parametrize("rol", ["alumno", "coach"])
 def test_no_admin_403(monkeypatch, rol):
-    sesion, _ = _preparar(
+    sesion, _, _ = _preparar(
         monkeypatch, [_candidato(61, "Ana", "ana@test.com")])
 
     r = _cliente(sesion, rol=rol).post(RUTA)
 
     assert r.status_code == 403, r.text
+
+def test_las_tandas_esperan_entre_ellas(monkeypatch):
+    """25 pendientes con tanda de 10 -> 3 tandas y 2 pausas (no 25 de una)."""
+    monkeypatch.setattr(email_service, "TAMANO_TANDA_ACTIVACION", 10)
+    candidatos = [_candidato(i, f"Alumno {i:02d}", f"a{i:02d}@test.com")
+                  for i in range(1, 26)]
+    sesion, enviados, esperas = _preparar(monkeypatch, candidatos)
+
+    r = _cliente(sesion).post(RUTA)
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert (datos["pendientes"], datos["tandas"]) == (25, 3)
+    assert len(esperas) == 2, f"pausas entre tandas: {len(esperas)}"
+    assert datos["segundos_estimados"] == 2 * email_service.PAUSA_ENTRE_TANDAS_S
+    assert len(enviados) == 25
+    assert all(c.correo_migracion_enviado_en is not None for c in candidatos)
+
+
+def test_reanudable_salta_a_los_que_ya_recibieron(monkeypatch):
+    """La marca de envío reciente evita repetir; una marca vieja lo permite."""
+    reciente = datetime.now(timezone.utc) - timedelta(hours=2)
+    viejo = datetime.now(timezone.utc) - timedelta(days=30)
+    ya = _candidato(1, "Ya recibio", "ya@test.com")
+    ya.correo_migracion_enviado_en = reciente
+    vieja = _candidato(2, "Marca vieja", "vieja@test.com")
+    vieja.correo_migracion_enviado_en = viejo
+    sesion, enviados, _ = _preparar(monkeypatch, [ya, vieja])
+
+    r = _cliente(sesion).post(RUTA)
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert (datos["omitidos"], datos["pendientes"]) == (1, 1)
+    assert set(enviados) == {"vieja@test.com"}
+

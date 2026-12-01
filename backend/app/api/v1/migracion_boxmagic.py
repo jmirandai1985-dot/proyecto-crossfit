@@ -92,10 +92,12 @@ real: ese vínculo es por correo y cambiarlo rompería el LEFT JOIN.
 import hashlib
 import logging
 import secrets
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (APIRouter, BackgroundTasks, Depends, HTTPException,
+                     Query, status)
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
@@ -512,103 +514,232 @@ def crear_candidato_manual(
 # ═══════════════════════════════════════════════════════════════════════════════
 #  ENVÍO MASIVO DEL CORREO DE ACTIVACIÓN (sólo estado 'Activo')
 #
-#  Mismo patrón que `POST /fidelizacion/campana-email`: recorre la lista, manda un
-#  correo por candidato, espacia con `espaciar_envio()` y devuelve conteos. La
-#  diferencia es el token de un solo uso: cada candidato recibe un link ÚNICO
-#  (`/migracion/activar?token=...`) y en la base sólo queda su hash sha256.
+#  Sale en SEGUNDO PLANO (`BackgroundTasks`) y en TANDAS: el padrón real tiene
+#  cientos de candidatos (129 en el box de Maipú) y mandarlos en una sola ráfaga
+#  de 0,4 s choca con el límite de Gmail (los 16 `Connection unexpectedly
+#  closed` del 26/09) además de dejar la petición HTTP colgada varios minutos.
+#  Cada tanda manda `TAMANO_TANDA_ACTIVACION` correos (con `espaciar_envio()`
+#  entre uno y otro) y entre tanda y tanda se descansa `PAUSA_ENTRE_TANDAS_S`.
 #
-#  IDEMPOTENCIA: un candidato con token sin usar y vigente NO vuelve a recibir
-#  correo (correr el endpoint dos veces no duplica envíos). Si el envío falla, el
-#  token recién creado se invalida para que la próxima corrida lo reintente.
+#  Cada candidato recibe un link ÚNICO (`/migracion/activar?token=...`) y en la
+#  base sólo queda su hash sha256.
+#
+#  REANUDABLE: cada envío exitoso deja `correo_migracion_enviado_en` (la marca de
+#  envío por alumno) y su token vigente. Si el proceso se corta a mitad de
+#  camino, la próxima corrida SALTA a los que ya recibieron y sigue con los que
+#  faltan; una marca o un token vencidos (> `VIGENCIA_TOKEN_MIGRACION`) vuelven a
+#  habilitar el reenvío, igual que antes.
+#
+#  Los correos de RECUPERACIÓN no pasan por acá: son otro panel y salen de a uno.
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _nueva_sesion():
+    """Sesión propia del trabajo en segundo plano (la del request ya se cerró)."""
+    from app.db.database import SessionLocal
+    return SessionLocal()
+
+
+def _esperar_entre_tandas() -> None:
+    """Descanso entre tandas (`time.sleep` en un hilo del threadpool).
+
+    Va en su propia función para que los tests no duerman 3 minutos y para poder
+    contar cuántas pausas hizo una corrida.
+    """
+    time.sleep(email_service.PAUSA_ENTRE_TANDAS_S)
+
+
+def _pendientes_de_envio(candidatos, con_token_vigente, ahora):
+    """Separa (a enviar, omitidos) con los guards de idempotencia.
+
+    Se OMITE un candidato si:
+      * ya tiene un token sin usar y vigente (mismo criterio de siempre), o
+      * recibió el correo hace menos de `VIGENCIA_TOKEN_MIGRACION` — la marca
+        `correo_migracion_enviado_en` es la que permite reanudar una corrida
+        cortada sin repetirle el correo a nadie, o
+      * no tiene correo en el padrón (el Excel trae filas sin email).
+    """
+    pendientes = []
+    omitidos = 0
+    for candidato in candidatos:
+        if candidato.id in con_token_vigente:
+            omitidos += 1
+            continue
+        enviado_en = _como_utc(candidato.correo_migracion_enviado_en)
+        if (enviado_en is not None
+                and (ahora - enviado_en) < VIGENCIA_TOKEN_MIGRACION):
+            omitidos += 1
+            continue
+        if not normalizar_correo(candidato.correo):
+            omitidos += 1
+            continue
+        pendientes.append(candidato)
+    return pendientes, omitidos
+
+
+def _enviar_activacion_a_candidato(db: Session, candidato, tenant_id: int) -> str:
+    """Un candidato: token de un solo uso + correo. Devuelve el resultado.
+
+    "enviado" | "fallido" | "omitido". Si el envío falla, el token recién creado
+    se invalida (`used_at`) para que la próxima corrida lo reintente en vez de
+    saltearlo por "token vigente"; si el INSERT del token choca (colisión de
+    hash, prácticamente imposible) se omite sin mandar correo.
+    """
+    # Se lee ANTES del commit: `expire_on_commit` invalida los atributos del ORM
+    # y leerlos después dispararía un SELECT por candidato.
+    correo = normalizar_correo(candidato.correo)
+    token = secrets.token_urlsafe(32)
+    fila_token = TokenMigracionBoxmagic(
+        candidato_id=candidato.id,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        expires_at=datetime.now(timezone.utc) + VIGENCIA_TOKEN_MIGRACION,
+    )
+    db.add(fila_token)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return "omitido"
+
+    link = url_frontend(f"/migracion/activar?token={token}")
+    try:
+        ok = email_service.enviar_email_migracion_boxmagic(
+            {"id": None, "nombre": candidato.nombre, "correo": correo,
+             "tenant_id": tenant_id},
+            link)
+    except Exception as e:  # noqa: BLE001 — una fila no puede cortar la tanda
+        logger.warning(
+            f"[migracion_activacion] no se pudo enviar el correo al candidato "
+            f"{candidato.id}: {e}")
+        ok = False
+
+    if ok:
+        candidato.correo_migracion_enviado_en = datetime.now(timezone.utc)
+        db.commit()
+        return "enviado"
+
+    # El link no llegó a nadie: se invalida el token para que la próxima corrida
+    # reintente en vez de saltear al candidato por un token vigente.
+    fila_token.used_at = datetime.now(timezone.utc)
+    db.commit()
+    return "fallido"
+
+
+def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
+    """Trabajo en segundo plano: manda las activaciones en tandas. No propaga.
+
+    Recorre los 'Activo' del padrón que todavía no recibieron el correo (ver
+    `_pendientes_de_envio`) de a `TAMANO_TANDA_ACTIVACION` correos y descansa
+    `PAUSA_ENTRE_TANDAS_S` entre tanda y tanda. Commit por candidato: si el
+    proceso se corta, lo ya enviado queda marcado y lo pendiente se retoma en la
+    próxima corrida (nadie recibe el correo dos veces).
+
+    Devuelve el resumen de la corrida (lo usan los tests y el log).
+    """
+    resumen = {"enviados": 0, "fallidos": 0, "omitidos": 0, "tandas": 0,
+               "total": 0}
+    db = _nueva_sesion()
+    try:
+        ahora = datetime.now(timezone.utc)
+        candidatos = _candidatos_activos(db, tenant_id)
+        pendientes, omitidos = _pendientes_de_envio(
+            candidatos, _ids_con_token_vigente(db, ahora), ahora)
+        resumen["total"] = len(candidatos)
+        resumen["omitidos"] = omitidos
+
+        tamano = email_service.TAMANO_TANDA_ACTIVACION
+        for inicio in range(0, len(pendientes), tamano):
+            if resumen["tandas"]:
+                _esperar_entre_tandas()
+            resumen["tandas"] += 1
+            for candidato in pendientes[inicio:inicio + tamano]:
+                resultado = _enviar_activacion_a_candidato(
+                    db, candidato, tenant_id)
+                if resultado == "enviado":
+                    resumen["enviados"] += 1
+                elif resultado == "fallido":
+                    resumen["fallidos"] += 1
+                else:
+                    resumen["omitidos"] += 1
+                # Ráfaga: espacia el próximo correo (en `noop` no duerme).
+                email_service.espaciar_envio()
+            logger.info(
+                f"[migracion_activacion] tanda {resumen['tandas']} lista · "
+                f"tenant {tenant_id}: {resumen['enviados']} enviados, "
+                f"{resumen['fallidos']} fallidos")
+
+        if resumen["enviados"] > 0:
+            _marcar_migracion_completada(db, tenant_id, ahora)
+        logger.info(
+            f"[migracion_activacion] envío terminado · tenant {tenant_id}: "
+            f"{resumen['total']} en el padrón, {resumen['enviados']} enviados, "
+            f"{resumen['fallidos']} fallidos, {resumen['omitidos']} omitidos, "
+            f"{resumen['tandas']} tanda(s)")
+        return resumen
+    except Exception as e:  # noqa: BLE001 — el background no puede tumbar nada
+        db.rollback()
+        logger.error(
+            f"[migracion_activacion] el envío en tandas se cortó · "
+            f"tenant {tenant_id}: {e}", exc_info=True)
+        return resumen
+    finally:
+        db.close()
 
 
 @router.post("/activacion/enviar")
 def enviar_activacion_masiva(
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Manda el correo de activación a los candidatos 'Activo' del padrón del box.
+    """PROGRAMA el envío del correo de activación a los candidatos 'Activo'.
 
-    Devuelve `{enviados, fallidos, omitidos, total}`. `omitidos` son los que no
-    tienen correo en el padrón (el Excel trae filas sin email) y los que ya tienen
-    un token sin usar y vigente. `total` es el padrón Activo completo, así que
-    `enviados + fallidos + omitidos == total`.
+    Responde al toque: el envío corre en segundo plano en tandas (ver
+    `enviar_activaciones_en_tandas`). Devuelve cuántos correos se van a mandar,
+    cuántos se omiten y en cuántas tandas, para que el panel lo muestre.
 
-    La PRIMERA corrida con `enviados > 0` deja la fecha en
-    `configuracion_negocio.migracion_completada_en` (hito del box para los 6 meses
-    de stand-by de BI/ML). Si esa fecha ya existe, no se toca.
+    `omitidos` son los que no tienen correo en el padrón, los que ya tienen un
+    token sin usar y vigente y los que recibieron el correo hace menos de
+    `VIGENCIA_TOKEN_MIGRACION` (reanudación de una corrida cortada). El hito
+    `configuracion_negocio.migracion_completada_en` lo guarda el trabajo en
+    segundo plano cuando hay envíos REALES, no esta respuesta.
     """
     tenant_id = current_user["tenant_id"]
     ahora = datetime.now(timezone.utc)
-
     candidatos = _candidatos_activos(db, tenant_id)
     con_token_vigente = _ids_con_token_vigente(db, ahora)
+    pendientes, omitidos = _pendientes_de_envio(
+        candidatos, con_token_vigente, ahora)
+    tamano = email_service.TAMANO_TANDA_ACTIVACION
+    tandas = -(-len(pendientes) // tamano)
 
-    enviados = 0
-    fallidos = 0
-    omitidos = 0
+    if pendientes:
+        background_tasks.add_task(enviar_activaciones_en_tandas, tenant_id)
 
-    for candidato in candidatos:
-        # Ya tiene un link vigente en su correo: no se le manda otro.
-        if candidato.id in con_token_vigente:
-            omitidos += 1
-            continue
-
-        correo = normalizar_correo(candidato.correo)
-        if not correo:
-            omitidos += 1
-            continue
-
-        token = secrets.token_urlsafe(32)
-        fila_token = TokenMigracionBoxmagic(
-            candidato_id=candidato.id,
-            token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
-            expires_at=ahora + VIGENCIA_TOKEN_MIGRACION,
-        )
-        db.add(fila_token)
-        try:
-            db.commit()
-        except IntegrityError:
-            # Colisión de hash (prácticamente imposible): se omite y sigue la ráfaga.
-            db.rollback()
-            omitidos += 1
-            continue
-
-        link = url_frontend(f"/migracion/activar?token={token}")
-        try:
-            ok = email_service.enviar_email_migracion_boxmagic(
-                {"id": None, "nombre": candidato.nombre, "correo": correo,
-                 "tenant_id": tenant_id},
-                link)
-        except Exception as e:  # noqa: BLE001 — una fila no puede cortar la ráfaga
-            logger.warning(
-                f"[migracion_activacion] no se pudo enviar el correo al candidato "
-                f"{candidato.id}: {e}")
-            ok = False
-
-        if ok:
-            candidato.correo_migracion_enviado_en = datetime.now(timezone.utc)
-            db.commit()
-            enviados += 1
-        else:
-            # El link no llegó a nadie: se invalida el token para que la próxima
-            # corrida reintente en vez de saltear al candidato por un token vigente.
-            fila_token.used_at = datetime.now(timezone.utc)
-            db.commit()
-            fallidos += 1
-
-        # Ráfaga: espacia el próximo correo (en `noop` no duerme).
-        email_service.espaciar_envio()
-
-    if enviados > 0:
-        _marcar_migracion_completada(db, tenant_id, ahora)
+    pausas = max(tandas - 1, 0) * email_service.PAUSA_ENTRE_TANDAS_S
+    if pendientes:
+        mensaje = (
+            f"Envío programado: {len(pendientes)} correos en {tandas} tanda(s) "
+            f"de {tamano} con {email_service.PAUSA_ENTRE_TANDAS_S // 60} min de "
+            f"pausa entre tandas (aproximadamente {int(round(pausas / 60))} "
+            "min). Refresca el padrón para ver el avance.")
+    else:
+        mensaje = ("No hay correos por enviar: todos los Activos ya recibieron "
+                   "el suyo (o no tienen correo en el padrón).")
 
     return {
-        "enviados": enviados,
-        "fallidos": fallidos,
+        "programado": bool(pendientes),
+        # `enviados`/`fallidos` quedan en 0 porque el envío ya NO ocurre dentro
+        # de esta petición: el avance real se ve en el padrón (etapa
+        # `correo_enviado`) y en el log del servidor.
+        "enviados": 0,
+        "fallidos": 0,
         "omitidos": omitidos,
         "total": len(candidatos),
+        "pendientes": len(pendientes),
+        "tandas": tandas,
+        "segundos_estimados": pausas,
+        "mensaje": mensaje,
     }
 
 

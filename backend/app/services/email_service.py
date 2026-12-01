@@ -72,6 +72,17 @@ PAUSA_RAFAGA_S = 0.4
 PAUSA_REINTENTO_S = 1.0
 REINTENTOS_CORTE_SMTP = 1
 
+# ── Tandas del correo de ACTIVACIÓN (FIX 2026-12) ──────────────────────────
+# El padrón de BoxMagic tiene cientos de candidatos (129 en el box de Maipú):
+# mandarlos en UNA sola ráfaga de 0,4 s choca con el límite de Gmail (los 16
+# `Connection unexpectedly closed` del 26/09) y deja la petición HTTP colgada
+# minutos. Los correos de activación salen en tandas de
+# `TAMANO_TANDA_ACTIVACION` con `PAUSA_ENTRE_TANDAS_S` de descanso entre una y
+# otra, en segundo plano. Los correos de RECUPERACIÓN no usan esto: salen de a
+# uno, cuando el admin lo decide. Ajustar acá, nunca en los llamadores.
+TAMANO_TANDA_ACTIVACION = 25
+PAUSA_ENTRE_TANDAS_S = 180
+
 
 # Aviso de fail-safe: una sola vez por proceso (ver `avisar_failsafe_una_vez`).
 _ya_avisado_failsafe = False

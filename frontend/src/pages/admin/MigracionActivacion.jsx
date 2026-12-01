@@ -390,10 +390,19 @@ const MigracionActivacion = () => {
                             className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[12.5px] text-emerald-200"
                             data-testid="resultado-envio-migracion"
                         >
-                            Migración ejecutada: <b>{resultadoEnvio.enviados}</b> enviados,{' '}
-                            <b>{resultadoEnvio.fallidos}</b> fallidos,{' '}
-                            <b>{resultadoEnvio.omitidos}</b> omitidos de{' '}
-                            {resultadoEnvio.total}.
+                            {resultadoEnvio.programado ? (
+                                // El envío corre en segundo plano y en tandas: el
+                                // backend devuelve el PLAN (cuántos correos, cuántas
+                                // tandas), no los conteos finales.
+                                resultadoEnvio.mensaje
+                            ) : (
+                                <>
+                                    Migración ejecutada: <b>{resultadoEnvio.enviados}</b> enviados,{' '}
+                                    <b>{resultadoEnvio.fallidos}</b> fallidos,{' '}
+                                    <b>{resultadoEnvio.omitidos}</b> omitidos de{' '}
+                                    {resultadoEnvio.total}.
+                                </>
+                            )}
                         </div>
                     )}
                 </section>
