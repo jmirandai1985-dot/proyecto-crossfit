@@ -201,10 +201,10 @@ const Coaches = () => {
     };
 
     const activos = coaches.filter((c) => estadoCoach(c) === 'activo');
-    // Los dados de baja siguen en `coaches` (el backend los devuelve y la fila
-    // queda en la base), pero la sección está OCULTA por defecto: el admin la
-    // abre con el toggle "Ver dados de baja".
-    const bajas = coaches.filter((c) => estadoCoach(c) !== 'activo');
+    // "Dados de baja" = SOLO bajas reales (`estado === 'baja'` o `activo === false`):
+    // no incluye otros estados no activos (p. ej. pendiente_activacion). La
+    // sección sigue oculta por defecto y se abre con el toggle.
+    const bajas = coaches.filter((c) => c.estado === 'baja' || c.activo === false);
 
     const renderCoach = (coach) => {
         const discIds = coachDisciplinasMap[coach.id] || [];

@@ -7,6 +7,7 @@ import bcrypt
 from datetime import date, datetime, timezone, timedelta
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
 import logging
@@ -111,6 +112,32 @@ def _enviar_credenciales_coach(usuario: Usuario, password: str) -> None:
         )
 
 
+def _esta_dado_de_baja(usuario: Usuario) -> bool:
+    """Soft delete: `estado` es la fuente de verdad y `activo` su derivado."""
+    return (usuario.estado or "") == "baja" or usuario.activo is False
+
+
+def _otra_cuenta_con_rut_o_correo(db: Session, tenant_id: int, rut: str,
+                                  correo: str, excluir_id: int):
+    """Otra cuenta del box (CUALQUIER rol) que ya usa ese RUT o ese correo.
+
+    Es el guard de unicidad de la reactivación: el UNIQUE es por tenant
+    (`uq_rut_por_tenant` / `uq_correo_por_tenant`), así que la fila que se
+    reactiva no puede quedarse con un RUT/correo que ya tiene OTRO usuario (ni
+    siquiera de otro rol). Excluye la propia fila que se está reactivando.
+    """
+    return (
+        db.query(Usuario)
+        .filter(
+            Usuario.tenant_id == tenant_id,
+            Usuario.id != excluir_id,
+            or_(Usuario.rut == rut, Usuario.correo == correo),
+        )
+        .order_by(Usuario.id)
+        .first()
+    )
+
+
 @router.put("/cambiar-password", status_code=status.HTTP_200_OK)
 def cambiar_password(
     datos: CambiarPasswordRequest,
@@ -206,19 +233,39 @@ def crear_usuario(
     # actualiza la fila existente (mismo id) en vez de crear una nueva. Si la
     # cuenta está vigente es un conflicto: no se toca nada.
     if usuario_data.rol == RolUsuario.coach:
-        existente = db.query(Usuario).filter(
-            Usuario.tenant_id == usuario_data.tenant_id,
-            # Sólo coaches: un alumno con el mismo RUT/correo nunca se "reactiva"
-            # como coach (ni se le pisan sus datos desde este formulario).
-            Usuario.rol == RolUsuario.coach,
-            or_(Usuario.rut == usuario_data.rut,
-                Usuario.correo == usuario_data.correo),
-        ).first()
-        if existente is not None:
-            if (existente.estado or "") != "baja" and existente.activo is not False:
+        # `.all()` en vez de `.first()`: si hubiera más de un coach con ese
+        # RUT/correo, primero se decide si ALGUNO está vigente. Depender del
+        # orden de `.first()` podía reactivar una baja y chocar con la vigente.
+        existentes = (
+            db.query(Usuario)
+            .filter(
+                Usuario.tenant_id == usuario_data.tenant_id,
+                # Sólo coaches: un alumno con el mismo RUT/correo nunca se
+                # "reactiva" como coach (ni se le pisan sus datos desde acá).
+                Usuario.rol == RolUsuario.coach,
+                or_(Usuario.rut == usuario_data.rut,
+                    Usuario.correo == usuario_data.correo),
+            )
+            .order_by(Usuario.id)
+            .all()
+        )
+        if existentes:
+            if any(not _esta_dado_de_baja(coach) for coach in existentes):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=("Ya existe un coach activo con ese RUT/correo en "
+                            "este box."),
+                )
+            existente = existentes[0]
+            # El RUT/correo que se van a grabar también tienen que estar libres
+            # en CUALQUIER otra cuenta del box: si pertenecen a otra cuenta, el
+            # commit reventaría por `uq_rut_por_tenant` / `uq_correo_por_tenant`.
+            if _otra_cuenta_con_rut_o_correo(
+                    db, usuario_data.tenant_id, usuario_data.rut,
+                    usuario_data.correo, excluir_id=existente.id) is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=("Ya existe otra cuenta con ese RUT/correo en "
                             "este box."),
                 )
             # Reactivación: datos del formulario + credenciales nuevas del alta
@@ -231,7 +278,17 @@ def crear_usuario(
             existente.cambiar_password_al_login = True
             existente.estado = "activo"
             existente.activo = True
-            db.commit()
+            try:
+                db.commit()
+            except IntegrityError:
+                # Carrera con otra alta/edición: el UNIQUE por tenant manda.
+                # Nunca un 500 por duplicado: se revierte y se responde 409.
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=("Ya existe otra cuenta con ese RUT/correo en "
+                            "este box."),
+                )
             db.refresh(existente)
             _enviar_credenciales_coach(existente, usuario_data.password)
             response.status_code = status.HTTP_200_OK

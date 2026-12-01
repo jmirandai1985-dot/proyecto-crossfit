@@ -19,6 +19,9 @@ Cubre:
     REACTIVA esa fila (mismo id, estado 'activo', datos y credenciales nuevos)
     sin crear otra;
   * alta con RUT o correo de un coach ACTIVO -> 409 y el registro no se toca;
+  * RE-ALTA cruzada (RUT de la baja + correo de otra cuenta, o al revés) -> 409
+    "Ya existe otra cuenta..." sin modificar la baja ni enviar correo;
+  * IntegrityError al commitear la reactivación -> 409 (nunca 500) + rollback;
   * alta sin coincidencias -> crea la fila nueva como siempre.
 
     cd backend && py -3.12 -m pytest tests/test_usuarios_coach_rut.py -q --noconftest
@@ -28,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
@@ -67,7 +71,16 @@ class _ConsultaFalsa:
     def filter(self, *criterios):
         return self
 
+    def order_by(self, *criterios):
+        return self
+
     def first(self):
+        return self._siguiente()
+
+    def all(self):
+        return self._siguiente()
+
+    def _siguiente(self):
         if not self._sesion.resultados:
             raise AssertionError(
                 "consulta inesperada: el test no fijó un resultado para ella")
@@ -75,17 +88,22 @@ class _ConsultaFalsa:
 
 
 class _SesionFalsa:
-    """Sin BD: `first()` devuelve los resultados prefijados, en orden.
+    """Sin BD: cada consulta devuelve el siguiente resultado prefijado, en orden.
 
-    El orden de las consultas del endpoint es determinista: (1) búsqueda del
-    coach existente por RUT/correo, (2) RUT duplicado, (3) correo duplicado.
+    El orden de las consultas del endpoint es determinista:
+      (1) coaches existentes con ese RUT/correo -> `.all()` (lista),
+      (2) guard de unicidad contra OTRA cuenta -> `.first()`,
+      (3) si no hay coach: RUT duplicado -> `.first()`,
+      (4) si no hay coach: correo duplicado -> `.first()`.
     """
 
-    def __init__(self, resultados=None, id_nuevo=501):
+    def __init__(self, resultados=None, id_nuevo=501, error_commit=None):
         self.resultados = list(resultados or [])
         self.id_nuevo = id_nuevo
+        self.error_commit = error_commit
         self.added = []
         self.commits = 0
+        self.rollbacks = 0
         self.refrescados = []
 
     def query(self, *args, **kwargs):
@@ -103,10 +121,13 @@ class _SesionFalsa:
                 obj.created_at = datetime.now(timezone.utc)
 
     def commit(self):
+        if self.error_commit is not None:
+            error, self.error_commit = self.error_commit, None
+            raise error
         self.commits += 1
 
     def rollback(self):
-        pass
+        self.rollbacks += 1
 
     def refresh(self, obj):
         self.refrescados.append(obj)
@@ -152,6 +173,18 @@ def _coach_existente(id_=41, estado="baja", activo=False,
     )
 
 
+def _otra_cuenta(id_=99, rol=RolUsuario.alumno, rut=None,
+                 correo="alumno.vigente@example.com"):
+    """Cuenta VIGENTE de otro rol en el mismo box (choque de RUT/correo)."""
+    return Usuario(
+        id=id_, tenant_id=TENANT, rut=rut or _rut_valido("99999999"),
+        nombre="Cuenta Vigente", telefono="+56999999999", correo=correo,
+        password_hash="hash-otra", rol=rol, activo=True, estado="activo",
+        cambiar_password_al_login=False,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
 def _credenciales(monkeypatch):
     """Registra los envíos de credenciales (best-effort) sin tocar la red."""
     enviados = []
@@ -185,7 +218,8 @@ def test_alta_de_coach_con_rut_temporal_responde_422():
 def test_alta_de_coach_de_una_baja_reactiva_el_mismo_registro(monkeypatch, campo):
     """Dado de alta otra vez, el coach de baja se reactiva: mismo id, sin fila nueva."""
     coach = _coach_existente()
-    sesion = _SesionFalsa(resultados=[coach])
+    # (1) `.all()` de coaches con ese RUT/correo; (2) guard de otra cuenta: libre.
+    sesion = _SesionFalsa(resultados=[[coach], None])
     enviados = _credenciales(monkeypatch)
 
     payload = _payload_coach(
@@ -218,7 +252,7 @@ def test_alta_de_coach_de_una_baja_reactiva_el_mismo_registro(monkeypatch, campo
 @pytest.mark.parametrize("campo", ["rut", "correo"])
 def test_alta_de_coach_de_un_activo_responde_409_sin_tocar_nada(monkeypatch, campo):
     coach = _coach_existente(estado="activo", activo=True)
-    sesion = _SesionFalsa(resultados=[coach])
+    sesion = _SesionFalsa(resultados=[[coach]])
     enviados = _credenciales(monkeypatch)
 
     payload = _payload_coach(
@@ -240,7 +274,8 @@ def test_alta_de_coach_de_un_activo_responde_409_sin_tocar_nada(monkeypatch, cam
 
 
 def test_alta_de_coach_sin_coincidencias_crea_un_registro_nuevo(monkeypatch):
-    sesion = _SesionFalsa(resultados=[None, None, None], id_nuevo=777)
+    # (1) ningún coach con ese RUT/correo; (2) RUT libre; (3) correo libre.
+    sesion = _SesionFalsa(resultados=[[], None, None], id_nuevo=777)
     # La auditoría del alta escribe en la BD real: en el test es no-op.
     monkeypatch.setattr(api_usuarios, "registrar_auditoria", lambda *a, **k: None)
     enviados = _credenciales(monkeypatch)
@@ -258,3 +293,68 @@ def test_alta_de_coach_sin_coincidencias_crea_un_registro_nuevo(monkeypatch):
     assert nuevo.cambiar_password_al_login is True
     assert nuevo.password_hash.startswith("$2")
     assert len(enviados) == 1 and enviados[0][1] == "Provisoria123"
+
+
+def test_reactivacion_con_rut_de_la_baja_y_correo_de_otra_cuenta_da_409(monkeypatch):
+    """RUT de la baja + correo de OTRA cuenta vigente: no se reactiva ni se toca."""
+    coach = _coach_existente()
+    otra = _otra_cuenta()
+    sesion = _SesionFalsa(resultados=[[coach], otra])
+    enviados = _credenciales(monkeypatch)
+    antes = (coach.nombre, coach.correo, coach.rut, coach.estado, coach.activo,
+             coach.password_hash)
+
+    payload = _payload_coach(
+        rut=coach.rut, correo=otra.correo, nombre="Coach Nuevo",
+        telefono="+56922222222")
+
+    r = _cliente(sesion).post(RUTA, json=payload)
+
+    assert r.status_code == 409, r.text
+    assert "otra cuenta" in r.json()["detail"]
+    assert (coach.nombre, coach.correo, coach.rut, coach.estado, coach.activo,
+            coach.password_hash) == antes, "la fila de baja no se toca"
+    assert enviados == []
+    assert sesion.commits == 0
+
+
+def test_reactivacion_con_correo_de_la_baja_y_rut_de_otra_cuenta_da_409(monkeypatch):
+    """Correo de la baja + RUT de OTRA cuenta vigente: tampoco se reactiva."""
+    coach = _coach_existente()
+    otra = _otra_cuenta()
+    sesion = _SesionFalsa(resultados=[[coach], otra])
+    enviados = _credenciales(monkeypatch)
+    antes = (coach.nombre, coach.correo, coach.rut, coach.estado, coach.activo,
+             coach.password_hash)
+
+    payload = _payload_coach(
+        rut=otra.rut, correo=coach.correo, nombre="Coach Nuevo",
+        telefono="+56922222222")
+
+    r = _cliente(sesion).post(RUTA, json=payload)
+
+    assert r.status_code == 409, r.text
+    assert "otra cuenta" in r.json()["detail"]
+    assert (coach.nombre, coach.correo, coach.rut, coach.estado, coach.activo,
+            coach.password_hash) == antes, "la fila de baja no se toca"
+    assert enviados == []
+    assert sesion.commits == 0
+
+
+def test_reactivacion_con_choque_de_unicidad_en_el_commit_da_409(monkeypatch):
+    """Carrera en el commit (UNIQUE por tenant): rollback + 409, nunca un 500."""
+    coach = _coach_existente()
+    sesion = _SesionFalsa(
+        resultados=[[coach], None],
+        error_commit=IntegrityError(
+            "UPDATE usuarios SET correo = ...", {},
+            Exception("duplicate key value violates unique constraint "
+                      "\"uq_correo_por_tenant\"")))
+    enviados = _credenciales(monkeypatch)
+
+    r = _cliente(sesion).post(RUTA, json=_payload_coach(rut=coach.rut))
+
+    assert r.status_code == 409, r.text
+    assert "otra cuenta" in r.json()["detail"]
+    assert sesion.rollbacks == 1, "el commit fallido tiene que revertirse"
+    assert enviados == []
