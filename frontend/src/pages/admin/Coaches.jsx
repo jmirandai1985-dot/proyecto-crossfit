@@ -199,7 +199,13 @@ const Coaches = () => {
     };
 
     const activos = coaches.filter((c) => estadoCoach(c) === 'activo');
-    const bajas = coaches.filter((c) => estadoCoach(c) !== 'activo');
+    // La lista "Dados de baja" ya NO muestra a los coaches dados de baja
+    // (`estado = 'baja'`): se ocultan del panel, pero el backend los sigue
+    // devolviendo y la fila queda en la base (soft delete, no se borra nada).
+    // Sólo quedan acá los estados no activos que no son una baja.
+    const bajas = coaches.filter(
+        (c) => estadoCoach(c) !== 'activo' && c.estado !== 'baja',
+    );
 
     const renderCoach = (coach) => {
         const discIds = coachDisciplinasMap[coach.id] || [];
