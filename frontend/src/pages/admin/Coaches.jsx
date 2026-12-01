@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -85,22 +86,28 @@ const Coaches = () => {
     const desactivarUsuario = useDesactivarUsuario();
     const [showModal, setShowModal] = useState(false);
     const [editingCoach, setEditingCoach] = useState(null);
+    // El botón "+ Nuevo Coach" del padrón de Alumnos llega acá con `?nuevo=1`:
+    // se abre ESTE alta (único formulario de coach) una sola vez.
+    const [searchParams, setSearchParams] = useSearchParams();
+    const abrioNuevoCoach = useRef(false);
     const [msgOperacion, setMsgOperacion] = useState(null);
     const [confirmarEliminar, setConfirmarEliminar] = useState(null);
     const [formData, setFormData] = useState({
         nombre: '',
+        rut: '',
         correo: '',
         password: '',
         disciplina_ids: [],
         estado: 'activo',
     });
 
-    const openModal = (coach = null) => {
+    const openModal = useCallback((coach = null) => {
         if (coach && !asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones del coach: la edicion esta bloqueada hasta que carguen. Reintenta.'); return; }
         if (coach) {
             setEditingCoach(coach);
             setFormData({
                 nombre: coach.nombre,
+                rut: '',
                 correo: coach.correo,
                 password: '',
                 disciplina_ids: coachDisciplinasMap[coach.id] || [],
@@ -108,15 +115,26 @@ const Coaches = () => {
             });
         } else {
             setEditingCoach(null);
-            setFormData({ nombre: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
+            setFormData({ nombre: '', rut: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
         }
         setShowModal(true);
-    };
+    }, [asignacionesListas, coachDisciplinasMap]);
+
+    // Deep-link del botón "+ Nuevo Coach" de Alumnos: abre el MISMO modal de alta
+    // de coach (no se duplica el formulario en el padrón) y limpia el param.
+    useEffect(() => {
+        if (abrioNuevoCoach.current || searchParams.get('nuevo') !== '1') return;
+        abrioNuevoCoach.current = true;
+        openModal();
+        const next = new URLSearchParams(searchParams);
+        next.delete('nuevo');
+        setSearchParams(next, { replace: true });
+    }, [searchParams, setSearchParams, openModal]);
 
     const closeModal = () => {
         setShowModal(false);
         setEditingCoach(null);
-        setFormData({ nombre: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
+        setFormData({ nombre: '', rut: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
     };
 
     const handleSubmit = async (e) => {
@@ -142,7 +160,10 @@ const Coaches = () => {
                         correo: formData.correo,
                         password: formData.password,
                         rol: 'coach',
-                        rut: 'TEMP-' + Date.now().toString().slice(-7), // PLACEHOLDER temporal: RUT unico por coach (backend exige rut 7-12 chars, no lo pide el form todavia)
+                        // RUT REAL del coach (mismo campo/validación que el alta de
+                        // alumno). Ya no se genera el placeholder "TEMP-".
+                        rut: formData.rut,
+                        tenant_id: tenant_id,
                     },
                 });
                 coachId = res.id;
@@ -336,6 +357,12 @@ const Coaches = () => {
                                     <label className="block text-sm font-medium text-zinc-300 mb-1">Nombre Completo</label>
                                     <input type="text" value={formData.nombre} onChange={e => setFormData({ ...formData, nombre: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500" required />
                                 </div>
+                                {!editingCoach && (
+                                    <div>
+                                        <label className="block text-sm font-medium text-zinc-300 mb-1">RUT</label>
+                                        <input type="text" value={formData.rut} onChange={e => setFormData({ ...formData, rut: e.target.value })} placeholder="12345678-9" className="w-full px-3 py-2 border border-zinc-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500" required />
+                                    </div>
+                                )}
                                 <div>
                                     <label className="block text-sm font-medium text-zinc-300 mb-1">Correo Electrónico</label>
                                     <input type="email" value={formData.correo} onChange={e => setFormData({ ...formData, correo: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg" required />

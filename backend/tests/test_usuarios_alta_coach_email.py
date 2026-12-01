@@ -33,6 +33,9 @@ if str(BACKEND) not in sys.path:
 
 from app.core.config import settings                   # noqa: E402
 from app.core.security import create_access_token     # noqa: E402
+# El alta de coach ahora EXIGE un RUT chileno válido (misma regla que el alta de
+# alumno): el fixture genera uno real en vez del sintético anterior.
+from app.utils.rut import validar_rut                  # noqa: E402
 
 API = "/api/v1/usuarios/"
 CLAVE = "Provisoria123"
@@ -107,6 +110,15 @@ def box(db):
         db.commit()
 
 
+def _rut_unico() -> str:
+    """RUT único con dígito verificador válido (el alta de coach lo exige)."""
+    cuerpo = f"8{uuid.uuid4().int % 10**7:07d}"
+    for dv in "0123456789K":
+        if validar_rut(f"{cuerpo}-{dv}"):
+            return f"{cuerpo}-{dv}"
+    raise AssertionError("no se pudo generar un RUT válido para el test")
+
+
 def _datos_coach(box):
     """Payload único (RUT/correo) para no chocar con altas anteriores."""
     sufijo = uuid.uuid4().hex[:10]
@@ -114,7 +126,7 @@ def _datos_coach(box):
     correo = f"coach.{sufijo}@example.com"
     payload = {
         "tenant_id": box["tenant_id"],
-        "rut": f"8{sufijo[:7]}-{sufijo[-1]}",
+        "rut": _rut_unico(),
         "nombre": nombre,
         "correo": correo,
         "password": CLAVE,

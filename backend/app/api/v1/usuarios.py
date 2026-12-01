@@ -41,6 +41,9 @@ from app.utils.santiago import (
 # Neon, así que translate()+lower()). `ilike` sólo ignora mayúsculas: "Sebastian" no
 # encontraba "Sebastián".
 from app.utils.busqueda import columna_normalizada, normalizar
+# Validación del RUT chileno compartida con el alta de alumno (`alumnos.py`) y los
+# datos bancarios del box: el alta de coach EXIGE el mismo RUT real.
+from app.utils.rut import normalizar_rut, validar_rut
 
 router = APIRouter()
 
@@ -146,6 +149,26 @@ def crear_usuario(
     """Crea un nuevo usuario en el sistema. Solo admin (tenant del token)."""
     # 🔒 SEGURIDAD: tenant_id SIEMPRE del token JWT.
     usuario_data.tenant_id = current_user["tenant_id"]
+
+    # ── RUT REAL obligatorio para coaches (misma regla que el alta de alumno) ──
+    # El formulario del panel generaba "TEMP-1234567" para no pedir RUT; ese
+    # placeholder ya no sirve como identidad: el coach se da de alta con su RUT
+    # real y validado (`app.utils.rut`, mismo módulo que usa `alumnos.py`).
+    # Va ANTES de las consultas para rechazar sin tocar la base.
+    if usuario_data.rol == RolUsuario.coach:
+        rut_normalizado = normalizar_rut(usuario_data.rut)
+        if rut_normalizado.startswith("TEMP-"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=("El RUT del coach no puede ser temporal (TEMP-): "
+                        "ingresa el RUT real."),
+            )
+        if not validar_rut(rut_normalizado):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=("RUT inválido: ingresa el RUT real del coach "
+                        "(formato chileno, ej. 12345678-9)."),
+            )
 
     # Verificar si el RUT ya existe en este tenant
     existing_rut = db.query(Usuario).filter(

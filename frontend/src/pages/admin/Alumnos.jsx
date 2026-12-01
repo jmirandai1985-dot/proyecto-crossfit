@@ -505,7 +505,7 @@ const Alumnos = () => {
                                     + Nuevo Alumno
                                 </button>
                                 <button
-                                    onClick={() => openModal(null, 'coach')}
+                                    onClick={() => navigate('/admin/coaches?nuevo=1')}
                                     className="px-4 py-2 bg-blue-900 text-white rounded-lg hover:bg-blue-800 transition-colors font-medium text-sm"
                                 >
                                     + Nuevo Coach
