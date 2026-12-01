@@ -104,6 +104,15 @@ N_G14 = 3                  # alumnos pendiente_activacion del flujo completo
 # 2026-11-13) y quedaban 5 timeouts de cliente. 30 es un tamaño de clase real y
 # mantiene el flujo (el verificador lee `reservas_g7`, no un número fijo).
 N_G7_ALUMNOS = 30
+# Marca de los `horarios` que crea el seed (ver `sembrar`/`limpiar`). La tabla
+# tiene `uq_horario_unico (disciplina_id, dia_semana, hora_inicio, hora_fin)` en
+# la BD de TEST (no está modelada en el repo) y no tiene columna de nombre/nota:
+# la única marca posible sin tocar el esquema es la fracción de segundo. Cada
+# horario del seed lleva 0,1 s · 0,2 s · 0,3 s … en `hora_inicio`/`hora_fin` (la
+# hora visible HH:MM no cambia), así dos horarios del seed nunca comparten franja,
+# nunca chocan con uno real (los del box caen en :00.000) y la limpieza los
+# reconoce aunque una corrida haya muerto antes de escribir el load_config.
+MARCA_HORARIO_US = 100_000
 # Los correos que pasan por POST /registro/alumno-nuevo NO pueden ser @load.test:
 # el schema usa EmailStr y pydantic rechaza los dominios reservados (.test,
 # .example, .invalid). `k6load.com` es sintácticamente válido y no se resuelve
@@ -213,6 +222,13 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
     `uq_clases_horario_base_fecha`, y la limpieza los borra por id (el horario
     REAL que el box ya tenía jamás entra a esa lista).
 
+    Además de esos ids se borran los horarios del seed que quedaron HUÉRFANOS
+    (una corrida que murió antes de escribir el load_config.json): se
+    reconocen por la marca que les pone `sembrar()` (fracción de segundo en
+    `hora_inicio`/`hora_fin`, `MARCA_HORARIO_US`), nunca por franja horaria.
+    Los horarios reales del box caen siempre en HH:MM:00.000, así que no los
+    alcanza.
+
     `correos_previos` son los correos del seed anterior que NO llevan el
     prefijo (`carga_k6_`): hoy el del COMPRADOR de prueba de Mercado Pago,
     que es el alumno de G9 y vive en otro dominio (`test_user_*@testuser.com`).
@@ -309,6 +325,13 @@ def limpiar(conn, tenant_id: int, horario_id_previo: int | None,
         # dos clases CrossFit/Gap con el mismo (horario_base_id, fecha).
         ("horarios (creados por el seed)",
          "DELETE FROM horarios WHERE tenant_id = :t AND id = ANY(:hs)"),
+        # Huérfanos de corridas que fallaron ANTES de escribir el load_config
+        # (no están en `horarios_previos`): se reconocen por la marca de
+        # `sembrar()`, no por franja, así un horario real del box nunca entra.
+        ("horarios (huérfanos del seed, por marca)",
+         "DELETE FROM horarios WHERE tenant_id = :t "
+         "AND (EXTRACT(MICROSECOND FROM hora_inicio) <> 0 "
+         "OR EXTRACT(MICROSECOND FROM hora_fin) <> 0)"),
         ("usuarios", "DELETE FROM usuarios WHERE tenant_id = :t "
          "AND (correo LIKE :p OR id = :g9 "
          "OR lower(trim(correo)) = ANY(:extra))"),
@@ -577,6 +600,31 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     fin_t = (hora(23, 59) if fin_dt.date() != hoy
              else fin_dt.time().replace(second=0, microsecond=0))
 
+    # `clases.horario_base_id` es NOT NULL y hay dos únicos que obligan a que
+    # cada clase del día estrene su propio horario:
+    #   * `uq_clases_horario_base_fecha` (horario_base_id, fecha) para
+    #     CrossFit/Gap (migración 094) → cada clase EXTRA necesita su horario.
+    #   * `uq_horario_unico` (disciplina_id, dia_semana, hora_inicio, hora_fin),
+    #     que existe en la BD de TEST y NO está modelada en el repo → dos
+    #     horarios no pueden compartir franja.
+    # De ahí `MARCA_HORARIO_US`: cada horario del seed lleva su propia fracción
+    # de segundo y se anota para que `limpiar()` lo borre (load_config).
+    horarios_extra: list[int] = []
+
+    def _horario_para_clase_extra(hi, hf, cupo) -> int:
+        # 0,1 s · 0,2 s · … (el seed crea 4 horarios por corrida: base, G7 y
+        # las dos clases G13; la marca se queda bajo 1 s hasta 9 horarios).
+        marca = MARCA_HORARIO_US * (len(horarios_extra) + 1)
+        nuevo = db.execute(text(
+            "INSERT INTO horarios (tenant_id, disciplina_id, dia_semana, "
+            "hora_inicio, hora_fin, cupo_maximo, activo) "
+            "VALUES (:t, :d, :ds, :hi, :hf, :c, TRUE) RETURNING id"),
+            {"t": tenant["id"], "d": disciplina_id, "ds": hoy.weekday(),
+             "hi": hi.replace(microsecond=marca),
+             "hf": hf.replace(microsecond=marca), "c": cupo}).scalar_one()
+        horarios_extra.append(nuevo)
+        return nuevo
+
     horario = db.execute(text(
         "SELECT id FROM horarios WHERE tenant_id = :t AND disciplina_id = :d "
         "AND activo ORDER BY cupo_maximo DESC, id LIMIT 1"),
@@ -584,28 +632,10 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     if horario:
         horario_id, horario_creado = horario[0], None
     else:
-        horario_creado = db.execute(text(
-            "INSERT INTO horarios (tenant_id, disciplina_id, dia_semana, "
-            "hora_inicio, hora_fin, cupo_maximo, activo) "
-            "VALUES (:t, :d, :ds, :hi, :hf, :c, TRUE) RETURNING id"),
-            {"t": tenant["id"], "d": disciplina_id, "ds": hoy.weekday(),
-             "hi": ini_t, "hf": fin_t, "c": n_alumnos + 20}).scalar_one()
+        # También marcado: si la corrida muere sin escribir el config, el
+        # huérfano se borra igual por la marca (no por id).
+        horario_creado = _horario_para_clase_extra(ini_t, fin_t, n_alumnos + 20)
         horario_id = horario_creado
-
-    # `clases` tiene un índice único parcial por (horario_base_id, fecha) para
-    # CrossFit/Gap: cada clase EXTRA del mismo día necesita su propio horario_base.
-    # Se crean acá y se anotan para que `limpiar()` los borre (load_config).
-    horarios_extra: list[int] = []
-
-    def _horario_para_clase_extra(hi, hf, cupo) -> int:
-        nuevo = db.execute(text(
-            "INSERT INTO horarios (tenant_id, disciplina_id, dia_semana, "
-            "hora_inicio, hora_fin, cupo_maximo, activo) "
-            "VALUES (:t, :d, :ds, :hi, :hf, :c, TRUE) RETURNING id"),
-            {"t": tenant["id"], "d": disciplina_id, "ds": hoy.weekday(),
-             "hi": hi, "hf": hf, "c": cupo}).scalar_one()
-        horarios_extra.append(nuevo)
-        return nuevo
 
     clase_id = db.execute(text(
         "INSERT INTO clases (tenant_id, horario_base_id, coach_id, disciplina_id, "
@@ -647,7 +677,8 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     ini_g7_t = ini_g7_dt.time().replace(second=0, microsecond=0)
     fin_g7_t = fin_g7_dt.time().replace(second=0, microsecond=0)
     # Horario propio de G7: la clase de hoy ya usa el horario base para esa fecha
-    # y el índice único no admite repetir (horario_base_id, fecha).
+    # (`uq_clases_horario_base_fecha`) y `uq_horario_unico` no admite dos
+    # horarios con la misma franja; `_horario_para_clase_extra` le da la suya.
     horario_g7 = _horario_para_clase_extra(ini_g7_t, fin_g7_t, n_alumnos + 20)
     clase_g7_id = db.execute(text(
         "INSERT INTO clases (tenant_id, horario_base_id, coach_id, disciplina_id, "
@@ -868,9 +899,12 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
         {"t": tenant["id"], "f": hoy, "c": coach_id}).scalar_one()
 
     def _insertar_clase_g13(cupo: int, confirmados: int, wod_id):
-        # Mismo motivo que G7: cada clase del día estrena su horario_base (el
-        # índice único parcial no admite dos clases CrossFit/Gap el mismo día
-        # con el mismo horario_base_id).
+        # Dos motivos, igual que en G7: `uq_clases_horario_base_fecha` (dos
+        # clases CrossFit/Gap del mismo día no comparten horario_base_id) y
+        # `uq_horario_unico` (dos horarios no comparten franja). Antes esta
+        # llamada repetía la franja de la clase de hoy y fallaba con
+        # `uq_horario_unico`; ahora cada horario del seed lleva su marca y las
+        # dos clases G13 también conviven.
         horario_clase = _horario_para_clase_extra(ini_t, fin_t, cupo)
         return db.execute(text(
             "INSERT INTO clases (tenant_id, horario_base_id, coach_id, "
