@@ -24,6 +24,7 @@
 //   candidatos_g12 / candidato_vencido_g12 (G12)
 //   alumnos_g13 / wod_g13_id / clase_g13_id / clase_g13_coach_id (G13)
 //   alumnos_g14                     → cola de activación end-to-end (G14)
+//   n_g15 / n_g15_disponibilidad    → pago ÚNICO de membresía por Checkout Pro (G15)
 // Nota: open() resuelve relativo a ESTE archivo (lib/), por eso '../'.
 const raw = JSON.parse(open('../load_config.json'));
 
@@ -109,6 +110,13 @@ export const HOY_CHILE = raw.hoy_chile || null;
 // G14: cola de activación propia (sin solicitud previa: la crea el escenario).
 export const ALUMNOS_G14 = Array.isArray(raw.alumnos_g14) ? raw.alumnos_g14 : [];
 export const N_G14 = raw.n_g14 || ALUMNOS_G14.length || 3;
+
+// G15: pago ÚNICO de membresía por Checkout Pro. El alumno sale de `tokens.json`
+// (el escenario descarta los que tienen solicitud pendiente); `n_g15` son las
+// VUs del POST (un alumno distinto por VU) y la disponibilidad se lee
+// `n_g15_disponibilidad` veces con 1 VU.
+export const N_G15 = raw.n_g15 || 1;
+export const N_G15_DISPONIBILIDAD = raw.n_g15_disponibilidad || 5;
 
 
 // Headers con el mismo shape que usan los escenarios existentes.

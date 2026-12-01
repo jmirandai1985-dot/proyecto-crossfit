@@ -20,12 +20,13 @@ la auditoría de `REPORTE_SESION_MANTENIMIENTO.md` (§6). Todos reutilizan el
 | `scenario_g12_reactivacion.js` | Reactivación: candidato del padrón → oferta → alta → promoción aplicada → "recuperado" | `POST /api/v1/alumnos/registro/alumno-nuevo` (verificación en BD) | público |
 | `scenario_g13_mis_wods.js` | Ciclo de WODs con concurrencia: coach crea/publica/asigna + N alumnos leen pendientes y registran resultado | `POST/PUT /wods/`, `POST /wods/clases/{id}/asignar-wod/{wod}`, `GET /alumnos/me/wods-pendientes`, `POST /alumnos/me/wods/{wod}/resultado` | coach + alumno |
 | `scenario_g14_activacion_e2e.js` | Activación end-to-end: activar → correo → login temporal (sin cookie) → cambio de clave → login real (con cookie) → solicitud de plan | `PUT /alumnos/{id}/activar`, `POST /auth/login`, `POST /auth/cambiar-password-inicial`, `POST /solicitudes/solicitar` | admin + alumno |
+| `scenario_g15_pago_membresia.js` | Pago ÚNICO de membresía por Checkout Pro: interruptor del botón + preferencia en sandbox + cobro abierto con la referencia al plan | `GET /api/v1/pagos/disponibilidad`, `POST /api/v1/pagos/membresia`, `GET /api/v1/pagos/{id}`, `GET /api/v1/planes/{id}` | alumno |
 
 
 `lib/config_flujos.js` es el único módulo compartido nuevo: lee el **mismo**
 `load_config.json` y expone `BASE_URL`, `ADMIN_TOKEN`, `COACH_TOKEN`,
 `headersAdmin()`, `headersCoach()`, `headersAlumno()`, `fechaConOffset()` y los
-contadores de VUs `N_G1..N_G8`.
+contadores de VUs `N_G1..N_G15`.
 No modifica `lib/config.js`, así que los escenarios viejos siguen igual.
 
 ## 1. Requisitos previos (los mismos de siempre)
