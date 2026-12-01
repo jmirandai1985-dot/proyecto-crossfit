@@ -302,7 +302,7 @@ def crear_usuario(
 
     if existing_rut:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe un usuario con el RUT {usuario_data.rut} en este box"
         )
 
@@ -314,7 +314,7 @@ def crear_usuario(
 
     if existing_email:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe un usuario con el correo {usuario_data.correo} en este box"
         )
 
@@ -678,7 +678,7 @@ def actualizar_usuario(
 
         if existing_email:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=status.HTTP_409_CONFLICT,
                 detail=f"Ya existe otro usuario con el correo {update_data['correo']} en este box"
             )
 
