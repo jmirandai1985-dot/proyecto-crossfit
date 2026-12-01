@@ -14,12 +14,20 @@ sesión nunca se usa.
 
 Cubre:
   * POST de coach SIN RUT -> 422 (el campo es obligatorio);
-  * POST de coach con RUT `TEMP-...` -> 422 con el mensaje explícito.
+  * POST de coach con RUT `TEMP-...` -> 422 con el mensaje explícito;
+  * RE-ALTA de un coach dado de baja: el alta por RUT o correo del mismo box
+    REACTIVA esa fila (mismo id, estado 'activo', datos y credenciales nuevos)
+    sin crear otra;
+  * alta con RUT o correo de un coach ACTIVO -> 409 y el registro no se toca;
+  * alta sin coincidencias -> crea la fila nueva como siempre.
 
     cd backend && py -3.12 -m pytest tests/test_usuarios_coach_rut.py -q --noconftest
 """
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
@@ -28,9 +36,20 @@ if str(BACKEND) not in sys.path:
 from app.api.v1 import usuarios as api_usuarios  # noqa: E402
 from app.core.dependencies import get_current_admin, get_db  # noqa: E402
 from app.core.rate_limit import limiter  # noqa: E402
+from app.models.usuario import RolUsuario, Usuario  # noqa: E402
+from app.services import email_service  # noqa: E402
+from app.utils.rut import validar_rut  # noqa: E402
 
 RUTA = "/api/v1/usuarios/"
 TENANT = 1
+
+
+def _rut_valido(cuerpo: str) -> str:
+    """RUT con el dígito verificador correcto para un cuerpo dado."""
+    for dv in "0123456789K":
+        if validar_rut(f"{cuerpo}-{dv}"):
+            return f"{cuerpo}-{dv}"
+    raise AssertionError(f"sin DV válido para el cuerpo {cuerpo}")
 
 
 class _SesionQueNoSeUsa:
@@ -41,14 +60,70 @@ class _SesionQueNoSeUsa:
             "la validación del RUT del coach debe rechazar antes de consultar la BD")
 
 
-def _cliente():
+class _ConsultaFalsa:
+    def __init__(self, sesion):
+        self._sesion = sesion
+
+    def filter(self, *criterios):
+        return self
+
+    def first(self):
+        if not self._sesion.resultados:
+            raise AssertionError(
+                "consulta inesperada: el test no fijó un resultado para ella")
+        return self._sesion.resultados.pop(0)
+
+
+class _SesionFalsa:
+    """Sin BD: `first()` devuelve los resultados prefijados, en orden.
+
+    El orden de las consultas del endpoint es determinista: (1) búsqueda del
+    coach existente por RUT/correo, (2) RUT duplicado, (3) correo duplicado.
+    """
+
+    def __init__(self, resultados=None, id_nuevo=501):
+        self.resultados = list(resultados or [])
+        self.id_nuevo = id_nuevo
+        self.added = []
+        self.commits = 0
+        self.refrescados = []
+
+    def query(self, *args, **kwargs):
+        return _ConsultaFalsa(self)
+
+    def add(self, obj):
+        self.added.append(obj)
+
+    def flush(self):
+        # `db.flush()` es lo que asigna el id de la fila nueva en el alta normal.
+        for obj in self.added:
+            if getattr(obj, "id", None) is None:
+                obj.id = self.id_nuevo
+            if getattr(obj, "created_at", None) is None:
+                obj.created_at = datetime.now(timezone.utc)
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def refresh(self, obj):
+        self.refrescados.append(obj)
+
+    def close(self):
+        pass
+
+
+def _cliente(sesion=None):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    sesion = _SesionQueNoSeUsa() if sesion is None else sesion
     app = FastAPI()
     app.state.limiter = limiter
     app.include_router(api_usuarios.router, prefix="/api/v1/usuarios")
-    app.dependency_overrides[get_db] = lambda: _SesionQueNoSeUsa()
+    app.dependency_overrides[get_db] = lambda: sesion
     app.dependency_overrides[get_current_admin] = lambda: {
         "usuario_id": 7, "tenant_id": TENANT, "rol": "administrador"}
     return TestClient(app, raise_server_exceptions=False)
@@ -66,6 +141,30 @@ def _payload_coach(**extra):
     return datos
 
 
+def _coach_existente(id_=41, estado="baja", activo=False,
+                     rut=None, correo="coach.viejo@example.com"):
+    return Usuario(
+        id=id_, tenant_id=TENANT, rut=rut or _rut_valido("11111111"),
+        nombre="Coach Viejo", telefono="+56911111111", correo=correo,
+        password_hash="hash-viejo", rol=RolUsuario.coach, activo=activo,
+        estado=estado, cambiar_password_al_login=False,
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+def _credenciales(monkeypatch):
+    """Registra los envíos de credenciales (best-effort) sin tocar la red."""
+    enviados = []
+
+    def _fake(destino, password):
+        enviados.append((destino, password))
+        return True
+
+    monkeypatch.setattr(
+        email_service, "enviar_email_activacion_alumno", _fake)
+    return enviados
+
+
 def test_alta_de_coach_sin_rut_responde_422():
     r = _cliente().post(RUTA, json=_payload_coach())
 
@@ -80,3 +179,82 @@ def test_alta_de_coach_con_rut_temporal_responde_422():
     assert r.status_code == 422, r.text
     assert "TEMP-" in r.text
     assert "RUT real" in r.text
+
+
+@pytest.mark.parametrize("campo", ["rut", "correo"])
+def test_alta_de_coach_de_una_baja_reactiva_el_mismo_registro(monkeypatch, campo):
+    """Dado de alta otra vez, el coach de baja se reactiva: mismo id, sin fila nueva."""
+    coach = _coach_existente()
+    sesion = _SesionFalsa(resultados=[coach])
+    enviados = _credenciales(monkeypatch)
+
+    payload = _payload_coach(
+        rut=_rut_valido("44444444"), nombre="Coach Nuevo",
+        correo="coach.nuevo@example.com", telefono="+56922222222")
+    # El alta coincide con la baja por el RUT o por el correo (cualquiera de los dos).
+    payload[campo] = coach.rut if campo == "rut" else coach.correo
+
+    r = _cliente(sesion).post(RUTA, json=payload)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == 41, "tiene que responder el MISMO registro"
+    assert (coach.estado, coach.activo) == ("activo", True)
+    assert coach.nombre == "Coach Nuevo"
+    assert coach.correo == payload["correo"]
+    assert coach.telefono == "+56922222222"
+    assert coach.rut == payload["rut"]
+    assert coach.cambiar_password_al_login is True
+    assert coach.password_hash != "hash-viejo", "toma la contraseña del formulario"
+    assert coach.password_hash.startswith("$2")
+    assert sesion.added == [], "reactivar NO puede crear una fila nueva"
+    # Credenciales: mismo envío del alta normal, con los datos actualizados.
+    assert len(enviados) == 1
+    destino, password = enviados[0]
+    assert destino == {"id": 41, "nombre": "Coach Nuevo",
+                       "correo": payload["correo"]}
+    assert password == "Provisoria123"
+
+
+@pytest.mark.parametrize("campo", ["rut", "correo"])
+def test_alta_de_coach_de_un_activo_responde_409_sin_tocar_nada(monkeypatch, campo):
+    coach = _coach_existente(estado="activo", activo=True)
+    sesion = _SesionFalsa(resultados=[coach])
+    enviados = _credenciales(monkeypatch)
+
+    payload = _payload_coach(
+        rut=_rut_valido("44444444"), correo="coach.nuevo@example.com")
+    payload[campo] = coach.rut if campo == "rut" else coach.correo
+
+    r = _cliente(sesion).post(RUTA, json=payload)
+
+    assert r.status_code == 409, r.text
+    assert "coach activo" in r.json()["detail"]
+    # El registro quedó intacto y no se envió nada.
+    assert (coach.nombre, coach.correo, coach.telefono, coach.rut) == (
+        "Coach Viejo", "coach.viejo@example.com", "+56911111111", coach.rut)
+    assert (coach.estado, coach.activo) == ("activo", True)
+    assert coach.password_hash == "hash-viejo"
+    assert coach.cambiar_password_al_login is False
+    assert enviados == []
+    assert sesion.commits == 0
+
+
+def test_alta_de_coach_sin_coincidencias_crea_un_registro_nuevo(monkeypatch):
+    sesion = _SesionFalsa(resultados=[None, None, None], id_nuevo=777)
+    # La auditoría del alta escribe en la BD real: en el test es no-op.
+    monkeypatch.setattr(api_usuarios, "registrar_auditoria", lambda *a, **k: None)
+    enviados = _credenciales(monkeypatch)
+    rut = _rut_valido("33333333")
+
+    r = _cliente(sesion).post(RUTA, json=_payload_coach(rut=rut))
+
+    assert r.status_code == 201, r.text
+    assert r.json()["id"] == 777
+    assert len(sesion.added) == 1, "sin coincidencias se crea la fila nueva"
+    nuevo = sesion.added[0]
+    assert nuevo.rol == RolUsuario.coach
+    assert nuevo.rut == rut
+    assert (nuevo.estado, nuevo.activo) == ("activo", True)
+    assert nuevo.cambiar_password_al_login is True
+    assert nuevo.password_hash.startswith("$2")
+    assert len(enviados) == 1 and enviados[0][1] == "Provisoria123"

@@ -215,7 +215,8 @@ def test_un_alta_con_rut_repetido_se_rechaza(cliente, box, monkeypatch):
 
     Es el control que ya existe (`uq_rut_por_tenant` + validación del alta). La
     regla del "tercer ingreso con el mismo nombre" NO se implementa: el nombre no
-    identifica a nadie, el RUT sí.
+    identifica a nadie, el RUT sí. Si el RUT es de un coach ACTIVO el alta
+    responde 409 (una cuenta dada de baja, en cambio, se REACTIVA).
     """
     monkeypatch.setattr(
         "app.services.email_service.enviar_email_activacion_alumno",
@@ -229,8 +230,8 @@ def test_un_alta_con_rut_repetido_se_rechaza(cliente, box, monkeypatch):
     repetido["correo"] = f"coach.repetido.{uuid.uuid4().hex[:10]}@example.com"
     segundo = cliente.post(API, headers=box["admin"], json=repetido)
 
-    assert segundo.status_code == 400, segundo.text
+    assert segundo.status_code == 409, segundo.text
     detalle = segundo.json().get("detail", "")
+    assert "coach activo" in detalle, detalle
     assert "RUT" in detalle, detalle
-    assert payload["rut"] in detalle, detalle
-    print(f"\n[OK] RUT repetido rechazado: {detalle}")
+    print(f"\n[OK] RUT repetido (coach activo) rechazado: {detalle}")

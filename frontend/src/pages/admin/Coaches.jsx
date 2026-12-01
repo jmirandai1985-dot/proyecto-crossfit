@@ -86,6 +86,8 @@ const Coaches = () => {
     const desactivarUsuario = useDesactivarUsuario();
     const [showModal, setShowModal] = useState(false);
     const [editingCoach, setEditingCoach] = useState(null);
+    // La sección "Dados de baja" arranca OCULTA: se abre con este toggle.
+    const [mostrarBajas, setMostrarBajas] = useState(false);
     // El botón "+ Nuevo Coach" del padrón de Alumnos llega acá con `?nuevo=1`:
     // se abre ESTE alta (único formulario de coach) una sola vez.
     const [searchParams, setSearchParams] = useSearchParams();
@@ -199,13 +201,10 @@ const Coaches = () => {
     };
 
     const activos = coaches.filter((c) => estadoCoach(c) === 'activo');
-    // La lista "Dados de baja" ya NO muestra a los coaches dados de baja
-    // (`estado = 'baja'`): se ocultan del panel, pero el backend los sigue
-    // devolviendo y la fila queda en la base (soft delete, no se borra nada).
-    // Sólo quedan acá los estados no activos que no son una baja.
-    const bajas = coaches.filter(
-        (c) => estadoCoach(c) !== 'activo' && c.estado !== 'baja',
-    );
+    // Los dados de baja siguen en `coaches` (el backend los devuelve y la fila
+    // queda en la base), pero la sección está OCULTA por defecto: el admin la
+    // abre con el toggle "Ver dados de baja".
+    const bajas = coaches.filter((c) => estadoCoach(c) !== 'activo');
 
     const renderCoach = (coach) => {
         const discIds = coachDisciplinasMap[coach.id] || [];
@@ -280,7 +279,15 @@ const Coaches = () => {
             <div className="space-y-6">
                 <div className="flex items-center justify-between">
                     <div><h1 className="text-3xl font-bold text-zinc-100">Gestión de Coaches</h1><p className="text-zinc-400 mt-1">Administra los entrenadores de tu box</p></div>
-                    <button onClick={() => openModal()} className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium text-sm">+ Agregar Coach</button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            onClick={() => setMostrarBajas((visible) => !visible)}
+                            className="px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 font-medium text-sm"
+                        >
+                            {mostrarBajas ? 'Ocultar dados de baja' : 'Ver dados de baja'}
+                        </button>
+                        <button onClick={() => openModal()} className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium text-sm">+ Agregar Coach</button>
+                    </div>
                 </div>
 
                 {errorCoaches && (
@@ -341,7 +348,9 @@ const Coaches = () => {
                                 <div className="space-y-3">{activos.map(renderCoach)}</div>
                             </div>
                         )}
-                        {bajas.length > 0 && (
+                        {/* Sólo depende del toggle: el admin decide cuándo ver las bajas.
+                            Usa el mismo renderCoach, así puede revisar/editar los datos. */}
+                        {mostrarBajas && (
                             <div>
                                 <h2 className="mb-2 text-sm font-bold uppercase tracking-wide text-zinc-300">Dados de baja</h2>
                                 <div className="space-y-3">{bajas.map(renderCoach)}</div>

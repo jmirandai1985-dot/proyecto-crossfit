@@ -83,6 +83,34 @@ def _normalizar_nombre_coach(nombre: str, rol, es_prueba: bool = False,
     return " ".join((nombre or "").strip().split()).title()
 
 
+def _enviar_credenciales_coach(usuario: Usuario, password: str) -> None:
+    """Correo con las credenciales provisionales del coach (best-effort).
+
+    Lo comparten el alta normal y la REACTIVACIÓN de un coach dado de baja (el
+    admin lo da de alta de nuevo y se reusa la misma fila). El coach entra una
+    vez con esta contraseña y el sistema le exige cambiarla
+    (`cambiar_password_al_login=True`). Va DESPUÉS del commit y NUNCA puede
+    revertir ni tumbar el alta: cualquier error se registra y se ignora.
+
+    Se reusa `enviar_email_activacion_alumno` porque su texto es genérico ("tu
+    cuenta en Urban Training Box fue activada"), no menciona alumno ni plan.
+    """
+    try:
+        # Import local: el envío queda contenido en este try/except y los tests
+        # pueden parchear `email_service` en tiempo de ejecución.
+        from app.services.email_service import enviar_email_activacion_alumno
+        enviar_email_activacion_alumno(
+            {"id": usuario.id, "nombre": nombre_mostrado(usuario.nombre),
+             "correo": usuario.correo},
+            password,
+        )
+    except Exception:
+        logging.getLogger("uvicorn.usuarios").exception(
+            "No se pudo enviar el correo de credenciales al coach %s",
+            usuario.id,
+        )
+
+
 @router.put("/cambiar-password", status_code=status.HTTP_200_OK)
 def cambiar_password(
     datos: CambiarPasswordRequest,
@@ -142,6 +170,7 @@ def cambiar_password(
 @limiter.limit(LIMIT_CRITICO)
 def crear_usuario(
     request: Request,
+    response: Response,
     usuario_data: UsuarioCreate,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
@@ -169,6 +198,44 @@ def crear_usuario(
                 detail=("RUT inválido: ingresa el RUT real del coach "
                         "(formato chileno, ej. 12345678-9)."),
             )
+
+    # ── Re-alta de un COACH dado de baja: se REACTIVA el mismo registro ──────
+    # El panel oculta a los coaches dados de baja y no tiene un botón aparte:
+    # para volver a habilitar a alguien, el admin lo da de alta de nuevo. Si el
+    # RUT o el correo ya existen en el box y ESA cuenta está de baja, se
+    # actualiza la fila existente (mismo id) en vez de crear una nueva. Si la
+    # cuenta está vigente es un conflicto: no se toca nada.
+    if usuario_data.rol == RolUsuario.coach:
+        existente = db.query(Usuario).filter(
+            Usuario.tenant_id == usuario_data.tenant_id,
+            # Sólo coaches: un alumno con el mismo RUT/correo nunca se "reactiva"
+            # como coach (ni se le pisan sus datos desde este formulario).
+            Usuario.rol == RolUsuario.coach,
+            or_(Usuario.rut == usuario_data.rut,
+                Usuario.correo == usuario_data.correo),
+        ).first()
+        if existente is not None:
+            if (existente.estado or "") != "baja" and existente.activo is not False:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=("Ya existe un coach activo con ese RUT/correo en "
+                            "este box."),
+                )
+            # Reactivación: datos del formulario + credenciales nuevas del alta
+            # normal (helper compartido, sin copiar el envío).
+            existente.nombre = usuario_data.nombre
+            existente.correo = usuario_data.correo
+            existente.telefono = usuario_data.telefono
+            existente.rut = usuario_data.rut
+            existente.password_hash = hash_password(usuario_data.password)
+            existente.cambiar_password_al_login = True
+            existente.estado = "activo"
+            existente.activo = True
+            db.commit()
+            db.refresh(existente)
+            _enviar_credenciales_coach(existente, usuario_data.password)
+            response.status_code = status.HTTP_200_OK
+            return existente
 
     # Verificar si el RUT ya existe en este tenant
     existing_rut = db.query(Usuario).filter(
@@ -289,23 +356,10 @@ def crear_usuario(
     # revertir ni tumbar el alta. `crear_usuario` ya fuerza
     # `cambiar_password_al_login=True` para cualquier rol, así que el coach entra
     # una vez con esta contraseña provisional y el sistema le exige cambiarla.
-    # Se reusa `enviar_email_activacion_alumno` porque su texto es genérico ("tu
-    # cuenta en Urban Training Box fue activada"), no menciona alumno ni plan.
+    # El envío vive en `_enviar_credenciales_coach` porque la REACTIVACIÓN de un
+    # coach dado de baja usa exactamente la misma lógica.
     if usuario_data.rol == RolUsuario.coach:
-        try:
-            # Import local: el envío queda contenido en este try/except y los
-            # tests pueden parchear `email_service` en tiempo de ejecución.
-            from app.services.email_service import enviar_email_activacion_alumno
-            enviar_email_activacion_alumno(
-                {"id": db_usuario.id, "nombre": nombre_mostrado(db_usuario.nombre),
-                 "correo": db_usuario.correo},
-                usuario_data.password,
-            )
-        except Exception:
-            logging.getLogger("uvicorn.usuarios").exception(
-                "No se pudo enviar el correo de credenciales al coach %s",
-                db_usuario.id,
-            )
+        _enviar_credenciales_coach(db_usuario, usuario_data.password)
 
     # ── Auditoría interna: alta de usuario (posible cambio de rol) ──
     registrar_auditoria(
