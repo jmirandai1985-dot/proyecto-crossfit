@@ -81,8 +81,12 @@ class Suscripcion(Base):
                           nullable=False, server_default=func.now())
     fecha_expiracion = Column(TIMESTAMP(timezone=True), nullable=False)
     voucher_url = Column(String(500), nullable=True)
+    # NO ACTION, como la BASE real: `suscripciones_aprobado_por_fkey` nació sin
+    # ON DELETE (`sql/schema_clean.sql`) y así protege el registro de quién
+    # aprobó la suscripción. Las altas de la pasarela dejan la columna NULL
+    # desde el INSERT (no por borrar al usuario), así que no hace falta SET NULL.
     aprobado_por = Column(Integer, ForeignKey(
-        "usuarios.id", ondelete="SET NULL"), nullable=True)
+        "usuarios.id", ondelete="NO ACTION"), nullable=True)
     es_compra_emergencia = Column(Boolean, nullable=False, default=False)
     puede_comprar_emergencia = Column(Boolean, nullable=False, default=True)
     fecha_compra_emergencia = Column(TIMESTAMP(timezone=True), nullable=True)
