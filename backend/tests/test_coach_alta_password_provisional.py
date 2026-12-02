@@ -16,7 +16,8 @@ Parte A — AISLADA (sin BD, sin red, sin SMTP):
       que la base guarde el HASH (nunca el texto plano).
     * Alta de coach SIN `password` en el payload: 201 y `password` del payload
       IGNORADA (se usa la generada).
-    * Regresión del schema: el alta de ALUMNO sin contraseña sigue siendo 422.
+    * Regresión del schema: los roles que NO generan clave provisional (admin)
+      siguen exigiendo contraseña.
     * El correo del coach: dice COACH (no alumno), lista las disciplinas (o dice
       explícitamente que no tiene), muestra correo + contraseña y el botón
       "Entrar a mi panel de coach" apunta a `/login`.
@@ -246,15 +247,20 @@ def test_a5_el_alta_de_coach_ignora_la_password_del_payload(monkeypatch):
     assert not api_usuarios.verify_password(CLAVE_DEL_PAYLOAD, nuevo.password_hash)
 
 
-def test_a6_el_alta_de_alumno_sigue_exigiendo_password():
-    """Regresión: hacer opcional `password` en el schema NO relaja al alumno."""
+def test_a6_el_schema_no_relaja_los_roles_con_clave_obligatoria():
+    """Regresión: hacer opcional `password` no deja crear un ADMIN sin clave.
+
+    (El alta de ALUMNO tampoco la pide ya —la genera el backend— y eso se cubre
+    en `test_alumno_alta_password_provisional.py`; acá se fija que el resto de
+    los roles siga exigiendo contraseña.)
+    """
     from app.schemas.usuario import UsuarioCreate
 
     with pytest.raises(Exception) as excinfo:
         UsuarioCreate(
             tenant_id=TENANT, rut=_rut_valido("12345678"),
-            nombre="Alumno Sin Clave", correo="alumno.sin.clave@example.com",
-            rol="alumno",
+            nombre="Admin Sin Clave", correo="admin.sin.clave@example.com",
+            rol="administrador",
         )
     assert "contraseña" in str(excinfo.value).lower()
 
