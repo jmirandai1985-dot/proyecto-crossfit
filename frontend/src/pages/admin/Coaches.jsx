@@ -98,7 +98,6 @@ const Coaches = () => {
         nombre: '',
         rut: '',
         correo: '',
-        password: '',
         disciplina_ids: [],
         estado: 'activo',
     });
@@ -113,13 +112,12 @@ const Coaches = () => {
                 nombre: coach.nombre,
                 rut: '',
                 correo: coach.correo,
-                password: '',
                 disciplina_ids: coachDisciplinasMap[coach.id] || [],
                 estado: (coach.estado === 'activo' || (!coach.estado && coach.activo)) ? 'activo' : 'inactivo',
             });
         } else {
             setEditingCoach(null);
-            setFormData({ nombre: '', rut: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
+            setFormData({ nombre: '', rut: '', correo: '', disciplina_ids: [], estado: 'activo' });
         }
         setShowModal(true);
     }, [asignacionesListas, coachDisciplinasMap]);
@@ -138,7 +136,7 @@ const Coaches = () => {
     const closeModal = () => {
         setShowModal(false);
         setEditingCoach(null);
-        setFormData({ nombre: '', rut: '', correo: '', password: '', disciplina_ids: [], estado: 'activo' });
+        setFormData({ nombre: '', rut: '', correo: '', disciplina_ids: [], estado: 'activo' });
     };
 
     const handleSubmit = async (e) => {
@@ -166,12 +164,18 @@ const Coaches = () => {
                     payload: {
                         nombre: formData.nombre,
                         correo: formData.correo,
-                        password: formData.password,
+                        // SIN contraseña: la genera el backend (aleatoria), la guarda
+                        // como hash y la manda al coach por correo junto con su rol y
+                        // sus disciplinas. El admin nunca la escribe ni la ve.
                         rol: 'coach',
                         // RUT REAL del coach (mismo campo/validación que el alta de
                         // alumno). Ya no se genera el placeholder "TEMP-".
                         rut: formData.rut,
                         tenant_id: tenant_id,
+                        // Las disciplinas viajan en el MISMO alta para que el correo
+                        // pueda listarlas (antes se asignaban en un segundo request y
+                        // el correo salía siempre "sin disciplinas").
+                        disciplina_ids: formData.disciplina_ids,
                     },
                 });
                 coachId = res.id;
@@ -398,12 +402,6 @@ const Coaches = () => {
                                     <label className="block text-sm font-medium text-zinc-300 mb-1">Correo Electrónico</label>
                                     <input type="email" value={formData.correo} onChange={e => setFormData({ ...formData, correo: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg" required />
                                 </div>
-                                {!editingCoach && (
-                                    <div>
-                                        <label className="block text-sm font-medium text-zinc-300 mb-1">Contraseña</label>
-                                        <input type="password" value={formData.password} onChange={e => setFormData({ ...formData, password: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg" required />
-                                    </div>
-                                )}
                                 <div>
                                     <label className="block text-sm font-medium text-zinc-300 mb-2">Disciplinas Asignadas</label>
                                     <div className="space-y-2 max-h-48 overflow-y-auto border border-zinc-800 rounded-lg p-3">
@@ -433,7 +431,11 @@ const Coaches = () => {
                                 </div>
                                 )}
                                 {!editingCoach && (
-                                    <p className="text-xs text-zinc-500">Al crear, el coach queda activo. El estado se edita despues.</p>
+                                    <p className="text-xs text-zinc-500">
+                                        Al crear, el coach queda activo. El estado se edita despues.
+                                        {' '}Recibira un correo con su contrasena provisional (no la escribes tu):
+                                        con ella entra y el sistema le pide cambiarla en el primer ingreso.
+                                    </p>
                                 )}
                                 <div className="flex gap-3 pt-4">
                                     <button type="button" onClick={closeModal} className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 font-medium">Cancelar</button>
