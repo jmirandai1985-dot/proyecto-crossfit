@@ -105,6 +105,8 @@ const Coaches = () => {
 
     const openModal = useCallback((coach = null) => {
         if (coach && !asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones del coach: la edicion esta bloqueada hasta que carguen. Reintenta.'); return; }
+        // El mensaje de la operacion anterior no se arrastra al modal nuevo.
+        setMsgOperacion(null);
         if (coach) {
             setEditingCoach(coach);
             setFormData({
@@ -141,7 +143,11 @@ const Coaches = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones actuales del coach. Para no borrar sus disciplinas, no se guarda. Reintenta la carga.'); return; }
+        // El bloqueo por asignaciones protege SOLO la edicion: si el mapa de
+        // asignaciones no cargo, guardar al coach le borraria sus disciplinas.
+        // El alta de un coach NUEVO no depende de esa carga y no se frena aca
+        // (antes quedaba un boton "Crear" deshabilitado sin ningun aviso).
+        if (editingCoach && !asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones actuales del coach. Para no borrar sus disciplinas, no se guarda. Reintenta la carga.'); return; }
         setMsgOperacion(null);
         try {
             let coachId;
@@ -368,6 +374,16 @@ const Coaches = () => {
                                 <h2 className="text-xl font-bold">{editingCoach ? 'Editar Coach' : 'Nuevo Coach'}</h2>
                             </div>
                             <form onSubmit={handleSubmit} className="p-6 space-y-4">
+                                {/* El resultado del guardado tiene que verse DENTRO del modal:
+                                    el banner de la pagina queda tapado por el overlay. */}
+                                {msgOperacion && (
+                                    <p
+                                        data-testid="msg-operacion-coach"
+                                        className={`rounded-lg border px-3 py-2 text-sm ${msgOperacion.tipo === 'exito' ? 'border-green-500/40 bg-green-500/10 text-green-300' : 'border-red-500/40 bg-red-500/10 text-red-300'}`}
+                                    >
+                                        {msgOperacion.texto}
+                                    </p>
+                                )}
                                 <div>
                                     <label className="block text-sm font-medium text-zinc-300 mb-1">Nombre Completo</label>
                                     <input type="text" value={formData.nombre} onChange={e => setFormData({ ...formData, nombre: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500" required />
@@ -421,7 +437,7 @@ const Coaches = () => {
                                 )}
                                 <div className="flex gap-3 pt-4">
                                     <button type="button" onClick={closeModal} className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 font-medium">Cancelar</button>
-                                    <button type="submit" disabled={!asignacionesListas} className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium">{editingCoach ? 'Actualizar' : 'Crear'}</button>
+                                    <button type="submit" disabled={!!editingCoach && !asignacionesListas} className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium">{editingCoach ? 'Actualizar' : 'Crear'}</button>
                                 </div>
                             </form>
                         </div>
