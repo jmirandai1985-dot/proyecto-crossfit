@@ -3,8 +3,9 @@ import { useSearchParams } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import {
-    useCoachDisciplinas, useDesactivarUsuario, useDisciplinas, useGuardarUsuario,
-    useReemplazarCoachDisciplinas, useUsuariosPorRol, SIN_DATOS,
+    useBorrarUsuarioDefinitivo, useCoachDisciplinas, useDesactivarUsuario,
+    useDisciplinas, useGuardarUsuario, useReemplazarCoachDisciplinas,
+    useUsuariosPorRol, SIN_DATOS,
 } from '../../hooks/queries';
 
 const AVATAR_BG = [
@@ -84,6 +85,8 @@ const Coaches = () => {
     const guardarUsuario = useGuardarUsuario();
     const reemplazarDisciplinas = useReemplazarCoachDisciplinas();
     const desactivarUsuario = useDesactivarUsuario();
+    // Borrado DEFINITIVO (hard delete) del coach que YA está dado de baja.
+    const borrarDefinitivo = useBorrarUsuarioDefinitivo();
     const [showModal, setShowModal] = useState(false);
     const [editingCoach, setEditingCoach] = useState(null);
     // La sección "Dados de baja" arranca OCULTA: se abre con este toggle.
@@ -93,7 +96,14 @@ const Coaches = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const abrioNuevoCoach = useRef(false);
     const [msgOperacion, setMsgOperacion] = useState(null);
+    // Confirmación de la BAJA LÓGICA (coaches activos): "Desactivar".
     const [confirmarEliminar, setConfirmarEliminar] = useState(null);
+    // Confirmación del BORRADO DEFINITIVO (sección "Dados de baja"): otro modal,
+    // porque la acción es irreversible. `errorBorrado` vive DENTRO de ese modal:
+    // si el backend responde 409 (historial, o el coach ya no está de baja) el
+    // mensaje se muestra ahí mismo, sin cerrar la ventana.
+    const [confirmarBorrarDefinitivo, setConfirmarBorrarDefinitivo] = useState(null);
+    const [errorBorrado, setErrorBorrado] = useState('');
     const [formData, setFormData] = useState({
         nombre: '',
         rut: '',
@@ -216,6 +226,14 @@ const Coaches = () => {
     // sección sigue oculta por defecto y se abre con el toggle.
     const bajas = coaches.filter((c) => c.estado === 'baja' || c.activo === false);
 
+    // Abre el modal de BORRADO DEFINITIVO con el error anterior limpio (si quedó
+    // abierto un 409 de otro coach, no se arrastra a este). Va antes de
+    // `renderCoach`, que es quien lo usa en la cruz de la sección "Dados de baja".
+    const abrirBorrarDefinitivo = (coach) => {
+        setErrorBorrado('');
+        setConfirmarBorrarDefinitivo(coach);
+    };
+
     const renderCoach = (coach) => {
         const discIds = coachDisciplinasMap[coach.id] || [];
         const activo = estadoCoach(coach) === 'activo';
@@ -248,8 +266,18 @@ const Coaches = () => {
                         <button onClick={() => openModal(coach)} disabled={!asignacionesListas}
                             title="Editar" aria-label={`Editar ${coach.nombre}`}
                             className="w-8 h-8 rounded-lg border border-zinc-700 bg-zinc-800 flex items-center justify-center text-zinc-400 hover:border-blue-500 hover:text-blue-400 transition-colors disabled:opacity-50">✎</button>
-                        <button onClick={() => setConfirmarEliminar(coach)}
-                            title="Dar de baja" aria-label={`Dar de baja a ${coach.nombre}`}
+                        {/* La cruz NO hace lo mismo en las dos secciones:
+                            · coach ACTIVO -> baja lógica ("Desactivar", como siempre);
+                            · coach YA dado de baja -> borrado DEFINITIVO (hard delete).
+                            Antes abría "Desactivar" también para las bajas, que no
+                            tenía sentido: ya estaba desactivado. */}
+                        <button onClick={() => (activo
+                            ? setConfirmarEliminar(coach)
+                            : abrirBorrarDefinitivo(coach))}
+                            title={activo ? 'Dar de baja' : 'Eliminar definitivamente'}
+                            aria-label={activo
+                                ? `Dar de baja a ${coach.nombre}`
+                                : `Eliminar definitivamente a ${coach.nombre}`}
                             className="w-8 h-8 rounded-lg border border-zinc-700 bg-zinc-800 flex items-center justify-center text-zinc-400 hover:border-red-500 hover:text-red-500 transition-colors">✕</button>
                     </div>
                 </div>
@@ -281,6 +309,27 @@ const Coaches = () => {
             setMsgOperacion({ tipo: 'exito', texto: 'Coach desactivado' });
         } catch (error) {
             setMsgOperacion({ tipo: 'error', texto: error.response?.data?.detail || 'No se pudo desactivar el coach' });
+        }
+    };
+
+    // Borrado DEFINITIVO: sólo para coaches que YA están dados de baja (el backend
+    // lo re-valida y responde 409 si el coach está activo). El error del backend
+    // se muestra DENTRO del modal, que queda abierto para que el admin lo lea.
+    // (`abrirBorrarDefinitivo`, que abre ese modal, está arriba junto a renderCoach.)
+    const borrarDefinitivoConfirmado = async () => {
+        const coach = confirmarBorrarDefinitivo;
+        if (!coach) return;
+        setErrorBorrado('');
+        try {
+            await borrarDefinitivo.mutateAsync(coach.id);
+            setConfirmarBorrarDefinitivo(null);
+            setMsgOperacion({ tipo: 'exito', texto: `Coach ${coach.nombre} eliminado definitivamente` });
+        } catch (error) {
+            setErrorBorrado(
+                error.response?.data?.detail
+                || error.message
+                || 'No se pudo eliminar el coach. Intenta de nuevo.'
+            );
         }
     };
 
@@ -454,6 +503,48 @@ const Coaches = () => {
                             <div className="flex gap-3">
                                 <button onClick={() => setConfirmarEliminar(null)} className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 font-medium">Cancelar</button>
                                 <button onClick={desactivarConfirmado} className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium">Desactivar</button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+                {/* Borrado DEFINITIVO (sólo coaches ya dados de baja): modal APARTE
+                    del de "Desactivar", porque es irreversible. El 409 del backend
+                    (historial / coach que ya no está de baja) se muestra acá dentro
+                    y la ventana NO se cierra. */}
+                {confirmarBorrarDefinitivo && (
+                    <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                        <div className="bg-zinc-900 rounded-lg shadow-xl max-w-md w-full p-6">
+                            <h2 className="text-xl font-bold text-zinc-100 mb-3">Eliminar definitivamente</h2>
+                            <p className="text-sm text-zinc-300 mb-1">
+                                <span className="font-semibold text-zinc-100">{confirmarBorrarDefinitivo.nombre}</span>
+                                {' — '}
+                                <span className="text-zinc-400">{confirmarBorrarDefinitivo.correo}</span>
+                            </p>
+                            <p className="text-sm text-red-300 mb-5">
+                                Esta acción borra el registro de forma permanente y no se puede deshacer.
+                            </p>
+                            {errorBorrado && (
+                                <p
+                                    data-testid="error-borrado-definitivo"
+                                    className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300"
+                                >
+                                    {errorBorrado}
+                                </p>
+                            )}
+                            <div className="flex gap-3">
+                                <button
+                                    onClick={() => { setErrorBorrado(''); setConfirmarBorrarDefinitivo(null); }}
+                                    className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 font-medium"
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    onClick={borrarDefinitivoConfirmado}
+                                    disabled={borrarDefinitivo.isPending}
+                                    className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium disabled:opacity-50"
+                                >
+                                    {borrarDefinitivo.isPending ? 'Eliminando...' : 'Eliminar definitivamente'}
+                                </button>
                             </div>
                         </div>
                     </div>

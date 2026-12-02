@@ -2141,6 +2141,24 @@ export function useDesactivarUsuario() {
     });
 }
 
+// Borrado DEFINITIVO (hard delete) de un coach YA dado de baja. Es un endpoint
+// aparte a propósito (`/permanente`): `DELETE /usuarios/{id}` sigue siendo baja
+// lógica. El backend responde 409 si el coach está activo o si tiene historial
+// (notificaciones/solicitudes) que impide el borrado; ese detalle se muestra tal
+// cual en el modal (`error.response.data.detail`).
+// Invalida `['usuarios']` (la fila desaparece del padrón) y `['coach-disciplinas']`
+// (sus asignaciones se borran con él, y esa caché la lee el Dashboard del coach).
+export function useBorrarUsuarioDefinitivo() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (id) => api.delete(`/api/v1/usuarios/${id}/permanente`).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.coachDisciplinas });
+        },
+    });
+}
+
 // Disciplinas asignadas a un coach: reemplaza el set completo (no es un alta suelta), por
 // eso es un único PUT con la lista entera.
 export function useReemplazarCoachDisciplinas() {
