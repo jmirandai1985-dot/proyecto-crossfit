@@ -215,7 +215,8 @@ const Alumnos = () => {
         nombre: '',
         correo: '',
         telefono: '',
-        password: '',
+        // Sin `password`: en el alta el backend genera la contraseña provisional y
+        // se la manda al alumno por correo (igual que en el alta de coach).
         rol: 'alumno',
         rut: '',
         estado: 'activo',
@@ -291,7 +292,7 @@ const Alumnos = () => {
         } else {
             setEditingAlumno(null);
             setFormData({
-                nombre: '', correo: '', telefono: '', password: '', rol: rolFijo,
+                nombre: '', correo: '', telefono: '', rol: rolFijo,
                 rut: '', estado: 'activo', peso_kg: '', genero: '',
             });
         }
@@ -302,7 +303,7 @@ const Alumnos = () => {
         setShowModal(false);
         setEditingAlumno(null);
         setFormData({
-            nombre: '', correo: '', telefono: '', password: '', rol: 'alumno',
+            nombre: '', correo: '', telefono: '', rol: 'alumno',
             rut: '', estado: 'activo', peso_kg: '', genero: '',
         });
     };
@@ -405,7 +406,8 @@ const Alumnos = () => {
                 nombre: formData.nombre,
                 correo: formData.correo,
                 telefono: formData.telefono,
-                password: formData.password,
+                // Sin `password`: la genera el backend y la manda por correo como
+                // contraseña provisional (el alumno la cambia en su primer login).
                 rol: formData.rol,
                 rut: formData.rut,
                 tenant_id: tenant_id,
@@ -767,10 +769,10 @@ const Alumnos = () => {
                                     </div>
                                 )}
                                 {!editingAlumno && (
-                                    <div>
-                                        <label className="block text-sm font-medium text-zinc-300 mb-1">Contraseña</label>
-                                        <input type="password" value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} className="w-full px-3 py-2 border border-zinc-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500" required />
-                                    </div>
+                                    <p className="text-xs text-zinc-500">
+                                        Recibirá un correo con su contraseña provisional. Con ella entra y el
+                                        sistema le pide cambiarla.
+                                    </p>
                                 )}
                                 <div>
                                     <label className="block text-sm font-medium text-zinc-300 mb-1">Estado</label>
