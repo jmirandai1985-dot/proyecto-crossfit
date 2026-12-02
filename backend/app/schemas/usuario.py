@@ -3,8 +3,8 @@ Esquemas Pydantic para Usuario
 Define la estructura de datos para requests y responses
 """
 from pydantic import (BaseModel, EmailStr, Field, ConfigDict, field_serializer,
-                      field_validator)
-from typing import Optional
+                      field_validator, model_validator)
+from typing import List, Optional
 from datetime import datetime, date
 from app.models.usuario import RolUsuario
 
@@ -36,11 +36,20 @@ class UsuarioBase(BaseModel):
 
 # Schema para crear un usuario (incluye password)
 class UsuarioCreate(UsuarioBase):
-    """Schema para crear un nuevo usuario"""
+    """Schema para crear un nuevo usuario.
+
+    `password` es OPCIONAL en el schema porque el alta de COACH ya no la pide: el
+    backend genera una contraseña provisional aleatoria (`usuarios.generar_password_
+    provisional`), guarda sólo su hash y se la manda al coach por correo. Para el
+    resto de los roles el campo sigue siendo OBLIGATORIO: lo exige el
+    `model_validator` de abajo (un alta de alumno sin contraseña sigue siendo 422).
+    """
     tenant_id: int = Field(..., gt=0,
                            description="ID del tenant (box) al que pertenece")
-    password: str = Field(..., min_length=1, max_length=100,
-                          description="Contraseña del usuario")
+    password: Optional[str] = Field(
+        None, max_length=100,
+        description="Contraseña del usuario (obligatoria salvo rol coach: ahí la "
+                    "genera el backend y la del payload se IGNORA)")
     # `estado` es la fuente de verdad; el endpoint deriva `activo` (CHECK de la 034).
     estado: Optional[str] = Field(
         None, pattern="^(activo|pendiente_activacion|rechazado|baja)$",
@@ -51,6 +60,12 @@ class UsuarioCreate(UsuarioBase):
         None, gt=0, le=400, description="Peso corporal en kg (obligatorio para alumnos)")
     genero: Optional[str] = Field(
         None, max_length=10, description="Género: M o F (obligatorio para alumnos)")
+    # Disciplinas del COACH en el mismo POST del alta. El panel ya las elige en el
+    # mismo modal y el correo de credenciales tiene que poder mostrarlas: si se
+    # asignaran en un segundo request, el correo saldría siempre "sin disciplinas".
+    # Se ignoran para los demás roles.
+    disciplina_ids: Optional[List[int]] = Field(
+        None, description="IDs de disciplinas a asignar (solo rol coach)")
 
     @field_validator("genero")
     @classmethod
@@ -61,6 +76,13 @@ class UsuarioCreate(UsuarioBase):
         if normalizado not in ("M", "F"):
             raise ValueError("Género inválido: usa M o F")
         return normalizado
+
+    @model_validator(mode="after")
+    def _password_obligatoria_salvo_coach(self):
+        """La contraseña sólo deja de ser obligatoria para el alta de un COACH."""
+        if self.rol != RolUsuario.coach and not (self.password or "").strip():
+            raise ValueError("La contraseña es obligatoria para este rol")
+        return self
 
 
 # Schema para actualizar un usuario (todos los campos opcionales)

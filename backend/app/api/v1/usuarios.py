@@ -11,6 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
 import logging
+import secrets
+import string
 import sentry_sdk
 
 from app.db.database import get_db
@@ -74,6 +76,107 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(password_bytes, hashed_bytes)
 
 
+# ─── Contraseña PROVISIONAL del coach ────────────────────────────────────────
+# El alta de coach ya NO recibe contraseña del admin: la genera el backend y se
+# la manda al coach por correo (sólo su hash queda en la base). El mínimo pedido
+# es 10 caracteres, letras y números; se generan 12 para tener margen.
+PASSWORD_PROVISIONAL_LARGO = 12
+# Alfabeto sin caracteres ambiguos al copiar/pegar del correo (sin O/0/l/1/I):
+# la contraseña se lee de una pantalla y se teclea a mano en el login.
+_ALFABETO_MINUSCULAS = "abcdefghijkmnopqrstuvwxyz"      # sin 'l'
+_ALFABETO_MAYUSCULAS = "ABCDEFGHJKLMNPQRSTUVWXYZ"       # sin 'I' ni 'O'
+_ALFABETO_DIGITOS = "23456789"                          # sin '0' ni '1'
+_ALFABETO_PROVISIONAL = (_ALFABETO_MINUSCULAS + _ALFABETO_MAYUSCULAS
+                         + _ALFABETO_DIGITOS)
+
+
+def generar_password_provisional(largo: int = PASSWORD_PROVISIONAL_LARGO) -> str:
+    """Contraseña provisional ALEATORIA del coach (`secrets`, mínimo 10).
+
+    Garantiza al menos una letra y un dígito (el requisito del flujo): se sortea
+    del alfabeto completo con `secrets.choice` —nunca `random`— y se re-sortea si
+    la combinación no lo cumple. La contraseña en claro SÓLO vive en memoria el
+    tiempo de mandar el correo: en la base queda `hash_password(...)`.
+    """
+    largo = max(int(largo), 10)
+    while True:
+        clave = "".join(secrets.choice(_ALFABETO_PROVISIONAL)
+                        for _ in range(largo))
+        tiene_letra = any(c.isalpha() for c in clave)
+        tiene_digito = any(c.isdigit() for c in clave)
+        if tiene_letra and tiene_digito:
+            return clave
+
+
+def _disciplinas_del_coach(db: Session, coach_id: int) -> List[str]:
+    """Nombres de las disciplinas ACTIVAS asignadas al coach (best-effort: []).
+
+    Alimenta el correo de credenciales (el coach tiene que ver qué disciplinas le
+    asignó el admin). Nunca puede tumbar el alta: si la consulta falla se devuelve
+    una lista vacía y el correo lo dice explícitamente.
+    """
+    try:
+        from app.models.coach_disciplina import CoachDisciplina
+        from app.models.disciplina import Disciplina
+        filas = (
+            db.query(Disciplina.nombre)
+            .join(CoachDisciplina, CoachDisciplina.disciplina_id == Disciplina.id)
+            .filter(
+                CoachDisciplina.coach_id == coach_id,
+                CoachDisciplina.activo.is_(True),
+            )
+            .order_by(Disciplina.nombre)
+            .all()
+        )
+        return [nombre for (nombre,) in filas if nombre]
+    except Exception as e:  # noqa: BLE001 — best-effort: el correo sale igual
+        logging.getLogger("uvicorn.usuarios").warning(
+            "No se pudieron leer las disciplinas del coach %s: %s", coach_id, e)
+        return []
+
+
+def _sincronizar_disciplinas_coach(db: Session, tenant_id: int, coach_id: int,
+                                   disciplina_ids: List[int]) -> None:
+    """Asigna las disciplinas del coach DENTRO de la transacción del alta.
+
+    Misma semántica que `PUT /coach-disciplinas/reemplazar` (upsert + baja lógica
+    de las que ya no están) pero en la MISMA transacción del alta, para que el
+    correo de credenciales pueda mostrar las disciplinas recién elegidas: el panel
+    las manda en el POST y no en un segundo request. Los ids que no pertenecen al
+    box se descartan (una disciplina vieja no puede romper el alta).
+    """
+    from app.models.coach_disciplina import CoachDisciplina
+    from app.models.disciplina import Disciplina
+
+    pedidas = {int(d) for d in (disciplina_ids or [])}
+    validas = set()
+    if pedidas:
+        validas = {
+            d.id for d in db.query(Disciplina).filter(
+                Disciplina.tenant_id == tenant_id,
+                Disciplina.id.in_(pedidas),
+            ).all()
+        }
+
+    actuales = (
+        db.query(CoachDisciplina)
+        .filter(
+            CoachDisciplina.tenant_id == tenant_id,
+            CoachDisciplina.coach_id == coach_id,
+        )
+        .all()
+    )
+    por_disciplina = {cd.disciplina_id: cd for cd in actuales}
+
+    for disc_id, cd in por_disciplina.items():
+        cd.activo = disc_id in validas
+    for disc_id in validas - set(por_disciplina):
+        db.add(CoachDisciplina(
+            tenant_id=tenant_id, coach_id=coach_id,
+            disciplina_id=disc_id, activo=True,
+        ))
+
+
 def _normalizar_nombre_coach(nombre: str, rol, es_prueba: bool = False,
                              correo: str = "") -> str:
     """Capitaliza el nombre de un coach; no toca cuentas demo ni de prueba."""
@@ -84,7 +187,8 @@ def _normalizar_nombre_coach(nombre: str, rol, es_prueba: bool = False,
     return " ".join((nombre or "").strip().split()).title()
 
 
-def _enviar_credenciales_coach(usuario: Usuario, password: str) -> None:
+def _enviar_credenciales_coach(usuario: Usuario, password: str,
+                               db: Optional[Session] = None) -> None:
     """Correo con las credenciales provisionales del coach (best-effort).
 
     Lo comparten el alta normal y la REACTIVACIÓN de un coach dado de baja (el
@@ -93,17 +197,24 @@ def _enviar_credenciales_coach(usuario: Usuario, password: str) -> None:
     (`cambiar_password_al_login=True`). Va DESPUÉS del commit y NUNCA puede
     revertir ni tumbar el alta: cualquier error se registra y se ignora.
 
-    Se reusa `enviar_email_activacion_alumno` porque su texto es genérico ("tu
-    cuenta en Urban Training Box fue activada"), no menciona alumno ni plan.
+    Usa `enviar_email_credenciales_coach` (función propia, no la de alumno): el
+    correo dice que la cuenta es de COACH, lista las disciplinas asignadas (o dice
+    explícitamente que todavía no tiene) y su botón lleva al login.
     """
     try:
         # Import local: el envío queda contenido en este try/except y los tests
         # pueden parchear `email_service` en tiempo de ejecución.
-        from app.services.email_service import enviar_email_activacion_alumno
-        enviar_email_activacion_alumno(
-            {"id": usuario.id, "nombre": nombre_mostrado(usuario.nombre),
-             "correo": usuario.correo},
-            password,
+        from app.services.email_service import enviar_email_credenciales_coach
+        # `db` es opcional: en el alta/reactivación llega la sesión del request (ya
+        # commiteada). Sin sesión el correo sale igual, sin el detalle de disciplinas.
+        disciplinas = _disciplinas_del_coach(db, usuario.id) if db is not None else []
+        enviar_email_credenciales_coach(
+            nombre=nombre_mostrado(usuario.nombre),
+            correo=usuario.correo,
+            password=password,
+            disciplinas=disciplinas,
+            tenant_id=usuario.tenant_id,
+            coach_id=usuario.id,
         )
     except Exception:
         logging.getLogger("uvicorn.usuarios").exception(
@@ -268,16 +379,24 @@ def crear_usuario(
                     detail=("Ya existe otra cuenta con ese RUT/correo en "
                             "este box."),
                 )
-            # Reactivación: datos del formulario + credenciales nuevas del alta
-            # normal (helper compartido, sin copiar el envío).
+            # Reactivación: datos del formulario + contraseña provisional NUEVA.
+            # Se genera al azar (nunca se reusa la anterior: el coach de baja pudo
+            # haberla cambiado y además no la conocemos) y sólo se guarda el hash.
+            password_provisional = generar_password_provisional()
             existente.nombre = usuario_data.nombre
             existente.correo = usuario_data.correo
             existente.telefono = usuario_data.telefono
             existente.rut = usuario_data.rut
-            existente.password_hash = hash_password(usuario_data.password)
+            existente.password_hash = hash_password(password_provisional)
             existente.cambiar_password_al_login = True
             existente.estado = "activo"
             existente.activo = True
+            # Disciplinas elegidas en el mismo formulario del alta (misma
+            # transacción): el correo de credenciales las muestra.
+            if usuario_data.disciplina_ids is not None:
+                _sincronizar_disciplinas_coach(
+                    db, usuario_data.tenant_id, existente.id,
+                    usuario_data.disciplina_ids)
             try:
                 db.commit()
             except IntegrityError:
@@ -290,7 +409,7 @@ def crear_usuario(
                             "este box."),
                 )
             db.refresh(existente)
-            _enviar_credenciales_coach(existente, usuario_data.password)
+            _enviar_credenciales_coach(existente, password_provisional, db=db)
             response.status_code = status.HTTP_200_OK
             return existente
 
@@ -321,13 +440,24 @@ def crear_usuario(
     # Crear el nuevo usuario
     # ── `estado` es la fuente de verdad; `activo` se deriva (CHECK de la 034) ──
     estado_nuevo = (usuario_data.estado or "activo")
+    # ── La contraseña del COACH la genera el BACKEND ────────────────────────
+    # El modal del alta ya no pide contraseña: el admin escribe nombre, correo,
+    # RUT, disciplinas y estado. Para un coach se sortea una provisional con
+    # `secrets` (mínimo 10, letras y números), se guarda SÓLO su hash y se manda
+    # por correo. Si el payload trae `password` para un coach se IGNORA a
+    # propósito (antes el admin la elegía a mano y viajaba en texto plano en el
+    # request y en la BD de test de los operadores). Los demás roles siguen
+    # exigiendo contraseña (lo valida `UsuarioCreate`).
+    es_coach = usuario_data.rol == RolUsuario.coach
+    password_provisional = generar_password_provisional() if es_coach else None
     db_usuario = Usuario(
         tenant_id=usuario_data.tenant_id,
         rut=usuario_data.rut,
         nombre=usuario_data.nombre,
         telefono=usuario_data.telefono,
         correo=usuario_data.correo,
-        password_hash=hash_password(usuario_data.password),
+        password_hash=hash_password(
+            password_provisional if es_coach else usuario_data.password),
         rol=usuario_data.rol,
         activo=(estado_nuevo == "activo"), estado=estado_nuevo,
         cambiar_password_al_login=True,
@@ -338,6 +468,14 @@ def crear_usuario(
 
     db.add(db_usuario)
     db.flush()
+
+    # ── Disciplinas del coach en la MISMA transacción del alta ──────────────
+    # El panel las elige en el mismo modal: si se asignaran en un segundo
+    # request, el correo de credenciales (que se manda al final) saldría siempre
+    # "sin disciplinas". `None` = el cliente no las manda (no se toca nada).
+    if es_coach and usuario_data.disciplina_ids is not None:
+        _sincronizar_disciplinas_coach(
+            db, db_usuario.tenant_id, db_usuario.id, usuario_data.disciplina_ids)
 
     # ── FIX P3 (consistencia: alta por admin == flujo de landing) ──
     # Antes el alta directa dejaba al alumno SIN suscripción: no entraba al gate
@@ -410,13 +548,14 @@ def crear_usuario(
 
     # ── Email con las credenciales temporales (COACH) ──
     # Mismo patrón best-effort que el alumno: va DESPUÉS del commit y NUNCA puede
-    # revertir ni tumbar el alta. `crear_usuario` ya fuerza
-    # `cambiar_password_al_login=True` para cualquier rol, así que el coach entra
-    # una vez con esta contraseña provisional y el sistema le exige cambiarla.
+    # revertir ni tumbar el alta. `crear_usuario` fuerza
+    # `cambiar_password_al_login=True`, así que el coach entra una vez con esta
+    # contraseña provisional y el sistema le exige cambiarla. La contraseña que se
+    # manda es la que GENERÓ el backend (la del payload se ignora).
     # El envío vive en `_enviar_credenciales_coach` porque la REACTIVACIÓN de un
     # coach dado de baja usa exactamente la misma lógica.
-    if usuario_data.rol == RolUsuario.coach:
-        _enviar_credenciales_coach(db_usuario, usuario_data.password)
+    if es_coach:
+        _enviar_credenciales_coach(db_usuario, password_provisional, db=db)
 
     # ── Auditoría interna: alta de usuario (posible cambio de rol) ──
     registrar_auditoria(
