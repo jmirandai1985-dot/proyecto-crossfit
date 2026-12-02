@@ -96,6 +96,11 @@ const Coaches = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const abrioNuevoCoach = useRef(false);
     const [msgOperacion, setMsgOperacion] = useState(null);
+    // Error del FORMULARIO del modal (alta/edición). Va APARTE del banner de la
+    // página: el error se muestra DENTRO del modal, que queda abierto con los
+    // datos cargados para que el admin corrija; el banner de la página es sólo
+    // para el resultado OK (el modal ya se cerró).
+    const [errorGuardado, setErrorGuardado] = useState('');
     // Confirmación de la BAJA LÓGICA (coaches activos): "Desactivar".
     const [confirmarEliminar, setConfirmarEliminar] = useState(null);
     // Confirmación del BORRADO DEFINITIVO (sección "Dados de baja"): otro modal,
@@ -116,6 +121,8 @@ const Coaches = () => {
         if (coach && !asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones del coach: la edicion esta bloqueada hasta que carguen. Reintenta.'); return; }
         // El mensaje de la operacion anterior no se arrastra al modal nuevo.
         setMsgOperacion(null);
+        // Y el error del formulario tampoco: abrir el modal no muestra nada.
+        setErrorGuardado('');
         if (coach) {
             setEditingCoach(coach);
             setFormData({
@@ -143,10 +150,24 @@ const Coaches = () => {
         setSearchParams(next, { replace: true });
     }, [searchParams, setSearchParams, openModal]);
 
+    // El banner de la página (resultado de guardar/desactivar/eliminar) se APAGA
+    // SOLO a los 4 s cuando es un ÉXITO: es un aviso de "ya está", no algo que el
+    // admin tenga que leer dos veces. Un ERROR se queda hasta que lo cierre con la
+    // X o abra otro modal, para que no se le escape el detalle.
+    useEffect(() => {
+        if (!msgOperacion || msgOperacion.tipo !== 'exito') return undefined;
+        const id = setTimeout(() => setMsgOperacion(null), 4000);
+        return () => clearTimeout(id);
+    }, [msgOperacion]);
+
     const closeModal = () => {
         setShowModal(false);
         setEditingCoach(null);
         setFormData({ nombre: '', rut: '', correo: '', disciplina_ids: [], estado: 'activo' });
+        // Cerrar (Cancelar / X / tras guardar) NO deja mensajes colgados: el
+        // banner de la pagina lo pone sólo el guardado exitoso, y `msgOperacion`
+        // no se toca acá a propósito (el éxito se setea justo después de cerrar).
+        setErrorGuardado('');
     };
 
     const handleSubmit = async (e) => {
@@ -157,6 +178,7 @@ const Coaches = () => {
         // (antes quedaba un boton "Crear" deshabilitado sin ningun aviso).
         if (editingCoach && !asignacionesListas) { setAvisoAsignaciones('No se pudieron cargar las asignaciones actuales del coach. Para no borrar sus disciplinas, no se guarda. Reintenta la carga.'); return; }
         setMsgOperacion(null);
+        setErrorGuardado('');
         try {
             let coachId;
             if (editingCoach) {
@@ -200,9 +222,25 @@ const Coaches = () => {
                 });
             }
 
-            setMsgOperacion({ tipo: 'exito', texto: 'Coach guardado' });
+            // ÉXITO: se CIERRA el modal (antes quedaba abierto con los datos
+            // llenos) y el resultado se informa en el banner de la página, arriba
+            // de "Activos". `closeModal` limpia el formulario; el banner se setea
+            // después para que no lo pise ningún reset.
+            const guardado = editingCoach ? 'Coach actualizado' : 'Coach guardado';
+            closeModal();
+            setMsgOperacion({ tipo: 'exito', texto: guardado });
         } catch (error) {
-            setMsgOperacion({ tipo: 'error', texto: error.response?.data?.detail || error.message });
+            // ERROR: el modal sigue abierto con lo que escribió el admin y el
+            // detalle se muestra DENTRO (no hay banner tapado por el overlay).
+            // `detail` de un 422 de Pydantic es una LISTA de objetos: se normaliza a
+            // texto (antes se pintaba el array tal cual y React no puede renderizar
+            // objetos -> pantalla en blanco).
+            const detalle = error.response?.data?.detail;
+            setErrorGuardado(
+                Array.isArray(detalle)
+                    ? (detalle[0]?.msg || 'Revisa los datos del formulario.')
+                    : (detalle || error.message || 'No se pudo guardar el coach. Intenta de nuevo.')
+            );
         }
     };
 
@@ -367,11 +405,6 @@ const Coaches = () => {
                         <button onClick={() => refetchDisciplinas()} className="px-3 py-1.5 bg-amber-600 text-white rounded text-xs font-medium hover:bg-amber-700">Reintentar</button>
                     </div>
                 )}
-                {msgOperacion && (
-                    <div className={`border-l-4 rounded-lg p-4 text-sm ${msgOperacion.tipo === 'exito' ? 'bg-green-500/10 border-green-500 text-green-300' : 'bg-red-500/10 border-red-500 text-red-300'}`}>
-                        {msgOperacion.texto}
-                    </div>
-                )}
 
                 {/* KPIs en franja horizontal */}
                 <div className="flex flex-wrap gap-3">
@@ -397,6 +430,27 @@ const Coaches = () => {
                         </div>
                     </div>
                 </div>
+
+                {/* Resultado de la operación (alta/edición y también baja/borrado):
+                    banner de la PÁGINA, arriba de "Activos". El modal ya se cerró; un
+                    éxito se apaga solo a los 4 s (o con la X) y un error espera a que
+                    lo cierren. */}
+                {msgOperacion && (
+                    <div
+                        data-testid="banner-operacion-coach"
+                        role="status"
+                        className={`flex items-start justify-between gap-3 border-l-4 rounded-lg p-4 text-sm ${msgOperacion.tipo === 'exito' ? 'bg-green-500/10 border-green-500 text-green-300' : 'bg-red-500/10 border-red-500 text-red-300'}`}
+                    >
+                        <span>{msgOperacion.texto}</span>
+                        <button
+                            type="button"
+                            onClick={() => setMsgOperacion(null)}
+                            aria-label="Cerrar mensaje"
+                            title="Cerrar"
+                            className="shrink-0 rounded px-1.5 opacity-70 transition-opacity hover:opacity-100"
+                        >✕</button>
+                    </div>
+                )}
 
                 {/* Coaches agrupados por estado */}
                 {coaches.length > 0 ? (
@@ -427,14 +481,15 @@ const Coaches = () => {
                                 <h2 className="text-xl font-bold">{editingCoach ? 'Editar Coach' : 'Nuevo Coach'}</h2>
                             </div>
                             <form onSubmit={handleSubmit} className="p-6 space-y-4">
-                                {/* El resultado del guardado tiene que verse DENTRO del modal:
-                                    el banner de la pagina queda tapado por el overlay. */}
-                                {msgOperacion && (
+                                {/* Dentro del modal va SÓLO el ERROR: el modal
+                                    queda abierto para corregir. El éxito cierra el
+                                    modal y se informa en el banner de la página. */}
+                                {errorGuardado && (
                                     <p
                                         data-testid="msg-operacion-coach"
-                                        className={`rounded-lg border px-3 py-2 text-sm ${msgOperacion.tipo === 'exito' ? 'border-green-500/40 bg-green-500/10 text-green-300' : 'border-red-500/40 bg-red-500/10 text-red-300'}`}
+                                        className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300"
                                     >
-                                        {msgOperacion.texto}
+                                        {errorGuardado}
                                     </p>
                                 )}
                                 <div>
