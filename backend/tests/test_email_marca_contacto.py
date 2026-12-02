@@ -3,8 +3,10 @@
 Qué cubre
 ---------
 A. PURAS (sin BD, sin red, sin API):
-   1. El encabezado es el logo del gorila por **URL pública** (`/imgs/logo.png`), a 160 px,
-      con `alt` y el nombre en texto debajo (si el cliente bloquea imágenes, se entiende).
+   1. El encabezado es el logo del gorila por **URL pública** (`/imgs/logo-email.png`,
+      la variante OPACA; `/imgs/logo.png` es la blanca del login y en el correo se
+      veía rota), a 160 px, con `alt` y el nombre en texto debajo (si el cliente
+      bloquea imágenes, se entiende).
    2. El encabezado tiene **una sola definición** (`email_service.encabezado_marca`) y lo usan
       todos los correos: el `h1` de texto viejo no puede volver a copiarse en ningún módulo.
    3. Los asuntos salen en **texto plano**: el bug `est&aacute;` (que se mostraba literal)
@@ -232,16 +234,25 @@ def _texto_de_html(html):
 # A. El encabezado (logo del gorila, una sola definición)
 # ══════════════════════════════════════════════════════════════════════════════
 def test_a1_el_encabezado_es_el_logo_por_url_publica():
-    """Logo del gorila: archivo real del repo servido por la web, 160 px, con alt y respaldo."""
+    """Logo del gorila: archivo real del repo servido por la web, 160 px, con alt y respaldo.
+
+    La ruta es `/imgs/logo-email.png` y NO `/imgs/logo.png`: ese último es la
+    variante BLANCA transparente del login (sobre el correo se veía "rota", porque
+    sus trazos son blancos y el cliente pinta el fondo como quiere). El del correo
+    es la copia opaca de `logo/logo.png` (círculo negro) con placa clara detrás.
+    """
     url = email_service.url_logo_email()
     encabezado = email_service.encabezado_marca()
 
-    assert url.endswith("/imgs/logo.png"), f"la ruta pública del logo cambió: {url}"
+    assert url.endswith("/imgs/logo-email.png"), f"la ruta pública del logo cambió: {url}"
     assert url.startswith("http"), f"el logo tiene que ser una URL absoluta: {url}"
     assert f'src="{url}"' in encabezado
     assert 'alt="Urban Training Box"' in encabezado, "sin alt, el correo sin imágenes no dice nada"
     assert 'width="160"' in encabezado, "el logo va a 160 px de ancho"
     assert "URBAN TRAINING BOX" in encabezado, "el nombre tiene que estar en TEXTO debajo del logo"
+    # El archivo tiene que existir en el build del frontend (nginx sirve public/).
+    ruta_local = (BACKEND.parent / "frontend" / "public" / "imgs" / "logo-email.png")
+    assert ruta_local.is_file(), f"falta el archivo del logo del correo: {ruta_local}"
     # Ni base64 ni `cid:`: eso era lo que Gmail/Outlook bloqueaba (el correo llegaba sin logo).
     for prohibido in ("base64", "data:image", "cid:"):
         assert prohibido not in encabezado, f"el logo volvió a viajar como {prohibido}"

@@ -186,15 +186,19 @@ def _otra_cuenta(id_=99, rol=RolUsuario.alumno, rut=None,
 
 
 def _credenciales(monkeypatch):
-    """Registra los envíos de credenciales (best-effort) sin tocar la red."""
+    """Registra los envíos de credenciales (best-effort) sin tocar la red.
+
+    El alta de coach genera la contraseña provisional en el backend: el envío
+    llega por `enviar_email_credenciales_coach(**kwargs)`, no con la del payload.
+    """
     enviados = []
 
-    def _fake(destino, password):
-        enviados.append((destino, password))
+    def _fake(**kwargs):
+        enviados.append(kwargs)
         return True
 
     monkeypatch.setattr(
-        email_service, "enviar_email_activacion_alumno", _fake)
+        email_service, "enviar_email_credenciales_coach", _fake)
     return enviados
 
 
@@ -238,15 +242,22 @@ def test_alta_de_coach_de_una_baja_reactiva_el_mismo_registro(monkeypatch, campo
     assert coach.telefono == "+56922222222"
     assert coach.rut == payload["rut"]
     assert coach.cambiar_password_al_login is True
-    assert coach.password_hash != "hash-viejo", "toma la contraseña del formulario"
+    assert coach.password_hash != "hash-viejo", \
+        "se re-hashea con una contraseña provisional NUEVA"
     assert coach.password_hash.startswith("$2")
     assert sesion.added == [], "reactivar NO puede crear una fila nueva"
-    # Credenciales: mismo envío del alta normal, con los datos actualizados.
+    # Credenciales: mismo envío del alta normal, con los datos actualizados y una
+    # contraseña GENERADA (nunca la del payload ni la anterior del coach).
     assert len(enviados) == 1
-    destino, password = enviados[0]
-    assert destino == {"id": 41, "nombre": "Coach Nuevo",
-                       "correo": payload["correo"]}
-    assert password == "Provisoria123"
+    envio = enviados[0]
+    assert envio["correo"] == payload["correo"]
+    assert envio["nombre"] == "Coach Nuevo"
+    assert envio["coach_id"] == 41
+    password = envio["password"]
+    assert password != "Provisoria123", "la contraseña del payload se ignora"
+    assert len(password) >= 10
+    assert api_usuarios.verify_password(password, coach.password_hash), \
+        "el hash guardado corresponde a la contraseña enviada"
 
 
 @pytest.mark.parametrize("campo", ["rut", "correo"])
@@ -292,7 +303,11 @@ def test_alta_de_coach_sin_coincidencias_crea_un_registro_nuevo(monkeypatch):
     assert (nuevo.estado, nuevo.activo) == ("activo", True)
     assert nuevo.cambiar_password_al_login is True
     assert nuevo.password_hash.startswith("$2")
-    assert len(enviados) == 1 and enviados[0][1] == "Provisoria123"
+    assert len(enviados) == 1
+    password = enviados[0]["password"]
+    assert password != "Provisoria123", "la contraseña del payload se ignora"
+    assert len(password) >= 10
+    assert api_usuarios.verify_password(password, nuevo.password_hash)
 
 
 def test_reactivacion_con_rut_de_la_baja_y_correo_de_otra_cuenta_da_409(monkeypatch):

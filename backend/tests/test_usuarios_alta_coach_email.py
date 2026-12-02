@@ -1,20 +1,22 @@
-"""Alta de COACH desde el panel: el correo de credenciales es best-effort.
+"""Alta de COACH desde el panel: contraseña PROVISIONAL generada + correo.
 
 Contexto: `crear_usuario` ya forzaba `cambiar_password_al_login=True` para
-CUALQUIER rol, pero sólo los alumnos recibían el correo con su contraseña
-provisional (el admin tenía que pasársela al coach a mano). Ahora el coach
-también la recibe, reusando `enviar_email_activacion_alumno` (su texto es
-genérico: "tu cuenta en Urban Training Box fue activada", sin mencionar alumno
-ni plan).
+CUALQUIER rol, pero la contraseña la escribía el admin en el modal y viajaba en
+el payload. Ahora el admin NO escribe contraseña: el backend genera una
+provisional aleatoria (`generar_password_provisional`, `secrets`, mínimo 10),
+guarda SÓLO su hash y se la manda al coach por correo
+(`enviar_email_credenciales_coach`), que además dice que la cuenta es de COACH y
+lista las disciplinas asignadas.
 
 Lo que fija este archivo (por HTTP, TestClient de la app real, BD TEST):
-  1. Al crear un coach se INTENTA el envío con sus datos reales (id/nombre/
-     correo) y la contraseña que escribió el admin.
-  2. Si el envío LANZA una excepción, el alta NO falla: responde 201 y el
-     usuario queda creado en la BD (mismo patrón best-effort que el correo del
-     alumno: el correo nunca revierte la creación).
-  3. El coach nace con `cambiar_password_al_login=True` (entra una vez con la
+  1. Al crear un coach SIN `password` en el payload se INTENTA el envío con sus
+     datos reales (id/nombre/correo/tenant) y la contraseña GENERADA.
+  2. `password` del payload se IGNORA para coaches (aunque venga).
+  3. Si el envío LANZA una excepción, el alta NO falla: responde 201 y el
+     usuario queda creado en la BD (mismo patrón best-effort que el alumno).
+  4. El coach nace con `cambiar_password_al_login=True` (entra una vez con la
      provisoria y el sistema le exige cambiarla).
+  5. El hash guardado corresponde a la contraseña enviada (en claro no queda).
 
 Correr (aislado, contra TEST):
     cd backend && py -3.12 -m pytest tests/test_usuarios_alta_coach_email.py -q --noconftest
@@ -33,12 +35,15 @@ if str(BACKEND) not in sys.path:
 
 from app.core.config import settings                   # noqa: E402
 from app.core.security import create_access_token     # noqa: E402
+from app.api.v1.usuarios import verify_password        # noqa: E402
 # El alta de coach ahora EXIGE un RUT chileno válido (misma regla que el alta de
 # alumno): el fixture genera uno real en vez del sintético anterior.
 from app.utils.rut import validar_rut                  # noqa: E402
 
 API = "/api/v1/usuarios/"
-CLAVE = "Provisoria123"
+# Contraseña que el payload NO debe usar: se manda a propósito para probar que el
+# backend la ignora para coaches.
+CLAVE_DEL_PAYLOAD = "Provisoria123"
 
 
 @pytest.fixture(scope="module")
@@ -119,8 +124,11 @@ def _rut_unico() -> str:
     raise AssertionError("no se pudo generar un RUT válido para el test")
 
 
-def _datos_coach(box):
-    """Payload único (RUT/correo) para no chocar con altas anteriores."""
+def _datos_coach(box, **extra):
+    """Payload único (RUT/correo) para no chocar con altas anteriores.
+
+    SIN `password`: el alta de coach ya no la pide (la genera el backend).
+    """
     sufijo = uuid.uuid4().hex[:10]
     nombre = f"Coach Alta TEST {sufijo}"
     correo = f"coach.{sufijo}@example.com"
@@ -129,9 +137,9 @@ def _datos_coach(box):
         "rut": _rut_unico(),
         "nombre": nombre,
         "correo": correo,
-        "password": CLAVE,
         "rol": "coach",
     }
+    payload.update(extra)
     return payload, nombre, correo
 
 
@@ -139,7 +147,8 @@ def _en_bd(db, usuario_id):
     """Fila COMMITEADA del usuario (rollback para no leer caché de la sesión)."""
     db.rollback()
     fila = db.execute(text("""
-        SELECT nombre, rol::text AS rol, estado, activo, cambiar_password_al_login
+        SELECT nombre, rol::text AS rol, estado, activo, cambiar_password_al_login,
+               password_hash
         FROM usuarios WHERE id = :i
     """), {"i": usuario_id}).first()
     return dict(fila._mapping) if fila else None
@@ -151,30 +160,41 @@ def _titulo(nombre):
     return " ".join((nombre or "").strip().split()).title()
 
 
-# ── 1. El alta del coach SÍ intenta enviarle sus credenciales ────────────────
-def test_el_alta_de_coach_intenta_enviar_sus_credenciales(cliente, box,
-                                                          monkeypatch):
+# ── 1. El alta del coach envía una contraseña GENERADA (el payload no la trae) ─
+def test_el_alta_de_coach_envia_una_password_generada(cliente, box,
+                                                      monkeypatch):
     llamadas = []
 
-    def _fake(coach, password):
-        llamadas.append((coach, password))
+    def _fake(**kwargs):
+        llamadas.append(kwargs)
         return True
 
     monkeypatch.setattr(
-        "app.services.email_service.enviar_email_activacion_alumno", _fake)
+        "app.services.email_service.enviar_email_credenciales_coach", _fake)
 
     payload, nombre, correo = _datos_coach(box)
+    assert "password" not in payload, "el alta de coach no pide contraseña"
     r = cliente.post(API, headers=box["admin"], json=payload)
 
     assert r.status_code == 201, r.text
     creado = r.json()
 
     assert len(llamadas) == 1, "el coach tiene que recibir sus credenciales"
-    destino, password = llamadas[0]
-    assert destino == {"id": creado["id"], "nombre": _titulo(nombre), "correo": correo}
+    envio = llamadas[0]
+    assert envio["correo"] == correo
+    assert envio["nombre"] == _titulo(nombre)
     assert creado["nombre"] == _titulo(nombre), \
         "la API MUESTRA el nombre en Title Case"
-    assert password == CLAVE
+    assert envio["tenant_id"] == box["tenant_id"]
+    assert envio["coach_id"] == creado["id"]
+    # Sin `disciplina_ids` en el payload no hay nada asignado: el correo lo dice.
+    assert envio["disciplinas"] == []
+
+    # Contraseña PROVISIONAL: aleatoria, ≥10 y con letras y números.
+    password = envio["password"]
+    assert isinstance(password, str) and len(password) >= 10, password
+    assert any(c.isalpha() for c in password) and any(c.isdigit() for c in password), \
+        password
 
     fila = _en_bd(box["db"], creado["id"])
     assert fila["nombre"] == nombre, \
@@ -183,15 +203,41 @@ def test_el_alta_de_coach_intenta_enviar_sus_credenciales(cliente, box,
     assert fila["estado"] == "activo"
     assert fila["cambiar_password_al_login"] is True, (
         "el primer login del coach tiene que exigir cambio de contraseña")
+    assert password not in (fila["password_hash"] or ""), \
+        "la contraseña en claro NO puede quedar en la base"
+    assert verify_password(password, fila["password_hash"]), \
+        "el hash guardado tiene que corresponder a la enviada"
 
 
-# ── 2. Si el correo falla, el coach se crea IGUAL (best-effort) ─────────────
+# ── 2. La contraseña del payload se IGNORA para coaches ─────────────────────
+def test_la_password_del_payload_se_ignora_para_coach(cliente, box, monkeypatch):
+    enviados = []
+
+    monkeypatch.setattr(
+        "app.services.email_service.enviar_email_credenciales_coach",
+        lambda **kwargs: enviados.append(kwargs) or True)
+
+    payload, _nombre, _correo = _datos_coach(box, password=CLAVE_DEL_PAYLOAD)
+    r = cliente.post(API, headers=box["admin"], json=payload)
+
+    assert r.status_code == 201, r.text
+    creado = r.json()
+    password = enviados[0]["password"]
+
+    assert password != CLAVE_DEL_PAYLOAD, \
+        "la contraseña del payload no puede usarse: la genera el backend"
+    fila = _en_bd(box["db"], creado["id"])
+    assert verify_password(password, fila["password_hash"])
+    assert not verify_password(CLAVE_DEL_PAYLOAD, fila["password_hash"])
+
+
+# ── 3. Si el correo falla, el coach se crea IGUAL (best-effort) ─────────────
 def test_si_el_correo_falla_el_coach_se_crea_igual(cliente, box, monkeypatch):
-    def _explota(coach, password):
+    def _explota(**kwargs):
         raise RuntimeError("SMTP caído a propósito")
 
     monkeypatch.setattr(
-        "app.services.email_service.enviar_email_activacion_alumno", _explota)
+        "app.services.email_service.enviar_email_credenciales_coach", _explota)
 
     payload, _nombre, correo = _datos_coach(box)
     r = cliente.post(API, headers=box["admin"], json=payload)
@@ -219,8 +265,8 @@ def test_un_alta_con_rut_repetido_se_rechaza(cliente, box, monkeypatch):
     responde 409 (una cuenta dada de baja, en cambio, se REACTIVA).
     """
     monkeypatch.setattr(
-        "app.services.email_service.enviar_email_activacion_alumno",
-        lambda coach, password: True)
+        "app.services.email_service.enviar_email_credenciales_coach",
+        lambda **kwargs: True)
 
     payload, _nombre, _correo = _datos_coach(box)
     primero = cliente.post(API, headers=box["admin"], json=payload)
