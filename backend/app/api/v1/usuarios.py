@@ -6,7 +6,7 @@ from app.core.urls import url_frontend  # B.2
 import bcrypt
 from datetime import date, datetime, timezone, timedelta
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
@@ -913,3 +913,177 @@ def eliminar_usuario(
     )
 
     return None
+
+
+# ─── Borrado DEFINITIVO de un coach dado de baja ─────────────────────────────
+# Lo llama la cruz de la sección "Dados de baja" del panel (Admin > Coaches).
+# NO reemplaza a `DELETE /usuarios/{id}`: ese sigue siendo BAJA LÓGICA. Acá el
+# borrado es físico, así que es un endpoint aparte, explícito en la ruta
+# (`/permanente`) y con sus propias guardas.
+#
+# ── FKs que apuntan a `usuarios` y NO se limpian solas ──────────────────────
+# Verificado en la BD real (`pg_constraint.confdeltype = 'a'` = NO ACTION): si el
+# coach tiene filas en cualquiera de estas, el DELETE reventaría con
+# IntegrityError. Por eso se responde 409 ANTES de tocar nada.
+#   * notificaciones.alumno_id            (NOT NULL, NO ACTION)
+#   * notificaciones_enviadas.alumno_id   (NO ACTION)
+#   * solicitudes_planes.alumno_id        (NOT NULL, NO ACTION)
+#   * solicitudes_planes.aprobado_por     (NO ACTION)
+#   * suscripciones.aprobado_por          (NO ACTION) ← no estaba en el pedido
+#   * horarios_base.coach_id              (NO ACTION) ← tabla LEGADO sin modelo
+# El resto se limpia solo: `coach_disciplinas.coach_id` y `horarios_coach.coach_id`
+# son ON DELETE CASCADE (se borran acá de forma explícita, mismo efecto y misma
+# transacción) y `clases.coach_id` / `wods.coach_id` /
+# `reservas.asistencia_marcada_por` son SET NULL.
+BLOQUEO_BORRADO = "Tiene historial de notificaciones o solicitudes; no se puede borrar"
+
+
+def _referencias_que_bloquean(db: Session, usuario_id: int) -> List[str]:
+    """Tablas con filas del usuario que impiden el borrado físico ([] = se puede).
+
+    Cada consulta es un `SELECT 1 ... LIMIT 1`: no se traen filas, sólo se sabe si
+    existe al menos una. `horarios_base` es una tabla LEGADO (sin modelo
+    SQLAlchemy): se consulta con SQL y, si en el entorno no existe, se ignora
+    dentro de un SAVEPOINT para no abortar la transacción del request.
+    """
+    from app.models.notificacion import Notificacion
+    from app.models.notificacion_enviada import NotificacionEnviada
+    from app.models.solicitud_plan import SolicitudPlan
+
+    bloqueos: List[str] = []
+    if db.query(Notificacion.id).filter(
+            Notificacion.alumno_id == usuario_id).first():
+        bloqueos.append("notificaciones")
+    if db.query(NotificacionEnviada.id).filter(
+            NotificacionEnviada.alumno_id == usuario_id).first():
+        bloqueos.append("notificaciones_enviadas")
+    if db.query(SolicitudPlan.id).filter(or_(
+            SolicitudPlan.alumno_id == usuario_id,
+            SolicitudPlan.aprobado_por == usuario_id)).first():
+        bloqueos.append("solicitudes_planes")
+    if db.query(Suscripcion.id).filter(
+            Suscripcion.aprobado_por == usuario_id).first():
+        bloqueos.append("suscripciones")
+
+    try:
+        with db.begin_nested():
+            hay_legado = db.execute(
+                text("SELECT 1 FROM horarios_base WHERE coach_id = :c LIMIT 1"),
+                {"c": usuario_id},
+            ).first()
+    except Exception:  # noqa: BLE001 — la tabla legado puede no existir
+        hay_legado = None
+    if hay_legado:
+        bloqueos.append("horarios_base")
+
+    return bloqueos
+
+
+@router.delete("/{usuario_id}/permanente", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_usuario_permanente(
+    usuario_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Borra DEFINITIVAMENTE (hard delete) un coach que ya está dado de baja.
+
+    Guardas (todas antes de tocar la base):
+      * admin del MISMO box (`tenant_id` del token, nunca del cliente);
+      * la fila tiene que ser un COACH (si no, 404: un alumno o un admin no se
+        borran por acá);
+      * tiene que estar DADO DE BAJA (`estado = 'baja'` o `activo = false`); si
+        está ACTIVO se responde 409 "Primero dale de baja" (así nadie borra un
+        coach en uso por accidente: la baja lógica además lo saca de horarios y
+        de sus clases futuras);
+      * no puede tener historial en las tablas con FK NO ACTION
+        (`_referencias_que_bloquean`), donde el DELETE fallaría: 409 con el motivo.
+
+    Todo el borrado va en UNA transacción (coach + coach_disciplinas +
+    horarios_coach) con rollback ante cualquier error. La auditoría se escribe al
+    final y es best-effort: si fallara, el borrado ya está commiteado y NO se
+    revierte (una fila de auditoría no puede resucitar al coach).
+    """
+    tenant_id = current_user["tenant_id"]
+
+    coach = db.query(Usuario).filter(
+        Usuario.id == usuario_id,
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == RolUsuario.coach,
+    ).first()
+
+    if not coach:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Coach con ID {usuario_id} no encontrado en este box",
+        )
+
+    if not _esta_dado_de_baja(coach):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Primero dale de baja: sólo se puede eliminar "
+                    "definitivamente un coach dado de baja."),
+        )
+
+    bloqueos = _referencias_que_bloquean(db, coach.id)
+    if bloqueos:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{BLOQUEO_BORRADO}. Referencias: {', '.join(bloqueos)}.",
+        )
+
+    log = logging.getLogger("uvicorn.usuarios")
+    # Lo mínimo para la auditoría: después del commit la fila ya no existe y no
+    # se puede volver a leer.
+    datos_coach = {"nombre": coach.nombre, "correo": coach.correo,
+                   "rut": coach.rut, "estado": coach.estado,
+                   "activo": coach.activo}
+
+    try:
+        from app.models.coach_disciplina import CoachDisciplina
+        from app.models.horario_coach import HorarioCoach
+        # Las dos tablas hijas del coach son ON DELETE CASCADE en la base; se
+        # borran explícitas para que el borrado se lea también en el código (y
+        # para que funcione igual si alguna FK perdiera el CASCADE).
+        db.query(CoachDisciplina).filter(
+            CoachDisciplina.coach_id == coach.id
+        ).delete(synchronize_session=False)
+        db.query(HorarioCoach).filter(
+            HorarioCoach.coach_id == coach.id
+        ).delete(synchronize_session=False)
+        db.delete(coach)
+        db.commit()
+    except IntegrityError:
+        # Carrera con un INSERT nuevo (p. ej. una notificación creada entre la
+        # guarda y el DELETE): nunca un 500, se revierte y se explica.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{BLOQUEO_BORRADO}.",
+        )
+    except Exception:
+        db.rollback()
+        log.exception(
+            "No se pudo eliminar definitivamente al coach %s", usuario_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="No se pudo eliminar el coach. Intenta de nuevo.",
+        )
+
+    # ── Auditoría interna: borrado DEFINITIVO de un coach ──
+    try:
+        registrar_auditoria(
+            db,
+            tenant_id=tenant_id,
+            usuario_id=current_user["usuario_id"],
+            accion="DELETE",
+            entidad="usuario",
+            entidad_id=usuario_id,
+            detalle={"permanente": True, "rol": "coach", **datos_coach},
+        )
+    except Exception:  # noqa: BLE001 — best-effort: el borrado ya está commiteado
+        log.exception(
+            "El coach %s se borró pero no se pudo registrar la auditoría",
+            usuario_id)
+
+    return None
+
