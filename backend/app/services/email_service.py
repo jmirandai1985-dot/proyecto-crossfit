@@ -886,9 +886,15 @@ def enviar_email_solicitud_admin(alumno: dict, tenant_id: int) -> bool:
 
 
 def enviar_email_activacion_alumno(alumno: dict, password: str) -> bool:
-    """Envía al alumno sus credenciales al ser activado por el admin.
+    """Envía al alumno sus credenciales con la contraseña PROVISIONAL.
 
-    ⚠️ El ALTA DE COACH ya no usa esta función: usa `enviar_email_credenciales_coach`
+    Lo usa el alta del panel (Admin > Alumnos) cuando la contraseña la generó el
+    backend (`usuarios._enviar_credenciales_alumno`) y el reenvío del registro de
+    activación desde Admin > Notificaciones. El texto tiene que dejar clarísimo
+    que la clave es PROVISIONAL y que el sistema se la va a pedir cambiar en el
+    primer ingreso: es el único dato que el alumno necesita copiar del correo.
+
+    ⚠️ El ALTA DE COACH no usa esta función: usa `enviar_email_credenciales_coach`
     (más abajo), que dice que la cuenta es de COACH y lista las disciplinas.
     """
     nombre = alumno.get("nombre", "Atleta")
@@ -897,9 +903,12 @@ def enviar_email_activacion_alumno(alumno: dict, password: str) -> bool:
         return False
     titulo = "¡Tu cuenta está activa!"
     saludo = f"Hola {_escape_html(nombre.split()[0])}, tu cuenta en Urban Training Box fue activada y ya puedes ingresar."
-    cuerpo = ("Estas son tus credenciales de acceso. Recuerda que deberás cambiarlas en tu primer ingreso.<br/><br/>"
-              f"<strong>Correo:</strong> {correo}<br/>"
-              f"<strong>Contrase&ntilde;a provisional:</strong> {_escape_html(str(password or ''))}")
+    cuerpo = ("Estas son tus credenciales de acceso:<br/><br/>"
+              f"<strong>Correo:</strong> {_escape_html(str(correo))}<br/>"
+              f"<strong>Contrase&ntilde;a provisional:</strong> {_escape_html(str(password or ''))}<br/><br/>"
+              "Copia la contraseña, toca el botón y entra con esos datos. En tu primer "
+              "ingreso el sistema te va a pedir cambiarla por una tuya (es obligatorio, "
+              "mínimo 8 caracteres); después vas a ver directo tu panel de alumno.")
     url = url_frontend("/login")
     html = _template(titulo, saludo, cuerpo, "Ingresar a mi cuenta", url)
     return _enviar(correo, f"¡Bienvenido a Urban Training Box, {nombre.split()[0]}! 🔑", html,

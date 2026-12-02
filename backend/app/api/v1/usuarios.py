@@ -223,6 +223,37 @@ def _enviar_credenciales_coach(usuario: Usuario, password: str,
         )
 
 
+def _enviar_credenciales_alumno(usuario: Usuario, password: str) -> None:
+    """Correo con la contraseña PROVISIONAL del alumno (best-effort).
+
+    Lo usa el alta del panel (Admin > Alumnos) cuando el admin NO escribe
+    contraseña: el backend la sorteó, guardó sólo su hash y marca
+    `cambiar_password_al_login=True`, así que el alumno entra una vez con esta
+    clave y el sistema le exige cambiarla. Va DESPUÉS del commit y NUNCA puede
+    revertir ni tumbar el alta: cualquier error se registra y se ignora.
+
+    Se manda con `enviar_email_activacion_alumno` (la cuenta ya nace activa y el
+    texto dice explícitamente "contraseña provisional" + que se le pedirá
+    cambiarla al ingresar). No se usa para las llamadas internas que mandan su
+    propia contraseña: esas conservan el correo de siempre.
+    """
+    try:
+        # Import local: el envío queda contenido en este try/except y los tests
+        # pueden parchear `email_service` en tiempo de ejecución.
+        from app.services.email_service import enviar_email_activacion_alumno
+        enviar_email_activacion_alumno(
+            {"id": usuario.id,
+             "nombre": nombre_mostrado(usuario.nombre),
+             "correo": usuario.correo},
+            password,
+        )
+    except Exception:
+        logging.getLogger("uvicorn.usuarios").exception(
+            "No se pudo enviar el correo de credenciales al alumno %s",
+            usuario.id,
+        )
+
+
 def _esta_dado_de_baja(usuario: Usuario) -> bool:
     """Soft delete: `estado` es la fuente de verdad y `activo` su derivado."""
     return (usuario.estado or "") == "baja" or usuario.activo is False
@@ -440,16 +471,23 @@ def crear_usuario(
     # Crear el nuevo usuario
     # ── `estado` es la fuente de verdad; `activo` se deriva (CHECK de la 034) ──
     estado_nuevo = (usuario_data.estado or "activo")
-    # ── La contraseña del COACH la genera el BACKEND ────────────────────────
+    # ── La contraseña del COACH y del ALUMNO la genera el BACKEND ────────────
     # El modal del alta ya no pide contraseña: el admin escribe nombre, correo,
-    # RUT, disciplinas y estado. Para un coach se sortea una provisional con
-    # `secrets` (mínimo 10, letras y números), se guarda SÓLO su hash y se manda
-    # por correo. Si el payload trae `password` para un coach se IGNORA a
-    # propósito (antes el admin la elegía a mano y viajaba en texto plano en el
-    # request y en la BD de test de los operadores). Los demás roles siguen
-    # exigiendo contraseña (lo valida `UsuarioCreate`).
+    # RUT (y disciplinas / peso / género según el rol) y estado. Para un coach se
+    # sortea SIEMPRE una provisional con `secrets` (mínimo 10, letras y números) y
+    # la del payload se IGNORA a propósito (antes el admin la elegía a mano y
+    # viajaba en texto plano en el request y en la BD de test de los operadores).
+    # Para un alumno la provisional se genera SÓLO si el payload no trae
+    # contraseña: las llamadas internas (migración, scripts, otros servicios) sí
+    # la mandan y se respeta tal cual, sin cambiar su comportamiento.
     es_coach = usuario_data.rol == RolUsuario.coach
-    password_provisional = generar_password_provisional() if es_coach else None
+    es_alumno = usuario_data.rol == RolUsuario.alumno
+    password_del_payload = (usuario_data.password or "").strip()
+    password_provisional = None
+    if es_coach:
+        password_provisional = generar_password_provisional()
+    elif es_alumno and not password_del_payload:
+        password_provisional = generar_password_provisional()
     db_usuario = Usuario(
         tenant_id=usuario_data.tenant_id,
         rut=usuario_data.rut,
@@ -457,9 +495,11 @@ def crear_usuario(
         telefono=usuario_data.telefono,
         correo=usuario_data.correo,
         password_hash=hash_password(
-            password_provisional if es_coach else usuario_data.password),
+            password_provisional or usuario_data.password),
         rol=usuario_data.rol,
         activo=(estado_nuevo == "activo"), estado=estado_nuevo,
+        # El alumno que entra con la clave provisional también la cambia al
+        # ingresar; los demás roles ya nacían con el flag en True.
         cambiar_password_al_login=True,
         # D2: perfil para el nivel (el formulario del box los exige para rol alumno).
         peso_kg=usuario_data.peso_kg,
@@ -529,22 +569,31 @@ def crear_usuario(
     db.commit()
     db.refresh(db_usuario)
 
-    # ── Email con las credenciales temporales (alumno) ──
+    # ── Email con las credenciales del ALUMNO ──
     # Va DESPUÉS del commit: si el alta falla, no se envía el correo.
+    # Son dos correos distintos según QUIÉN eligió la clave:
+    #   * Alta normal del panel (sin `password` en el payload): el backend generó
+    #     la provisional y se manda el correo de credenciales, que dice
+    #     "contraseña provisional" y avisa que se le pedirá cambiarla al ingresar.
+    #   * Llamadas internas (migración, scripts, otros servicios) que mandan su
+    #     propia contraseña: se conserva el correo de siempre, sin tocar su flujo.
     # El coach tiene su propio envío más abajo (mismo patrón best-effort).
-    if usuario_data.rol == RolUsuario.alumno:
-        try:
-            send_solicitud_prueba_clase(
-                db_usuario.nombre,
-                db_usuario.correo,
-                usuario_data.password,
-                url_frontend("/login"),
-                tenant_id=db_usuario.tenant_id,
-            )
-        except Exception as e:
-            sentry_sdk.capture_exception(e)
-            logging.getLogger("uvicorn.usuarios").warning(
-                "Fallo al enviar email de credenciales al alumno")
+    if es_alumno:
+        if password_provisional is not None:
+            _enviar_credenciales_alumno(db_usuario, password_provisional)
+        else:
+            try:
+                send_solicitud_prueba_clase(
+                    db_usuario.nombre,
+                    db_usuario.correo,
+                    usuario_data.password,
+                    url_frontend("/login"),
+                    tenant_id=db_usuario.tenant_id,
+                )
+            except Exception as e:
+                sentry_sdk.capture_exception(e)
+                logging.getLogger("uvicorn.usuarios").warning(
+                    "Fallo al enviar email de credenciales al alumno")
 
     # ── Email con las credenciales temporales (COACH) ──
     # Mismo patrón best-effort que el alumno: va DESPUÉS del commit y NUNCA puede

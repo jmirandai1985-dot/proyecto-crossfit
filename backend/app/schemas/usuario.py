@@ -34,22 +34,29 @@ class UsuarioBase(BaseModel):
                             description="Rol del usuario en el sistema")
 
 
+# Roles cuyo alta NO pide contraseña: la genera el BACKEND (aleatoria) y se manda
+# por correo como "provisional" para que la persona la cambie en su primer ingreso.
+ROLES_CON_PASSWORD_PROVISIONAL = (RolUsuario.coach, RolUsuario.alumno)
+
+
 # Schema para crear un usuario (incluye password)
 class UsuarioCreate(UsuarioBase):
     """Schema para crear un nuevo usuario.
 
-    `password` es OPCIONAL en el schema porque el alta de COACH ya no la pide: el
-    backend genera una contraseña provisional aleatoria (`usuarios.generar_password_
-    provisional`), guarda sólo su hash y se la manda al coach por correo. Para el
-    resto de los roles el campo sigue siendo OBLIGATORIO: lo exige el
-    `model_validator` de abajo (un alta de alumno sin contraseña sigue siendo 422).
+    `password` es OPCIONAL en el schema porque el alta de COACH y de ALUMNO ya no
+    la piden: el backend genera una contraseña provisional aleatoria
+    (`usuarios.generar_password_provisional`), guarda sólo su hash, marca
+    `cambiar_password_al_login=True` y se la manda por correo a la persona. Para
+    los demás roles (administrador) el campo sigue siendo OBLIGATORIO: lo exige el
+    `model_validator` de abajo (un alta de admin sin contraseña es 422).
     """
     tenant_id: int = Field(..., gt=0,
                            description="ID del tenant (box) al que pertenece")
     password: Optional[str] = Field(
         None, max_length=100,
-        description="Contraseña del usuario (obligatoria salvo rol coach: ahí la "
-                    "genera el backend y la del payload se IGNORA)")
+        description="Contraseña del usuario (obligatoria salvo rol coach/alumno: "
+                    "ahí el alta genera una provisional y la del payload se respeta "
+                    "sólo como contraseña ya elegida por una llamada interna)")
     # `estado` es la fuente de verdad; el endpoint deriva `activo` (CHECK de la 034).
     estado: Optional[str] = Field(
         None, pattern="^(activo|pendiente_activacion|rechazado|baja)$",
@@ -78,9 +85,17 @@ class UsuarioCreate(UsuarioBase):
         return normalizado
 
     @model_validator(mode="after")
-    def _password_obligatoria_salvo_coach(self):
-        """La contraseña sólo deja de ser obligatoria para el alta de un COACH."""
-        if self.rol != RolUsuario.coach and not (self.password or "").strip():
+    def _password_obligatoria_salvo_provisional(self):
+        """La contraseña sólo deja de ser obligatoria para COACH y ALUMNO.
+
+        Esos dos roles son los que se dan de alta desde el panel: el admin escribe
+        nombre/RUT/correo/teléfono (y peso/género si es alumno) y el backend sortea
+        la contraseña provisional. Cualquier otro rol (administrador) sin
+        contraseña sigue siendo 422: una cuenta con permisos totales no puede nacer
+        con una clave que nadie eligió.
+        """
+        if (self.rol not in ROLES_CON_PASSWORD_PROVISIONAL
+                and not (self.password or "").strip()):
             raise ValueError("La contraseña es obligatoria para este rol")
         return self
 
