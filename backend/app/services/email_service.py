@@ -17,17 +17,38 @@ from app.core.config import settings
 logger = logging.getLogger("uvicorn.email")
 
 # ── El logo del gorila (encabezado de TODOS los correos) ──────────────────────
-# El archivo es `logo/logo.png` del repo (447x447, 35 KB) y el MISMO archivo está
-# copiado a `frontend/public/imgs/logo.png`, que es lo que sirve nginx en la web.
-# Por eso el correo usa esa URL PÚBLICA (absoluta, vía `url_frontend`) y no un
-# adjunto: antes había un `LOGO_PATH` local + un adjunto inline en base64 con
-# `cid:` (`_logo_attachment`), que Gmail y Outlook bloquean en muchos casos —el
-# correo llegaba SIN logo— y que además pesaba ~47 KB por correo.
-LOGO_EMAIL_PATH = "/imgs/logo.png"
+# Archivo: `frontend/public/imgs/logo-email.png` (copia de `logo/logo.png` del
+# repo: 447x447, 35 KB, círculo NEGRO con el gorila en blanco).
+#
+# ⚠️ NO se usa `/imgs/logo.png` (el que ve la web): ese archivo es la variante
+# BLANCA con fondo transparente que la pantalla de login necesita sobre su tarjeta
+# oscura (`frontend/src/pages/Login.jsx`). En un correo esa variante se ve "rota":
+# sus trazos son blancos y cualquier cliente que pinte el cuerpo en claro (o que
+# aplique su modo oscuro invirtiendo sólo las imágenes) la deja invisible. El logo
+# del correo tiene que llevar su PROPIO fondo opaco para leerse en cualquier
+# cliente, y por eso es un archivo aparte.
+#
+# El correo usa la URL PÚBLICA (absoluta, vía `url_frontend`) y no un adjunto:
+# antes había un `LOGO_PATH` local + un adjunto inline en base64 con `cid:`
+# (`_logo_attachment`), que Gmail y Outlook bloquean en muchos casos —el correo
+# llegaba SIN logo— y que además pesaba ~47 KB por correo.
+#
+# ⚠️ REQUISITO DE ENTORNO: `url_logo_email()` = `FRONTEND_URL` + LOGO_EMAIL_PATH.
+#    En Render, `FRONTEND_URL` tiene que ser el dominio PÚBLICO https del frontend
+#    (con Render los dos viven en el MISMO web service: `https://box-crossfit.
+#    onrender.com`), nunca localhost: si queda en el default de desarrollo
+#    (`http://localhost:5173`), el logo —y TODOS los links de los correos— apuntan
+#    a una máquina que no existe para el destinatario. `GET /health` reporta ese
+#    caso en `config_problemas` (`FRONTEND_URL apunta a localhost en producción`).
+LOGO_EMAIL_PATH = "/imgs/logo-email.png"
 # Ancho EN PANTALLA: 160 px (el archivo tiene 447 px, así que sobra resolución para
 # pantallas retina sin re-encodear nada: el PNG del repo ya está optimizado).
 LOGO_EMAIL_ANCHO = 160
 LOGO_EMAIL_ALT = "Urban Training Box"
+# Fondo del logo en el correo: el círculo negro del PNG se apoya en una "placa"
+# clara para que el sticker se lea completo (borde incluido) aunque el cliente
+# ignore el `background-color` del encabezado o aplique modo oscuro.
+LOGO_EMAIL_FONDO = "#f4f4f5"
 
 # Último error SMTP (para exponer detalle útil al admin en el Dashboard)
 ULTIMO_ERROR_SMTP = None
@@ -215,11 +236,15 @@ def encabezado_marca() -> str:
     El logo va por URL ABSOLUTA (no base64 ni `cid:`) y con `alt` + el nombre en texto
     debajo: si el cliente bloquea imágenes remotas (Outlook por defecto), el correo se
     sigue entendiendo.
+
+    El PNG del logo lleva fondo claro propio (`LOGO_EMAIL_FONDO`): es la variante con
+    el círculo negro, así que se lee igual sobre el encabezado oscuro y sobre un
+    cuerpo blanco (y sobrevive al modo oscuro de los clientes, que invierte imágenes).
     """
     return f"""
     <div style="background-color:#09090b;border:3px solid #ff8c00;border-radius:8px;padding:24px 20px;text-align:center;">
       <img src="{url_logo_email()}" width="{LOGO_EMAIL_ANCHO}" alt="{LOGO_EMAIL_ALT}"
-           style="display:block;margin:0 auto;width:{LOGO_EMAIL_ANCHO}px;max-width:100%;height:auto;border:0;border-radius:6px;outline:none;text-decoration:none;" />
+           style="display:block;margin:0 auto;width:{LOGO_EMAIL_ANCHO}px;max-width:100%;height:auto;border:0;border-radius:12px;outline:none;text-decoration:none;background-color:{LOGO_EMAIL_FONDO};padding:10px;" />
       <p style="color:#ffffff;font-size:20px;font-weight:900;letter-spacing:2px;margin:14px 0 0;font-family:Arial,sans-serif;">
         URBAN TRAINING BOX
       </p>
@@ -861,7 +886,11 @@ def enviar_email_solicitud_admin(alumno: dict, tenant_id: int) -> bool:
 
 
 def enviar_email_activacion_alumno(alumno: dict, password: str) -> bool:
-    """Envía al alumno sus credenciales al ser activado por el admin."""
+    """Envía al alumno sus credenciales al ser activado por el admin.
+
+    ⚠️ El ALTA DE COACH ya no usa esta función: usa `enviar_email_credenciales_coach`
+    (más abajo), que dice que la cuenta es de COACH y lista las disciplinas.
+    """
     nombre = alumno.get("nombre", "Atleta")
     correo = alumno.get("correo", "")
     if not correo:
@@ -875,6 +904,90 @@ def enviar_email_activacion_alumno(alumno: dict, password: str) -> bool:
     html = _template(titulo, saludo, cuerpo, "Ingresar a mi cuenta", url)
     return _enviar(correo, f"¡Bienvenido a Urban Training Box, {nombre.split()[0]}! 🔑", html,
                    alumno.get("id"), tipo="activacion")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# CORREO DE CREDENCIALES DEL COACH (alta y reactivación desde el panel)
+# ─────────────────────────────────────────────────────────────────────────
+# El alta de coach NO recibe contraseña del admin: el backend genera una
+# provisional aleatoria (`api/v1/usuarios.generar_password_provisional`), guarda
+# sólo su hash y la manda acá. El copy tiene que dejar claro que la cuenta es de
+# COACH (no de alumno), mostrar el correo de acceso, la contraseña provisional y
+# las disciplinas asignadas, y llevar al login con un botón sin ambigüedad.
+def render_email_credenciales_coach(nombre: str, correo: str, password: str,
+                                    disciplinas=None, link: str = None) -> tuple:
+    """Renderiza `(asunto, html)` del correo de credenciales de un COACH.
+
+    Fuente ÚNICA del copy: la usan el envío real (`enviar_email_credenciales_coach`)
+    y los tests, así el coach recibe exactamente el texto esperado. Pasa por
+    `_template()` como todos los correos del sistema (encabezado de marca, botón
+    naranja y pie con el contacto del box), no arma su propio HTML.
+
+    `disciplinas` = nombres de las disciplinas ACTIVAS del coach. Sin ninguna, el
+    cuerpo lo dice explícitamente (el admin todavía no se las asignó): es la
+    diferencia entre "no tienes disciplinas" y "el correo no las muestra".
+    """
+    nombre = (nombre or "").strip() or "Coach"
+    correo = (correo or "").strip()
+    # Lista limpia: sin None ni cadenas vacías (una disciplina borrada no puede
+    # pintar "None" en el correo).
+    disciplinas = [str(d).strip() for d in (disciplinas or [])
+                   if d is not None and str(d).strip()]
+
+    if disciplinas:
+        detalle_disciplinas = ", ".join(_escape_html(d) for d in disciplinas)
+        bloque_disciplinas = (
+            f"<strong>Disciplinas asignadas:</strong> {detalle_disciplinas}")
+    else:
+        bloque_disciplinas = (
+            "<strong>Disciplinas asignadas:</strong> todavía no tienes ninguna "
+            "asignada; el administrador del box las carga y con ellas aparecen tus "
+            "clases en el panel.")
+
+    asunto = f"Tu cuenta de coach en Urban Training Box, {nombre.split()[0]} 🔑"
+    titulo = "Tu cuenta de COACH está lista"
+    saludo = (f"Hola {_escape_html(nombre.split()[0])}, el box te creó una cuenta de "
+              "<strong>COACH</strong> en Urban Training Box (no es una cuenta de "
+              "alumno) y ya puedes entrar.")
+    # Sin <p> propios: `_template` mete `cuerpo` dentro de un <p> con el estilo del
+    # sistema (un <p> anidado se auto-cierra y el texto pierde el color). Se
+    # separan los bloques con <br/>, igual que el resto de los correos.
+    cuerpo = (
+        f"<strong>Rol:</strong> Coach<br/>"
+        f"{bloque_disciplinas}<br/><br/>"
+        f"<strong>Correo de acceso:</strong> {_escape_html(correo)}<br/>"
+        f"<strong>Contraseña provisional:</strong> "
+        f"{_escape_html(str(password or ''))}<br/><br/>"
+        "Copia la contraseña, toca el botón y entra con esos datos. En tu primer "
+        "ingreso el sistema te va a pedir cambiarla (es obligatorio); después verás "
+        "directo el panel del coach con las clases de tus disciplinas."
+    )
+    html = _template(titulo, saludo, cuerpo, "Entrar a mi panel de coach",
+                     link or url_frontend("/login"))
+    return asunto, html
+
+
+def enviar_email_credenciales_coach(nombre: str, correo: str, password: str,
+                                    disciplinas=None, link: str = None,
+                                    tenant_id: int = None,
+                                    coach_id: int = None) -> bool:
+    """Manda al COACH sus credenciales provisionales (best-effort en el llamador).
+
+    `coach_id` sólo se usa para dejar rastro en el log; la fila de
+    `notificaciones_enviadas` se scopea con `tenant_id` y `destinatario_rol="coach"`
+    (el coach NO es un alumno: `alumno_id` va en `None`).
+    """
+    if not correo:
+        return False
+    asunto, html = render_email_credenciales_coach(
+        nombre, correo, password, disciplinas, link or url_frontend("/login"))
+    ok = _enviar(correo, asunto, html, None, tipo="credenciales_coach",
+                 destinatario_nombre=nombre, destinatario_rol="coach",
+                 tenant_id=tenant_id)
+    logger.info(
+        f"[credenciales_coach] {'EXITOSO' if ok else 'FALLIDO'} -> {correo} "
+        f"(coach_id={coach_id}, disciplinas={len(disciplinas or [])})")
+    return ok
 
 
 # ─────────────────────────────────────────────────────────────────────────
