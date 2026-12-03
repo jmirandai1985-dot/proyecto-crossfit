@@ -3,7 +3,7 @@
 Qué fija este archivo (integración contra la MISMA rama TEST que ve la API, con
 Mercado Pago mockeado: `httpx.MockTransport`, nunca sale a la red):
 
-  1. Cobro APROBADO por primera vez: 1 aviso `cobro_aprobado` + 1 correo.
+  1. Cobro APROBADO con la renovación APLICADA: 1 comprobante (aviso + correo).
   2. El MISMO cobro aprobado otra vez (reintento de MP): no se repite nada.
   3. Cobro RECHAZADO: 1 aviso `cobro_rechazado` (texto neutro) + 1 correo.
   4. Reintento del mismo cobro rechazado: no se repite nada.
@@ -13,6 +13,10 @@ Mercado Pago mockeado: `httpx.MockTransport`, nunca sale a la red):
      revierte el negocio).
   8. Ningún tipo nuevo pasa de 20 caracteres (`notificaciones.tipo`) ni de 50
      (`notificaciones_enviadas.tipo`), y coincide con el que espera la campana.
+  9. Cobro aprobado con la renovación PENDIENTE: el webhook NO manda comprobante.
+ 10. La CONCILIACIÓN lo manda al aplicar la renovación, con la FECHA NUEVA.
+ 11. Dos pasadas de la conciliación: un solo comprobante (marca del pago).
+ 12. Si el correo del job falla, la renovación queda aplicada igual.
 
 `EMAIL_MODO=noop`: `email_service` NO abre SMTP y registra el intento como
 `simulado` en `notificaciones_enviadas`; esa fila es la que cuenta como "correo".
@@ -44,8 +48,9 @@ from app.models.usuario import RolUsuario, Usuario                 # noqa: E402
 from app.services import email_service                             # noqa: E402
 from app.services import suscripciones_mp                          # noqa: E402
 from app.utils.santiago import (                                   # noqa: E402
-    fin_de_plan_chile, fin_del_dia_chile, hoy_santiago,
+    fecha_chile, fin_de_plan_chile, fin_del_dia_chile, hoy_santiago,
 )
+from maintenance.reconciliar_renovaciones_mp import reconciliar     # noqa: E402
 
 TENANT_ID = 1
 TOKEN_MP = "token-de-prueba-avisos-cobro"
@@ -320,6 +325,11 @@ def test_cobro_aprobado_avisa_una_vez(cliente, db, crear_escenario):
     assert correos[0].estado == "simulado"          # EMAIL_MODO=noop
     assert correos[0].destinatario_correo == escenario["correo"]
 
+    # El comprobante quedó marcado en el PAGO: es lo que evita el duplicado.
+    pago = _pagos(db, usuario_id)[0]
+    assert pago.detalle_json["renovacion_aplicada"] is True
+    assert pago.detalle_json["comprobante_enviado"] is True
+
 
 # ── 2. Reintento del mismo cobro aprobado ───────────────────────────────────
 def test_el_reintento_del_cobro_aprobado_no_repite_el_aviso(
@@ -462,3 +472,122 @@ def test_los_tipos_nuevos_entran_en_las_columnas():
     for tipo in tipos:
         assert len(tipo) <= largo_notificacion, tipo
         assert len(tipo) <= largo_correo, tipo
+
+
+# ── 9. Renovación PENDIENTE: el webhook NO manda el comprobante ─────────────
+def test_cobro_con_renovacion_pendiente_no_manda_comprobante(
+        cliente, db, crear_escenario, monkeypatch):
+    """Si la renovación falla, el cobro queda guardado pero el comprobante no sale."""
+    escenario = crear_escenario(plan_creditos=8, creditos_suscripcion=0)
+    usuario_id = escenario["usuario"].id
+
+    def _explota(*_args, **_kwargs):
+        raise RuntimeError("fallo simulado en la renovación")
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado", _explota)
+
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+
+    pagos = _pagos(db, usuario_id)
+    assert len(pagos) == 1                          # el cobro NO se pierde
+    assert pagos[0].detalle_json["renovacion_aplicada"] is False
+    assert pagos[0].detalle_json.get("comprobante_enviado") is None
+    # Ni campana ni correo: el periodo todavía no se extendió.
+    assert _notificaciones(db, usuario_id) == []
+    assert _correos(db, usuario_id) == []
+    assert _suscripcion(
+        db, escenario["suscripcion"].id).fecha_expiracion == (
+            escenario["vencimiento_previo"])
+
+
+# ── 10. La conciliación manda el comprobante al aplicar la renovación ───────
+def test_la_conciliacion_manda_el_comprobante_con_la_fecha_nueva(
+        cliente, db, crear_escenario, monkeypatch):
+    """El comprobante sale cuando el job nocturno aplica la renovación pendiente."""
+    escenario = crear_escenario(plan_creditos=8, creditos_suscripcion=0)
+    usuario_id = escenario["usuario"].id
+    suscripcion_id = escenario["suscripcion"].id
+
+    def _explota(*_args, **_kwargs):
+        raise RuntimeError("fallo simulado en la renovación")
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado", _explota)
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+    assert _notificaciones(db, usuario_id) == []
+    assert _correos(db, usuario_id) == []
+
+    # "Se arregla" la renovación y corre el job nocturno.
+    monkeypatch.undo()
+    resumen = reconciliar(tenant_id=TENANT_ID, aplicar=True)
+    assert resumen["errores"] == 0
+
+    nueva = fin_de_plan_chile(hoy_santiago(), escenario["plan"].duracion_dias)
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == nueva
+    pago = _pagos(db, usuario_id)[0]
+    assert pago.detalle_json["renovacion_aplicada"] is True
+    assert pago.detalle_json["comprobante_enviado"] is True
+
+    avisos = _notificaciones(db, usuario_id, "cobro_aprobado")
+    assert len(avisos) == 1
+    # La fecha del comprobante es la NUEVA (la que dejó la renovación).
+    assert f"{fecha_chile(nueva):%d/%m/%Y}" in avisos[0].mensaje
+    assert len(_correos(db, usuario_id, "cobro_aprobado")) == 1
+
+
+# ── 11. La conciliación no repite el comprobante ────────────────────────────
+def test_la_conciliacion_no_repite_el_comprobante(
+        cliente, db, crear_escenario, monkeypatch):
+    """Dos pasadas del job nocturno: renovación y comprobante, una sola vez."""
+    escenario = crear_escenario()
+    usuario_id = escenario["usuario"].id
+
+    def _explota(*_args, **_kwargs):
+        raise RuntimeError("fallo simulado en la renovación")
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado", _explota)
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+    monkeypatch.undo()
+
+    primera = reconciliar(tenant_id=TENANT_ID, aplicar=True)
+    assert primera["renovados"] >= 1
+    assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
+
+    # Segunda pasada: el cobro ya no está pendiente, así que no hay comprobante nuevo.
+    segunda = reconciliar(tenant_id=TENANT_ID, aplicar=True)
+    assert segunda["renovados"] == 0
+    assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
+    assert len(_correos(db, usuario_id, "cobro_aprobado")) == 1
+
+
+# ── 12. El correo del job falla: la renovación queda aplicada igual ─────────
+def test_fallo_del_correo_en_la_conciliacion_no_revierte_la_renovacion(
+        cliente, db, crear_escenario, monkeypatch):
+    """Un SMTP caído no deshace la renovación que el job acaba de aplicar."""
+    escenario = crear_escenario(plan_creditos=8, creditos_suscripcion=0)
+    usuario_id = escenario["usuario"].id
+    suscripcion_id = escenario["suscripcion"].id
+
+    def _explota_renovacion(*_args, **_kwargs):
+        raise RuntimeError("fallo simulado en la renovación")
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado",
+                        _explota_renovacion)
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+    monkeypatch.undo()
+
+    def _explota_correo(*_args, **_kwargs):
+        raise RuntimeError("SMTP caído (simulado)")
+
+    monkeypatch.setattr(email_service, "send_cobro_aprobado", _explota_correo)
+
+    resumen = reconciliar(tenant_id=TENANT_ID, aplicar=True)
+    assert resumen["errores"] == 0          # el correo no es un error del job
+
+    nueva = fin_de_plan_chile(hoy_santiago(), escenario["plan"].duracion_dias)
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == nueva
+    pago = _pagos(db, usuario_id)[0]
+    assert pago.detalle_json["renovacion_aplicada"] is True
+    assert pago.detalle_json["comprobante_enviado"] is True
+    # El aviso de la campana sí quedó; el correo no (y no se reintenta).
+    assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
+    assert _correos(db, usuario_id) == []

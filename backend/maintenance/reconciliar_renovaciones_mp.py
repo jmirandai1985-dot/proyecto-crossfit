@@ -11,6 +11,9 @@ repondría el cupo, ni devolvería el acceso.
 
 La renovación pendiente la reintentan (a) el próximo aviso del mismo cobro
 (`procesar_cobro` detecta la marca en `false`) y (b) este job, una vez al día.
+Cuando este job aplica la renovación manda también el COMPROBANTE del cobro
+(campana + correo, con la fecha nueva) si el webhook no lo hizo antes: el alumno
+nunca recibe un comprobante de un periodo que todavía no se extendió, ni dos veces.
 
 USO
 ---
@@ -49,7 +52,7 @@ from app.models.pago import Pago
 from app.models.suscripcion import Suscripcion
 from app.services.suscripciones_mp import (
     CLAVE_RENOVACION_APLICADA, PREFIJO_COBRO_AUTORIZADO, RENOVACION_PENDIENTE,
-    estado_renovacion, renovar_cobro_aprobado,
+    avisar_comprobante_cobro, estado_renovacion, renovar_cobro_aprobado,
 )
 from app.utils.santiago import fecha_chile
 
@@ -126,6 +129,10 @@ def _conciliar_pago(pago_id: int, aplicar: bool) -> dict:
             return detalle
         detalle["resultado"] = "renovado"
         detalle["fecha_despues"] = fecha_chile(resultado["fecha_expiracion"])
+        # Comprobante del cobro: la renovación recién quedó aplicada, así que el
+        # alumno recibe el correo con la FECHA NUEVA. Si el webhook ya lo mandó (o
+        # si otra pasada lo hizo), el helper lo saltea: una sola vez por cobro.
+        avisar_comprobante_cobro(db, pago, suscripcion)
         return detalle
     except Exception as error:  # noqa: BLE001 - un cobro no puede frenar al resto
         db.rollback()

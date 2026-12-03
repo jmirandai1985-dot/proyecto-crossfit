@@ -149,6 +149,12 @@ def _borrar(db, datos):
         print(f"\n[WARN] no se pudo releer el escenario de conciliación: {error}")
         return
     try:
+        # Primero lo que apunta al usuario (FKs): los AVISOS del comprobante que
+        # escribe la renovación (campana y correo) y los cobros.
+        db.execute(text("DELETE FROM notificaciones WHERE alumno_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM notificaciones_enviadas WHERE alumno_id = :u"),
+                   {"u": usuario_id})
         db.execute(text("DELETE FROM pagos WHERE usuario_id = :u"),
                    {"u": usuario_id})
         db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :u"),
@@ -159,6 +165,32 @@ def _borrar(db, datos):
     except Exception as error:  # pragma: no cover - sólo si el test rompe la BD
         db.rollback()
         print(f"\n[WARN] no se pudo limpiar el escenario de conciliación: {error}")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sin_restos_de_corridas_anteriores(db):
+    """Purga escenarios que dejó una corrida anterior cortada (mismo correo).
+
+    La renovación ahora crea también avisos (`notificaciones`), así que si el
+    cleanup de un test se interrumpe las filas quedan y la FK impide borrar el
+    usuario. Se limpia SOLO lo que crea este archivo (correo `rec.mp.*@…`).
+    """
+    correos = ("SELECT id FROM usuarios "
+               "WHERE correo LIKE 'rec.mp.%@reconciliacion-test.com'")
+    planes = ("SELECT id FROM planes "
+              "WHERE nombre LIKE 'Plan conciliación MP %'")
+    for tabla, columna, sub in (
+        ("notificaciones", "alumno_id", correos),
+        ("notificaciones_enviadas", "alumno_id", correos),
+        ("pagos", "usuario_id", correos),
+        ("suscripciones", "usuario_id", correos),
+    ):
+        db.execute(text(f"DELETE FROM {tabla} WHERE {columna} IN ({sub})"))
+    db.execute(text(f"DELETE FROM usuarios WHERE id IN ({correos})"))
+    db.execute(text(f"DELETE FROM planes WHERE id IN ({planes})"))
+    db.commit()
+    yield
+
 
 
 @pytest.fixture

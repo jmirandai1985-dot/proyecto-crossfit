@@ -106,8 +106,11 @@ AVISOS AL ALUMNO (campana + correo)
 `procesar_cobro` y `procesar_preapproval` avisan al alumno de lo que le importa de
 su cobro automático:
 
-  * `cobro_aprobado` — comprobante con monto, plan y fecha nueva (sólo la PRIMERA
-    aprobación de ese cobro: el gate es `pagado_en`);
+  * `cobro_aprobado` — comprobante con monto, plan y fecha nueva. Sale UNA sola vez
+    por cobro y SÓLO cuando la renovación de ese cobro quedó APLICADA
+    (`renovacion_aplicada = true`): mientras está pendiente el periodo todavía no se
+    extendió, así que el comprobante lo manda la conciliación diaria al aplicarla
+    (`avisar_comprobante_cobro` + marca `comprobante_enviado`);
   * `cobro_rechazado` — el cobro no se completó (texto neutro: MP reintenta solo);
   * `susc_cancelada` / `suscripcion_pausada` — MP canceló o pausó el cobro
     automático y la suscripción quedó `inactiva`.
@@ -173,6 +176,10 @@ PREFIJO_COBRO_AUTORIZADO = "ap:"
 #                cobro que nunca estuvo aprobado): NINGÚN camino lo reintenta.
 CLAVE_RENOVACION_APLICADA = "renovacion_aplicada"
 CLAVE_RENOVACION_ERROR = "renovacion_error"
+# Comprobante del cobro aprobado: se manda UNA sola vez por cobro, y sólo cuando la
+# renovación ya quedó aplicada (ver `avisar_comprobante_cobro`). Misma mecánica:
+# una clave en el JSONB, sin columnas nuevas.
+CLAVE_COMPROBANTE_ENVIADO = "comprobante_enviado"
 
 RENOVACION_APLICADA = "aplicada"
 RENOVACION_PENDIENTE = "pendiente"
@@ -561,6 +568,29 @@ def _marcar_renovacion(pago: Pago, *, aplicada: bool,
     pago.detalle_json = datos
 
 
+def comprobante_enviado(pago: Pago) -> bool:
+    """¿Ya se le mandó al alumno el comprobante de ESTE cobro?
+
+    Clave `comprobante_enviado` de `pagos.detalle_json` (JSONB, sin cambios de
+    esquema), igual que `renovacion_aplicada`. Es lo que evita el comprobante
+    duplicado cuando el mismo cobro pasa por el webhook (MP reintenta) y por la
+    conciliación diaria.
+    """
+    datos = pago.detalle_json if isinstance(pago.detalle_json, dict) else {}
+    return datos.get(CLAVE_COMPROBANTE_ENVIADO) is True
+
+
+def _marcar_comprobante(pago: Pago, *, enviado: bool = True) -> None:
+    """Deja `comprobante_enviado` en `detalle_json`. NO commitea.
+
+    ⚠️ Igual que `_marcar_renovacion`: la columna es JSONB sin `MutableDict`, así
+    que se asigna SIEMPRE un dict NUEVO o el cambio no se persiste.
+    """
+    datos = dict(pago.detalle_json) if isinstance(pago.detalle_json, dict) else {}
+    datos[CLAVE_COMPROBANTE_ENVIADO] = bool(enviado)
+    pago.detalle_json = datos
+
+
 def procesar_cobro(db: Session, cobro: dict) -> str:
     """Registra un `authorized_payment` (cobro recurrente) en `pagos`.
 
@@ -621,12 +651,18 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
                  .first())
     if existente is not None:
         marca_antes = estado_renovacion(existente)
+        comprobante_antes = comprobante_enviado(existente)
         if existente.estado == estado:
             # 2) MISMO estado: el aviso es un reintento de MP. Si la renovación quedó
             # PENDIENTE (el pago se guardó y la renovación falló), este aviso es la
             # oportunidad de completarla, SIN volver a registrar el cobro.
             if estado == "aprobado" and marca_antes == RENOVACION_PENDIENTE:
-                if renovar_cobro_aprobado(db, existente, suscripcion) is not None:
+                renovado = renovar_cobro_aprobado(
+                    db, existente, suscripcion) is not None
+                if renovado:
+                    # La renovación recién se aplicó acá: el comprobante sale ahora
+                    # (una sola vez por cobro; el helper respeta la marca).
+                    avisar_comprobante_cobro(db, existente, suscripcion)
                     return RESULTADO_RENOVACION_REINTENTADA
                 return RESULTADO_RENOVACION_FALLIDA
             logger.info(
@@ -653,6 +689,11 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             _marcar_renovacion(existente, aplicada=True)
         elif estado == "aprobado":
             _marcar_renovacion(existente, aplicada=False)
+        if comprobante_antes:
+            # El comprobante ya se mandó: `_completar_pago` reescribió el JSON con el
+            # snapshot de MP, así que la marca se vuelve a poner (si no, un reintento
+            # mandaría el comprobante otra vez).
+            _marcar_comprobante(existente, enviado=True)
         # 1a) El estado del COBRO se guarda en su transacción, ANTES de renovar.
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
@@ -665,9 +706,9 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         if (estado == "aprobado"
                 and estado_renovacion(existente) == RENOVACION_PENDIENTE):
             renovado = renovar_cobro_aprobado(db, existente, suscripcion) is not None
-            if not ya_pagado:
-                # PRIMERA aprobación de este cobro: comprobante (campana + correo).
-                _avisar_cobro_aprobado(db, existente, suscripcion)
+            # Comprobante: sólo si la renovación quedó aplicada; el helper además
+            # garantiza un solo envío por cobro (marca `comprobante_enviado`).
+            avisar_comprobante_cobro(db, existente, suscripcion)
             if not renovado:
                 return RESULTADO_RENOVACION_FALLIDA
         return RESULTADO_COBRO_ACTUALIZADO
@@ -715,9 +756,10 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
 
     # 1b/1c/1d) Renovación en su propia transacción (ver `renovar_cobro_aprobado`).
     renovado = renovar_cobro_aprobado(db, pago, suscripcion) is not None
-    # Comprobante: PRIMERA aprobación de este cobro, después de la renovación para
-    # que la fecha del aviso sea la nueva (si falló, la que hoy vale).
-    _avisar_cobro_aprobado(db, pago, suscripcion)
+    # Comprobante: sólo si la renovación recién quedó APLICADA. Si quedó pendiente
+    # no se avisa nada: lo manda la conciliación diaria al aplicarla, con la fecha
+    # nueva, así el correo nunca anuncia un periodo que todavía no se extendió.
+    avisar_comprobante_cobro(db, pago, suscripcion)
     return RESULTADO_COBRO_REGISTRADO if renovado else RESULTADO_RENOVACION_FALLIDA
 
 
@@ -1069,16 +1111,44 @@ def _avisar_alumno(db: Session, *, usuario, tipo: str, mensaje: str,
             tipo, usuario.id, error)
 
 
-def _avisar_cobro_aprobado(db: Session, pago: Pago,
-                           suscripcion: Suscripcion) -> None:
-    """Comprobante del cobro mensual APROBADO: campana + correo.
+def avisar_comprobante_cobro(db: Session, pago: Pago,
+                             suscripcion: Suscripcion) -> bool:
+    """Comprobante del cobro mensual APROBADO: UNA vez y sólo si ya renovó.
 
-    Sólo para la PRIMERA aprobación de ese cobro (el gate `pagado_en` lo decide en
-    `procesar_cobro`) y después del commit + del intento de renovación, que es lo que
-    deja la fecha nueva en `fecha_expiracion`. Si la renovación quedó pendiente, el
-    correo muestra la fecha que hoy vale (el periodo se reintenta solo).
+    Dos condiciones, en este orden:
+
+    1. la renovación de ESE cobro quedó APLICADA (`renovacion_aplicada = true`). Si
+       quedó pendiente todavía no hay periodo nuevo que comprobar, así que NO se
+       avisa nada: el comprobante lo manda la conciliación diaria
+       (`maintenance/reconciliar_renovaciones_mp.py`) cuando aplica la renovación,
+       con la fecha nueva;
+    2. el comprobante no se mandó antes (`comprobante_enviado` en `detalle_json`):
+       un reintento del webhook o una segunda pasada de la conciliación no repiten
+       ni la campana ni el correo.
+
+    La marca se guarda ANTES de enviar: el comprobante es "una sola vez por cobro"
+    y un fallo de SMTP no se reintenta (mismo criterio que el resto de los avisos).
+    Best-effort: cualquier error se loguea y NUNCA revierte el cobro ni la
+    renovación (la sesión y su rollback son del llamador).
+
+    Devuelve True si mandó el comprobante en esta llamada.
     """
+    referencia = getattr(pago, "external_reference", "?")
     try:
+        if estado_renovacion(pago) != RENOVACION_APLICADA:
+            logger.info(
+                "MP suscripciones: el cobro %s todavía no renovó; el comprobante "
+                "sale cuando la renovación se aplique", referencia)
+            return False
+        if comprobante_enviado(pago):
+            logger.info(
+                "MP suscripciones: el comprobante del cobro %s ya se había enviado",
+                referencia)
+            return False
+
+        _marcar_comprobante(pago, enviado=True)
+        db.commit()
+
         usuario, plan = _usuario_y_plan(
             db, getattr(pago, "usuario_id", None),
             getattr(suscripcion, "plan_id", None))
@@ -1091,9 +1161,11 @@ def _avisar_cobro_aprobado(db: Session, pago: Pago,
         _avisar_alumno(db, usuario=usuario, tipo=TIPO_AVISO_COBRO_APROBADO,
                        mensaje=mensaje, nombre_plan=nombre_plan,
                        monto_txt=monto_txt, vence_txt=vence_txt)
+        return True
     except Exception as error:  # pragma: no cover - best-effort
-        logger.warning("MP suscripciones: aviso del cobro %s omitido: %s",
-                       getattr(pago, "external_reference", "?"), error)
+        logger.warning("MP suscripciones: comprobante del cobro %s omitido: %s",
+                       referencia, error)
+        return False
 
 
 def _avisar_cobro_rechazado(db: Session, pago: Pago,
