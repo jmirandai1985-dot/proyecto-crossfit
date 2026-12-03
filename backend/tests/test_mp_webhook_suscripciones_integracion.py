@@ -18,6 +18,38 @@ Qué se verifica, con filas REALES en `suscripciones` y `pagos`:
    (`da_acceso_hoy`), aunque su `fecha_expiracion` siga en el futuro.
 5. Un preapproval que MP no conoce (404): 200, sin filas nuevas.
 
+El PERIODO del plan (cobro recurrente) tiene sus propios casos, con fechas fijas:
+
+6. Cobro `aprobado`: `fecha_expiracion` se corre un periodo con la MISMA regla
+   que el resto del sistema (`fin_de_plan_chile`) y una suscripción vencida
+   vuelve a dar acceso (`da_acceso_hoy`). El ancla es
+   `max(vencimiento actual, hoy)`: ni quita días ni regala los de un cobro
+   atrasado.
+7. El MISMO aviso 3 veces (y el paso `en_proceso` -> `aprobado`): UNA fila en
+   `pagos` y UNA sola extensión.
+8. Cobro `rejected`: la fecha no se mueve.
+9. Autorización directa del `preapproval` (sin cola): `_abrir_periodo` sigue
+   fijando el primer periodo y sus reintentos no lo abren dos veces.
+10. Plan con cupo: el cobro REPONE `creditos_disponibles` al valor del plan (no
+    acumula, lo sobrante se pierde); un plan ILIMITADO no cambia. `creditos_totales`
+    no se toca.
+11. `_extender_periodo` puro, con fechas fijas, cruzando el cambio de hora de
+    Chile (2026-09-06): el día de vencimiento esperado.
+
+La RENOVACIÓN por cobro (`_renovar_por_cobro_aprobado`) tiene además:
+
+12. Cobro sobre una `inactiva` de MP (`mp_estado` `cancelled`/`paused`): vuelve a
+    `activo` y da acceso hoy.
+13. Cobro sobre una `inactiva` del BOX (`mp_estado` distinto o vacío): sigue
+    `inactiva`, sin acceso.
+14. Sin otro cobro, al vencer la fecha el job REAL
+    (`maintenance/marcar_plan_vencido.marcar_vencidos`) la deja `vencido`: no hay
+    renovación automática.
+15. Un fallo en la RENOVACIÓN no pierde el cobro: el pago queda guardado con
+    `detalle_json["renovacion_aplicada"] = false` y la fecha y el cupo no cambian.
+16. El reintento del mismo cobro completa la renovación pendiente (sin duplicar el
+    pago); con la marca ya en `true` responde `duplicado` y no renueva de nuevo.
+
 Seguridad: el fixture `db` falla cerrado si `DATABASE_URL` no es una branch de
 TEST, y el escenario borra TODO lo que crea (aunque el test falle).
 
@@ -25,8 +57,9 @@ TEST, y el escenario borra TODO lo que crea (aunque el test falle).
 """
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -44,6 +77,10 @@ from app.models.pago import Pago                                   # noqa: E402
 from app.models.plan import Plan                                   # noqa: E402
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion   # noqa: E402
 from app.models.usuario import RolUsuario, Usuario                 # noqa: E402
+from app.services import suscripciones_mp                          # noqa: E402
+from app.utils.santiago import (                                   # noqa: E402
+    fecha_chile, fin_de_plan_chile, fin_del_dia_chile, hoy_santiago,
+)
 
 TENANT_ID = 1
 TOKEN_MP = "token-de-prueba-suscripciones"
@@ -119,11 +156,23 @@ def mercadopago_falso():
     parche.undo()
 
 
-@pytest.fixture
-def escenario(db):
-    """Alumno + plan + suscripción del test. Se borran SIEMPRE al final."""
+def _crear_escenario(db, *, plan_creditos=8, es_ilimitado=False,
+                     creditos_suscripcion=None, duracion_dias=30,
+                     estado=EstadoSuscripcion.pendiente, fecha_inicio=None,
+                     fecha_expiracion=None, con_preapproval=False,
+                     mp_estado=None):
+    """Alumno + plan + suscripción del test (NO limpia: eso lo hace el fixture).
+
+    `estado` y `fecha_expiracion` los fija cada test porque el PERIODO del plan es
+    justamente lo que se prueba. `creditos_suscripcion` queda en NULL por defecto
+    (lo mismo que hacía el fixture de siempre). `con_preapproval` guarda el
+    `mp_preapproval_id` desde el alta: es lo que necesita el aviso de un COBRO para
+    encontrar la fila (en el flujo normal lo completa el aviso del `preapproval`).
+    `mp_estado` es la traza del último `preapproval.status` de MP: distingue una
+    `inactiva` de MP (`cancelled`/`paused`) de una baja del box.
+    """
     sufijo = _sufijo()
-    ahora = datetime.now(timezone.utc)
+    ahora = fecha_inicio or datetime.now(timezone.utc)
 
     usuario = Usuario(
         tenant_id=TENANT_ID, rut=_rut_valido(),
@@ -136,40 +185,76 @@ def escenario(db):
 
     plan = Plan(
         tenant_id=TENANT_ID, nombre=f"Plan MP webhook {sufijo}",
-        creditos=8, es_ilimitado=False, precio_clp=44000, duracion_dias=30,
-        activo=True, es_comercial=True, es_estudiante=False,
-        requiere_certificado_estudiante=False)
+        creditos=plan_creditos, es_ilimitado=es_ilimitado, precio_clp=44000,
+        duracion_dias=duracion_dias, activo=True, es_comercial=True,
+        es_estudiante=False, requiere_certificado_estudiante=False)
     db.add(plan)
     db.flush()
 
+    preapproval_id = f"preap-{sufijo}"
     suscripcion = Suscripcion(
         tenant_id=TENANT_ID, usuario_id=usuario.id, plan_id=plan.id,
-        estado=EstadoSuscripcion.pendiente, fecha_inicio=ahora,
-        fecha_expiracion=ahora + timedelta(days=30))
+        estado=estado,
+        creditos_totales=creditos_suscripcion,
+        creditos_disponibles=creditos_suscripcion,
+        fecha_inicio=ahora,
+        fecha_expiracion=fecha_expiracion or (ahora + timedelta(days=duracion_dias)),
+        mp_preapproval_id=preapproval_id if con_preapproval else None,
+        mp_estado=mp_estado)
     db.add(suscripcion)
     db.commit()
 
-    preapproval_id = f"preap-{sufijo}"
-    cobro_id = f"apcobro-{sufijo}"
-    datos = {
+    return {
         "usuario": usuario, "plan": plan, "suscripcion": suscripcion,
         "correo": usuario.correo, "preapproval_id": preapproval_id,
-        "cobro_id": cobro_id,
+        "cobro_id": f"apcobro-{sufijo}",
     }
-    yield datos
 
+
+def _borrar_escenario(db, datos):
+    """Borra TODO lo que creó `_crear_escenario`, aunque el test haya fallado."""
     db.rollback()
     try:
+        usuario_id = int(datos["usuario"].id)
+        plan_id = int(datos["plan"].id)
+    except Exception as error:  # pragma: no cover - sólo si el test rompió la BD
+        db.rollback()
+        print(f"\n[WARN] no se pudo releer el escenario del webhook MP: {error}")
+        return
+    try:
         db.execute(text("DELETE FROM pagos WHERE usuario_id = :u"),
-                   {"u": usuario.id})
+                   {"u": usuario_id})
         db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :u"),
-                   {"u": usuario.id})
-        db.execute(text("DELETE FROM usuarios WHERE id = :u"), {"u": usuario.id})
-        db.execute(text("DELETE FROM planes WHERE id = :p"), {"p": plan.id})
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM usuarios WHERE id = :u"), {"u": usuario_id})
+        db.execute(text("DELETE FROM planes WHERE id = :p"), {"p": plan_id})
         db.commit()
     except Exception as error:  # pragma: no cover - sólo si el test rompe la BD
         db.rollback()
         print(f"\n[WARN] no se pudo limpiar el escenario del webhook MP: {error}")
+
+
+@pytest.fixture
+def escenario(db):
+    """Alumno + plan + suscripción del test. Se borran SIEMPRE al final."""
+    datos = _crear_escenario(db)
+    yield datos
+    _borrar_escenario(db, datos)
+
+
+@pytest.fixture
+def crear_escenario(db):
+    """Fábrica del MISMO escenario con otro plan o con otras fechas."""
+    creados = []
+
+    def _crear(**parametros):
+        datos = _crear_escenario(db, **parametros)
+        creados.append(datos)
+        return datos
+
+    yield _crear
+    for datos in creados:
+        _borrar_escenario(db, datos)
 
 
 # ── Utilidades del test ──────────────────────────────────────────────────────
@@ -337,3 +422,527 @@ def test_cobro_de_un_preapproval_sin_suscripcion_no_registra_nada(
     assert respuesta.status_code == 200, respuesta.text
     assert respuesta.json()["resultado"] == "sin_suscripcion"
     assert _pagos(db, escenario["usuario"].id) == []
+
+
+# ── PERIODO del plan: un cobro aprobado corre `fecha_expiracion` ────────────
+def _acceso_hoy(db, suscripcion_id) -> bool:
+    """¿La suscripción DA ACCESO hoy? (la MISMA definición que usan los endpoints)."""
+    db.expire_all()
+    return (db.query(Suscripcion.id)
+            .filter(Suscripcion.id == suscripcion_id,
+                    da_acceso_hoy(Suscripcion.estado,
+                                  Suscripcion.fecha_expiracion))
+            .first() is not None)
+
+
+def _avisar_cobro(cliente, escenario, cobro_id=None, **extra) -> str:
+    """Avisa UN cobro (aprobado salvo `extra`) y devuelve el `resultado` del webhook."""
+    cobro_id = cobro_id or escenario["cobro_id"]
+    RESPUESTAS[f"/authorized_payments/{cobro_id}"] = _cobro(
+        dict(escenario, cobro_id=cobro_id), **extra)
+    respuesta = _avisar(cliente, "subscription_authorized_payment", cobro_id)
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()["resultado"]
+
+
+def test_cobro_aprobado_de_un_plan_vencido_vuelve_a_dar_acceso(
+        cliente, db, crear_escenario):
+    """El bug: el periodo terminó, MP cobró el siguiente y el acceso se perdía."""
+    hoy = hoy_santiago()
+    vencimiento_previo = hoy - timedelta(days=3)
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(vencimiento_previo),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+    assert _acceso_hoy(db, suscripcion_id) is False          # vencida: sin acceso
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, suscripcion_id)
+    # El periodo ya venció, así que el ancla es HOY (no se regalan los 3 días de
+    # atraso) y el vencimiento es el mismo que daría cualquier otro alta/renovación.
+    esperado = fin_de_plan_chile(max(vencimiento_previo, hoy),
+                                 escenario["plan"].duracion_dias)
+    assert suscripcion.fecha_expiracion == esperado
+    assert fecha_chile(suscripcion.fecha_expiracion) == fecha_chile(esperado)
+    assert _acceso_hoy(db, suscripcion_id) is True           # vuelve el acceso
+
+    # Estado y fecha de inicio quedan como estaban; el CUPO sí vuelve con el periodo
+    # nuevo (regla de negocio: las clases no se acumulan).
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    assert fecha_chile(suscripcion.fecha_inicio) == fecha_chile(
+        escenario["suscripcion"].fecha_inicio)
+    assert suscripcion.creditos_disponibles == escenario["plan"].creditos
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+
+
+def test_cobro_con_el_periodo_vigente_no_pierde_los_dias_que_quedaban(
+        cliente, db, crear_escenario):
+    """Un cobro que llega ANTES del vencimiento suma desde el vencimiento real."""
+    hoy = hoy_santiago()
+    vencimiento_previo = hoy + timedelta(days=12)
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(vencimiento_previo),
+        con_preapproval=True)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        vencimiento_previo, escenario["plan"].duracion_dias)
+
+
+def test_tres_avisos_del_mismo_cobro_extienden_una_sola_vez(
+        cliente, db, crear_escenario):
+    """MP reintenta cada 15 min: el mismo cobro no puede pagar dos periodos."""
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy_santiago() - timedelta(days=1)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+    extendida = _suscripcion(db, suscripcion_id).fecha_expiracion
+
+    for _ in range(2):
+        assert _avisar_cobro(cliente, escenario) == "duplicado"
+        assert _suscripcion(db, suscripcion_id).fecha_expiracion == extendida
+
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+
+
+def test_cobro_que_pasa_de_en_proceso_a_aprobado_extiende_una_sola_vez(
+        cliente, db, crear_escenario):
+    """La fila de `pagos` ya existe: la extensión se decide por `pagado_en`."""
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy_santiago() - timedelta(days=2)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+    antes = _suscripcion(db, suscripcion_id).fecha_expiracion
+
+    # Primero el aviso del INTENTO de cobro (sin `payment`: todavía no hay plata).
+    assert _avisar_cobro(cliente, escenario, status="processed",
+                         payment=None) == "cobro_registrado"
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == antes
+
+    # Después el MISMO cobro ya aprobado: acá se extiende (`pagado_en` se escribe).
+    assert _avisar_cobro(cliente, escenario) == "cobro_actualizado"
+    extendida = _suscripcion(db, suscripcion_id).fecha_expiracion
+    assert extendida > antes
+
+    # Y un tercer aviso aprobado ya no suma otro periodo.
+    assert _avisar_cobro(cliente, escenario) == "duplicado"
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == extendida
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+
+
+def test_cobro_rechazado_no_cambia_el_vencimiento(cliente, db, crear_escenario):
+    """Un cobro `rejected` se registra, pero NO renueva el periodo."""
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy_santiago() - timedelta(days=5)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+    antes = _suscripcion(db, suscripcion_id).fecha_expiracion
+
+    assert _avisar_cobro(cliente, escenario, payment={
+        "id": f"pago-{escenario['cobro_id']}", "status": "rejected",
+        "status_detail": "cc_rejected_insufficient_amount",
+        "payment_method_id": "visa", "payment_type_id": "credit_card",
+    }) == "cobro_registrado"
+
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == antes
+    pagos = _pagos(db, escenario["usuario"].id)
+    assert len(pagos) == 1
+    assert pagos[0].estado == "rechazado"
+    assert pagos[0].pagado_en is None
+    # Un cobro rechazado no renueva ni deja marca de renovación: no hay nada que
+    # reintentar (nunca hubo plata).
+    assert "renovacion_aplicada" not in pagos[0].detalle_json
+    assert _acceso_hoy(db, suscripcion_id) is False           # sigue vencida
+
+
+def test_aviso_atrasado_parte_de_hoy_y_no_de_la_fecha_vieja(
+        cliente, db, crear_escenario):
+    """El aviso llega 10 días después: el periodo nuevo arranca HOY, completo."""
+    hoy = hoy_santiago()
+    vencimiento_previo = hoy - timedelta(days=10)
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(vencimiento_previo),
+        con_preapproval=True)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    duracion = escenario["plan"].duracion_dias
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(hoy, duracion)
+    # Los 10 días de atraso NO se descuentan: la diferencia es exactamente el atraso.
+    assert (suscripcion.fecha_expiracion
+            - fin_de_plan_chile(vencimiento_previo, duracion)) == timedelta(days=10)
+
+
+def test_autorizacion_directa_del_preapproval_abre_el_primer_periodo(
+        cliente, db, escenario):
+    """Sin cola: `_abrir_periodo` sigue fijando el primer periodo (intacto)."""
+    suscripcion_id = escenario["suscripcion"].id
+    preapproval_id = escenario["preapproval_id"]
+    duracion = escenario["plan"].duracion_dias
+
+    RESPUESTAS[f"/preapproval/{preapproval_id}"] = _preapproval(
+        escenario, "authorized")
+    respuesta = _avisar(cliente, "subscription_preapproval", preapproval_id)
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["resultado"] == "actualizada"
+
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    # El periodo arranca cuando MP autoriza, no cuando el alumno abrió el checkout.
+    assert fecha_chile(suscripcion.fecha_inicio) == hoy_santiago()
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        suscripcion.fecha_inicio, duracion)
+    primera = suscripcion.fecha_expiracion
+
+    # El reintento del aviso no abre un segundo periodo.
+    repetida = _avisar(cliente, "subscription_preapproval", preapproval_id)
+    assert repetida.json()["resultado"] == "sin_cambios"
+    assert _suscripcion(db, suscripcion_id).fecha_expiracion == primera
+    # Este camino no registra cobros (eso es el `authorized_payment`).
+    assert _pagos(db, escenario["usuario"].id) == []
+
+
+def test_cobro_aprobado_repone_el_cupo_del_plan(cliente, db, crear_escenario):
+    """Un plan con cupo recupera sus clases al renovar: las que sobraban se pierden."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=2)),
+        con_preapproval=True)
+    # El plan da 8 clases y al alumno no le quedaba ninguna.
+    escenario["suscripcion"].creditos_totales = 8
+    db.commit()
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        hoy, escenario["plan"].duracion_dias)
+    assert suscripcion.creditos_disponibles == 8       # cupo del plan, no 0 + 8
+    assert suscripcion.creditos_totales == 8           # snapshot del alta, intacto
+
+
+def test_cobro_aprobado_repone_el_cupo_sin_acumular(cliente, db, crear_escenario):
+    """Lo que sobraba NO se suma: el cupo vuelve al del plan, no a sobrante + plan."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=5,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    # 5 sobrantes + 8 del plan = 13 si acumulara; la regla es 8.
+    assert _suscripcion(
+        db, escenario["suscripcion"].id).creditos_disponibles == 8
+
+
+def test_cobro_aprobado_no_toca_el_cupo_de_un_plan_ilimitado(
+        cliente, db, crear_escenario):
+    """Ilimitado = `NULL` ("∞"): no hay número que reponer ni que sumar."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=None, es_ilimitado=True, creditos_suscripcion=None,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=2)),
+        con_preapproval=True)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        hoy, escenario["plan"].duracion_dias)
+    assert suscripcion.creditos_totales is None
+    assert suscripcion.creditos_disponibles is None
+
+
+@pytest.mark.parametrize("mp_estado", ["cancelled", "paused"])
+def test_cobro_aprobado_reactiva_el_acceso_que_corto_mercado_pago(
+        cliente, db, crear_escenario, mp_estado):
+    """MP cortó el cobro y después aprobó uno: el acceso vuelve (caso del bug)."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.inactiva, mp_estado=mp_estado,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+    assert _acceso_hoy(db, suscripcion_id) is False          # cortado por MP
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    assert suscripcion.mp_estado == mp_estado                 # traza de MP intacta
+    assert _acceso_hoy(db, suscripcion_id) is True
+    # Y el acceso es el del periodo pagado.
+    assert fecha_chile(suscripcion.fecha_expiracion) > hoy
+    assert suscripcion.creditos_disponibles == 8
+
+
+def test_cobro_aprobado_no_reactiva_una_baja_del_box(cliente, db, crear_escenario):
+    """`inactiva` que NO vino de MP (baja del box): el cobro no le da acceso."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.inactiva, mp_estado="authorized",
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.estado is EstadoSuscripcion.inactiva   # NO se reactiva
+    assert _acceso_hoy(db, suscripcion_id) is False
+    # El dinero queda registrado y el periodo se corre igual (no se pierde el pago).
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+    assert fecha_chile(suscripcion.fecha_expiracion) > hoy
+
+
+def test_sin_otro_cobro_el_plan_vencido_no_vuelve_a_activo(
+        cliente, db, crear_escenario):
+    """Reactivado por un cobro: al pasar la fecha el job REAL la deja `vencido`.
+
+    El job corre completo, como en `tests/test_mantenimiento_vencidos.py`: deja en
+    toda la rama TEST el invariante "ninguna `activo` con la fecha pasada".
+    """
+    from maintenance.marcar_plan_vencido import marcar_vencidos
+
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.inactiva, mp_estado="cancelled",
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+    assert _suscripcion(db, suscripcion_id).estado is EstadoSuscripcion.activo
+
+    # Se acabó el mes pagado y NO hay otro cobro: se mueve la fecha al pasado (no se
+    # puede viajar en el tiempo) y corre el job REAL que usa el scheduler.
+    db.rollback()
+    db.execute(text("UPDATE suscripciones SET fecha_expiracion = :x WHERE id = :i"),
+               {"x": fin_del_dia_chile(hoy - timedelta(days=1)),
+                "i": suscripcion_id})
+    db.commit()
+
+    assert marcar_vencidos() is True
+
+    db.rollback()
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.estado is EstadoSuscripcion.vencido
+    assert _acceso_hoy(db, suscripcion_id) is False
+    # Y un segundo pase del job no la revive: `vencido` no está en su filtro.
+    assert marcar_vencidos() is True
+    db.rollback()
+    assert _suscripcion(db, suscripcion_id).estado is EstadoSuscripcion.vencido
+
+
+def test_renovacion_ok_marca_renovacion_aplicada(cliente, db, crear_escenario):
+    """Caso feliz: pago guardado, `renovacion_aplicada = true` y periodo/cupo al día."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    pago = _pagos(db, escenario["usuario"].id)[0]
+    assert pago.estado == "aprobado"
+    assert pago.detalle_json["renovacion_aplicada"] is True
+    assert "renovacion_error" not in pago.detalle_json
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        hoy, escenario["plan"].duracion_dias)
+    assert suscripcion.creditos_disponibles == 8
+
+
+def test_renovacion_fallida_conserva_el_pago_y_lo_marca_pendiente(
+        cliente, db, crear_escenario, monkeypatch):
+    """El cobro NO se pierde: el pago se guarda y la renovación queda pendiente."""
+    hoy = hoy_santiago()
+    vencimiento_previo = hoy - timedelta(days=2)
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(vencimiento_previo),
+        con_preapproval=True)
+
+    def _explota(*_args, **_kwargs):
+        raise RuntimeError("fallo simulado en la renovación")
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado", _explota)
+
+    # El webhook responde 200 (`resultado` = renovacion_fallida, el pago quedó).
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+
+    pagos = _pagos(db, escenario["usuario"].id)
+    assert len(pagos) == 1                                   # el pago SÍ queda
+    assert pagos[0].estado == "aprobado"
+    assert pagos[0].pagado_en is not None
+    assert pagos[0].detalle_json["renovacion_aplicada"] is False
+    assert pagos[0].detalle_json["renovacion_error"] == "RuntimeError"
+    # La renovación no se aplicó: fecha y cupo como estaban.
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_del_dia_chile(vencimiento_previo)
+    assert suscripcion.creditos_disponibles == 0
+
+
+def test_el_reintento_por_webhook_completa_la_renovacion(
+        cliente, db, crear_escenario, monkeypatch):
+    """El mismo aviso otra vez: no duplica el pago y completa la renovación."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+    original = suscripciones_mp._renovar_por_cobro_aprobado
+    falla = {"ahora": True}
+
+    def _a_veces(db_sesion, suscripcion):
+        if falla["ahora"]:
+            raise RuntimeError("fallo simulado en la renovación")
+        return original(db_sesion, suscripcion)
+
+    monkeypatch.setattr(suscripciones_mp, "_renovar_por_cobro_aprobado", _a_veces)
+
+    assert _avisar_cobro(cliente, escenario) == "renovacion_fallida"
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+
+    # MP reintenta el aviso: completa la renovación sin registrar otro cobro.
+    falla["ahora"] = False
+    assert _avisar_cobro(cliente, escenario) == "renovacion_reintentada"
+
+    pagos = _pagos(db, escenario["usuario"].id)
+    assert len(pagos) == 1                                   # no se duplica
+    assert pagos[0].detalle_json["renovacion_aplicada"] is True
+    assert "renovacion_error" not in pagos[0].detalle_json
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        hoy, escenario["plan"].duracion_dias)
+    assert suscripcion.creditos_disponibles == 8
+
+    # Y un tercer aviso ya no renueva nada.
+    assert _avisar_cobro(cliente, escenario) == "duplicado"
+
+
+def test_el_reintento_del_mismo_cobro_no_repone_cupo_ni_extiende(
+        cliente, db, crear_escenario):
+    """Gate `pagado_en`: el reintento de MP no vuelve a renovar lo ya renovado."""
+    hoy = hoy_santiago()
+    escenario = crear_escenario(
+        plan_creditos=8, creditos_suscripcion=0,
+        estado=EstadoSuscripcion.activo,
+        fecha_expiracion=fin_del_dia_chile(hoy - timedelta(days=1)),
+        con_preapproval=True)
+    suscripcion_id = escenario["suscripcion"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+    extendida = _suscripcion(db, suscripcion_id).fecha_expiracion
+
+    # El alumno gasta 5 de las 8 clases del periodo nuevo.
+    db.execute(text("UPDATE suscripciones SET creditos_disponibles = 3 "
+                    "WHERE id = :i"), {"i": suscripcion_id})
+    db.commit()
+
+    for _ in range(2):
+        assert _avisar_cobro(cliente, escenario) == "duplicado"
+        suscripcion = _suscripcion(db, suscripcion_id)
+        assert suscripcion.creditos_disponibles == 3          # no vuelve a 8
+        assert suscripcion.fecha_expiracion == extendida       # ni otro periodo
+
+    assert len(_pagos(db, escenario["usuario"].id)) == 1
+
+
+
+
+# ── Unitario PURO de `_extender_periodo` (sin base de datos, fechas fijas) ───
+class _ConsultaFalsa:
+    """`db.query(Plan).filter(...).first()` en memoria: no toca ninguna BD."""
+
+    def __init__(self, plan):
+        self._plan = plan
+
+    def query(self, _modelo):
+        return self
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def first(self):
+        return self._plan
+
+
+def test_extender_periodo_cruza_el_cambio_de_hora_de_chile(monkeypatch):
+    """07/08/2026 + 30 días = 06/09/2026, el día del cambio de hora de Chile.
+
+    Ese día Chile pasa a horario de verano: el plan vence a las `23:59:59-03:00`,
+    o sea `2026-09-07T02:59:59Z` (con el offset viejo, -04:00, sería una hora más
+    tarde en UTC). El DÍA de vencimiento es el esperado.
+    """
+    hoy_fijo = date(2026, 8, 7)                  # invierno chileno: -04:00
+    sesion = _ConsultaFalsa(SimpleNamespace(id=1, duracion_dias=30))
+    monkeypatch.setattr(suscripciones_mp, "hoy_santiago", lambda: hoy_fijo)
+
+    suscripcion = SimpleNamespace(
+        plan_id=1,
+        fecha_expiracion=fin_del_dia_chile(hoy_fijo),
+        estado=EstadoSuscripcion.activo,
+        fecha_inicio=fin_del_dia_chile(hoy_fijo),
+        creditos_totales=8, creditos_disponibles=8)
+
+    nueva = suscripciones_mp._extender_periodo(sesion, suscripcion)
+
+    assert fecha_chile(nueva) == date(2026, 9, 6)
+    assert nueva.utcoffset() == timedelta(hours=-3)
+    assert nueva.astimezone(timezone.utc) == datetime(
+        2026, 9, 7, 2, 59, 59, tzinfo=timezone.utc)
+
+    # Cobro ATRASADO (vencida hace 10 días): cuenta desde HOY, no desde el 28/07.
+    suscripcion.fecha_expiracion = fin_del_dia_chile(date(2026, 7, 28))
+    atrasado = suscripciones_mp._extender_periodo(sesion, suscripcion)
+    assert fecha_chile(atrasado) == date(2026, 9, 6)
+
+    # Cobro ADELANTADO (vence el 20/09): no se le quitan los días que le quedaban.
+    suscripcion.fecha_expiracion = fin_del_dia_chile(date(2026, 9, 20))
+    adelantado = suscripciones_mp._extender_periodo(sesion, suscripcion)
+    assert fecha_chile(adelantado) == date(2026, 10, 20)
+
+    # Sólo se movió `fecha_expiracion`: estado, inicio y créditos intactos.
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    assert fecha_chile(suscripcion.fecha_inicio) == hoy_fijo
+    assert (suscripcion.creditos_totales,
+            suscripcion.creditos_disponibles) == (8, 8)
+
+
+def test_extender_periodo_sin_plan_no_cambia_nada():
+    """Sin `plan_id` (o con un plan que ya no existe) no hay periodo que calcular."""
+    plan = SimpleNamespace(id=1, duracion_dias=30)
+    original = fin_del_dia_chile(date(2026, 9, 10))
+
+    sin_plan = SimpleNamespace(plan_id=None, fecha_expiracion=original)
+    assert suscripciones_mp._extender_periodo(
+        _ConsultaFalsa(plan), sin_plan) is None
+    assert sin_plan.fecha_expiracion == original
+
+    plan_borrado = SimpleNamespace(plan_id=1, fecha_expiracion=original)
+    assert suscripciones_mp._extender_periodo(
+        _ConsultaFalsa(None), plan_borrado) is None
+    assert plan_borrado.fecha_expiracion == original

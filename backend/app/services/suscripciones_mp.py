@@ -64,6 +64,43 @@ IDEMPOTENCIA
 * El `status` NUNCA se toma del body del webhook: se relee en MP con el token del
   servidor (ver `api/v1/mp_webhook.py`).
 
+PERIODO DEL PLAN
+----------------
+`_abrir_periodo` fija el PRIMER periodo (cuando MP autoriza el `preapproval`) y
+`_extender_periodo` corre el vencimiento en cada COBRO APROBADO posterior: sin eso,
+al terminar el primer mes el alumno perdía el acceso aunque MP ya le hubiera cobrado
+el siguiente. La extensión ocurre UNA sola vez por cobro: sólo cuando la fila de
+`pagos` pasa a `aprobado` y `pagado_en` se escribe por primera vez (los reintentos
+del mismo aviso no suman periodos). El ancla es `max(vencimiento actual, hoy)`: no se
+le quitan días al alumno ni se regalan días de un cobro atrasado.
+
+RENOVACIÓN POR COBRO APROBADO (`_renovar_por_cobro_aprobado`)
+-------------------------------------------------------------
+La primera vez que un cobro queda `aprobado` (gate `pagado_en`), y en la MISMA
+transacción que lo registra, se aplica el periodo nuevo completo:
+
+  1. `_extender_periodo` corre `fecha_expiracion` (ver arriba);
+  2. `_reponer_cupo` deja `creditos_disponibles` en las clases del plan: las clases
+     NO se acumulan, lo que sobraba se pierde. Un plan ILIMITADO no cambia (`NULL`);
+  3. `_reactivar_acceso` devuelve el acceso si la fila quedó `inactiva` porque MP
+     canceló o pausó el cobro (`mp_estado` `cancelled`/`paused`). Una baja del BOX
+     (`inactiva` por otra razón) NO se reactiva.
+
+El acceso que vuelve dura LO PAGADO: sin un cobro nuevo no hay renovación
+automática; al pasar la fecha, `maintenance/marcar_plan_vencido.py` deja la fila
+`vencido` y el alumno pierde el acceso.
+
+EL COBRO NO SE PIERDE (dos transacciones)
+-----------------------------------------
+El pago se guarda PRIMERO, en su propia transacción, y la renovación se aplica
+DESPUÉS, aparte. La marca va en `pagos.detalle_json["renovacion_aplicada"]`
+(`false` = pendiente, `true` = aplicada). Antes era UNA sola transacción: si la
+renovación fallaba se deshacía también el pago y, como el webhook ya había
+respondido 200, Mercado Pago no volvía a mandar el aviso — el cobro se perdía.
+Ahora, si la renovación falla, el pago queda guardado con la marca en `false` y la
+levanta el próximo aviso del mismo cobro (`renovacion_reintentada`) o
+`maintenance/reconciliar_renovaciones_mp.py` en el job diario.
+
 ⚠️ El access token no se loguea ni se guarda en `detalle_json`.
 """
 import logging
@@ -91,7 +128,9 @@ from app.services.mercadopago_cliente import (
     estado_desde_mp, monto_clp, sin_none,
 )
 from app.utils.planes import creditos_de_plan
-from app.utils.santiago import ahora_santiago, fin_de_plan_chile
+from app.utils.santiago import (
+    ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +138,26 @@ logger = logging.getLogger(__name__)
 # (64 caracteres: la columna `pagos.external_reference`), para no truncar dos ids
 # distintos al mismo valor.
 _ID_COBRO = re.compile(r"[A-Za-z0-9_-]{1,58}")
+
+# Prefijo de `pagos.external_reference` para un cobro recurrente autorizado. Vive acá
+# porque lo usan `referencia_de_cobro` y la conciliación diaria
+# (`maintenance/reconciliar_renovaciones_mp.py`), que busca exactamente estos pagos.
+PREFIJO_COBRO_AUTORIZADO = "ap:"
+
+# ── Marca de la renovación, DENTRO de `pagos.detalle_json` (JSONB) ────────────
+# Sin cambios de esquema: `procesar_cobro` guarda el pago y después renueva, así que
+# hace falta decir en la propia fila si esa renovación ya se aplicó. Es lo que miran
+# el reintento por webhook y la conciliación diaria.
+#   * `true`  -> el periodo/cupo/acceso de ese cobro ya se aplicó;
+#   * `false` -> pendiente de reintento (falló la renovación);
+#   * ausente -> pago anterior a esta marca (renovó en la misma transacción, o es un
+#                cobro que nunca estuvo aprobado): NINGÚN camino lo reintenta.
+CLAVE_RENOVACION_APLICADA = "renovacion_aplicada"
+CLAVE_RENOVACION_ERROR = "renovacion_error"
+
+RENOVACION_APLICADA = "aplicada"
+RENOVACION_PENDIENTE = "pendiente"
+RENOVACION_DESCONOCIDA = "desconocida"
 
 # `preapproval.status` -> estado del negocio. Un status que no esté acá NO se adivina
 # (se deja el estado como está y se guarda la traza en `mp_estado`).
@@ -108,6 +167,12 @@ MAPA_ESTADO_PREAPPROVAL = {
     "paused": EstadoSuscripcion.inactiva,
     "cancelled": EstadoSuscripcion.inactiva,
 }
+
+# `mp_estado` que dejaron ESOS dos status: es la única `inactiva` que un cobro
+# aprobado puede deshacer (MP cobró igual, así que el cobro sigue vivo). Una
+# `inactiva` con otro `mp_estado` (o sin él) es una baja del BOX y NO se reactiva:
+# un cobro suelto no le devuelve el acceso a quien el box dio de baja.
+MP_ESTADOS_INACTIVA = frozenset({"cancelled", "paused"})
 
 # `authorized_payment.status` -> estado del cobro. Se usa SÓLO si MP no adjuntó el
 # `payment` (ese `payment.status` es la verdad: `approved`, `rejected`, ...).
@@ -132,6 +197,11 @@ RESULTADO_ESTADO_DESCONOCIDO = "estado_desconocido"
 RESULTADO_SIN_SUSCRIPCION = "sin_suscripcion"
 RESULTADO_COBRO_REGISTRADO = "cobro_registrado"
 RESULTADO_COBRO_ACTUALIZADO = "cobro_actualizado"
+# La renovación del periodo (fecha + cupo + acceso) se aplica en su propia
+# transacción, después de guardar el cobro: estos dos resultados dicen qué pasó con
+# ella, no con el pago (el pago queda registrado en los dos casos).
+RESULTADO_RENOVACION_REINTENTADA = "renovacion_reintentada"
+RESULTADO_RENOVACION_FALLIDA = "renovacion_fallida"
 RESULTADO_DUPLICADO = "duplicado"
 RESULTADO_MONTO_INVALIDO = "monto_invalido"
 RESULTADO_SIN_ID = "sin_id"
@@ -359,7 +429,7 @@ def referencia_de_cobro(cobro: dict) -> Optional[str]:
     cobro_id = str(cobro.get("id") or "").strip()
     if not cobro_id or not _ID_COBRO.fullmatch(cobro_id):
         return None
-    return f"ap:{cobro_id}"
+    return f"{PREFIJO_COBRO_AUTORIZADO}{cobro_id}"
 
 
 def _fecha(valor) -> Optional[datetime]:
@@ -405,6 +475,51 @@ def _completar_pago(pago: Pago, cobro: dict, estado: str) -> None:
     pago.detalle_json = _snapshot(cobro)
 
 
+def estado_renovacion(pago: Pago) -> str:
+    """Estado de la renovación de ese cobro: aplicada / pendiente / desconocida.
+
+    Se lee de `pagos.detalle_json` (JSONB, sin cambios de esquema). `desconocida`
+    significa que la clave no está: o el pago es anterior a esta marca (renovó en la
+    MISMA transacción en que se guardó, así que ya está aplicada) o nunca estuvo
+    aprobado. En los dos casos `renovacion_aplicada` y la conciliación lo dejan en
+    paz: sólo actúan sobre un `false` EXPLÍCITO, para no renovar dos veces un cobro
+    viejo.
+    """
+    datos = pago.detalle_json if isinstance(pago.detalle_json, dict) else {}
+    valor = datos.get(CLAVE_RENOVACION_APLICADA)
+    if valor is True:
+        return RENOVACION_APLICADA
+    if valor is False:
+        return RENOVACION_PENDIENTE
+    return RENOVACION_DESCONOCIDA
+
+
+def renovacion_aplicada(pago: Pago) -> bool:
+    """¿La renovación de este cobro ya se aplicó? (`false` o ausente -> False).
+
+    Atajo de lectura para `estado_renovacion(pago) == RENOVACION_APLICADA`: para
+    decidir si hay que REINTENTAR no sirve (un pago sin marca tampoco se reintenta);
+    usá `estado_renovacion`.
+    """
+    return estado_renovacion(pago) == RENOVACION_APLICADA
+
+
+def _marcar_renovacion(pago: Pago, *, aplicada: bool,
+                       error: Optional[str] = None) -> None:
+    """Deja la marca de la renovación en `pagos.detalle_json`. NO commitea.
+
+    ⚠️ `detalle_json` es JSONB y la columna NO usa `MutableDict`: mutar el dict en su
+    lugar NO se persiste. Por eso se asigna SIEMPRE un dict NUEVO.
+    """
+    datos = dict(pago.detalle_json) if isinstance(pago.detalle_json, dict) else {}
+    datos[CLAVE_RENOVACION_APLICADA] = bool(aplicada)
+    if error and not aplicada:
+        datos[CLAVE_RENOVACION_ERROR] = str(error)[:60]
+    else:
+        datos.pop(CLAVE_RENOVACION_ERROR, None)
+    pago.detalle_json = datos
+
+
 def procesar_cobro(db: Session, cobro: dict) -> str:
     """Registra un `authorized_payment` (cobro recurrente) en `pagos`.
 
@@ -412,6 +527,23 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
     la MISMA ruta que la aprobación manual (`services/aprobacion_planes.activar_plan`),
     y un cobro recurrente no activa un plan nuevo. Queda como pendiente para
     producción (ver el reporte): hoy el cobro se registra y se ve en `pagos`.
+
+    Lo que SÍ hace, además de registrar el cobro: la PRIMERA vez que el cobro queda
+    `aprobado` aplica el periodo nuevo completo (`renovar_cobro_aprobado`): corre
+    `fecha_expiracion`, repone el cupo del plan y devuelve el acceso si MP lo había
+    cortado.
+
+    DOS TRANSACCIONES, en este orden (un cobro aprobado no se puede perder):
+
+    1. el PAGO se guarda y se commitea solo (si viene aprobado, con
+       `detalle_json["renovacion_aplicada"] = false`);
+    2. la RENOVACIÓN se aplica aparte y, si sale bien, deja la marca en `true`.
+
+    Si (2) falla, el pago queda guardado con la marca en `false`: no se deshace nada
+    y la renovación se reintenta en el próximo aviso del mismo cobro
+    (`renovacion_reintentada`) o con `maintenance/reconciliar_renovaciones_mp.py`.
+    Los reintentos nunca duplican el pago (UNIQUE de `external_reference`) ni
+    renuevan dos veces (marca + gate `pagado_en`).
     """
     referencia = referencia_de_cobro(cobro)
     if referencia is None:
@@ -447,17 +579,48 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
                  .filter(Pago.external_reference == referencia)
                  .first())
     if existente is not None:
+        marca_antes = estado_renovacion(existente)
         if existente.estado == estado:
+            # 2) MISMO estado: el aviso es un reintento de MP. Si la renovación quedó
+            # PENDIENTE (el pago se guardó y la renovación falló), este aviso es la
+            # oportunidad de completarla, SIN volver a registrar el cobro.
+            if estado == "aprobado" and marca_antes == RENOVACION_PENDIENTE:
+                if renovar_cobro_aprobado(db, existente, suscripcion) is not None:
+                    return RESULTADO_RENOVACION_REINTENTADA
+                return RESULTADO_RENOVACION_FALLIDA
             logger.info(
-                "MP suscripciones: cobro %s ya registrado (pago #%s, estado=%s); "
-                "no se duplica", referencia, existente.id, estado)
+                "MP suscripciones: cobro %s ya registrado (pago #%s, estado=%s, "
+                "renovación=%s); no se duplica",
+                referencia, existente.id, estado, marca_antes)
             return RESULTADO_DUPLICADO
         # El mismo cobro cambió de estado (p. ej. `scheduled` -> `processed`).
+        # `pagado_en` se escribe UNA sola vez, la primera vez que el cobro queda
+        # aprobado: es el gate de "este cobro ya renovó el periodo".
+        ya_pagado = existente.pagado_en is not None
         existente.estado = estado
         _completar_pago(existente, cobro, estado)
+        # `_completar_pago` reescribe `detalle_json` con el snapshot de MP, así que la
+        # marca de la renovación se vuelve a escribir SIEMPRE (no puede perderse).
+        if marca_antes == RENOVACION_PENDIENTE:
+            _marcar_renovacion(existente, aplicada=False)
+        elif marca_antes == RENOVACION_APLICADA:
+            _marcar_renovacion(existente, aplicada=True)
+        elif estado == "aprobado" and ya_pagado:
+            # Pago aprobado de ANTES de esta marca: renovó en la MISMA transacción
+            # con el código anterior. Se marca aplicada para que ni el reintento ni
+            # la conciliación lo renueven otra vez.
+            _marcar_renovacion(existente, aplicada=True)
+        elif estado == "aprobado":
+            _marcar_renovacion(existente, aplicada=False)
+        # 1a) El estado del COBRO se guarda en su transacción, ANTES de renovar.
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
                     referencia, estado)
+        if (estado == "aprobado"
+                and estado_renovacion(existente) == RENOVACION_PENDIENTE):
+            if renovar_cobro_aprobado(db, existente, suscripcion) is not None:
+                return RESULTADO_COBRO_ACTUALIZADO
+            return RESULTADO_RENOVACION_FALLIDA
         return RESULTADO_COBRO_ACTUALIZADO
 
     pago = Pago(
@@ -473,8 +636,14 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         external_reference=referencia,
     )
     _completar_pago(pago, cobro, estado)
+    if estado == "aprobado":
+        # Nace PENDIENTE de renovación: si el proceso muere antes de aplicarla, la
+        # conciliación diaria igual lo encuentra con `renovacion_aplicada = false`.
+        _marcar_renovacion(pago, aplicada=False)
     db.add(pago)
     try:
+        # 1a) El PAGO se guarda en SU PROPIA transacción: se responde 200 por él pase
+        # lo que pase con la renovación.
         db.commit()
     except IntegrityError:
         # Carrera con otra ejecución del mismo aviso: el UNIQUE hizo su trabajo.
@@ -488,7 +657,13 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         "MP suscripciones: cobro %s registrado (suscripción #%s, monto=%s %s, "
         "estado=%s)", referencia, suscripcion.id, monto,
         pago.moneda or "CLP", estado)
-    return RESULTADO_COBRO_REGISTRADO
+    if estado != "aprobado":
+        return RESULTADO_COBRO_REGISTRADO
+
+    # 1b/1c/1d) Renovación en su propia transacción (ver `renovar_cobro_aprobado`).
+    if renovar_cobro_aprobado(db, pago, suscripcion) is not None:
+        return RESULTADO_COBRO_REGISTRADO
+    return RESULTADO_RENOVACION_FALLIDA
 
 
 # ── ALTA desde el box (`POST /pagos/suscripcion`) ───────────────────────────
@@ -555,6 +730,191 @@ def _abrir_periodo(db: Session, suscripcion: Suscripcion) -> None:
     inicio = ahora_santiago()
     suscripcion.fecha_inicio = inicio
     suscripcion.fecha_expiracion = fin_de_plan_chile(inicio, plan.duracion_dias)
+
+
+def _extender_periodo(db: Session, suscripcion: Suscripcion) -> Optional[datetime]:
+    """Corre el vencimiento del plan al cobrarse un periodo nuevo. NO toca nada más.
+
+    POR QUÉ EXISTE: `_abrir_periodo` fija el primer periodo cuando MP autoriza el
+    `preapproval`, y hasta hoy era el ÚNICO lugar que escribía
+    `fecha_expiracion` en este flujo. Un cobro recurrente aprobado (`procesar_cobro`)
+    paga el mes SIGUIENTE: sin esto, al terminar el primer periodo el alumno perdía
+    el acceso aunque Mercado Pago ya le hubiera cobrado.
+
+    EL ANCLA NUNCA VA HACIA ATRÁS: `ancla = max(vencimiento actual, hoy)` (días de
+    Chile, con `fecha_chile`). Así
+      * un cobro que llega ANTES de que termine el periodo no le regala al alumno
+        los días que todavía le quedaban (se suman al vencimiento real);
+      * un cobro ATRASADO (MP reintenta cada 15 min durante días) no le descuenta
+        días ya pagados: el periodo nuevo arranca hoy, completo.
+
+    El vencimiento se escribe con `fin_de_plan_chile` —la ÚNICA definición del fin
+    de un plan en el sistema (`ancla + duracion_dias` días, 23:59:59 hora de
+    Chile)— así que un cobro mensual vence el mismo día que lo haría un alta o una
+    renovación por cualquier otro camino (y respeta el cambio de hora de Chile).
+
+    Devuelve la fecha escrita (`None` si no había plan que leer). Deliberadamente
+    NO toca `estado`, `fecha_inicio` ni créditos: acá sólo se corre la FECHA. El cupo
+    y el acceso los ajusta `_renovar_por_cobro_aprobado`, que es quien decide si al
+    periodo nuevo le corresponde reponer clases y devolver el acceso.
+    """
+    if not suscripcion.plan_id:
+        return None
+    plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
+    if plan is None:
+        return None
+    hoy = hoy_santiago()
+    previo = fecha_chile(suscripcion.fecha_expiracion) or hoy
+    ancla = max(previo, hoy)
+    suscripcion.fecha_expiracion = fin_de_plan_chile(ancla, plan.duracion_dias)
+    return suscripcion.fecha_expiracion
+
+
+def _reponer_cupo(db: Session, suscripcion: Suscripcion) -> Optional[int]:
+    """Deja `creditos_disponibles` en las clases del plan al renovar. NO acumula.
+
+    REGLA DE NEGOCIO (decidida): las clases NO se acumulan. Al empezar un periodo
+    pagado el cupo vuelve al valor del plan y lo que sobraba se pierde — si se
+    sumara, un alumno que no va nunca acumularía clases de meses ya pagados y podría
+    usarlas todas después.
+
+    Un plan ILIMITADO no tiene número que reponer (`creditos_de_plan` devuelve
+    `None` = "∞"): se deja la columna como está. Se escribe SÓLO
+    `creditos_disponibles`; `creditos_totales` es el snapshot del alta y no se toca
+    acá (ver el reporte: si el plan cambió de cupo, los dos números pueden diferir).
+
+    Devuelve el cupo escrito (`None` si ilimitado o sin plan). NO commitea.
+    """
+    if not suscripcion.plan_id:
+        return None
+    plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
+    if plan is None:
+        return None
+    cupo = creditos_de_plan(plan)
+    if cupo is None:
+        return None
+    suscripcion.creditos_disponibles = cupo
+    return cupo
+
+
+def _reactivar_acceso(suscripcion: Suscripcion) -> bool:
+    """Devuelve el acceso que cortó MERCADO PAGO cuando llega un cobro aprobado.
+
+    Caso real: el alumno cancela el cobro automático, pero MP aprueba un cobro que
+    ya estaba en curso. Sin esto el pago quedaba registrado y el alumno seguía sin
+    acceso aunque había pagado el periodo.
+
+    Se reactiva SÓLO la `inactiva` que nació de MP (`mp_estado` `cancelled`/`paused`,
+    ver `MP_ESTADOS_INACTIVA`). Una `inactiva` por cualquier otro motivo (baja del
+    box, suspensión manual) se queda `inactiva`: un cobro suelto no puede devolverle
+    el acceso a quien el box dio de baja. Y el acceso que vuelve dura LO PAGADO:
+    si no hay otro cobro, al vencer la fecha el job la pasa a `vencido`.
+
+    Devuelve True si reactivó. NO commitea.
+    """
+    if valor_estado(suscripcion.estado) != EstadoSuscripcion.inactiva.value:
+        return False
+    mp_estado = str(suscripcion.mp_estado or "").strip().lower()
+    if mp_estado not in MP_ESTADOS_INACTIVA:
+        return False
+    suscripcion.estado = EstadoSuscripcion.activo
+    return True
+
+
+def _renovar_por_cobro_aprobado(db: Session, suscripcion: Suscripcion):
+    """Aplica un cobro APROBADO por PRIMERA vez: periodo + cupo + acceso.
+
+    Es el punto único de la renovación, y NO commitea a propósito: `procesar_cobro`
+    cierra esta MISMA transacción con el registro del cobro, así un fallo en
+    cualquiera de los dos deja la base como estaba (ni cobro sin periodo, ni medio
+    periodo sin cobro).
+
+    Devuelve el resumen de lo aplicado (`None` si no había plan que leer: sin plan no
+    hay periodo que correr y tampoco se toca el acceso, que se justifica por el
+    periodo pagado).
+    """
+    fecha = _extender_periodo(db, suscripcion)
+    if fecha is None:
+        return None
+    return {
+        "fecha_expiracion": fecha,
+        "creditos_disponibles": _reponer_cupo(db, suscripcion),
+        "reactivada": _reactivar_acceso(suscripcion),
+    }
+
+
+class RenovacionSinPlan(Exception):
+    """La suscripción no tiene plan legible: no hay periodo que renovar."""
+
+
+def renovar_cobro_aprobado(db: Session, pago: Pago,
+                           suscripcion: Suscripcion) -> Optional[dict]:
+    """Renueva el periodo de un cobro APROBADO y deja la marca en el pago.
+
+    Punto ÚNICO de la renovación: lo llaman `procesar_cobro` (webhook) y
+    `maintenance/reconciliar_renovaciones_mp.py` (conciliación diaria).
+
+    El PAGO ya está guardado antes de entrar acá, así que un fallo NO puede perder el
+    cobro: se revierte sólo lo que alcanzó a escribir la renovación (fecha, cupo,
+    estado) y el pago queda con `renovacion_aplicada = false` para que otro camino lo
+    reintente. Commitea ella misma (la transacción es del llamador).
+
+    Devuelve el resumen (`fecha_expiracion`, `creditos_disponibles`, `reactivada`) o
+    `None` si no se pudo aplicar. Si OTRO proceso ya la había aplicado, devuelve
+    `{"ya_aplicada": True}`: no es un error y no se toca nada.
+    """
+    referencia = pago.external_reference
+    # Bloqueo de la fila del COBRO + relectura de la marca: el webhook y la
+    # conciliación pueden coincidir en el mismo cobro, y sólo uno debe renovar.
+    fila = (db.query(Pago)
+            .filter(Pago.id == pago.id)
+            .populate_existing()
+            .with_for_update()
+            .first())
+    if fila is not None and estado_renovacion(fila) != RENOVACION_PENDIENTE:
+        logger.info(
+            "MP suscripciones: el cobro %s ya tenía la renovación aplicada (otro "
+            "proceso se adelantó); no se renueva de nuevo", referencia)
+        db.rollback()          # suelta el bloqueo sin escribir nada
+        return {"ya_aplicada": True}
+
+    try:
+        resultado = _renovar_por_cobro_aprobado(db, suscripcion)
+        if resultado is None:
+            raise RenovacionSinPlan("la suscripción no tiene un plan legible")
+    except Exception as error:  # noqa: BLE001 - el cobro ya está cobrado
+        db.rollback()
+        logger.exception(
+            "MP suscripciones: la renovación del cobro %s FALLÓ (%s); el pago queda "
+            "guardado y se reintenta con el próximo aviso o con "
+            "maintenance/reconciliar_renovaciones_mp.py",
+            referencia, type(error).__name__)
+        _marcar_fallo_renovacion(db, pago, type(error).__name__)
+        return None
+
+    _marcar_renovacion(pago, aplicada=True)
+    db.commit()
+    logger.info(
+        "MP suscripciones: cobro %s renovado; periodo hasta %s, cupo=%s, "
+        "reactivada=%s (suscripción #%s)", referencia,
+        resultado["fecha_expiracion"], resultado["creditos_disponibles"],
+        resultado["reactivada"], suscripcion.id)
+    return resultado
+
+
+def _marcar_fallo_renovacion(db: Session, pago: Pago, motivo: str) -> None:
+    """Deja `renovacion_aplicada = false` (+ motivo) en su propia transacción.
+
+    Best-effort: si tampoco se puede escribir se loguea. El pago nació con la marca
+    en `false` (o la traía), así que la conciliación igual lo encuentra.
+    """
+    try:
+        _marcar_renovacion(pago, aplicada=False, error=motivo)
+        db.commit()
+    except Exception:  # pragma: no cover - la marca es best-effort
+        db.rollback()
+        logger.exception(
+            "MP suscripciones: no se pudo marcar la renovación pendiente del pago")
 
 
 def _encolar_recurrente(db: Session, suscripcion: Suscripcion) -> int:

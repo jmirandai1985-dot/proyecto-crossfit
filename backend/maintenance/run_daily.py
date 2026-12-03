@@ -1,6 +1,7 @@
 """
 Job diario 02:30 AM - Mantenimiento crítico
 Ejecuta: backup + planes vencidos + planes en cola + huérfanas + health + neon usage
+         + reconciliación de renovaciones de Mercado Pago
 """
 
 import os
@@ -99,6 +100,18 @@ def run():
         resultados.append(_paso("6/6", "neon_usage", verificar_uso))
     except Exception as e:
         logger.error(f"❌ Neon usage falló: {e}")
+        resultados.append(False)
+
+    try:
+        # 7. Renovaciones de cobros recurrentes de MP que quedaron pendientes.
+        # Va AL FINAL a propósito: reaprovecha lo que dejaron los pasos anteriores
+        # (planes vencidos / en cola) y no frena el resto del job si falla.
+        logger.info("7/7 Reconciliando renovaciones de Mercado Pago...")
+        from maintenance.reconciliar_renovaciones_mp import ejecutar_reconciliacion
+        resultados.append(_paso("7/7", "reconciliar_renovaciones_mp",
+                                ejecutar_reconciliacion))
+    except Exception as e:
+        logger.error(f"❌ Reconciliar renovaciones MP falló: {e}")
         resultados.append(False)
 
     fallos = resultados.count(False)
