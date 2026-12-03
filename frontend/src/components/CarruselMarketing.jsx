@@ -6,7 +6,7 @@ import { urlArchivo } from '../utils/imagen';
 // Productos del carrusel: la foto también cae al ícono si la URL no carga.
 import ImagenProducto from './ImagenProducto';
 import {
-    agruparParaCarrusel, esPromocionVinculada, etiquetaTipo,
+    agruparParaCarrusel, esPromocionVinculada, etiquetaAviso,
     formatearFechaEvento, fotoDeTarjeta, MAX_MINIATURAS, PIE_PRODUCTO, precioDeTarjeta,
     resumenVigencia, tarjetaReferidosDe, textoDeTarjeta, TIPO_REFERIDOS, tieneFlyer,
     tipoDe, tituloDeGrupo, tituloDeTarjeta,
@@ -49,11 +49,13 @@ const IconoRegalo = () => (
 );
 
 // La etiqueta del tipo, con el color del mockup (el de "Aviso del Coach" es ámbar
-// con texto oscuro, por ejemplo).
-const Etiqueta = ({ tipo }) => (
+// con texto oscuro, por ejemplo). El TEXTO lo decide quien la usa: el rótulo de un
+// `aviso` depende de su `origen` (coach vs admin) y eso sólo lo sabe el aviso; las
+// tarjetas de producto se quedan con el `tag` de su tipo.
+const Etiqueta = ({ tipo, texto = tipo.tag }) => (
     <span className="cm-tag" style={{ background: tipo.tagFondo, color: tipo.tagTexto }}>
         <IconoTipoAviso tipo={tipo.id} />
-        {etiquetaTipo(tipo.id)}
+        {texto}
     </span>
 );
 
@@ -82,7 +84,7 @@ const TarjetaAviso = ({ aviso, onVerFlyer, onVerReferidos, activa }) => {
                 </span>
             )}
             <Remaches />
-            <Etiqueta tipo={tipo} />
+            <Etiqueta tipo={tipo} texto={etiquetaAviso(aviso)} />
             {evento && (
                 <div className="cm-fecha-grande" style={{ color: tipo.detalle }}>
                     <b>{evento.dia}</b>

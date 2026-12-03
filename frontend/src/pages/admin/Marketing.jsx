@@ -8,7 +8,7 @@ import {
     useAvisosMarketing, useEliminarAviso, useGuardarAvisoMarketing, SIN_DATOS,
 } from '../../hooks/queries';
 import {
-    aFormulario, acentoDeTipo, contarPorEstado, estadoVigencia, etiquetaTipo,
+    aFormulario, acentoDeTipo, contarPorEstado, estadoVigencia, etiquetaAviso,
     formatearFechaCorta, payloadEdicion, resumenVigencia, tinteDeAcento,
 } from '../../utils/avisosMarketing';
 
@@ -207,7 +207,7 @@ const Marketing = () => {
                                         <article key={aviso.id} className={`rounded-2xl border border-zinc-800 border-l-4 ${BARRA_ESTADO[estado]} bg-zinc-900 p-4`}>
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10.5px] font-bold uppercase tracking-wide" style={{ backgroundColor: tinteDeAcento(acento), color: acento }}>
-                                                    {etiquetaTipo(aviso.tipo)}
+                                                    {etiquetaAviso(aviso)}
                                                 </span>
                                                 <span className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold ${ESTADO_CHIP[estado]}`}>
                                                     {ESTADO_LABEL[estado]}

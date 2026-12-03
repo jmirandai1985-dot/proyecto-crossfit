@@ -86,8 +86,8 @@ eq(/kpi-clases-hoy|kpi-alumnos|kpi-riesgo/.test(RESUMEN), false,
 console.log('== 1b. Avisos para alumnos (Bloque 10) ==');
 ok(/data-testid="resumen-nuevo-aviso"/.test(RESUMEN) && /onNuevoAviso/.test(RESUMEN),
     'la sección tiene "+ Nuevo aviso"');
-ok(/etiquetaTipo\(aviso\.tipo\)/.test(RESUMEN) && /resumen-lista-avisos/.test(RESUMEN),
-    'lista los avisos con el nombre de su tipo (util del carrusel)');
+ok(/etiquetaAviso\(aviso\)/.test(RESUMEN) && /resumen-lista-avisos/.test(RESUMEN),
+    'lista los avisos con el rótulo de su origen (util del carrusel)');
 ok(/data-testid="resumen-sin-avisos"/.test(RESUMEN), 'y su estado vacío explicado');
 ok(/useAvisosMarketingVigentes/.test(DASH),
     'el panel lee GET /marketing/vigentes (abierto a cualquier sesión autenticada)');

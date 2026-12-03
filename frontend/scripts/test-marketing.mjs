@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 
 import {
     TIPOS_AVISO, TIPOS_EDITABLES, TIPO_POR_DEFECTO, DIAS_VIGENCIA_POR_DEFECTO,
-    tipoDe, etiquetaTipo, acentoDeTipo, esTipoEditable,
+    tipoDe, etiquetaTipo, etiquetaAviso, acentoDeTipo, esTipoEditable,
     formatearFechaCorta, formatearFechaEvento, aFecha, aInputFecha,
     estadoVigencia, estaVigente, resumenVigencia, contarPorEstado,
     hoyISO, sumarDiasISO, avisoVacio, aFormulario, validarAviso, hayErrores,
@@ -37,7 +37,7 @@ eq(TIPOS_AVISO.map((t) => t.acento).join(','),
 eq(TIPOS_EDITABLES.length, 4, 'el admin sólo elige 4');
 eq(esTipoEditable('producto_bazar'), false, 'producto_bazar NO se crea a mano');
 eq(esTipoEditable('promocion'), true, 'promocion sí se crea a mano');
-eq(etiquetaTipo('aviso'), 'Aviso del Coach', 'el rótulo del aviso operativo');
+eq(etiquetaTipo('aviso'), 'Aviso', 'el rótulo base del aviso (el del admin)');
 eq(etiquetaTipo('producto_bazar'), 'Nuevo en la tienda', 'el rótulo del producto');
 eq(etiquetaTipo('evento'), 'Evento', 'el rótulo del evento');
 eq(acentoDeTipo('promocion'), '#d9472e', 'el acento de la promoción');
@@ -48,6 +48,41 @@ eq(tinteDeAcento('roto'), TIPO_POR_DEFECTO.acento, 'un color inválido no rompe 
 eq(tipoDe('tipo-inventado').acento, TIPO_POR_DEFECTO.acento, 'un tipo raro cae en el default');
 eq(acentoDeTipo(undefined), TIPO_POR_DEFECTO.acento, 'sin tipo, acento por defecto');
 eq(etiquetaTipo(null), TIPO_POR_DEFECTO.tag, 'sin tipo, rótulo por defecto');
+
+// ── 1b. El ORIGEN del aviso: "Aviso del Coach" sólo si lo publicó un coach ───
+// El tipo `aviso` lo usan DOS orígenes: el aviso rápido que el coach publica desde
+// su panel de clases y la opción "Aviso" del formulario "Nuevo aviso" del admin. El
+// backend manda `origen` ("coach" | "admin"), derivado del rol de quien lo creó
+// (`app/services/avisos_marketing.py: serializar`), y ACÁ se elige el rótulo.
+console.log('== 1b. El origen del aviso (coach vs admin) ==');
+eq(etiquetaAviso({ tipo: 'aviso', origen: 'coach' }), 'Aviso del Coach',
+    'el aviso rápido del coach dice "Aviso del Coach"');
+eq(etiquetaAviso({ tipo: 'aviso', origen: 'admin' }), 'Aviso',
+    'el "Aviso" que creó el admin NO dice "del Coach"');
+eq(etiquetaAviso({ tipo: 'aviso' }), 'Aviso',
+    'sin origen (respuesta vieja o aviso de sistema) cae en "Aviso"');
+eq(etiquetaAviso({ tipo: 'aviso', origen: 'coach' }) === etiquetaTipo('aviso'), false,
+    'el rótulo del coach NO es el del tipo (lo decide el origen)');
+eq(etiquetaAviso({ tipo: 'promocion', origen: 'admin' }), 'Promoción',
+    'una promoción no cambia de rótulo');
+eq(etiquetaAviso({ tipo: 'promocion', origen: 'coach' }), 'Promoción',
+    'un origen raro no le pega el rótulo del coach a otro tipo');
+eq(etiquetaAviso({ tipo: 'evento' }), 'Evento', 'el evento conserva su rótulo');
+eq(etiquetaAviso({ tipo: 'producto_bazar' }), 'Nuevo en la tienda',
+    'el producto del Bazar conserva su rótulo');
+eq(etiquetaAviso({ tipo: 'colaboracion' }), 'Colaboración',
+    'la colaboración conserva su rótulo');
+eq(etiquetaAviso(null), TIPO_POR_DEFECTO.tag, 'sin aviso no rompe');
+// Los dos consumidores que dibujan un aviso concreto usan el rótulo del ORIGEN:
+// la tarjeta del carrusel del alumno y la lista de la pantalla Marketing del admin.
+const carruselFuente = readFileSync(
+    new URL('../src/components/CarruselMarketing.jsx', import.meta.url), 'utf8');
+const marketingFuente = readFileSync(
+    new URL('../src/pages/admin/Marketing.jsx', import.meta.url), 'utf8');
+eq(carruselFuente.includes('etiquetaAviso(aviso)'), true,
+    'la tarjeta del carrusel usa el rótulo del origen');
+eq(marketingFuente.includes('etiquetaAviso(aviso)'), true,
+    'la lista del admin usa el rótulo del origen');
 
 // ── 2. Fechas: el día de CHILE, no el del navegador ─────────────────────────
 console.log('== 2. Fechas ==');

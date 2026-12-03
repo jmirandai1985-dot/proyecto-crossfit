@@ -63,6 +63,12 @@ class AvisoMarketingOut(BaseModel):
     """La fila como la consumen la pantalla del admin y el carrusel del alumno."""
     id: int
     tipo: str
+    # Quién publicó el aviso, DERIVADO del rol de `creado_por` (`usuarios.rol`) y no
+    # de una columna nueva: el tipo `aviso` lo usan el aviso rápido del coach y la
+    # opción "Aviso" del admin, así que la tarjeta elige el rótulo con este campo
+    # ("Aviso del Coach" sólo si es "coach"). Sin autor conocido (aviso de sistema,
+    # como el del Bazar) vale "admin".
+    origen: str = "admin"
     titulo: str
     texto: Optional[str] = None
     # Flyer opcional: NULL = la tarjeta se pinta con el color de su tipo.

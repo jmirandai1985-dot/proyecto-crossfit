@@ -7,7 +7,7 @@ import {
 // `totalesDe` es la cuenta compartida del Historial: la tarjeta de hoy la usa
 // para sumar PERSONAS (asistieron + no show), no clases ni reservas.
 import { porcentaje, presentesDe, totalesDe } from '../utils/historialAsistencia';
-import { etiquetaTipo } from '../utils/avisosMarketing';
+import { etiquetaAviso } from '../utils/avisosMarketing';
 
 /**
  * Resumen del panel del coach (pestaña Resumen) — rediseño "energético" del mockup
@@ -317,7 +317,7 @@ const ResumenCoach = ({
                                 className="rounded-[12px] border border-[#2A2A2E] bg-zinc-900 px-3 py-2">
                                 <div className="flex items-center gap-2">
                                     <span className="flex-none rounded bg-[#2A2A2E] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-zinc-300">
-                                        {etiquetaTipo(aviso.tipo)}
+                                        {etiquetaAviso(aviso)}
                                     </span>
                                     <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold text-zinc-100">
                                         {aviso.titulo || 'Aviso del Coach'}

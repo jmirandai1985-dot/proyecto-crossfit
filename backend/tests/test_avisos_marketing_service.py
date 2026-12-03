@@ -35,6 +35,7 @@ from app.models.aviso_marketing import (TIPO_AVISO, TIPO_COLABORACION,
                                         TIPO_EVENTO, TIPO_PRODUCTO_BAZAR,
                                         TIPO_PROMOCION, AvisoMarketing)
 from app.models.producto import Producto
+from app.models.usuario import RolUsuario, Usuario
 from app.services import avisos_marketing as servicio
 from app.utils.santiago import fecha_chile, hoy_santiago
 
@@ -269,6 +270,45 @@ def test_serializar_marca_vencido_un_aviso_que_ya_paso():
     assert servicio.serializar(pasado)["vigente"] is False
 
 
+# ── 4b. El ORIGEN del aviso: el rótulo "Aviso del Coach" y el del admin ─────
+# El tipo `aviso` lo usan DOS orígenes: el aviso rápido que publica un coach desde
+# su panel de clases y la opción "Aviso" del formulario "Nuevo aviso" del admin. El
+# rol del autor es lo único que los distingue —no se guarda una columna nueva— y
+# viaja como `origen` para que la tarjeta no tenga que adivinarlo.
+
+def test_el_aviso_de_un_coach_se_marca_con_origen_coach():
+    """El rol del JOIN llega como el enum `RolUsuario` de `usuarios.rol`."""
+    fila = servicio.serializar(_aviso(tipo=TIPO_AVISO),
+                               rol_creador=RolUsuario.coach)
+    assert fila["origen"] == "coach"
+
+
+def test_el_aviso_del_admin_se_marca_con_origen_admin():
+    fila = servicio.serializar(_aviso(tipo=TIPO_AVISO),
+                               rol_creador=RolUsuario.administrador)
+    assert fila["origen"] == "admin"
+    # Ni un alumno ni un rol raro se rotulan como del coach.
+    for rol in (RolUsuario.alumno, "cualquier-cosa"):
+        assert servicio.serializar(_aviso(tipo=TIPO_AVISO),
+                                   rol_creador=rol)["origen"] == "admin"
+
+
+def test_un_aviso_de_sistema_sin_autor_cae_en_origen_admin():
+    """El aviso del Bazar lo crea el sistema (`creado_por` NULL): no es del coach."""
+    fila = servicio.serializar(_aviso(tipo=TIPO_PRODUCTO_BAZAR, producto_id=3),
+                               _producto())
+    assert fila["creado_por"] is None
+    assert fila["origen"] == "admin"
+
+
+def test_el_origen_lo_decide_el_rol_y_no_el_tipo():
+    """Promoción, Colaboración y Evento son del admin: su origen es "admin"."""
+    for tipo in (TIPO_PROMOCION, TIPO_COLABORACION, TIPO_EVENTO):
+        assert servicio.serializar(_aviso(tipo=tipo),
+                                   rol_creador=RolUsuario.administrador)[
+                                       "origen"] == "admin"
+
+
 def test_el_orden_del_carrusel_es_fijado_primero_y_despues_el_mas_nuevo():
     primero, segundo = servicio.orden_carrusel()
     assert "fijado_arriba DESC" in str(primero)
@@ -278,12 +318,19 @@ def test_el_orden_del_carrusel_es_fijado_primero_y_despues_el_mas_nuevo():
 # ── 5. Las consultas (con la sesión falsa) ──────────────────────────────────
 
 def test_vigentes_pide_solo_los_avisos_vigentes_del_box():
-    db = _SesionFalsa(filas=[(_aviso(), None), (_aviso(id=2), _producto())])
+    # Cada fila del JOIN es `(aviso, producto, rol del autor)`.
+    db = _SesionFalsa(filas=[(_aviso(), None, RolUsuario.administrador),
+                             (_aviso(id=2), _producto(), RolUsuario.coach)])
     filas = servicio.vigentes(db, 7)
 
     assert [fila["id"] for fila in filas] == [1, 2]
-    # UN JOIN a productos (la tarjeta necesita foto/nombre/precio del producto).
-    assert db.args_query == (AvisoMarketing, Producto)
+    # El rol del autor viaja hasta `origen`: es lo que decide si la tarjeta dice
+    # "Aviso del Coach" o "Aviso" (el tipo `aviso` es el mismo en los dos casos).
+    assert [fila["origen"] for fila in filas] == ["admin", "coach"]
+    # Dos OUTER JOIN: productos (foto/nombre/precio) y usuarios (rol del autor).
+    assert db.args_query == (AvisoMarketing, Producto, Usuario.rol)
+    assert len(db.consulta.joins) == 2
+    assert "usuarios.id" in _sql(db.consulta.joins[1])
     criterios = _sql(db.consulta.filtros)
     assert "avisos_marketing.tenant_id" in criterios
     assert "vigente_desde <=" in criterios and "vigente_hasta >=" in criterios
@@ -297,6 +344,14 @@ def test_vigentes_pide_solo_los_avisos_vigentes_del_box():
 def test_vigentes_devuelve_vacio_si_no_hay_nada_vigente():
     """Sin avisos, el Inicio no dibuja la sección (nunca un carrusel vacío)."""
     assert servicio.vigentes(_SesionFalsa(filas=[]), 7) == []
+
+
+def test_la_lista_del_admin_tambien_trae_el_origen():
+    """La pantalla Marketing y el carrusel rotulan con el MISMO `origen`."""
+    db = _SesionFalsa(filas=[(_aviso(tipo=TIPO_AVISO), None, RolUsuario.coach),
+                             (_aviso(id=2, tipo=TIPO_AVISO), None,
+                              RolUsuario.administrador)])
+    assert [fila["origen"] for fila in servicio.listar(db, 7)] == ["coach", "admin"]
 
 
 def test_el_filtro_todos_no_agrega_ventana():

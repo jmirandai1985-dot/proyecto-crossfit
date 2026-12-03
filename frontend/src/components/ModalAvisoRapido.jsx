@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { usePublicarAvisoRapido } from '../hooks/queries';
 import { CLASES_CAPA } from '../utils/capas';
 import {
-    MAX_TEXTO_RAPIDO, avisoRapidoVacio, formatearFechaCorta, hayErrores, hoyISO,
-    mensajeDeError, payloadAvisoRapido, tipoDe, tituloRapidoDeTexto,
+    MAX_TEXTO_RAPIDO, avisoRapidoVacio, etiquetaAviso, formatearFechaCorta, hayErrores,
+    hoyISO, mensajeDeError, payloadAvisoRapido, tipoDe, tituloRapidoDeTexto,
     validarAvisoRapido,
 } from '../utils/avisosMarketing';
 
@@ -113,7 +113,9 @@ const ModalAvisoRapido = ({ isOpen, onClose, onSuccess }) => {
                                 className="inline-block px-2 py-0.5 rounded text-[10px] font-bold"
                                 style={{ background: tipo.tagFondo, color: tipo.tagTexto }}
                             >
-                                {tipo.tag}
+                                {/* Este preview ES un aviso del coach: se rotula con
+                                    `origen: 'coach'` (el mismo rótulo que verá el alumno). */}
+                                {etiquetaAviso({ tipo: tipo.id, origen: 'coach' })}
                             </span>
                             <div className="mt-2 text-[13px] font-bold" style={{ color: tipo.titulo }}>
                                 {titulo || 'Aviso del Coach'}

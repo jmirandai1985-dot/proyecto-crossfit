@@ -33,10 +33,21 @@ from app.models.aviso_marketing import (
     TIPO_PRODUCTO_BAZAR, TIPO_PROMOCION, AvisoMarketing,
 )
 from app.models.producto import Producto
+from app.models.usuario import Usuario
 from app.utils.santiago import (
     ahora_santiago, fecha_chile, fin_del_dia_chile, hoy_santiago,
     inicio_del_dia_chile,
 )
+
+# ── El ORIGEN del aviso (para el rótulo de la tarjeta) ──────────────────────
+# El tipo `aviso` lo usan DOS orígenes: el aviso rápido que publica un coach desde
+# su panel de clases (`payload_aviso_rapido` / `payload_aviso_de_fecha`) y la
+# opción "Aviso" del formulario "Nuevo aviso" del admin. El rótulo "Aviso del
+# Coach" sólo vale para el primero, así que el origen se DERIVA del rol del
+# usuario que creó el aviso (`usuarios.rol`, del JOIN de `_consulta`): la columna
+# `avisos_marketing.creado_por` ya existe y no hace falta migración.
+ORIGEN_COACH = "coach"
+ORIGEN_ADMIN = "admin"
 
 # ── Filtros de la lista del admin ───────────────────────────────────────────
 # Cada uno es un predicado SQL distinto sobre la MISMA ventana: "programado" (no
@@ -148,16 +159,27 @@ def validar(datos: dict) -> list[str]:
 
 
 def serializar(aviso: AvisoMarketing, producto: Producto | None = None,
-               ahora: datetime | None = None) -> dict:
+               ahora: datetime | None = None,
+               rol_creador: str | None = None) -> dict:
     """La fila tal como la consumen el panel del admin y el carrusel del alumno.
 
     `producto` es el producto vinculado (sólo `producto_bazar`) y viene de la
     consulta: la tarjeta muestra su foto, su nombre y su precio REALES, así que si
     el admin cambia el precio en el Bazar, el aviso lo refleja sin tocarlo.
+
+    `rol_creador` es el rol del usuario que creó el aviso (`usuarios.rol`, del
+    JOIN de `_consulta`) y sólo sirve para `origen`: el tipo `aviso` lo publican
+    tanto el coach (aviso rápido) como el admin ("Nuevo aviso") y la tarjeta no
+    puede adivinar cuál fue. Sin rol —aviso de SISTEMA (`creado_por` NULL, como el
+    del Bazar) o una llamada que no lo trae— el origen es "admin": ese tipo no
+    dibuja el rótulo de aviso, así que no cambia nada visible.
     """
     return {
         "id": aviso.id,
         "tipo": aviso.tipo,
+        # Quién lo publicó ("coach" | "admin"). El front elige el rótulo con esto
+        # y NO con el tipo: `aviso` es el mismo para el coach y para el admin.
+        "origen": ORIGEN_COACH if rol_creador == ORIGEN_COACH else ORIGEN_ADMIN,
         "titulo": aviso.titulo,
         "texto": aviso.texto,
         "imagen_url": aviso.imagen_url,
@@ -190,10 +212,20 @@ def serializar(aviso: AvisoMarketing, producto: Producto | None = None,
 # ── Con la sesión del llamador ──────────────────────────────────────────────
 
 def _consulta(db, tenant_id: int, filtro: str, ahora: datetime | None = None):
-    """Los avisos del box con su producto vinculado (UN JOIN, sin N+1)."""
+    """Los avisos del box con su producto y el rol de quien los creó (dos JOIN).
+
+    * El OUTER JOIN a `productos` es lo que le da a la tarjeta del alumno la foto,
+      el nombre y el precio REALES del producto (`producto_bazar`), sin N+1.
+    * El OUTER JOIN a `usuarios` (por `creado_por`) sólo trae el ROL del autor: de
+      ahí sale `origen` ("Aviso del Coach" vs "Aviso"). Es OUTER a propósito porque
+      hay avisos de SISTEMA con `creado_por` NULL (el del Bazar): esos siguen
+      apareciendo, con rol None.
+    """
     ahora = ahora or ahora_santiago()
-    consulta = db.query(AvisoMarketing, Producto).outerjoin(
+    consulta = db.query(AvisoMarketing, Producto, Usuario.rol).outerjoin(
         Producto, AvisoMarketing.producto_id == Producto.id
+    ).outerjoin(
+        Usuario, AvisoMarketing.creado_por == Usuario.id
     ).filter(AvisoMarketing.tenant_id == tenant_id)
     if filtro == FILTRO_VIGENTES:
         consulta = consulta.filter(AvisoMarketing.vigente_desde <= ahora,
@@ -215,8 +247,8 @@ def listar(db, tenant_id: int, filtro: str = FILTRO_TODOS,
     if filtro not in FILTROS:
         filtro = FILTRO_TODOS
     ahora = ahora or ahora_santiago()
-    return [serializar(aviso, producto, ahora)
-            for aviso, producto in _consulta(db, tenant_id, filtro, ahora).all()]
+    return [serializar(aviso, producto, ahora, rol)
+            for aviso, producto, rol in _consulta(db, tenant_id, filtro, ahora).all()]
 
 
 def vigentes(db, tenant_id: int, ahora: datetime | None = None) -> list[dict]:
@@ -232,7 +264,8 @@ def vigentes(db, tenant_id: int, ahora: datetime | None = None) -> list[dict]:
             AvisoMarketing.publicar_en <= ahora),
         or_(AvisoMarketing.producto_id.is_(None), Producto.activo.is_(True)),
     ).all()
-    return [serializar(aviso, producto, ahora) for aviso, producto in filas]
+    return [serializar(aviso, producto, ahora, rol)
+            for aviso, producto, rol in filas]
 
 
 def crear(db, tenant_id: int, datos: dict,
@@ -268,6 +301,9 @@ def crear(db, tenant_id: int, datos: dict,
     db.add(aviso)
     db.commit()
     db.refresh(aviso)
+    # `crear()` no recibe el rol (sólo el id del autor): el `origen` sale con el
+    # default "admin" y no se inventa. El rótulo de la lista y del carrusel sale
+    # del JOIN de `_consulta`, que sí trae el rol.
     return serializar(aviso)
 
 
@@ -305,6 +341,8 @@ def actualizar(db, aviso: AvisoMarketing, datos: dict) -> dict:
                                             aviso.escalera_tramos))
     db.commit()
     db.refresh(aviso)
+    # Igual que en `crear()`: sin el rol del editor a mano, el `origen` sale con el
+    # default "admin" (el aviso editado conserva su autor real en `creado_por`).
     return serializar(aviso)
 
 

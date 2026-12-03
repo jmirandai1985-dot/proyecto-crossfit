@@ -49,10 +49,12 @@ export const TIPOS_AVISO = [
     },
     {
         id: 'aviso',
-        // El del mockup dice "Aviso del Coach": es el aviso operativo del propio box
-        // (mantenciones, cambios de horario), no una promoción.
+        // El rótulo de la tarjeta NO es fijo: el tipo `aviso` lo usan el aviso rápido
+        // del coach y la opción "Aviso" del admin, así que "Aviso del Coach" lo pone
+        // `etiquetaAviso(aviso)` mirando el `origen` que manda el backend. El `tag`
+        // es sólo el rótulo base (el del admin) para quien no tiene el aviso entero.
         label: 'Aviso',
-        tag: 'Aviso del Coach',
+        tag: 'Aviso',
         acento: '#e8a93b',
         icono: 'megafono',
         fondo: 'linear-gradient(145deg, #231f14, #15130d)',
@@ -183,6 +185,19 @@ export function tipoDe(id) {
 
 export function etiquetaTipo(id) {
     return tipoDe(id).tag;
+}
+
+// El rótulo de UNA tarjeta/fila concreta. El tipo `aviso` lo usan DOS orígenes: el
+// aviso rápido que publica un coach desde su panel de clases y la opción "Aviso" del
+// formulario "Nuevo aviso" del admin. Sólo el primero dice "Aviso del Coach"; el
+// `origen` ("coach" | "admin") lo deriva el backend del rol de quien creó el aviso
+// (`app/services/avisos_marketing.py: serializar`), así que acá no se adivina: sin
+// `origen` (respuesta vieja o aviso de sistema) el rótulo es el del admin.
+export function etiquetaAviso(aviso) {
+    if (aviso?.tipo === TIPO_AVISO_RAPIDO && aviso?.origen === 'coach') {
+        return 'Aviso del Coach';
+    }
+    return etiquetaTipo(aviso?.tipo);
 }
 
 export function acentoDeTipo(id) {
