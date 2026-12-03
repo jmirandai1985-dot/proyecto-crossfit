@@ -1507,6 +1507,84 @@ def send_confirmacion_plan_activado_cola(nombre: str, correo: str, plan_nombre: 
     return ok
 
 
+def send_plan_rechazado(nombre: str, correo: str, plan_nombre: str,
+                        alumno_id: int = None, registrar: bool = True) -> bool:
+    """Pago del plan que NO se completó (webhook: rechazo, cancelación o reembolso).
+
+    Complementa la campana in-app (`notificaciones` tipo 'plan_rechazado', la
+    escribe `services/pagos.py`): el alumno se entera de que el cobro no pasó y
+    de que puede reintentarlo, en vez de quedarse esperando un plan que nunca
+    se va a activar.
+
+    El texto es NEUTRO a propósito: el mismo cierre cubre `rechazado`,
+    `cancelado` y `reembolsado` (`ESTADOS_WEBHOOK_QUE_CIERRAN`), así que no se
+    afirma quién rechazó el cobro ni que no se haya cobrado nunca. `tipo` y
+    asunto se mantienen por compatibilidad con las notificaciones ya emitidas.
+
+    No aplica a un rechazo MANUAL del admin: ese camino ya avisa al alumno con
+    su propio texto y su motivo (`api/v1/solicitudes_planes.py`).
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    titulo = "❌ Tu pago no se pudo completar"
+    saludo = (f"¡Hola, {nombre_seguro}! Tu pago del plan "
+              f"<strong>{plan_seguro}</strong> no se completó, así que la "
+              "membresía todavía NO quedó activa.")
+    cuerpo = (
+        "<p>El cobro no se concretó y tu solicitud quedó cerrada para que "
+        "puedas intentarlo de nuevo.</p>"
+        "<p>Puedes volver a intentarlo desde la app con otro medio de pago o "
+        "con la misma tarjeta. Si el problema sigue, escríbenos y lo revisamos "
+        "juntos.</p>"
+        "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban "
+        "Training Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Intentar de nuevo",
+                     url_frontend("/alumno/solicitar-plan"))
+    ok = _enviar(correo, "❌ Tu pago del plan no se pudo completar", html,
+                 alumno_id, tipo="plan_rechazado", registrar=registrar)
+    logger.info(f"[plan_rechazado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def send_plan_expirado(nombre: str, correo: str, plan_nombre: str,
+                       alumno_id: int = None, registrar: bool = True) -> bool:
+    """Solicitud de plan EXPIRADA por falta de pago (job de expiración).
+
+    Sólo se manda cuando la solicitud ya había sido visible para el admin (hubo
+    un aviso real de Mercado Pago): un checkout abandonado sin ningún aviso de
+    MP nunca se le mostró al alumno y no genera correo (ver
+    `services/pagos.expirar_pendientes`).
+
+    El texto no dice "rechazado": nadie rechazó nada, simplemente no se
+    completó el pago a tiempo.
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    titulo = "⏳ Tu solicitud de plan expiró"
+    saludo = (f"¡Hola, {nombre_seguro}! Tu solicitud del plan "
+              f"<strong>{plan_seguro}</strong> expiró porque el pago no se "
+              "completó a tiempo.")
+    cuerpo = (
+        "<p>La membresía NO quedó activa y no se te cobró nada. La solicitud se "
+        "cerró para que puedas volver a intentarlo cuando quieras.</p>"
+        "<p>Entra a la app y elige tu plan otra vez: el pago se hace online en "
+        "unos minutos.</p>"
+        "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban "
+        "Training Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Volver a intentarlo",
+                     url_frontend("/alumno/solicitar-plan"))
+    ok = _enviar(correo, "⏳ Tu solicitud de plan expiró", html,
+                 alumno_id, tipo="plan_expirado", registrar=registrar)
+    logger.info(f"[plan_expirado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
 def send_confirmacion_pedido(nombre: str, correo: str, producto_nombre: str,
                              cantidad: int, total: int, link_app: str,
                              alumno_id: int = None) -> bool:

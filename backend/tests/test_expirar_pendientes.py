@@ -30,8 +30,13 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from app.models.notificacion import Notificacion  # noqa: E402
+from app.models.notificacion_enviada import NotificacionEnviada  # noqa: E402
 from app.models.pago import Pago  # noqa: E402
+from app.models.plan import Plan  # noqa: E402
 from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
+from app.models.usuario import Usuario  # noqa: E402
+from app.services import email_service  # noqa: E402
 from app.services import pagos as servicio_pagos  # noqa: E402
 
 AHORA = datetime(2026, 1, 10, 12, 0, 0)
@@ -44,8 +49,10 @@ def _pago(concepto="membresia", estado="pendiente", creado=AHORA,
                            tenant_id=tenant_id, monto_clp=50000)
 
 
-def _solicitud(estado="pending", solicitud_id=10):
-    return SimpleNamespace(id=solicitud_id, estado=estado, comentario_admin=None)
+def _solicitud(estado="pending", solicitud_id=10, alumno_id=None,
+               plan_id=None):
+    return SimpleNamespace(id=solicitud_id, estado=estado, comentario_admin=None,
+                           alumno_id=alumno_id, plan_id=plan_id)
 
 
 # ── pago_vencido (puro): dos umbrales de membresía + Bazar ───────────────────
@@ -133,9 +140,11 @@ def _valores(stmt) -> dict:
 
 
 class _FakeDBExpirar:
-    def __init__(self, pagos, solicitud=None):
+    def __init__(self, pagos, solicitud=None, plan=None, alumno=None):
         self._pagos = pagos
         self._solicitud = solicitud
+        self._plan = plan
+        self._alumno = alumno
         self.commits = 0
         self.rollbacks = 0
         self.pago_valores = []
@@ -146,6 +155,11 @@ class _FakeDBExpirar:
             return _FakeQueryList(self._pagos)
         if modelo is SolicitudPlan:
             return _FakeQueryList([self._solicitud] if self._solicitud else [])
+        # `db.query(Plan.nombre)` -> la columna; su clase es `Plan`.
+        if getattr(modelo, "class_", None) is Plan:
+            return _FakeQueryList([(self._plan,)] if self._plan else [])
+        if modelo is Usuario:
+            return _FakeQueryList([self._alumno] if self._alumno else [])
         raise AssertionError(f"modelo inesperado: {modelo}")
 
     def execute(self, stmt):
@@ -297,4 +311,153 @@ def test_el_cron_sql_replica_los_mismos_umbrales_que_el_servicio():
     render = (_BACKEND.parent / "render.yaml").read_text(encoding="utf-8")
     assert 'name: box-crossfit-expirar-pendientes' in render
     assert 'schedule: "0 * * * *"' in render
+
+
+
+# ── Aviso al ALUMNO al expirar (antes NO se le avisaba) ───────────────────────
+# Regla: sólo se avisa si la solicitud ya había sido VISIBLE (hubo un aviso real
+# de MP, o sea el pago estaba `pendiente`/`en_proceso`). Un intento `iniciado`
+# nunca se le mostró al alumno: avisarle de una expiración que no conocía sería
+# ruido. El aviso va en la misma transacción del cierre y el correo después.
+@pytest.fixture
+def avisos_alumno(monkeypatch):
+    lista = []
+
+    def falso(db, alumno_id, tipo, mensaje, **kwargs):
+        lista.append({"alumno_id": alumno_id, "tipo": tipo,
+                      "mensaje": mensaje, "kwargs": kwargs})
+        return None
+
+    monkeypatch.setattr(servicio_pagos, "notificar_alumno", falso)
+    return lista
+
+
+@pytest.fixture
+def correos(monkeypatch):
+    enviados = {"plan_expirado": [], "plan_rechazado": []}
+
+    def falso(tipo):
+        def _enviar(nombre, correo, plan_nombre, alumno_id=None,
+                    registrar=True):
+            enviados[tipo].append({"nombre": nombre, "correo": correo,
+                                   "plan": plan_nombre, "alumno_id": alumno_id})
+            return True
+        return _enviar
+
+    monkeypatch.setattr(email_service, "send_plan_expirado",
+                        falso("plan_expirado"))
+    monkeypatch.setattr(email_service, "send_plan_rechazado",
+                        falso("plan_rechazado"))
+    return enviados
+
+
+def _db_con_alumno(solicitud, pago):
+    """Fake DB que además resuelve el nombre del plan y el alumno (correo)."""
+    return _FakeDBExpirar(
+        [pago], solicitud, plan="Plan Full",
+        alumno=SimpleNamespace(id=7, nombre="Ana Pérez",
+                               correo="ana@test.com"))
+
+
+def test_un_intento_iniciado_no_avisa_al_alumno(monkeypatch, avisos_alumno,
+                                                correos):
+    """Un abandono que el alumno nunca vio no genera ni campana ni correo."""
+    monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
+    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=6))
+    solicitud = _solicitud(estado="iniciado", alumno_id=7, plan_id=3)
+    db = _db_con_alumno(solicitud, pago)
+
+    resultado = servicio_pagos.expirar_pendientes(db)
+
+    assert resultado["solicitudes_expiradas"] == 1
+    assert solicitud.estado == "expirada"
+    assert avisos_alumno == []
+    assert correos["plan_expirado"] == []
+
+
+def test_un_pago_real_expirado_avisa_al_alumno_en_su_campana(
+        monkeypatch, avisos_alumno, correos):
+    monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
+    pago = _pago(estado="pendiente", creado=AHORA - timedelta(minutes=31))
+    solicitud = _solicitud(estado="pending", alumno_id=7, plan_id=3)
+    db = _db_con_alumno(solicitud, pago)
+
+    servicio_pagos.expirar_pendientes(db)
+
+    assert len(avisos_alumno) == 1
+    aviso = avisos_alumno[0]
+    assert aviso["tipo"] == "plan_expirado"
+    assert aviso["alumno_id"] == 7
+    assert aviso["mensaje"] == (
+        "Tu solicitud del plan Plan Full expiró porque no se completó el pago. "
+        "Puedes volver a intentarlo desde la app.")
+    # Misma transacción que el cierre de la solicitud.
+    assert aviso["kwargs"]["commit"] is False
+
+
+def test_un_pago_real_expirado_manda_el_correo_una_vez(monkeypatch,
+                                                       avisos_alumno,
+                                                       correos):
+    monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
+    pago = _pago(estado="pendiente", creado=AHORA - timedelta(minutes=31))
+    solicitud = _solicitud(estado="pending", alumno_id=7, plan_id=3)
+    db = _db_con_alumno(solicitud, pago)
+
+    servicio_pagos.expirar_pendientes(db)
+
+    assert correos["plan_rechazado"] == []
+    assert correos["plan_expirado"] == [{
+        "nombre": "Ana Pérez",
+        "correo": "ana@test.com",
+        "plan": "Plan Full",
+        "alumno_id": 7,
+    }]
+
+
+
+def test_una_solicitud_que_ya_no_estaba_abierta_no_avisa(
+        monkeypatch, avisos_alumno, correos):
+    """El job es idempotente: si el UPDATE no cambia filas (la solicitud ya no
+    estaba `iniciado`/`pending`), no sale un segundo aviso ni un segundo correo."""
+    monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
+    pago = _pago(estado="pendiente", creado=AHORA - timedelta(minutes=31))
+    solicitud = _solicitud(estado="rejected", alumno_id=7, plan_id=3)
+    db = _db_con_alumno(solicitud, pago)
+
+    resultado = servicio_pagos.expirar_pendientes(db)
+
+    assert resultado["expirados"] == 1          # el pago sí expira
+    assert resultado["solicitudes_expiradas"] == 0
+    assert avisos_alumno == []
+    assert correos["plan_expirado"] == []
+
+
+def test_si_el_correo_de_expiracion_revienta_la_expiracion_se_mantiene(
+        monkeypatch, avisos_alumno, correos):
+    """Un SMTP caído no revierte ni corta la expiración ya commiteada."""
+    def revienta(*args, **kwargs):
+        raise RuntimeError("smtp caído")
+
+    monkeypatch.setattr(email_service, "send_plan_expirado", revienta)
+    monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
+    pago = _pago(estado="pendiente", creado=AHORA - timedelta(minutes=31))
+    solicitud = _solicitud(estado="pending", alumno_id=7, plan_id=3)
+    db = _db_con_alumno(solicitud, pago)
+
+    resultado = servicio_pagos.expirar_pendientes(db)   # no propaga el error
+
+    assert resultado["solicitudes_expiradas"] == 1
+    assert solicitud.estado == "expirada"
+    assert db.commits == 1
+    assert len(avisos_alumno) == 1                      # la campana salió igual
+
+
+def test_el_tipo_de_la_expiracion_entra_en_las_dos_columnas():
+    tipo = servicio_pagos.TIPO_AVISO_PLAN_EXPIRADO
+    largo_notificacion = Notificacion.__table__.c.tipo.type.length
+    largo_correo = NotificacionEnviada.__table__.c.tipo.type.length
+
+    assert tipo == "plan_expirado"
+    assert len(tipo) <= largo_notificacion == 20
+    assert len(tipo) <= largo_correo == 50
 

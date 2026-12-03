@@ -28,6 +28,12 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from app.models.notificacion import Notificacion            # noqa: E402
+from app.models.notificacion_enviada import NotificacionEnviada  # noqa: E402
+from app.models.plan import Plan                           # noqa: E402
+from app.models.solicitud_plan import SolicitudPlan        # noqa: E402
+from app.models.usuario import Usuario                     # noqa: E402
+from app.services import email_service                      # noqa: E402
 from app.services import pagos as servicio_pagos  # noqa: E402
 
 AHORA = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
@@ -222,4 +228,242 @@ def test_la_reconciliacion_de_webhooks_perdidos_incluye_los_iniciado():
         encoding="utf-8")
     assert 'Pago.estado == "iniciado"' in fuente
     assert 'Pago.estado.in_(("iniciado", "pendiente", "en_proceso"))' in fuente
+
+
+
+# ── Aviso al ALUMNO cuando el webhook CIERRA la solicitud ─────────────────────
+# Antes sólo se avisaba a los admins: el alumno no se enteraba de que su pago
+# había sido rechazado y se quedaba esperando un plan que nunca se activaría.
+# Ahora el cierre por webhook escribe `notificaciones` (tipo 'plan_rechazado',
+# commit=False: misma transacción) y manda el correo después del commit.
+class _Consulta:
+    """`db.query(...).filter(...).first()` con un resultado fijo (no consume)."""
+
+    def __init__(self, resultados):
+        self._resultados = list(resultados)
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        return self._resultados[0] if self._resultados else None
+
+
+class _DBWebhook:
+    """DB mínima para `procesar_notificacion`: el UPDATE del cierre + lecturas.
+
+    `rowcount=0` simula el REINTENTO del mismo webhook: la solicitud ya está
+    `rejected`, el UPDATE no toca filas y no debe salir un segundo aviso.
+    """
+
+    def __init__(self, *, rowcount=1, solicitud=None, plan="Plan Full",
+                 alumno=None):
+        self.rowcount = rowcount
+        self.solicitud = solicitud
+        self.resultados = {
+            SolicitudPlan: [solicitud],
+            Plan: [(plan,)] if plan else [],
+            Usuario: [alumno],
+        }
+        self.valores = None
+        self.updates = 0
+        self.commits = 0
+
+    def execute(self, stmt):
+        self.updates += 1
+        self.valores = _valores(stmt)
+        if self.solicitud is not None and self.rowcount:
+            self.solicitud.estado = self.valores.get(
+                "estado", self.solicitud.estado)
+        return _Resultado(self.rowcount)
+
+    def query(self, modelo):
+        clave = (modelo if modelo in self.resultados
+                 else getattr(modelo, "class_", None))
+        return _Consulta(self.resultados.get(clave, []))
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):  # pragma: no cover - el camino feliz no lo usa
+        pass
+
+
+@pytest.fixture
+def avisos_alumno(monkeypatch):
+    """Captura la campana del alumno en vez de escribir en `notificaciones`."""
+    lista = []
+
+    def falso(db, alumno_id, tipo, mensaje, **kwargs):
+        lista.append({"alumno_id": alumno_id, "tipo": tipo,
+                      "mensaje": mensaje, "kwargs": kwargs})
+        return None
+
+    monkeypatch.setattr(servicio_pagos, "notificar_alumno", falso)
+    return lista
+
+
+@pytest.fixture
+def correos(monkeypatch):
+    """Captura los correos en vez de mandarlos (sin SMTP ni modo noop)."""
+    enviados = {"plan_rechazado": [], "plan_expirado": []}
+
+    def falso(tipo):
+        def _enviar(nombre, correo, plan_nombre, alumno_id=None,
+                    registrar=True):
+            enviados[tipo].append({"nombre": nombre, "correo": correo,
+                                   "plan": plan_nombre,
+                                   "alumno_id": alumno_id})
+            return True
+        return _enviar
+
+    monkeypatch.setattr(email_service, "send_plan_rechazado",
+                        falso("plan_rechazado"))
+    monkeypatch.setattr(email_service, "send_plan_expirado",
+                        falso("plan_expirado"))
+    return enviados
+
+
+def _procesar_webhook(monkeypatch, db, *, status="rejected",
+                      resultado="duplicado"):
+    """`procesar_notificacion` con el cobro y su aplicación mockeados (sin MP)."""
+    pago = _pago()
+    evento = SimpleNamespace(resultado=None, procesado_en=None,
+                             pago_id=None, tenant_id=None)
+    monkeypatch.setattr(servicio_pagos, "buscar_pago",
+                        lambda db_, detalle: pago)
+    monkeypatch.setattr(servicio_pagos, "aplicar_pago",
+                        lambda db_, pago_, detalle: resultado)
+    servicio_pagos.procesar_notificacion(db, evento, _detalle(status))
+    return evento
+
+
+def _db_aviso(rowcount=1, estado=None, alumno_correo="ana@test.com"):
+    solicitud = SimpleNamespace(id=10, alumno_id=7, plan_id=2, estado=estado)
+    alumno = SimpleNamespace(id=7, nombre="Ana Pérez", correo=alumno_correo)
+    return _DBWebhook(rowcount=rowcount, solicitud=solicitud,
+                      plan="Plan Full", alumno=alumno)
+
+
+def test_el_rechazo_del_webhook_avisa_al_alumno_en_su_campana(
+        monkeypatch, avisos_alumno, correos):
+    _procesar_webhook(monkeypatch, _db_aviso())
+
+    assert len(avisos_alumno) == 1
+    aviso = avisos_alumno[0]
+    assert aviso["tipo"] == "plan_rechazado"
+    assert aviso["alumno_id"] == 7
+    assert aviso["mensaje"] == (
+        "Tu pago del plan Plan Full no se completó. "
+        "Puedes intentarlo de nuevo desde la app.")
+    # Misma transacción que el cierre: la primitiva sólo hace flush.
+    assert aviso["kwargs"]["commit"] is False
+
+
+def test_el_rechazo_del_webhook_manda_el_correo_una_vez(
+        monkeypatch, avisos_alumno, correos):
+    _procesar_webhook(monkeypatch, _db_aviso())
+
+    assert correos["plan_expirado"] == []
+    assert correos["plan_rechazado"] == [{
+        "nombre": "Ana Pérez",
+        "correo": "ana@test.com",
+        "plan": "Plan Full",
+        "alumno_id": 7,
+    }]
+
+
+def test_un_reintento_del_mismo_rechazo_no_duplica_ni_aviso_ni_correo(
+        monkeypatch, avisos_alumno, correos):
+    """Segundo webhook con el mismo aviso: la solicitud ya está `rejected`.
+
+    El UPDATE no toca filas (`rowcount=0`) -> ni campana ni correo. Es la
+    misma idempotencia que ya protegía al admin.
+    """
+    _procesar_webhook(monkeypatch, _db_aviso(rowcount=0, estado="rejected"))
+
+    assert avisos_alumno == []
+    assert correos["plan_rechazado"] == []
+    assert correos["plan_expirado"] == []
+
+
+def test_si_el_correo_revienta_el_cierre_de_la_solicitud_se_mantiene(
+        monkeypatch, avisos_alumno, correos):
+    """Un fallo de SMTP no puede revertir el cambio de estado ya commiteado."""
+    def revienta(*args, **kwargs):
+        raise RuntimeError("smtp caído")
+
+    monkeypatch.setattr(email_service, "send_plan_rechazado", revienta)
+    db = _db_aviso(estado="pending")
+
+    _procesar_webhook(monkeypatch, db)   # no propaga la excepción
+
+    assert db.solicitud.estado == "rejected"   # el cierre se mantiene
+    assert db.commits == 1
+    assert len(avisos_alumno) == 1
+
+
+def test_sin_correo_del_alumno_la_campana_sigue_saliendo(
+        monkeypatch, avisos_alumno, correos):
+    """El aviso in-app no depende del correo: si el alumno no tiene correo, la
+    campana sale igual y no se manda nada."""
+    _procesar_webhook(monkeypatch, _db_aviso(alumno_correo=None))
+
+    assert len(avisos_alumno) == 1
+    assert correos["plan_rechazado"] == []
+
+
+# ── Los tipos nuevos entran en las columnas REALES ───────────────────────────
+def test_los_tipos_nuevos_entran_en_notificaciones_y_en_el_log_de_correos():
+    largo_notificacion = Notificacion.__table__.c.tipo.type.length
+    largo_correo = NotificacionEnviada.__table__.c.tipo.type.length
+    assert largo_notificacion == 20
+    assert largo_correo == 50
+
+    for tipo in (servicio_pagos.TIPO_AVISO_PLAN_RECHAZADO,
+                 servicio_pagos.TIPO_AVISO_PLAN_EXPIRADO):
+        assert tipo in ("plan_rechazado", "plan_expirado")
+        assert len(tipo) <= largo_notificacion
+        assert len(tipo) <= largo_correo
+
+
+def test_el_tipo_que_usa_el_correo_es_el_mismo_y_cabe_en_la_columna(
+        monkeypatch):
+    capturados = []
+
+    def _envio_falso(destinatario, asunto, html, *args, **kwargs):
+        capturados.append({"asunto": asunto, "html": html, **kwargs})
+        return True
+
+    monkeypatch.setattr(email_service, "_enviar", _envio_falso)
+
+    assert email_service.send_plan_rechazado(
+        "Ana Pérez", "ana@test.com", "Plan Full", alumno_id=7) is True
+    assert email_service.send_plan_expirado(
+        "Ana Pérez", "ana@test.com", "Plan Full", alumno_id=7) is True
+
+    largo = NotificacionEnviada.__table__.c.tipo.type.length
+    assert [c["tipo"] for c in capturados] == ["plan_rechazado",
+                                               "plan_expirado"]
+    for capturado in capturados:
+        assert len(capturado["tipo"]) <= largo
+        # Link al mismo lugar donde el alumno puede reintentar el pago.
+        assert "/alumno/solicitar-plan" in capturado["html"]
+
+
+def test_el_correo_escapa_el_nombre_y_el_plan(monkeypatch):
+    capturados = []
+
+    def _envio_falso(destinatario, asunto, html, *args, **kwargs):
+        capturados.append({"asunto": asunto, "html": html, **kwargs})
+        return True
+
+    monkeypatch.setattr(email_service, "_enviar", _envio_falso)
+
+    email_service.send_plan_rechazado(
+        "<script>x</script>", "ana@test.com", "<b>Plan</b>")
+
+    assert "<script>x</script>" not in capturados[0]["html"]
+    assert "<b>Plan</b>" not in capturados[0]["html"]
+    assert "&lt;script&gt;x&lt;/script&gt;" in capturados[0]["html"]
 

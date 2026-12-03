@@ -42,7 +42,8 @@ from app.services import beneficios_service as beneficios
 from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
 from app.services import referidos_service as referidos
-from app.services.notificaciones_panel import notificar_admins_del_tenant
+from app.services.notificaciones_panel import (notificar_admins_del_tenant,
+                                               notificar_alumno)
 from app.utils.santiago import ahora_santiago
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,21 @@ MENSAJE_PAGO_EN_CURSO = (
     "Ya tienes un pago en curso. Termínalo o espera "
     f"{MINUTOS_GUARD_MEMBRESIA} minutos antes de intentar otra vez."
 )
+# ── Aviso al ALUMNO cuando su pago online NO se completa ──────────────────────
+# El admin ya recibe su campana (`_avisar_pago_online`) y el rechazo MANUAL del
+# panel ya avisa al alumno (api/v1/solicitudes_planes.py, tipo 'rechazado'). Lo
+# que faltaba es el camino automático: un rechazo/cancelación de Mercado Pago
+# (webhook) y una expiración por falta de pago. Tipos propios y cortos: la
+# columna `notificaciones.tipo` es VARCHAR(20).
+TIPO_AVISO_PLAN_RECHAZADO = "plan_rechazado"
+TIPO_AVISO_PLAN_EXPIRADO = "plan_expirado"
+# Estado REAL de la solicitud que corresponde a cada aviso: se comprueba antes
+# de mandar el correo para que un `rollback` del cierre (o un webhook
+# concurrente que movió el pago) no dispare un aviso que ya no es cierto.
+ESTADO_QUE_AVISA_AL_ALUMNO = {
+    TIPO_AVISO_PLAN_RECHAZADO: "rejected",
+    TIPO_AVISO_PLAN_EXPIRADO: "expirada",
+}
 
 
 class ErrorPago(Exception):
@@ -326,6 +342,113 @@ def _avisar_pedido_online(db: Session, *, tenant_id: int, alumno_id: int,
     except Exception as error:  # pragma: no cover - best-effort
         logger.warning("No se pudo avisar el pedido online del alumno %s: %s",
                        alumno_id, error)
+
+
+
+def _solicitud_del_pago(db: Session, pago: Pago):
+    """La `SolicitudPlan` que cobró este pago (o `None` si no se pudo leer).
+
+    Best-effort: es sólo para armar el aviso al alumno, así que una consulta que
+    falla no puede romper el cierre del cobro.
+    """
+    try:
+        return db.query(SolicitudPlan).filter(
+            SolicitudPlan.id == pago.referencia_id).first()
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning("No se pudo leer la solicitud del pago #%s: %s",
+                       pago.id, error)
+        return None
+
+
+def _datos_aviso_plan(db: Session, pago: Pago) -> tuple:
+    """`(alumno_id, nombre del plan)` de la solicitud que cobró este pago.
+
+    El fallback mantiene el aviso con un texto genérico ("tu plan") y el
+    destinatario del propio pago, igual que `_avisar_pago_online`.
+    """
+    alumno_id = getattr(pago, "usuario_id", None)
+    nombre_plan = "tu plan"
+    solicitud = _solicitud_del_pago(db, pago)
+    if solicitud is None:
+        return alumno_id, nombre_plan
+    alumno_id = getattr(solicitud, "alumno_id", None) or alumno_id
+    plan_id = getattr(solicitud, "plan_id", None)
+    if not plan_id:
+        return alumno_id, nombre_plan
+    try:
+        fila = db.query(Plan.nombre).filter(Plan.id == plan_id).first()
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning("No se pudo leer el plan %s del pago #%s: %s",
+                       plan_id, pago.id, error)
+        return alumno_id, nombre_plan
+    if fila and fila[0]:
+        nombre_plan = fila[0]
+    return alumno_id, nombre_plan
+
+
+def _avisar_alumno_plan_no_completado(db: Session, pago: Pago,
+                                       tipo: str) -> None:
+    """Campana del ALUMNO: su pago de plan se rechazó o la solicitud expiró.
+
+    Se llama DENTRO de la transacción del cierre (`commit=False`): el aviso y el
+    cambio de estado se confirman juntos, así que un reintento del webhook —que
+    ya no encuentra nada que cerrar— tampoco duplica el aviso. Best-effort: la
+    primitiva captura sus propias excepciones (ver `notificaciones_panel`).
+
+    Sólo membresías: el Bazar tiene su propio camino y el alumno ve el pedido en
+    su historial.
+    """
+    if pago.concepto != CONCEPTO_MEMBRESIA:
+        return
+    alumno_id, nombre_plan = _datos_aviso_plan(db, pago)
+    if not alumno_id:
+        return
+    if tipo == TIPO_AVISO_PLAN_EXPIRADO:
+        mensaje = (f"Tu solicitud del plan {nombre_plan} expiró porque no se "
+                   "completó el pago. Puedes volver a intentarlo desde la app.")
+    else:
+        # Texto NEUTRO: este mismo aviso cubre rechazo, cancelación y reembolso
+        # (`ESTADOS_WEBHOOK_QUE_CIERRAN`). Decir "rechazado por Mercado Pago"
+        # sería falso cuando el alumno canceló la compra o el cobro se reembolsó.
+        mensaje = (f"Tu pago del plan {nombre_plan} no se completó. "
+                   "Puedes intentarlo de nuevo desde la app.")
+    notificar_alumno(db, alumno_id, tipo, mensaje, commit=False)
+
+
+def _correo_plan_no_completado(db: Session, pago: Pago, tipo: str) -> None:
+    """Correo al alumno (rechazo/expiración) DESPUÉS del commit del negocio.
+
+    Nunca revierte ni impide el cierre de la solicitud: cualquier problema se
+    loguea y se sigue (mismo patrón que el correo de aprobación en
+    `aprobacion_planes.activar_plan`). Se manda desde acá, y no desde
+    `_avisar_alumno_plan_no_completado`, porque aquélla corre dentro de la
+    transacción: un SMTP lento (o caído) no puede tener la fila bloqueada.
+    """
+    if pago.concepto != CONCEPTO_MEMBRESIA:
+        return
+    try:
+        from app.services.email_service import (send_plan_expirado,
+                                                send_plan_rechazado)
+        # El correo tiene que contar el estado REAL: si el cierre no quedó
+        # commiteado (rollback del cobro o un webhook concurrente), no se manda.
+        solicitud = _solicitud_del_pago(db, pago)
+        if (solicitud is None
+                or getattr(solicitud, "estado", None)
+                != ESTADO_QUE_AVISA_AL_ALUMNO[tipo]):
+            return
+        alumno_id, nombre_plan = _datos_aviso_plan(db, pago)
+        if not alumno_id:
+            return
+        alumno = db.query(Usuario).filter(Usuario.id == alumno_id).first()
+        if alumno is None or not alumno.correo:
+            return
+        enviar = (send_plan_expirado
+                  if tipo == TIPO_AVISO_PLAN_EXPIRADO
+                  else send_plan_rechazado)
+        enviar(alumno.nombre, alumno.correo, nombre_plan, alumno_id=alumno_id)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning("No se pudo enviar el correo '%s' del pago #%s: %s",
+                       tipo, pago.id, error)
 
 
 
@@ -1006,7 +1129,9 @@ def _promover_solicitud_webhook(db: Session, pago: Pago,
         si antes hubo un aviso intermedio) → `rejected`: no hay nada que el
         admin deba aprobar y el alumno puede volver a intentar. Sin esto un
         rechazo dejaba la solicitud `pending` para siempre y el guard
-        "ya tienes una solicitud pendiente" le impedía reintentar.
+        "ya tienes una solicitud pendiente" le impedía reintentar. En ese
+        cierre se le avisa al ALUMNO en su campana (`plan_rechazado`), en la
+        misma transacción.
 
     Devuelve `"pending"` SÓLO cuando la fila recién se hizo visible (para
     mandar la campana del admin una única vez), `"rejected"` cuando la cerró, o
@@ -1031,7 +1156,15 @@ def _promover_solicitud_webhook(db: Session, pago: Pago,
             .values(estado="rejected",
                     comentario_admin=_comentario_cierre_mp(detalle))
         )
-        return "rejected" if cerrada.rowcount else None
+        if not cerrada.rowcount:
+            # Un webhook repetido no cierra nada: tampoco avisa (idempotencia).
+            return None
+        # Campana del alumno en la MISMA transacción del cierre: es la primera
+        # vez que el alumno puede saber que su pago no pasó. El correo sale
+        # después del commit (ver `procesar_notificacion`).
+        _avisar_alumno_plan_no_completado(
+            db, pago, TIPO_AVISO_PLAN_RECHAZADO)
+        return "rejected"
 
     abierta = db.execute(
         update(SolicitudPlan)
@@ -1050,7 +1183,9 @@ def procesar_notificacion(db: Session, evento: PagoEvento,
     Antes de aplicar el cobro se abre/cierra la solicitud oculta: el primer
     aviso REAL de Mercado Pago es lo que la hace visible para el admin (o la
     cierra si el medio fue rechazado). La campana del admin se manda DESPUÉS de
-    aplicar, para no avisar de un pago que terminó en error.
+    aplicar, para no avisar de un pago que terminó en error. Si el aviso cerró
+    la solicitud, el alumno recibe su campana en esa misma transacción
+    (`plan_rechazado`) y el correo después del commit.
 
     Si `_aplicar_beneficio` falla (BD, código de retiro, etc.), el evento queda
     con `procesado_en = NULL` y el `resultado` en `error`: la reconciliación lo
@@ -1071,6 +1206,12 @@ def procesar_notificacion(db: Session, evento: PagoEvento,
     evento.resultado = aplicar_pago(db, pago, detalle)
     evento.procesado_en = ahora_santiago()
     db.commit()
+
+    # Correo al alumno: SÓLO si este aviso cerró la solicitud por rechazo. Va
+    # después del commit y en su propio try/except (best-effort): un SMTP caído
+    # no puede deshacer ni impedir el cierre que ya se confirmó.
+    if promocion == "rejected":
+        _correo_plan_no_completado(db, pago, TIPO_AVISO_PLAN_RECHAZADO)
 
     # Aviso de campana: sólo si el estado del pago realmente avanzó (un
     # reintento exacto o un monto que no coincide no generan ruido) o si el
@@ -1224,13 +1365,15 @@ def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
       producto bloqueado que otro alumno no puede comprar.
     * **Membresía con aviso real (30 min)**: la solicitud pasa a `expirada` con
       `comentario_admin=COMENTARIO_EXPIRADA` para que salga de la cola de
-      pendientes del admin (no se crea basura que nadie va a aprobar). ⚠️ NO se
-      notifica al alumno al expirar (mejora futura: avisar en su campana para
-      que pueda volver a intentar el pago).
+      pendientes del admin (no se crea basura que nadie va a aprobar). Al alumno
+      SÍ se le avisa (campana `plan_expirado` + correo): su solicitud era visible
+      para el admin, así que puede volver a intentar el pago sin quedar en
+      limbo. El aviso va en la misma transacción del cierre y el correo después
+      del commit.
     * **Membresía `iniciado` (5 min)**: el alumno nunca hizo nada en MP; la
       solicitud nunca fue visible. Se cierra igual como `expirada` para no
       acumular filas; NO es lo que mantiene limpia la cola del admin (esa fila
-      jamás entró).
+      jamás entró) y NO se avisa al alumno: nunca supo que existía.
 
     Un pago aprobado DESPUÉS de esto no revive nada: lo detecta `aplicar_pago`
     y avisa a los admins (ver `_aplicar_beneficio`). Eso incluye un medio
@@ -1292,8 +1435,22 @@ def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
                 .values(estado="expirada",
                         comentario_admin=comentario)
             )
+            avisar_alumno = False
             if cambiadas.rowcount:
                 contadores["solicitudes_expiradas"] += 1
+                # Un intento `iniciado` NUNCA fue visible para el alumno: avisarle
+                # de una expiración que no conocía sería ruido. El aviso va en la
+                # misma transacción del cierre (idempotente: si la solicitud ya
+                # no estaba `iniciado`/`pending`, el UPDATE no toca filas).
+                if estado_anterior != "iniciado":
+                    _avisar_alumno_plan_no_completado(
+                        db, pago, TIPO_AVISO_PLAN_EXPIRADO)
+                    avisar_alumno = True
             db.commit()
+            # Correo DESPUÉS del commit, con su propio try/except: un fallo de
+            # correo no revierte la expiración ni corta el recorrido.
+            if avisar_alumno:
+                _correo_plan_no_completado(
+                    db, pago, TIPO_AVISO_PLAN_EXPIRADO)
 
     return contadores
