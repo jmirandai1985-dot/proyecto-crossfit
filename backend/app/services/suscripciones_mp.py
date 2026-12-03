@@ -101,6 +101,24 @@ Ahora, si la renovación falla, el pago queda guardado con la marca en `false` y
 levanta el próximo aviso del mismo cobro (`renovacion_reintentada`) o
 `maintenance/reconciliar_renovaciones_mp.py` en el job diario.
 
+AVISOS AL ALUMNO (campana + correo)
+-----------------------------------
+`procesar_cobro` y `procesar_preapproval` avisan al alumno de lo que le importa de
+su cobro automático:
+
+  * `cobro_aprobado` — comprobante con monto, plan y fecha nueva (sólo la PRIMERA
+    aprobación de ese cobro: el gate es `pagado_en`);
+  * `cobro_rechazado` — el cobro no se completó (texto neutro: MP reintenta solo);
+  * `susc_cancelada` / `suscripcion_pausada` — MP canceló o pausó el cobro
+    automático y la suscripción quedó `inactiva`.
+
+Los avisos van SIEMPRE después del commit del negocio y en try/except con
+`logger.warning`: un aviso no puede revertir un cobro, una renovación ni una baja.
+Se mandan UNA sola vez por cobro o por transición (reintentos de MP incluidos), así
+que no hay correos ni campanas repetidas. `notificaciones.tipo` es VARCHAR(20): por
+eso la cancelación usa la forma corta `susc_cancelada` (ver las constantes
+`TIPO_AVISO_*`).
+
 ⚠️ El access token no se loguea ni se guarda en `detalle_json`.
 """
 import logging
@@ -127,6 +145,7 @@ from app.services.aprobacion_planes import ORIGEN_MERCADOPAGO, plan_vigente_usab
 from app.services.mercadopago_cliente import (
     estado_desde_mp, monto_clp, sin_none,
 )
+from app.services.notificaciones_panel import notificar_alumno
 from app.utils.planes import creditos_de_plan
 from app.utils.santiago import (
     ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago,
@@ -173,6 +192,24 @@ MAPA_ESTADO_PREAPPROVAL = {
 # `inactiva` con otro `mp_estado` (o sin él) es una baja del BOX y NO se reactiva:
 # un cobro suelto no le devuelve el acceso a quien el box dio de baja.
 MP_ESTADOS_INACTIVA = frozenset({"cancelled", "paused"})
+
+# ── Avisos al ALUMNO por el cobro mensual y por la baja del cobro automático ───
+# `notificaciones.tipo` es VARCHAR(20) (`app/models/notificacion.py`): los nombres
+# tienen que entrar ahí. `suscripcion_cancelada` son 21 caracteres y NO entra, de
+# ahí la forma corta `susc_cancelada`. El MISMO texto viaja a
+# `notificaciones_enviadas.tipo` (VARCHAR(50)) y a la campana del alumno
+# (`frontend/src/components/CampanaNotificaciones.jsx`, ETIQUETAS_TIPO): si se
+# renombra, hay que tocar los dos lados.
+TIPO_AVISO_COBRO_APROBADO = "cobro_aprobado"        # 14
+TIPO_AVISO_COBRO_RECHAZADO = "cobro_rechazado"      # 15
+TIPO_AVISO_SUSC_CANCELADA = "susc_cancelada"        # 14
+TIPO_AVISO_SUSC_PAUSADA = "suscripcion_pausada"     # 19
+TIPOS_AVISO_COBRO_RECURRENTE = (
+    TIPO_AVISO_COBRO_APROBADO,
+    TIPO_AVISO_COBRO_RECHAZADO,
+    TIPO_AVISO_SUSC_CANCELADA,
+    TIPO_AVISO_SUSC_PAUSADA,
+)
 
 # `authorized_payment.status` -> estado del cobro. Se usa SÓLO si MP no adjuntó el
 # `payment` (ese `payment.status` es la verdad: `approved`, `rejected`, ...).
@@ -402,6 +439,10 @@ def procesar_preapproval(db: Session, preapproval: dict) -> str:
         "MP suscripciones: suscripción #%s %s -> %s (preapproval %s status=%s, "
         "vínculo=%s)", suscripcion.id, valor_estado(anterior),
         valor_estado(objetivo), preapproval_id, status, via)
+    if objetivo is EstadoSuscripcion.inactiva:
+        # Baja del cobro automático en MP (`cancelled`/`paused`): aviso único y
+        # siempre DESPUÉS del commit (no puede revertir el cambio de estado).
+        _avisar_suscripcion_inactiva(db, suscripcion, status)
     return RESULTADO_ACTUALIZADA
 
 
@@ -616,11 +657,19 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
                     referencia, estado)
+        if estado == "rechazado":
+            # Primera vez que ESTE cobro queda rechazado: el reintento del mismo
+            # aviso cae en el `duplicado` de arriba y no repite el aviso.
+            _avisar_cobro_rechazado(db, existente, suscripcion)
+            return RESULTADO_COBRO_ACTUALIZADO
         if (estado == "aprobado"
                 and estado_renovacion(existente) == RENOVACION_PENDIENTE):
-            if renovar_cobro_aprobado(db, existente, suscripcion) is not None:
-                return RESULTADO_COBRO_ACTUALIZADO
-            return RESULTADO_RENOVACION_FALLIDA
+            renovado = renovar_cobro_aprobado(db, existente, suscripcion) is not None
+            if not ya_pagado:
+                # PRIMERA aprobación de este cobro: comprobante (campana + correo).
+                _avisar_cobro_aprobado(db, existente, suscripcion)
+            if not renovado:
+                return RESULTADO_RENOVACION_FALLIDA
         return RESULTADO_COBRO_ACTUALIZADO
 
     pago = Pago(
@@ -657,13 +706,19 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         "MP suscripciones: cobro %s registrado (suscripción #%s, monto=%s %s, "
         "estado=%s)", referencia, suscripcion.id, monto,
         pago.moneda or "CLP", estado)
+    if estado == "rechazado":
+        # Primera vez que ESTE cobro queda rechazado (la fila acaba de nacer).
+        _avisar_cobro_rechazado(db, pago, suscripcion)
+        return RESULTADO_COBRO_REGISTRADO
     if estado != "aprobado":
         return RESULTADO_COBRO_REGISTRADO
 
     # 1b/1c/1d) Renovación en su propia transacción (ver `renovar_cobro_aprobado`).
-    if renovar_cobro_aprobado(db, pago, suscripcion) is not None:
-        return RESULTADO_COBRO_REGISTRADO
-    return RESULTADO_RENOVACION_FALLIDA
+    renovado = renovar_cobro_aprobado(db, pago, suscripcion) is not None
+    # Comprobante: PRIMERA aprobación de este cobro, después de la renovación para
+    # que la fecha del aviso sea la nueva (si falló, la que hoy vale).
+    _avisar_cobro_aprobado(db, pago, suscripcion)
+    return RESULTADO_COBRO_REGISTRADO if renovado else RESULTADO_RENOVACION_FALLIDA
 
 
 # ── ALTA desde el box (`POST /pagos/suscripcion`) ───────────────────────────
@@ -915,6 +970,191 @@ def _marcar_fallo_renovacion(db: Session, pago: Pago, motivo: str) -> None:
         db.rollback()
         logger.exception(
             "MP suscripciones: no se pudo marcar la renovación pendiente del pago")
+
+
+# ── Avisos al alumno (campana + correo) por el cobro y por la baja en MP ──────
+def _monto_texto(monto) -> str:
+    """`44000` -> `$44.000` (formato chileno, el mismo de la campana del admin)."""
+    try:
+        return f"${int(monto):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "$0"
+
+
+def _fecha_texto(valor) -> Optional[str]:
+    """Fecha de CHILE de un instante -> `31/10/2026` (`None` si no hay dato)."""
+    if valor is None:
+        return None
+    dia = fecha_chile(valor)
+    return f"{dia:%d/%m/%Y}" if dia is not None else None
+
+
+def _usuario_y_plan(db: Session, usuario_id, plan_id):
+    """`(Usuario, Plan)` para armar un aviso; `(None, None)` si no se pueden leer.
+
+    Best-effort: es sólo para el texto de un aviso, así que una consulta que falla
+    no puede tumbar el cobro ni la renovación.
+    """
+    try:
+        usuario = (db.query(Usuario).filter(Usuario.id == usuario_id).first()
+                   if usuario_id else None)
+        plan = (db.query(Plan).filter(Plan.id == plan_id).first()
+                if plan_id else None)
+        return usuario, plan
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning(
+            "MP suscripciones: no se pudieron leer los datos del aviso "
+            "(usuario %s, plan %s): %s", usuario_id, plan_id, error)
+        return None, None
+
+
+def _nombre_plan(plan) -> str:
+    """Nombre del plan para el aviso ("tu plan" si no se pudo leer)."""
+    nombre = getattr(plan, "nombre", None)
+    return str(nombre) if nombre else "tu plan"
+
+
+def _enviar_correo_aviso(tipo: str, usuario, nombre_plan: str,
+                         monto_txt: Optional[str] = None,
+                         vence_txt: Optional[str] = None) -> None:
+    """Manda el correo del aviso (import perezoso: `email_service` es pesado).
+
+    Los cuatro correos viven en `app/services/email_service.py` con el mismo patrón
+    que `send_plan_rechazado` (escapan nombre/plan y registran en
+    `notificaciones_enviadas` con su `tipo`). Cualquier fallo lo captura
+    `_avisar_alumno`.
+    """
+    from app.services import email_service as correos
+
+    alumno_id = getattr(usuario, "id", None)
+    if tipo == TIPO_AVISO_COBRO_APROBADO:
+        correos.send_cobro_aprobado(
+            usuario.nombre, usuario.correo, nombre_plan, monto_txt, vence_txt,
+            alumno_id=alumno_id)
+    elif tipo == TIPO_AVISO_COBRO_RECHAZADO:
+        correos.send_cobro_rechazado(
+            usuario.nombre, usuario.correo, nombre_plan, alumno_id=alumno_id)
+    elif tipo == TIPO_AVISO_SUSC_CANCELADA:
+        correos.send_suscripcion_cancelada(
+            usuario.nombre, usuario.correo, nombre_plan, vence_txt,
+            alumno_id=alumno_id)
+    elif tipo == TIPO_AVISO_SUSC_PAUSADA:
+        correos.send_suscripcion_pausada(
+            usuario.nombre, usuario.correo, nombre_plan, vence_txt,
+            alumno_id=alumno_id)
+
+
+def _avisar_alumno(db: Session, *, usuario, tipo: str, mensaje: str,
+                   nombre_plan: str, monto_txt: Optional[str] = None,
+                   vence_txt: Optional[str] = None) -> None:
+    """Campana del alumno + correo, cada uno con su try/except.
+
+    Un aviso NUNCA puede revertir un cobro, una renovación ni una baja: si algo
+    falla se loguea un warning y el negocio sigue. Se llama siempre DESPUÉS del
+    commit del negocio (ver los llamadores).
+    """
+    if usuario is None:
+        return
+    try:
+        notificar_alumno(db, usuario.id, tipo, mensaje)
+    except Exception as error:  # pragma: no cover - la primitiva ya es best-effort
+        logger.warning(
+            "MP suscripciones: no se pudo crear el aviso '%s' del alumno %s: %s",
+            tipo, usuario.id, error)
+    try:
+        _enviar_correo_aviso(tipo, usuario, nombre_plan, monto_txt, vence_txt)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning(
+            "MP suscripciones: no se pudo mandar el correo '%s' del alumno %s: %s",
+            tipo, usuario.id, error)
+
+
+def _avisar_cobro_aprobado(db: Session, pago: Pago,
+                           suscripcion: Suscripcion) -> None:
+    """Comprobante del cobro mensual APROBADO: campana + correo.
+
+    Sólo para la PRIMERA aprobación de ese cobro (el gate `pagado_en` lo decide en
+    `procesar_cobro`) y después del commit + del intento de renovación, que es lo que
+    deja la fecha nueva en `fecha_expiracion`. Si la renovación quedó pendiente, el
+    correo muestra la fecha que hoy vale (el periodo se reintenta solo).
+    """
+    try:
+        usuario, plan = _usuario_y_plan(
+            db, getattr(pago, "usuario_id", None),
+            getattr(suscripcion, "plan_id", None))
+        nombre_plan = _nombre_plan(plan)
+        monto_txt = _monto_texto(getattr(pago, "monto_clp", None))
+        vence_txt = _fecha_texto(getattr(suscripcion, "fecha_expiracion", None))
+        mensaje = f"✅ Cobramos tu plan {nombre_plan} ({monto_txt})."
+        if vence_txt:
+            mensaje += f" Tu nueva fecha de vencimiento es el {vence_txt}."
+        _avisar_alumno(db, usuario=usuario, tipo=TIPO_AVISO_COBRO_APROBADO,
+                       mensaje=mensaje, nombre_plan=nombre_plan,
+                       monto_txt=monto_txt, vence_txt=vence_txt)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning("MP suscripciones: aviso del cobro %s omitido: %s",
+                       getattr(pago, "external_reference", "?"), error)
+
+
+def _avisar_cobro_rechazado(db: Session, pago: Pago,
+                            suscripcion: Suscripcion) -> None:
+    """Cobro mensual RECHAZADO (primera vez): campana + correo, texto neutro.
+
+    Mercado Pago reintenta solo: el texto NO le pide al alumno pagar de nuevo, sólo
+    revisar su medio de pago.
+    """
+    try:
+        usuario, plan = _usuario_y_plan(
+            db, getattr(pago, "usuario_id", None),
+            getattr(suscripcion, "plan_id", None))
+        nombre_plan = _nombre_plan(plan)
+        mensaje = (f"Tu pago mensual del plan {nombre_plan} no se completó. "
+                   "Mercado Pago reintentará el cobro. Si quieres evitar cortes, "
+                   "revisa tu medio de pago en la app.")
+        _avisar_alumno(db, usuario=usuario, tipo=TIPO_AVISO_COBRO_RECHAZADO,
+                       mensaje=mensaje, nombre_plan=nombre_plan)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning("MP suscripciones: aviso del cobro %s omitido: %s",
+                       getattr(pago, "external_reference", "?"), error)
+
+
+def _avisar_suscripcion_inactiva(db: Session, suscripcion: Suscripcion,
+                                 status: str) -> None:
+    """Aviso de la BAJA del cobro automático en MP (`cancelled` / `paused`).
+
+    Se llama desde `procesar_preapproval` DESPUÉS del commit y sólo dentro del gate
+    de transición (una sola vez por cambio a `inactiva`). Otro `status` no avisa.
+
+    ⚠️ El acceso se corta EN EL ACTO (`inactiva` está en
+    `shared.estados.ESTADOS_SUSCRIPCION_SIN_ACCESO`), así que el texto NO promete
+    acceso hasta el vencimiento: informa la fecha del último periodo pagado como
+    DATO y explica cómo reactivar.
+    """
+    estado_mp = str(status or "").strip().lower()
+    if estado_mp == "cancelled":
+        tipo, participio = TIPO_AVISO_SUSC_CANCELADA, "cancelado"
+    elif estado_mp == "paused":
+        tipo, participio = TIPO_AVISO_SUSC_PAUSADA, "pausado"
+    else:
+        return
+    try:
+        usuario, plan = _usuario_y_plan(
+            db, getattr(suscripcion, "usuario_id", None),
+            getattr(suscripcion, "plan_id", None))
+        nombre_plan = _nombre_plan(plan)
+        vence_txt = _fecha_texto(getattr(suscripcion, "fecha_expiracion", None))
+        mensaje = (f"Tu cobro automático del plan {nombre_plan} quedó {participio} "
+                   "en Mercado Pago, así que el acceso a la app quedó "
+                   "deshabilitado.")
+        if vence_txt:
+            mensaje += f" Tu último periodo pagado llegaba hasta el {vence_txt}."
+        mensaje += " Para volver a entrenar, reactiva tu plan en la app."
+        _avisar_alumno(db, usuario=usuario, tipo=tipo, mensaje=mensaje,
+                       nombre_plan=nombre_plan, vence_txt=vence_txt)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning(
+            "MP suscripciones: aviso de la baja de la suscripción #%s omitido: %s",
+            getattr(suscripcion, "id", "?"), error)
 
 
 def _encolar_recurrente(db: Session, suscripcion: Suscripcion) -> int:

@@ -1,0 +1,464 @@
+"""Avisos al alumno por el cobro recurrente de Mercado Pago (campana + correo).
+
+Qué fija este archivo (integración contra la MISMA rama TEST que ve la API, con
+Mercado Pago mockeado: `httpx.MockTransport`, nunca sale a la red):
+
+  1. Cobro APROBADO por primera vez: 1 aviso `cobro_aprobado` + 1 correo.
+  2. El MISMO cobro aprobado otra vez (reintento de MP): no se repite nada.
+  3. Cobro RECHAZADO: 1 aviso `cobro_rechazado` (texto neutro) + 1 correo.
+  4. Reintento del mismo cobro rechazado: no se repite nada.
+  5. CANCELACIÓN en MP: 1 aviso `susc_cancelada` + 1 correo (sin prometer acceso).
+  6. PAUSA en MP: 1 aviso `suscripcion_pausada` + 1 correo.
+  7. Si el CORREO explota, el cobro y la renovación quedan intactos (un aviso nunca
+     revierte el negocio).
+  8. Ningún tipo nuevo pasa de 20 caracteres (`notificaciones.tipo`) ni de 50
+     (`notificaciones_enviadas.tipo`), y coincide con el que espera la campana.
+
+`EMAIL_MODO=noop`: `email_service` NO abre SMTP y registra el intento como
+`simulado` en `notificaciones_enviadas`; esa fila es la que cuenta como "correo".
+
+    cd backend && py -3.12 -m pytest tests/test_avisos_cobro_recurrente.py -q
+"""
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import text
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.api.v1 import mp_webhook as api_mp                        # noqa: E402
+from app.core.config import is_test_db_url, settings               # noqa: E402
+from app.core.rate_limit import limiter                            # noqa: E402
+from app.models.notificacion import Notificacion                   # noqa: E402
+from app.models.notificacion_enviada import NotificacionEnviada    # noqa: E402
+from app.models.pago import Pago                                   # noqa: E402
+from app.models.plan import Plan                                   # noqa: E402
+from app.models.suscripcion import EstadoSuscripcion, Suscripcion   # noqa: E402
+from app.models.usuario import RolUsuario, Usuario                 # noqa: E402
+from app.services import email_service                             # noqa: E402
+from app.services import suscripciones_mp                          # noqa: E402
+from app.utils.santiago import (                                   # noqa: E402
+    fin_de_plan_chile, fin_del_dia_chile, hoy_santiago,
+)
+
+TENANT_ID = 1
+TOKEN_MP = "token-de-prueba-avisos-cobro"
+# `.format()` y no `%`: el `@` del correo después de un `%` es un formato inválido.
+CORREO = "avisos.mp.{sufijo}@avisos-cobro-test.com"
+
+# Respuestas de MP por path (el handler de `MockTransport` corre en memoria).
+RESPUESTAS = {}
+
+
+def _sufijo() -> str:
+    return f"{datetime.now():%Y%m%d%H%M%S%f}{uuid.uuid4().hex[:4]}"
+
+
+def _rut_valido() -> str:
+    """RUT chileno válido y único (módulo 11), sin depender de datos de TEST."""
+    cuerpo = str(10_000_000 + uuid.uuid4().int % 90_000_000)
+    suma, multiplo = 0, 2
+    for digito in reversed(cuerpo):
+        suma += int(digito) * multiplo
+        multiplo = 2 if multiplo == 7 else multiplo + 1
+    resto = 11 - suma % 11
+    dv = "0" if resto == 11 else ("K" if resto == 10 else str(resto))
+    return f"{cuerpo}-{dv}"
+
+
+# ── Fixtures ─────────────────────────────────────────────────────────────────
+@pytest.fixture(scope="module")
+def db():
+    """Sesión contra la MISMA rama TEST que ve la API (falla cerrado)."""
+    from app.db.database import SessionLocal
+
+    if not is_test_db_url(settings.DATABASE_URL):
+        pytest.fail("DATABASE_URL no es una rama de TEST: aborto por seguridad "
+                    "(define ENVIRONMENT=test / revisa .env.test)")
+    print("\n[OK] base de datos de TEST confirmada\n")
+    sesion = SessionLocal()
+    yield sesion
+    sesion.close()
+
+
+@pytest.fixture(scope="module")
+def cliente():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _cuota_limpia():
+    """La cuota del endpoint es 30/min y la IP de los tests es la misma."""
+    limiter.reset()
+    yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def mercadopago_falso():
+    """MP de mentira: token literal y `MockTransport`; NUNCA sale a la red."""
+    parche = pytest.MonkeyPatch()
+    parche.setattr(settings, "MERCADOPAGO_ACCESS_TOKEN", TOKEN_MP, raising=False)
+
+    def handler(peticion: httpx.Request) -> httpx.Response:
+        cuerpo = RESPUESTAS.get(peticion.url.path)
+        if cuerpo is None:
+            return httpx.Response(404, json={"message": "not found"})
+        return httpx.Response(200, json=cuerpo)
+
+    parche.setattr(api_mp, "TRANSPORT", httpx.MockTransport(handler))
+    yield RESPUESTAS
+    RESPUESTAS.clear()
+    parche.undo()
+
+
+# ── Escenario (alumno + plan + suscripción) y su limpieza ────────────────────
+def _crear_escenario(db, *, estado=EstadoSuscripcion.activo,
+                     mp_estado="authorized", plan_creditos=8,
+                     creditos_suscripcion=0, duracion_dias=30,
+                     fecha_expiracion=None, con_preapproval=True):
+    """Filas REALES en TEST; el fixture de abajo las borra siempre."""
+    sufijo = _sufijo()
+    ahora = datetime.now(timezone.utc)
+    vencimiento = fecha_expiracion or fin_del_dia_chile(
+        hoy_santiago() - timedelta(days=1))
+
+    usuario = Usuario(
+        tenant_id=TENANT_ID, rut=_rut_valido(),
+        nombre=f"Alumno avisos MP {sufijo}",
+        correo=CORREO.format(sufijo=sufijo),
+        password_hash="no-se-usa-en-este-test", rol=RolUsuario.alumno,
+        activo=True, estado="activo")
+    db.add(usuario)
+    db.flush()
+
+    plan = Plan(
+        tenant_id=TENANT_ID, nombre=f"Plan avisos MP {sufijo}",
+        creditos=plan_creditos, es_ilimitado=False, precio_clp=44000,
+        duracion_dias=duracion_dias, activo=True, es_comercial=True,
+        es_estudiante=False, requiere_certificado_estudiante=False)
+    db.add(plan)
+    db.flush()
+
+    preapproval_id = f"preap-avisos-{sufijo}"
+    suscripcion = Suscripcion(
+        tenant_id=TENANT_ID, usuario_id=usuario.id, plan_id=plan.id,
+        estado=estado,
+        creditos_totales=creditos_suscripcion,
+        creditos_disponibles=creditos_suscripcion,
+        fecha_inicio=ahora, fecha_expiracion=vencimiento,
+        mp_preapproval_id=preapproval_id if con_preapproval else None,
+        mp_estado=mp_estado)
+    db.add(suscripcion)
+    db.commit()
+
+    return {"usuario": usuario, "plan": plan, "suscripcion": suscripcion,
+            "correo": usuario.correo, "preapproval_id": preapproval_id,
+            "cobro_id": f"apcobro-avisos-{sufijo}",
+            "vencimiento_previo": vencimiento}
+
+
+def _borrar_escenario(db, datos):
+    """Borra TODO lo que creó `_crear_escenario` (aunque el test haya fallado)."""
+    db.rollback()
+    try:
+        usuario_id = int(datos["usuario"].id)
+        plan_id = int(datos["plan"].id)
+    except Exception as error:  # pragma: no cover - sólo si el test rompió la BD
+        db.rollback()
+        print(f"\n[WARN] no se pudo releer el escenario de avisos: {error}")
+        return
+    try:
+        # Primero lo que apunta al usuario (FKs): avisos, correos y cobros.
+        db.execute(text("DELETE FROM notificaciones WHERE alumno_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM notificaciones_enviadas WHERE alumno_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM pagos WHERE usuario_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM usuarios WHERE id = :u"), {"u": usuario_id})
+        db.execute(text("DELETE FROM planes WHERE id = :p"), {"p": plan_id})
+        db.commit()
+    except Exception as error:  # pragma: no cover - sólo si el test rompe la BD
+        db.rollback()
+        print(f"\n[WARN] no se pudo limpiar el escenario de avisos: {error}")
+
+
+@pytest.fixture
+def crear_escenario(db):
+    """Fábrica del escenario; limpia todo al final (aunque el test falle)."""
+    creados = []
+
+    def _crear(**parametros):
+        datos = _crear_escenario(db, **parametros)
+        creados.append(datos)
+        return datos
+
+    yield _crear
+    for datos in creados:
+        _borrar_escenario(db, datos)
+
+
+# ── Avisos de MP (mockeados) y lectura de lo que quedó en la base ────────────
+def _preapproval(escenario, status):
+    return {
+        "id": escenario["preapproval_id"],
+        "status": status,
+        "payer_email": escenario["correo"],
+        "external_reference": None,
+        "auto_recurring": {"transaction_amount": 44000, "currency_id": "CLP",
+                           "frequency": 1, "frequency_type": "months"},
+        "date_created": "2026-10-31T09:00:00.000-04:00",
+    }
+
+
+def _cobro(escenario, **extra):
+    datos = {
+        "id": escenario["cobro_id"],
+        "preapproval_id": escenario["preapproval_id"],
+        "status": "processed",
+        "transaction_amount": 44000,
+        "currency_id": "CLP",
+        "date_created": "2026-10-31T10:00:00.000-04:00",
+        "payment": {"id": f"pago-{escenario['cobro_id']}", "status": "approved",
+                    "status_detail": "accredited",
+                    "payment_method_id": "visa",
+                    "payment_type_id": "credit_card"},
+    }
+    datos.update(extra)
+    return datos
+
+
+def _avisar(cliente, topic, recurso_id):
+    return cliente.post(
+        f"/api/v1/mp/webhook?type={topic}&data.id={recurso_id}",
+        json={"id": f"notif-{recurso_id}", "type": topic,
+              "data": {"id": recurso_id}})
+
+
+def _avisar_cobro(cliente, escenario, **extra) -> str:
+    """Manda el aviso de UN cobro (aprobado salvo `extra`) y devuelve el resultado."""
+    RESPUESTAS[f"/authorized_payments/{escenario['cobro_id']}"] = _cobro(
+        escenario, **extra)
+    respuesta = _avisar(cliente, "subscription_authorized_payment",
+                        escenario["cobro_id"])
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()["resultado"]
+
+
+def _avisar_preapproval(cliente, escenario, status) -> str:
+    """Manda el aviso del `preapproval` con ese status y devuelve el resultado."""
+    RESPUESTAS[f"/preapproval/{escenario['preapproval_id']}"] = _preapproval(
+        escenario, status)
+    respuesta = _avisar(cliente, "subscription_preapproval",
+                        escenario["preapproval_id"])
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()["resultado"]
+
+
+def _notificaciones(db, usuario_id, tipo=None):
+    """Avisos de la campana del alumno (opcionalmente de un tipo)."""
+    db.rollback()
+    consulta = db.query(Notificacion).filter(
+        Notificacion.alumno_id == usuario_id)
+    if tipo:
+        consulta = consulta.filter(Notificacion.tipo == tipo)
+    return consulta.order_by(Notificacion.id).all()
+
+
+def _correos(db, usuario_id, tipo=None):
+    """Filas de `notificaciones_enviadas` (en TEST quedan como `simulado`)."""
+    db.rollback()
+    consulta = db.query(NotificacionEnviada).filter(
+        NotificacionEnviada.alumno_id == usuario_id)
+    if tipo:
+        consulta = consulta.filter(NotificacionEnviada.tipo == tipo)
+    return consulta.order_by(NotificacionEnviada.id).all()
+
+
+def _suscripcion(db, suscripcion_id):
+    db.rollback()
+    return (db.query(Suscripcion)
+            .filter(Suscripcion.id == suscripcion_id).first())
+
+
+def _pagos(db, usuario_id):
+    db.rollback()
+    return (db.query(Pago)
+            .filter(Pago.usuario_id == usuario_id)
+            .order_by(Pago.id).all())
+
+
+# ── 1. Cobro aprobado ───────────────────────────────────────────────────────
+def test_cobro_aprobado_avisa_una_vez(cliente, db, crear_escenario):
+    """Primera aprobación: 1 aviso en la campana y 1 correo (comprobante)."""
+    escenario = crear_escenario()
+    usuario_id = escenario["usuario"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    avisos = _notificaciones(db, usuario_id)
+    assert [a.tipo for a in avisos] == ["cobro_aprobado"]
+    mensaje = avisos[0].mensaje
+    assert escenario["plan"].nombre in mensaje
+    assert "$44.000" in mensaje
+    assert "vencimiento" in mensaje
+    assert avisos[0].leida is False
+
+    correos = _correos(db, usuario_id)
+    assert [c.tipo for c in correos] == ["cobro_aprobado"]
+    assert correos[0].estado == "simulado"          # EMAIL_MODO=noop
+    assert correos[0].destinatario_correo == escenario["correo"]
+
+
+# ── 2. Reintento del mismo cobro aprobado ───────────────────────────────────
+def test_el_reintento_del_cobro_aprobado_no_repite_el_aviso(
+        cliente, db, crear_escenario):
+    """El mismo aviso otra vez (MP reintenta): ni campana ni correo nuevos."""
+    escenario = crear_escenario()
+    usuario_id = escenario["usuario"].id
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+    assert _avisar_cobro(cliente, escenario) == "duplicado"
+    assert _avisar_cobro(cliente, escenario) == "duplicado"
+
+    assert len(_notificaciones(db, usuario_id)) == 1
+    assert len(_correos(db, usuario_id)) == 1
+
+
+# ── 3. Cobro rechazado ──────────────────────────────────────────────────────
+def test_cobro_rechazado_avisa_una_vez(cliente, db, crear_escenario):
+    """Rechazo: 1 aviso con el texto neutro + 1 correo; el periodo NO se toca."""
+    escenario = crear_escenario()
+    usuario_id = escenario["usuario"].id
+
+    assert _avisar_cobro(cliente, escenario, payment={
+        "id": f"pago-{escenario['cobro_id']}", "status": "rejected",
+        "status_detail": "cc_rejected_insufficient_amount",
+        "payment_method_id": "visa", "payment_type_id": "credit_card",
+    }) == "cobro_registrado"
+
+    avisos = _notificaciones(db, usuario_id)
+    assert [a.tipo for a in avisos] == ["cobro_rechazado"]
+    mensaje = avisos[0].mensaje
+    assert escenario["plan"].nombre in mensaje
+    assert "no se completó" in mensaje
+    assert "Mercado Pago reintentará el cobro" in mensaje
+    assert "revisa tu medio de pago" in mensaje
+
+    correos = _correos(db, usuario_id)
+    assert [c.tipo for c in correos] == ["cobro_rechazado"]
+    # Un rechazo no renueva: la fecha sigue como estaba.
+    assert _suscripcion(
+        db, escenario["suscripcion"].id).fecha_expiracion == (
+            escenario["vencimiento_previo"])
+
+
+# ── 4. Reintento del mismo cobro rechazado ──────────────────────────────────
+def test_el_reintento_del_cobro_rechazado_no_repite_el_aviso(
+        cliente, db, crear_escenario):
+    """El mismo cobro rechazado otra vez: ni campana ni correo nuevos."""
+    escenario = crear_escenario()
+    usuario_id = escenario["usuario"].id
+    rechazo = {
+        "id": f"pago-{escenario['cobro_id']}", "status": "rejected",
+        "status_detail": "cc_rejected_insufficient_amount",
+        "payment_method_id": "visa", "payment_type_id": "credit_card",
+    }
+
+    assert _avisar_cobro(cliente, escenario, payment=rechazo) == "cobro_registrado"
+    assert _avisar_cobro(cliente, escenario, payment=rechazo) == "duplicado"
+
+    assert len(_notificaciones(db, usuario_id)) == 1
+    assert len(_correos(db, usuario_id)) == 1
+
+
+# ── 5 y 6. Baja del cobro automático en Mercado Pago ────────────────────────
+@pytest.mark.parametrize("status,tipo,texto", [
+    ("cancelled", "susc_cancelada", "cancelado"),
+    ("paused", "suscripcion_pausada", "pausado"),
+])
+def test_la_baja_en_mp_avisa_una_vez(cliente, db, crear_escenario,
+                                    status, tipo, texto):
+    """Cancelación o pausa: 1 aviso + 1 correo, y NO promete que el acceso sigue."""
+    escenario = crear_escenario(estado=EstadoSuscripcion.activo)
+    usuario_id = escenario["usuario"].id
+    suscripcion_id = escenario["suscripcion"].id
+
+    assert _avisar_preapproval(cliente, escenario, status) == "actualizada"
+
+    assert _suscripcion(db, suscripcion_id).estado is EstadoSuscripcion.inactiva
+    avisos = _notificaciones(db, usuario_id)
+    assert [a.tipo for a in avisos] == [tipo]
+    mensaje = avisos[0].mensaje
+    assert escenario["plan"].nombre in mensaje
+    assert texto in mensaje
+    # El acceso se corta YA (`inactiva`): el texto lo dice, no promete lo contrario.
+    assert "deshabilitado" in mensaje
+    assert "reactiva tu plan" in mensaje.lower()
+    assert "Tu último periodo pagado" in mensaje
+
+    correos = _correos(db, usuario_id)
+    assert [c.tipo for c in correos] == [tipo]
+    assert correos[0].estado == "simulado"
+
+    # El mismo aviso otra vez: la transición ya no ocurre, no hay aviso nuevo.
+    assert _avisar_preapproval(cliente, escenario, status) == "sin_cambios"
+    assert len(_notificaciones(db, usuario_id)) == 1
+    assert len(_correos(db, usuario_id)) == 1
+
+
+# ── 7. Un aviso NUNCA revierte el cobro ni la renovación ────────────────────
+def test_si_falla_el_correo_el_cobro_y_la_renovacion_siguen(
+        cliente, db, crear_escenario, monkeypatch):
+    """El correo explota: el pago queda, el periodo se renueva y el cupo se repone."""
+    escenario = crear_escenario(plan_creditos=8, creditos_suscripcion=0)
+    usuario_id = escenario["usuario"].id
+    suscripcion_id = escenario["suscripcion"].id
+
+    def _explota(*_args, **_kwargs):
+        raise RuntimeError("SMTP caído (simulado)")
+
+    monkeypatch.setattr(email_service, "send_cobro_aprobado", _explota)
+
+    assert _avisar_cobro(cliente, escenario) == "cobro_registrado"
+
+    pagos = _pagos(db, usuario_id)
+    assert len(pagos) == 1
+    assert pagos[0].estado == "aprobado"
+    assert pagos[0].detalle_json["renovacion_aplicada"] is True
+
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        hoy_santiago(), escenario["plan"].duracion_dias)
+    assert suscripcion.creditos_disponibles == 8
+
+    # El aviso de la campana sí quedó (se crea antes del correo): el alumno se
+    # entera igual, aunque el SMTP falle.
+    assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
+    assert _correos(db, usuario_id) == []
+
+
+# ── 8. Los tipos entran en las columnas reales ──────────────────────────────
+def test_los_tipos_nuevos_entran_en_las_columnas():
+    """`notificaciones.tipo` es VARCHAR(20) y `notificaciones_enviadas.tipo` 50."""
+    tipos = suscripciones_mp.TIPOS_AVISO_COBRO_RECURRENTE
+    assert tipos == ("cobro_aprobado", "cobro_rechazado", "susc_cancelada",
+                     "suscripcion_pausada")
+    largo_notificacion = Notificacion.__table__.c.tipo.type.length
+    largo_correo = NotificacionEnviada.__table__.c.tipo.type.length
+    assert largo_notificacion == 20
+    assert largo_correo == 50
+    for tipo in tipos:
+        assert len(tipo) <= largo_notificacion, tipo
+        assert len(tipo) <= largo_correo, tipo

@@ -42,6 +42,14 @@ export const SEVERIDAD_NOTIFICACION = {
     config_bancaria: 1,
     clase_asignada: 1,
     clase_reasignada: 1,
+    // Cobro recurrente de Mercado Pago y baja del cobro automático
+    // (services/suscripciones_mp.py): el rechazo y la cancelación piden ACCIÓN del
+    // alumno (revisar el medio de pago / reactivar el plan); la aprobación y la
+    // pausa son informativas.
+    cobro_rechazado: 1,
+    susc_cancelada: 1,
+    cobro_aprobado: 2,
+    suscripcion_pausada: 2,
     plan_activo: 2,
     alumno_nuevo: 2,
     pedido_validado: 2,

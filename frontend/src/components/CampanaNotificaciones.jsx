@@ -43,6 +43,14 @@ const formatearFecha = (iso) => {
 const ETIQUETAS_TIPO = {
     aprobado: 'Plan aprobado',
     rechazado: 'Plan rechazado',
+    // Cobro RECURRENTE de Mercado Pago y baja del cobro automático
+    // (services/suscripciones_mp.py). El `tipo` es EXACTO al que escribe el
+    // backend: `notificaciones.tipo` es VARCHAR(20), así que la cancelación usa
+    // la forma corta `susc_cancelada` (21 caracteres no entran).
+    cobro_aprobado: 'Cobro mensual aprobado',
+    cobro_rechazado: 'Cobro mensual rechazado',
+    susc_cancelada: 'Suscripción cancelada',
+    suscripcion_pausada: 'Suscripción pausada',
     plan_activo: 'Plan activo',
     // Solicitud de plan con voucher: la pide el alumno y la revisa el ADMIN
     // (solicitudes_planes.py -> notificar_admins_del_tenant).
@@ -91,6 +99,12 @@ const DESTINOS_TIPO = {
     plan_pagado_online: '/admin/pagos-del-dia',
     aprobado: '/alumno/mi-historial?seccion=membresias',
     rechazado: '/alumno/mi-historial?seccion=membresias',
+    // Cobro recurrente y baja del cobro automático (Mercado Pago): la pantalla
+    // donde el alumno revisa su medio de pago y, si hace falta, reactiva el plan.
+    cobro_aprobado: '/alumno/solicitar-plan',
+    cobro_rechazado: '/alumno/solicitar-plan',
+    susc_cancelada: '/alumno/solicitar-plan',
+    suscripcion_pausada: '/alumno/solicitar-plan',
     // Alta de alumno: los que se registraron solos esperan activación en Registros.
     alumno_nuevo: '/admin/pendientes?tab=registros',
     // Cobertura de emergencia: la grilla de Supervisión (marca "emergencia").
@@ -118,6 +132,12 @@ const ROLES_POR_TIPO = {
     plan_pagado_online: ['administrador', 'admin'],
     aprobado: ['alumno'],
     rechazado: ['alumno'],
+    // Cobro recurrente y baja del cobro automático: son avisos del ALUMNO (el
+    // backend los crea con `notificar_alumno`).
+    cobro_aprobado: ['alumno'],
+    cobro_rechazado: ['alumno'],
+    susc_cancelada: ['alumno'],
+    suscripcion_pausada: ['alumno'],
     alumno_nuevo: ['administrador', 'admin'],
     emergencia: ['administrador', 'admin'],
     config_bancaria: ['administrador', 'admin'],

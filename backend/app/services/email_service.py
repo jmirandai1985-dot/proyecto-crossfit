@@ -1,4 +1,4 @@
-"""Servicio de envio de correos via Gmail SMTP (21 funciones)."""
+"""Servicio de envio de correos via Gmail SMTP (25 funciones)."""
 import os
 from app.core.urls import url_frontend, en_produccion  # B.2: URLs de correo saneadas
 import logging
@@ -1582,6 +1582,155 @@ def send_plan_expirado(nombre: str, correo: str, plan_nombre: str,
     ok = _enviar(correo, "⏳ Tu solicitud de plan expiró", html,
                  alumno_id, tipo="plan_expirado", registrar=registrar)
     logger.info(f"[plan_expirado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def send_cobro_aprobado(nombre: str, correo: str, plan_nombre: str,
+                        monto_clp: str, fecha_vigencia: str = None,
+                        alumno_id: int = None, registrar: bool = True) -> bool:
+    """Comprobante del COBRO MENSUAL aprobado (cobro automático de Mercado Pago).
+
+    Complementa la campana del alumno (`notificaciones` tipo 'cobro_aprobado', la
+    escribe `services/suscripciones_mp.py`): el alumno ve que el mes siguiente
+    quedó pagado, con el monto y la fecha nueva, sin entrar a la app.
+
+    `monto_clp` llega YA formateado ("$44.000") para que el correo y la campana
+    digan exactamente lo mismo. `fecha_vigencia` es la del periodo pagado (día de
+    Chile); si no se pudo calcular, el correo omite esa línea en vez de inventarla.
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    monto_seguro = _escape_html(str(monto_clp or ""))
+    titulo = "✅ Tu pago mensual está confirmado"
+    saludo = (f"¡Hola, {nombre_seguro}! Cobramos tu plan "
+              f"<strong>{plan_seguro}</strong> y tu membresía sigue activa.")
+    resumen = f"<strong>Monto cobrado:</strong> {monto_seguro}"
+    if fecha_vigencia:
+        resumen += (f"<br/><strong>Vigente hasta:</strong> "
+                    f"{_escape_html(str(fecha_vigencia))}")
+    cuerpo = (
+        f"<p>Este es el comprobante de tu cobro automático:</p><p>{resumen}</p>"
+        "<p>Puedes seguir agendando tus clases como siempre. Si ves algo raro en "
+        "el monto, escríbenos y lo revisamos juntos.</p>"
+        "<p>¡Nos vemos entrenando en el box!<br/>— El equipo de Urban Training "
+        "Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Ver mis membresías",
+                     url_frontend("/alumno/mi-historial?seccion=membresias"))
+    ok = _enviar(correo, "✅ Tu pago mensual está confirmado", html,
+                 alumno_id, tipo="cobro_aprobado", registrar=registrar)
+    logger.info(f"[cobro_aprobado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def send_cobro_rechazado(nombre: str, correo: str, plan_nombre: str,
+                         alumno_id: int = None, registrar: bool = True) -> bool:
+    """El COBRO MENSUAL no se completó (Mercado Pago lo rechazó).
+
+    Texto NEUTRO y accionable, el mismo de la campana (tipo 'cobro_rechazado'):
+    Mercado Pago reintenta solo, así que NO se le pide al alumno pagar de nuevo —
+    sólo revisar su medio de pago para que el reintento no vuelva a fallar.
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    titulo = "⚠️ Tu pago mensual no se completó"
+    saludo = (f"¡Hola, {nombre_seguro}! El cobro mensual de tu plan "
+              f"<strong>{plan_seguro}</strong> no se completó.")
+    cuerpo = (
+        "<p><strong>Mercado Pago reintentará el cobro automáticamente.</strong> "
+        "Si quieres evitar cortes en tu plan, revisa tu medio de pago en la app: "
+        "una tarjeta vencida, sin cupo o rechazada por el banco son las causas "
+        "más comunes.</p>"
+        "<p>Si el problema sigue, escríbenos y lo revisamos juntos.</p>"
+        "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban Training "
+        "Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Revisar mi medio de pago",
+                     url_frontend("/alumno/solicitar-plan"))
+    ok = _enviar(correo, "⚠️ Tu pago mensual no se completó", html,
+                 alumno_id, tipo="cobro_rechazado", registrar=registrar)
+    logger.info(f"[cobro_rechazado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def send_suscripcion_cancelada(nombre: str, correo: str, plan_nombre: str,
+                               fecha_vigencia: str = None,
+                               alumno_id: int = None,
+                               registrar: bool = True) -> bool:
+    """El cobro automático quedó CANCELADO: la suscripción pasa a `inactiva`.
+
+    ⚠️ El acceso se corta EN EL ACTO: `inactiva` está en
+    `shared.estados.ESTADOS_SUSCRIPCION_SIN_ACCESO` y `app.core.estados.da_acceso_hoy`
+    la excluye, así que este correo NO promete acceso hasta el vencimiento. Menciona
+    la fecha del último periodo pagado como DATO, aclarando que ya no está habilitado.
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    titulo = "🚫 Tu cobro automático quedó cancelado"
+    saludo = (f"¡Hola, {nombre_seguro}! El cobro automático de tu plan "
+              f"<strong>{plan_seguro}</strong> quedó <strong>cancelado</strong> en "
+              "Mercado Pago, así que el acceso a la app quedó deshabilitado.")
+    detalle = ""
+    if fecha_vigencia:
+        detalle = ("<p>Tu último periodo pagado llegaba hasta el "
+                   f"<strong>{_escape_html(str(fecha_vigencia))}</strong>.</p>")
+    cuerpo = (
+        f"{detalle}<p>Si quieres volver a entrenar, reactiva tu plan desde la "
+        "app: el pago se hace online en unos minutos y el acceso se habilita al "
+        "confirmarse.</p>"
+        "<p>Si cancelaste por un problema con el cobro, escríbenos y lo revisamos "
+        "juntos.</p>"
+        "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban Training "
+        "Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Reactivar mi plan",
+                     url_frontend("/alumno/solicitar-plan"))
+    ok = _enviar(correo, "🚫 Tu cobro automático quedó cancelado", html,
+                 alumno_id, tipo="susc_cancelada", registrar=registrar)
+    logger.info(f"[susc_cancelada] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def send_suscripcion_pausada(nombre: str, correo: str, plan_nombre: str,
+                             fecha_vigencia: str = None,
+                             alumno_id: int = None,
+                             registrar: bool = True) -> bool:
+    """El cobro automático quedó PAUSADO: la suscripción pasa a `inactiva`.
+
+    Igual que la cancelación, la pausa de Mercado Pago deja la fila `inactiva`, así
+    que el acceso se corta en el acto y el texto NO promete lo contrario.
+    """
+    if not correo:
+        return False
+    nombre_seguro = _escape_html(nombre or "")
+    plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
+    titulo = "⏸️ Tu cobro automático quedó en pausa"
+    saludo = (f"¡Hola, {nombre_seguro}! El cobro automático de tu plan "
+              f"<strong>{plan_seguro}</strong> quedó <strong>en pausa</strong> en "
+              "Mercado Pago, así que el acceso a la app quedó deshabilitado.")
+    detalle = ""
+    if fecha_vigencia:
+        detalle = ("<p>Tu último periodo pagado llegaba hasta el "
+                   f"<strong>{_escape_html(str(fecha_vigencia))}</strong>.</p>")
+    cuerpo = (
+        f"{detalle}<p>Cuando quieras retomarlo, reactiva tu plan desde la app: el "
+        "pago se hace online en unos minutos y el acceso se habilita al "
+        "confirmarse.</p>"
+        "<p>Si la pausa fue un error, escríbenos y lo revisamos juntos.</p>"
+        "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban Training "
+        "Box 🏋️‍♂️</p>"
+    )
+    html = _template(titulo, saludo, cuerpo, "Reactivar mi plan",
+                     url_frontend("/alumno/solicitar-plan"))
+    ok = _enviar(correo, "⏸️ Tu cobro automático quedó en pausa", html,
+                 alumno_id, tipo="suscripcion_pausada", registrar=registrar)
+    logger.info(f"[suscripcion_pausada] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
     return ok
 
 

@@ -222,6 +222,12 @@ def _borrar_escenario(db, datos):
         print(f"\n[WARN] no se pudo releer el escenario del webhook MP: {error}")
         return
     try:
+        # Primero lo que apunta al usuario (FKs): los AVISOS que ahora crean
+        # `procesar_cobro`/`procesar_preapproval` (campana y correos) y los cobros.
+        db.execute(text("DELETE FROM notificaciones WHERE alumno_id = :u"),
+                   {"u": usuario_id})
+        db.execute(text("DELETE FROM notificaciones_enviadas WHERE alumno_id = :u"),
+                   {"u": usuario_id})
         db.execute(text("DELETE FROM pagos WHERE usuario_id = :u"),
                    {"u": usuario_id})
         db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :u"),
