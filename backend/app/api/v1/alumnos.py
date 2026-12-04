@@ -239,10 +239,24 @@ def registrar_alumno_nuevo(
     if admin_con_correo:
         raise HTTPException(status_code=400, detail="Correo pertenece a administrador")
 
-    if db.query(Usuario).filter(
+    usuario_con_rut = db.query(Usuario).filter(
         Usuario.rut == datos.rut.strip().upper(),
         Usuario.tenant_id == datos.tenant_id
-    ).first():
+    ).first()
+    if usuario_con_rut is not None:
+        # ── RUT de una cuenta DADA DE BAJA: no vuelve a tomar la clase de prueba ──
+        # El RUT ya la usó cuando estuvo en el box; el regreso se coordina con el
+        # equipo (otro flujo), no por el alta pública. Mismo criterio de "baja" que el
+        # soft delete (`usuarios._esta_dado_de_baja`): `estado` es la fuente de verdad
+        # y `activo` su derivado.
+        if ((usuario_con_rut.estado or "") == "baja"
+                or usuario_con_rut.activo is False):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=("Ese RUT pertenece a una cuenta que fue dada de baja del box. "
+                        "La clase de prueba es sólo para alumnos nuevos: escríbenos "
+                        "y coordinamos tu regreso."),
+            )
         raise HTTPException(status_code=400, detail="Ya existe un usuario con ese RUT")
 
     if not validar_rut(datos.rut):

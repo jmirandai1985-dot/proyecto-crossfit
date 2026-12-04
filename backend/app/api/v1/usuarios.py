@@ -30,6 +30,10 @@ from app.services.asignaciones_clases import (
 )
 from app.services.asistencia_real import ultima_asistencia_por_alumno
 from app.services.auditoria_service import registrar_auditoria
+# Cancelación del cobro automático (preapproval) al dar de baja: el cliente de MP
+# vive en un solo lugar y la baja REUSA su `cancelar_preapproval` (lo mismo que hace
+# `POST /suscripciones/{id}/cancelar-recurrente`). Nunca se toca MP directo acá.
+from app.services import mercadopago_cliente as mp
 # D3: el nivel persistido depende de peso/género; el CRUD admin los puede cambiar.
 from app.services.nivel_service import recalcular_nivel
 from app.services.email_service import send_solicitud_prueba_clase
@@ -922,13 +926,64 @@ def actualizar_usuario(
     return usuario
 
 
+# ─── Baja de un usuario: el cobro automático se cancela ANTES ────────────────
+# Una baja NO puede dejar un débito automático vivo: el alumno deja de venir, pero
+# Mercado Pago le seguiría cobrando todos los meses y nadie lo vería en el panel. Por
+# eso el `preapproval` se cancela ANTES de tocar la base: si MP no confirma, la baja
+# NO se aplica (mejor reintentar que dejar un cobro huérfano).
+# Estados con cobro automático VIVO: `activo` (cobra el mes siguiente) y `vencido`
+# (MP todavía puede renovar/reintentar). `pendiente`/`rechazado`/`inactiva` no cobran.
+ESTADOS_CON_COBRO_AUTOMATICO = ("activo", "vencido")
+
+
+def _preapprovals_a_cancelar(db: Session, tenant_id: int,
+                             usuario_id: int) -> List[str]:
+    """`mp_preapproval_id` distintos de las suscripciones con cobro vivo del alumno.
+
+    Se cancelan TODOS los distintos (en el caso normal es uno solo): si el alumno tuvo
+    dos altas automáticas —una `vencido` y una nueva `activo`— dejar una viva sería
+    seguirle cobrando. El orden es por vencimiento desc (la más nueva primero).
+    """
+    filas = (
+        db.query(Suscripcion.mp_preapproval_id)
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == usuario_id,
+            Suscripcion.mp_preapproval_id.isnot(None),
+            Suscripcion.estado.in_(ESTADOS_CON_COBRO_AUTOMATICO),
+        )
+        .order_by(Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc())
+        .all()
+    )
+    ids: List[str] = []
+    for (preapproval_id,) in filas:
+        limpio = (preapproval_id or "").strip()
+        if limpio and limpio not in ids:
+            ids.append(limpio)
+    return ids
+
+
 @router.delete("/{usuario_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_usuario(
     usuario_id: int,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Desactiva un usuario (soft delete). Solo admin (tenant del token)."""
+    """Da de baja un usuario (soft delete). Solo admin (tenant del token).
+
+    ORDEN (la plata primero):
+      1. si el alumno tiene un cobro automático vivo en Mercado Pago se CANCELA en MP;
+         si MP no confirma (red/4xx/5xx) se responde **502** —o **503** si la pasarela
+         está apagada— y la base queda **SIN CAMBIOS**: el alumno NO se da de baja;
+      2. recién ahí se marca `estado='baja'` + `activo=False` (lo de siempre, sin
+         borrar filas);
+      3. la auditoría sigue con `registrar_auditoria` (savepoint): nunca rompe la baja.
+
+    El estado de la SUSCRIPCIÓN no se toca a mano: el webhook de MP (`cancelled`) es el
+    que guarda la traza (`mp_estado`), y una cancelación/pausa NO corta el acceso antes
+    de `fecha_expiracion`. La baja del ALUMNO sí lo saca del login
+    (`get_current_user` exige `usuarios.estado = 'activo'`).
+    """
     # 🔒 SEGURIDAD: tenant del token (antes no filtraba por tenant).
     tenant_id = current_user["tenant_id"]
     usuario = db.query(Usuario).filter(
@@ -942,6 +997,41 @@ def eliminar_usuario(
             detail=f"Usuario con ID {usuario_id} no encontrado"
         )
 
+    # Una baja NO se repite: ni otra llamada a MP ni otra auditoría.
+    if _esta_dado_de_baja(usuario):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ese alumno ya está dado de baja.",
+        )
+
+    # ── 1. COBRO AUTOMÁTICO: se cancela en MP ANTES de tocar la base ──
+    # Si MP no confirma, la baja NO se aplica: la base queda como estaba.
+    preapprovals = _preapprovals_a_cancelar(db, tenant_id, usuario.id)
+    for preapproval_id in preapprovals:
+        try:
+            mp.cancelar_preapproval(preapproval_id)
+        except mp.PagoOnlineNoDisponible:
+            logging.getLogger("uvicorn.usuarios").warning(
+                "Baja cancelada: Mercado Pago no está disponible para cancelar el "
+                "cobro automático del usuario %s", usuario.id)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=("Mercado Pago no está disponible ahora: el cobro automático "
+                        "NO se canceló y el alumno NO se dio de baja. Reintenta en "
+                        "unos minutos."),
+            )
+        except mp.ErrorMercadoPago as error:
+            logging.getLogger("uvicorn.usuarios").warning(
+                "Baja cancelada: MP no confirmó la cancelación del cobro automático "
+                "del usuario %s: %s", usuario.id, error)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=("Mercado Pago no confirmó la cancelación del cobro "
+                        "automático: el alumno NO se dio de baja. Reintenta en unos "
+                        "minutos."),
+            )
+
+    # ── 2. Baja lógica (sin borrar nada) ──
     # Soft delete: se sincronizan AMBOS campos. `estado` es la fuente de verdad y el
     # CHECK de la migración 034 exige activo == (estado == 'activo').
     rol_liberado = usuario.rol.value if hasattr(usuario.rol, "value") else str(usuario.rol)
@@ -957,6 +1047,9 @@ def eliminar_usuario(
     db.commit()
 
     # ── Auditoría interna: baja (soft delete) de usuario ──
+    # `registrar_auditoria` es best-effort (savepoint): si falla, la baja ya está
+    # commiteada y la respuesta no se cae. La traza de la suscripción (`mp_estado`) la
+    # escribe el webhook, no este endpoint.
     registrar_auditoria(
         db,
         tenant_id=current_user["tenant_id"],
@@ -964,7 +1057,12 @@ def eliminar_usuario(
         accion="DELETE",
         entidad="usuario",
         entidad_id=usuario.id,
-        detalle={"rol": str(usuario.rol), "coach_liberado": liberado},
+        detalle={
+            "rol": str(usuario.rol),
+            "coach_liberado": liberado,
+            # Qué se canceló en MP ANTES de la baja (lista de preapprovals).
+            "preapprovals_cancelados": preapprovals,
+        },
     )
 
     return None

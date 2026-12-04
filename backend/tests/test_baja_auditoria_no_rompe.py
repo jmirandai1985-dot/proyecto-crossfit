@@ -274,6 +274,14 @@ class _SesionBaja(SesionFalsa):
     def filter(self, *args, **kwargs):
         return self
 
+    def order_by(self, *args, **kwargs):
+        """`_preapprovals_a_cancelar` ordena por vencimiento desc."""
+        return self
+
+    def all(self):
+        """Sin suscripciones con cobro automático: la baja NO habla con Mercado Pago."""
+        return []
+
     def first(self):
         return self.usuario
 
