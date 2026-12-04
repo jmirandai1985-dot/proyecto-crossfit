@@ -26,6 +26,10 @@ from app.models.wod_bloque import WodBloque
 from app.models.wod_resultado import WodResultado
 from app.api.v1.usuarios import hash_password
 from app.core.dependencies import get_current_user, get_current_admin, es_usuario_prueba
+# Criterio ÚNICO de "da acceso hoy" (fechas en días de Chile, sin `inactiva`): el
+# mismo predicado que usan `POST /reservas` y el panel. `GET /me/acceso` NO inventa
+# otra regla: reusa ésta.
+from app.core.estados import ESTADOS_SUSCRIPCION_VIGENTES, da_acceso_hoy
 # El RUT chileno vive en `app/utils/rut.py` (módulo 11): lo comparten esta ruta y la
 # configuración bancaria del box (`api/v1/configuracion.py`, donde el RUT es del titular
 # de la cuenta). Se importa acá y se sigue exponiendo como `alumnos.validar_rut` porque
@@ -1230,6 +1234,63 @@ def es_prueba(
     """
     uid = current_user.get("usuario_id")
     return {"es_prueba": es_usuario_prueba(db, uid)}
+
+
+# ─── GET /me/acceso (alumno autenticado) ───
+@router.get("/me/acceso")
+def mi_acceso(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """¿Este alumno tiene un plan que le DA ACCESO hoy? Y si no, por qué.
+
+    Es la ÚNICA fuente de verdad del menú y del guard de rutas del panel del alumno:
+    el front NO puede deducir la vigencia de una fecha (la regla es el DÍA de Chile,
+    con el día de vencimiento COMPLETO, y excluye las suscripciones `inactiva`).
+
+    `tiene_plan_vigente` usa **el mismo criterio que `da_acceso_hoy`** (el predicado
+    de `POST /reservas`): `estado NOT IN (nunca vigentes)` + `estado NOT IN (sin
+    acceso = inactiva)` + `fecha_expiracion >= hoy` en días chilenos. No hay una
+    segunda regla de vigencia.
+
+    `motivo` (lo usa el front y lo lee soporte):
+      * `prueba`   — es el plan "Prueba": menú restringido de siempre (no cambia);
+      * `vigente`  — tiene una suscripción que da acceso hoy;
+      * `vencido`  — tuvo un plan aprobado y hoy no da acceso (venció o quedó
+                     `inactiva` por una baja del box);
+      * `sin_plan` — nunca tuvo un plan aprobado (o sólo `pendiente`/`rechazado`).
+    """
+    # 🔒 SEGURIDAD: el usuario y el tenant salen del token, nunca del query.
+    uid = current_user.get("usuario_id")
+    tenant_id = current_user.get("tenant_id")
+
+    prueba = es_usuario_prueba(db, uid)
+    del_alumno = db.query(Suscripcion).filter(
+        Suscripcion.usuario_id == uid,
+        Suscripcion.tenant_id == tenant_id,
+    )
+    # MISMO criterio que `da_acceso_hoy` (el de `POST /reservas`).
+    tiene_plan_vigente = del_alumno.filter(
+        da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+    ).first() is not None
+
+    if prueba:
+        motivo = "prueba"
+    elif tiene_plan_vigente:
+        motivo = "vigente"
+    else:
+        # ¿Alguna vez tuvo un plan aprobado? (`activo`/`vencido`/`inactiva`): distingue
+        # "se le venció" de "nunca tuvo", que es lo que el alumno necesita leer.
+        tuvo_plan = del_alumno.filter(
+            Suscripcion.estado.in_(ESTADOS_SUSCRIPCION_VIGENTES),
+        ).first() is not None
+        motivo = "vencido" if tuvo_plan else "sin_plan"
+
+    return {
+        "tiene_plan_vigente": tiene_plan_vigente,
+        "es_prueba": prueba,
+        "motivo": motivo,
+    }
 
 
 # ─── POST /me/primera-clase (alumno autenticado) ───

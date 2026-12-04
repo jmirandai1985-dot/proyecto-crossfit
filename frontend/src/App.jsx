@@ -2,6 +2,8 @@ import React, { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
+// Guard del panel del alumno: sin plan vigente sólo Planes / Pago / Ajustes.
+import GuardaPlanAlumno from './components/GuardaPlanAlumno';
 import SplashGate from './components/SplashGate';
 import { DASHBOARD_MAP, ROLES_ADMIN, ROLES_COACH, ROLES_ALUMNO } from './config/roles';
 
@@ -229,24 +231,28 @@ function App() {
 
           {/* ── Rutas de Alumno ─────────────────────────────────── */}
           <Route path="/alumno/*" element={<ProtectedRoute roles={ROLES_ALUMNO} />}>
-            <Route path="dashboard" element={<AlumnoDashboard />} />
-            <Route path="agendar-reserva" element={<AlumnoAgendarReserva />} />
-            <Route path="mis-reservas" element={<AlumnoMisReservas />} />
-            <Route path="rms" element={<AlumnoPizarraRMs />} />
-            <Route path="ajustes" element={<AlumnoAjustes />} />
-            <Route path="solicitar-plan" element={<AlumnoSolicitarPlan />} />
-            <Route path="evolucion" element={<AlumnoEvolucion />} />
-            <Route path="bazar" element={<AlumnoBazar />} />
-            <Route path="mis-pedidos" element={<AlumnoMisPedidos />} />
-            <Route path="pago/resultado/:pagoId" element={<AlumnoPagoResultado />} />
-            <Route path="performance-hub" element={<AlumnoPerformanceHub />} />
-            {/* Mis WODs: resultado real vs. lo prescrito. Se entra desde el
-                Performance Hub; la ruta existe para que el botón "volver" y un
-                enlace directo funcionen, no para navegarla suelta. */}
-            <Route path="mis-wods" element={<AlumnoMisWods />} />
-            <Route path="mi-progreso" element={<AlumnoMiProgreso />} />
-            <Route path="mi-historial" element={<AlumnoMiHistorial />} />
-            <Route path="invita-y-gana" element={<AlumnoInvitaYGana />} />
+            {/* Guard del plan: sin plan vigente sólo Planes, Pago y Ajustes
+                (`config/menu.js: esAlumnoSinPlan`, misma regla que el menú). */}
+            <Route element={<GuardaPlanAlumno />}>
+              <Route path="dashboard" element={<AlumnoDashboard />} />
+              <Route path="agendar-reserva" element={<AlumnoAgendarReserva />} />
+              <Route path="mis-reservas" element={<AlumnoMisReservas />} />
+              <Route path="rms" element={<AlumnoPizarraRMs />} />
+              <Route path="ajustes" element={<AlumnoAjustes />} />
+              <Route path="solicitar-plan" element={<AlumnoSolicitarPlan />} />
+              <Route path="evolucion" element={<AlumnoEvolucion />} />
+              <Route path="bazar" element={<AlumnoBazar />} />
+              <Route path="mis-pedidos" element={<AlumnoMisPedidos />} />
+              <Route path="pago/resultado/:pagoId" element={<AlumnoPagoResultado />} />
+              <Route path="performance-hub" element={<AlumnoPerformanceHub />} />
+              {/* Mis WODs: resultado real vs. lo prescrito. Se entra desde el
+                  Performance Hub; la ruta existe para que el botón "volver" y un
+                  enlace directo funcionen, no para navegarla suelta. */}
+              <Route path="mis-wods" element={<AlumnoMisWods />} />
+              <Route path="mi-progreso" element={<AlumnoMiProgreso />} />
+              <Route path="mi-historial" element={<AlumnoMiHistorial />} />
+              <Route path="invita-y-gana" element={<AlumnoInvitaYGana />} />
+            </Route>
             <Route path="*" element={<Navigate to="/alumno/dashboard" />} />
           </Route>
 

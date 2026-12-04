@@ -123,6 +123,10 @@ export const claves = {
     // `['membresia']` = el plan/créditos del alumno (`/planes/membresia-activa`). Se
     // invalida al aprobarse un plan nuevo y al reservar/cancelar (los créditos bajan).
     membresia: ['membresia'],
+    // Acceso del alumno (`GET /alumnos/me/acceso`): la ÚNICA fuente del menú y del
+    // guard de rutas (¿tiene plan vigente hoy? ¿es del plan Prueba?). Se invalida al
+    // comprar/solicitar un plan para que el menú se abra sin recargar la página.
+    accesoAlumno: ['alumnos', 'me', 'acceso'],
     // ── Bloque 1 parte 2: marcas (RMs), historial y plan del alumno ──
     // `movimientos` (catálogo de ejercicios) y `rmsAlumno` los piden TRES pantallas
     // (Pizarra de RMs, Evolución y Performance Hub): con la misma clave, la segunda
@@ -1183,6 +1187,26 @@ export function useEliminarRm() {
     });
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// ACCESO DEL ALUMNO (`GET /alumnos/me/acceso`)
+// ══════════════════════════════════════════════════════════════════════════════
+// Devuelve `{ tiene_plan_vigente, es_prueba, motivo }`, calculado en el BACKEND con
+// el MISMO criterio que `da_acceso_hoy` (fechas en días de Chile + `inactiva`).
+// Lo consumen el menú (`components/Layout`) y el guard de rutas del panel del alumno
+// (`components/GuardaPlanAlumno`): UNA sola request para los dos (misma cacheKey).
+// `enabled` en false (coach/admin) no dispara nada: el Layout se monta para los tres
+// roles y el endpoint es de alumno.
+export function useAccesoAlumno({ enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.accesoAlumno,
+        queryFn: async () => (await api.get('/api/v1/alumnos/me/acceso')).data,
+        // Corto a propósito: el plan se activa por el webhook de MP / la aprobación
+        // del admin, así que conviene revalidar al volver a la pestaña.
+        staleTime: 30_000,
+        enabled,
+    });
+}
+
 // Enviar la solicitud de plan mueve la cola del admin (`['solicitudes']`) y, cuando
 // la aprueben, el plan del alumno (`['membresia']`).
 export function useSolicitarPlan() {
@@ -1193,6 +1217,7 @@ export function useSolicitarPlan() {
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: ['solicitudes'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: claves.accesoAlumno });
         },
     });
 }
@@ -1226,6 +1251,9 @@ export function useCrearPagoMembresia() {
             // NO cambia hasta que Mercado Pago mande el primer webhook real.
             qc.invalidateQueries({ queryKey: ['solicitudes'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
+            // Si el pago ya venía aprobado (o el webhook llegó rapidísimo), el acceso
+            // se recalcula y el menú del alumno se abre sin recargar.
+            qc.invalidateQueries({ queryKey: claves.accesoAlumno });
         },
     });
 }
@@ -1248,6 +1276,7 @@ export function useCrearSuscripcionMp() {
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: claves.accesoAlumno });
         },
     });
 }

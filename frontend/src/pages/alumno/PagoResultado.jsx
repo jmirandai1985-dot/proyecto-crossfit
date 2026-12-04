@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
-import { useCancelarPago, usePago } from '../../hooks/queries';
+import { claves, useCancelarPago, usePago } from '../../hooks/queries';
 
 /**
  * Retorno de Mercado Pago Checkout Pro.
@@ -75,6 +76,17 @@ const PagoResultado = () => {
     const pago = pagoQ.data;
     const cancelarM = useCancelarPago(pagoId);
     const [errorCancelar, setErrorCancelar] = useState('');
+    // `GET /pagos/{id}` dice si el negocio YA se aplicó (`aplicado`): cuando pasa,
+    // el alumno tiene plan vigente. Se invalida `GET /alumnos/me/acceso` para que el
+    // menú (que sin plan muestra sólo Planes+Ajustes) se abra sin recargar la página.
+    const qc = useQueryClient();
+    const membresiaAplicada = Boolean(
+        pago?.aplicado && pago?.concepto === 'membresia');
+    useEffect(() => {
+        if (membresiaAplicada) {
+            qc.invalidateQueries({ queryKey: claves.accesoAlumno });
+        }
+    }, [membresiaAplicada, qc]);
 
     const volverA = pago?.concepto === 'bazar'
         ? '/alumno/bazar' : '/alumno/solicitar-plan';

@@ -7,9 +7,12 @@
 //   3. Toda ruta del menú existe como <Route> real en App.jsx (sin inexistentes).
 //   4. Los ítems bien formados: {label,path,icon} o sección {type:'section',label}.
 //   5. Regla de negocio: alumno en plan de prueba = sólo Inicio + Planes.
+//   6. Regla de negocio: alumno SIN plan vigente = sólo Planes + Ajustes (y el de
+//      Prueba NO cambia). `esAlumnoSinPlan` es la misma regla del guard de rutas.
 import { readFileSync } from 'node:fs';
 
-import { MENU_BY_ROL, getMenuItems, COACH_SUBTABS } from '../src/config/menu.js';
+import { MENU_BY_ROL, getMenuItems, esAlumnoSinPlan, COACH_SUBTABS } from '../src/config/menu.js';
+import { RUTAS_SIN_PLAN, rutaPermitidaSinPlan } from '../src/config/accesoAlumno.js';
 
 const appSrc = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
 
@@ -86,7 +89,38 @@ const completo = getMenuItems('alumno', { esPrueba: false });
 ok(completo.length === MENU_BY_ROL.alumno.length, `esPrueba=false -> menú completo (${completo.length})`);
 ok(getMenuItems('alumno', {}).length === 2, 'esPrueba=undefined (cargando) -> restringido fail-closed');
 
-console.log('== 6. Alias admin == administrador y sub-pestañas del coach ==');
+console.log('== 6. Alumno SIN plan vigente: sólo Planes + Ajustes ==');
+const sinPlan = getMenuItems('alumno', { esPrueba: false, tienePlanVigente: false })
+    .map((i) => i.label);
+ok(JSON.stringify(sinPlan) === JSON.stringify(['Planes', 'Ajustes']), `vencido -> sólo Planes+Ajustes (${sinPlan.join(',')})`);
+// El alumno de PRUEBA no cambia: manda `esPrueba`, tenga o no plan vigente.
+const pruebaConPlan = getMenuItems('alumno', { esPrueba: true, tienePlanVigente: true })
+    .map((i) => i.label);
+ok(JSON.stringify(pruebaConPlan) === JSON.stringify(['Inicio', 'Planes']), `prueba con plan vigente -> Inicio+Planes (${pruebaConPlan.join(',')})`);
+const pruebaSinPlan = getMenuItems('alumno', { esPrueba: true, tienePlanVigente: false })
+    .map((i) => i.label);
+ok(JSON.stringify(pruebaSinPlan) === JSON.stringify(['Inicio', 'Planes']), `prueba SIN plan vigente -> Inicio+Planes igual (${pruebaSinPlan.join(',')})`);
+const conPlan = getMenuItems('alumno', { esPrueba: false, tienePlanVigente: true });
+ok(conPlan.length === MENU_BY_ROL.alumno.length, `vigente -> menú completo (${conPlan.length})`);
+ok(getMenuItems('alumno', { esPrueba: false }).length === MENU_BY_ROL.alumno.length, 'tienePlanVigente desconocido -> no restringe de más');
+
+console.log('== 7. `esAlumnoSinPlan` (misma regla del menú y del guard) ==');
+ok(esAlumnoSinPlan({ esPrueba: false, tienePlanVigente: false }) === true, 'sin prueba y sin plan -> true (sólo Planes+Ajustes)');
+ok(esAlumnoSinPlan({ esPrueba: true, tienePlanVigente: false }) === false, 'de prueba -> false (NO cambia)');
+ok(esAlumnoSinPlan({ esPrueba: false, tienePlanVigente: true }) === false, 'con plan vigente -> false');
+ok(esAlumnoSinPlan({}) === false, 'sin datos (cargando) -> false (ni restringe ni redirige)');
+
+console.log('== 7b. Rutas abribles SIN plan vigente (guard) ==');
+const permitidas = RUTAS_SIN_PLAN.map((r) => [r, true]);
+for (const [ruta, esperado] of permitidas) {
+    ok(rutaPermitidaSinPlan(ruta) === esperado, `permitida: ${ruta}`);
+}
+ok(rutaPermitidaSinPlan('/alumno/pago/resultado/123') === true, 'permitida: /alumno/pago/resultado/123');
+ok(rutaPermitidaSinPlan('/alumno/dashboard') === false, 'bloqueada: /alumno/dashboard');
+ok(rutaPermitidaSinPlan('/alumno/bazar') === false, 'bloqueada: /alumno/bazar');
+ok(rutaPermitidaSinPlan('/alumno/mis-reservas') === false, 'bloqueada: /alumno/mis-reservas');
+
+console.log('== 8. Alias admin == administrador y sub-pestañas del coach ==');
 ok(getMenuItems('admin', { esPrueba: false }).length === getMenuItems('administrador', { esPrueba: false }).length, 'admin == administrador');
 ok(COACH_SUBTABS.length > 0 && COACH_SUBTABS.every((s) => s.key && s.path.startsWith('/coach/dashboard?tab=')), 'coach sub-tabs coherentes');
 

@@ -131,14 +131,34 @@ export const MENU_BY_ROL = {
 // Alias defensivo: 'admin' es la variante corta usada en algunos contextos.
 MENU_BY_ROL.admin = MENU_BY_ROL.administrador;
 
-// Devuelve el menú de un rol. Para el alumno en plan de prueba se restringe a
-// Clases (Inicio) + Planes. N-6 (fail-closed): mientras no se confirme que NO
-// es de prueba (`esPrueba === false`), el menú queda restringido.
-export function getMenuItems(rol, { esPrueba } = {}) {
+// Ítems que SÍ ve un alumno sin plan vigente: Planes (comprar/renovar) y Ajustes
+// (sus datos y la sesión). El resto del panel es para quien tiene un plan que DA
+// ACCESO hoy — lo decide el backend en `GET /alumnos/me/acceso`.
+const ITEMS_SIN_PLAN = new Set(['Planes', 'Ajustes']);
+
+/**
+ * ¿El alumno está SIN plan vigente? `true` sólo cuando el backend ya dijo que NO da
+ * acceso hoy y NO es del plan "Prueba". Es la MISMA regla del menú y del guard de
+ * rutas (`components/GuardaPlanAlumno`): una sola definición para los dos.
+ * Sin dato (`undefined`) devuelve `false`: mientras carga no se restringe ni se
+ * redirige (el menú ya arranca restringido por la rama de Prueba, ver abajo).
+ */
+export const esAlumnoSinPlan = ({ esPrueba, tienePlanVigente } = {}) =>
+    esPrueba === false && tienePlanVigente === false;
+
+// Devuelve el menú de un rol. Para el alumno hay dos recortes:
+//   1. plan de Prueba → Clases (Inicio) + Planes. N-6 (fail-closed): mientras no se
+//      confirme que NO es de prueba (`esPrueba === false`), el menú queda restringido;
+//   2. sin plan vigente (`tienePlanVigente === false`, dato de `GET /me/acceso`) →
+//      Planes + Ajustes.
+export function getMenuItems(rol, { esPrueba, tienePlanVigente } = {}) {
     if (rol === 'alumno') {
         const items = MENU_BY_ROL.alumno;
         if (esPrueba !== false) {
             return items.filter((i) => i.label === 'Inicio' || i.label === 'Planes');
+        }
+        if (tienePlanVigente === false) {
+            return items.filter((i) => ITEMS_SIN_PLAN.has(i.label));
         }
         return items;
     }

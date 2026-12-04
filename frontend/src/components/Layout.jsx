@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import api from '../services/api';
 // Fuente única de menús por rol + registro de íconos (los comparte la barra
 // inferior del alumno que llega en un paso posterior). Ver config/menu.js.
 import { getMenuItems, COACH_SUBTABS } from '../config/menu';
@@ -16,6 +15,8 @@ import InstalarApp from './InstalarApp';
 // Contador de pendientes del admin (misma queryKey que la pantalla, el Dashboard y
 // la campana: un solo request para los cuatro badges, y se refresca solo cada 60 s).
 import { useResumenPendientes } from '../hooks/queries';
+// Acceso del alumno (`GET /alumnos/me/acceso`): menú + guard comparten la cacheKey.
+import { useAccesoAlumno } from '../hooks/queries';
 import { totalPendientes, textoBadge } from '../utils/pendientes';
 // Cierre de sesión automático a los 10 min sin actividad: el Layout es el marco compartido de
 // los tres paneles (alumno, coach y admin), así que se monta UNA sola vez.
@@ -32,38 +33,20 @@ const Layout = ({ children }) => {
     // `aria-hidden`/`inert` de abajo sólo valen para el caso drawer: en escritorio el menú se
     // VE, así que sacarlo del foco dejaría el panel muerto para el teclado.
     const [esEscritorio, setEsEscritorio] = useState(false);
-    // ── N-6: `esPrueba` arranca en null = "todavía no sé". ──
-    // Mientras no haya dato (o si la consulta falla) el menú del alumno queda
-    // RESTRINGIDO: un chequeo de permisos no puede ABRIR el acceso cuando falla.
-    // Antes, un error dejaba `esPrueba = false` (menú completo) y cada pantalla
-    // de pago respondía 403 sin explicación.
-    const [esPrueba, setEsPrueba] = useState(null);
-    const [esPruebaError, setEsPruebaError] = useState(false);
-    const [reintentoEsPrueba, setReintentoEsPrueba] = useState(0);
+    // ── Acceso del alumno (N-6 + plan vigente) ──
+    // UNA sola consulta (`GET /alumnos/me/acceso`) alimenta el MENÚ y el guard de
+    // rutas (`GuardaPlanAlumno`, misma cacheKey). Mientras no haya dato el menú del
+    // alumno queda RESTRINGIDO: un chequeo de permisos no puede ABRIR el acceso cuando
+    // falla (fail-closed). Si la consulta falla se asume RESTRINGIDO (`esPrueba=true`)
+    // y se ofrece Reintentar; nunca se asume "no es de prueba".
+    const esAlumno = rol === 'alumno';
+    const accesoQ = useAccesoAlumno({ enabled: esAlumno });
+    const esPrueba = accesoQ.isError
+        ? true
+        : (accesoQ.data ? Boolean(accesoQ.data.es_prueba) : null);
     const location = useLocation();
     const searchParams = new URLSearchParams(location.search);
     const currentTab = searchParams.get('tab') || 'resumen';
-
-    // Alumno nuevo con plan de prueba: menú restringido a Clases + Planes.
-    // N-6: si la consulta falla, se asume RESTRINGIDO (fail-closed) y se ofrece
-    // Reintentar; nunca se asume "no es de prueba".
-    useEffect(() => {
-        if (rol !== 'alumno') return;
-        let cancelado = false;
-        setEsPruebaError(false);
-        api.get('/api/v1/alumnos/me/es-prueba')
-            .then(({ data }) => {
-                if (!cancelado) setEsPrueba(Boolean(data?.es_prueba));
-            })
-            .catch((e) => {
-                console.error('No se pudo verificar el plan de prueba del alumno:', e);
-                if (!cancelado) {
-                    setEsPrueba(true);      // fail-closed: menú restringido
-                    setEsPruebaError(true); // + aviso con Reintentar
-                }
-            });
-        return () => { cancelado = true; };
-    }, [rol, reintentoEsPrueba]);
 
     // El drawer debe cerrarse AL NAVEGAR: cambia la RUTA **o** cambia el QUERY.
     // El `?tab=` navega sin tocar el pathname (sub-pestañas del Dashboard del coach y,
@@ -109,8 +92,12 @@ const Layout = ({ children }) => {
     const esCoach = rol === 'coach';
 
     // Menú del rol desde la fuente única (config/menu.js). El alumno en plan de
-    // prueba queda restringido (fail-closed) según `esPrueba`.
-    const menuItems = getMenuItems(rol, { esPrueba });
+    // prueba queda restringido a Inicio+Planes (fail-closed) y el alumno SIN plan
+    // vigente a Planes+Ajustes; los dos datos vienen del mismo `GET /me/acceso`.
+    const menuItems = getMenuItems(rol, {
+        esPrueba,
+        tienePlanVigente: accesoQ.data?.tiene_plan_vigente,
+    });
     // Badge del ítem "Pendientes": SOLO el admin puede pegarle al endpoint
     // (`enabled`), porque el Layout se monta para los tres roles.
     const esAdmin = rol === 'administrador' || rol === 'admin';
@@ -173,14 +160,14 @@ const Layout = ({ children }) => {
                 {/* ── N-6: si no pudimos verificar el plan, el menú queda restringido
                     y el alumno tiene una salida visible (Reintentar) en vez de un
                     menú completo que después responde 403. ── */}
-                {rol === 'alumno' && esPruebaError && (
+                {rol === 'alumno' && accesoQ.isError && (
                     <div className="mx-3 mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                         {sidebarOpen && (
                             <p className="mb-1.5">⚠️ No pudimos verificar tu plan: mostrando el menú restringido.</p>
                         )}
                         <button
                             type="button"
-                            onClick={() => setReintentoEsPrueba((n) => n + 1)}
+                            onClick={() => accesoQ.refetch()}
                             className="w-full rounded-md bg-amber-500/20 px-2 py-1 font-semibold text-amber-100 hover:bg-amber-500/30 transition-colors"
                         >
                             Reintentar
