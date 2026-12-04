@@ -64,13 +64,17 @@ export const estadoDe = (usuario) =>
     usuario?.estado || (usuario?.activo ? 'activo' : 'baja');
 
 /**
- * Badge del estado: el texto y las clases son las que pinta el panel desde siempre.
- * Es la misma píldora en la tabla de escritorio y en las tarjetas del teléfono.
+ * Badge del estado: las clases son las que pinta el panel desde siempre y el texto
+ * es el que ve el admin (`baja` se rotula "dado de baja": es la baja lógica, el
+ * alumno sigue existiendo). Es la misma píldora en la tabla de escritorio y en las
+ * tarjetas del teléfono.
  */
 export const badgeEstado = (usuario) => {
     const est = estadoDe(usuario);
     return {
-        texto: est === 'pendiente_activacion' ? 'pendiente' : est,
+        texto: est === 'pendiente_activacion' ? 'pendiente'
+            : est === 'baja' ? 'dado de baja'
+                : est,
         clase: est === 'activo' ? 'bg-green-100 text-green-800'
             : est === 'pendiente_activacion' ? 'bg-amber-100 text-amber-800'
                 : est === 'rechazado' ? 'bg-red-100 text-red-800'

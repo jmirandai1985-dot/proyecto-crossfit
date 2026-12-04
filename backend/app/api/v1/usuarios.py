@@ -775,10 +775,16 @@ def listar_usuarios(
 
     if estado:
         query = query.filter(Usuario.estado == estado)
-    elif activo is not None:
-        # `activo` (contrato viejo) se traduce a `estado`, que es la fuente de verdad.
-        query = query.filter(
-            Usuario.estado == "activo" if activo else Usuario.estado != "activo")
+    else:
+        # PADRÓN SIN BAJAS POR DEFECTO: quien fue dado de baja desaparece de la
+        # lista (antes seguía apareciendo con el badge "baja" hasta que el admin
+        # filtraba a mano). Se pide explícitamente con `?estado=baja`.
+        query = query.filter(Usuario.estado != "baja")
+        if activo is not None:
+            # `activo` (contrato viejo) se traduce a `estado`, que es la fuente de
+            # verdad. Se combina con la exclusión de arriba (baja nunca aparece).
+            query = query.filter(
+                Usuario.estado == "activo" if activo else Usuario.estado != "activo")
 
     if rol is not None:
         query = query.filter(Usuario.rol == rol)

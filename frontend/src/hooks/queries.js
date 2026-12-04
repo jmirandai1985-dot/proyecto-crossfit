@@ -206,6 +206,10 @@ export const claves = {
     // `GET /usuarios/?rol=coach`): misma clave = una sola entrada y una sola llamada.
     // El rol va en la clave porque cambia la lista; el tenant lo pone el token.
     usuariosRol: (rol) => ['usuarios', 'rol', rol],
+    // Los DADOS DE BAJA del mismo rol. Es una entrada aparte (no se puede compartir la
+    // de arriba): el padrón sin `estado` ya excluye las bajas, así que Coaches las pide
+    // con `estado=baja` para su sección "Dados de baja". Cuelga de `['usuarios']`.
+    usuariosBajaRol: (rol) => ['usuarios', 'rol', rol, 'baja'],
     // Grid semanal de horarios base: cuelga de `['horarios']` porque el CRUD de esa
     // pantalla es el único que lo mueve.
     gridSemanalHorarios: ['horarios', 'grid-semanal'],
@@ -1965,11 +1969,27 @@ export function useInvitarExterno() {
 
 // Padrón por rol (`GET /usuarios/?rol=`): el rol va en la clave porque cambia la lista;
 // el tenant lo deriva el backend del token (el query param se ignora).
+// OJO: sin `estado`, el endpoint EXCLUYE las bajas (`estado != 'baja'`).
 export function useUsuariosPorRol(rol) {
     return useQuery({
         queryKey: claves.usuariosRol(rol),
         queryFn: async () => (await api.get('/api/v1/usuarios/', {
             params: { rol },
+        })).data || [],
+        staleTime: 60_000,
+        enabled: Boolean(rol),
+    });
+}
+
+// Los DADOS DE BAJA de un rol (`GET /usuarios/?rol=&estado=baja`). El padrón general ya
+// no las trae por defecto, así que la sección "Dados de baja" de Coaches las pide acá.
+// Cuelga de `['usuarios']`: alta/edición/baja invalidan el prefijo y esta lista se
+// refresca sola (la fila pasa de activa a dada de baja sin recargar la página).
+export function useUsuariosBajaPorRol(rol) {
+    return useQuery({
+        queryKey: claves.usuariosBajaRol(rol),
+        queryFn: async () => (await api.get('/api/v1/usuarios/', {
+            params: { rol, estado: 'baja' },
         })).data || [],
         staleTime: 60_000,
         enabled: Boolean(rol),

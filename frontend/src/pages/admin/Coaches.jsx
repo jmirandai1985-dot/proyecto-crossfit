@@ -5,7 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
     useBorrarUsuarioDefinitivo, useCoachDisciplinas, useDesactivarUsuario,
     useDisciplinas, useGuardarUsuario, useReemplazarCoachDisciplinas,
-    useUsuariosPorRol, SIN_DATOS,
+    useUsuariosBajaPorRol, useUsuariosPorRol, SIN_DATOS,
 } from '../../hooks/queries';
 
 const AVATAR_BG = [
@@ -46,6 +46,10 @@ const Coaches = () => {
         data: coachesData, isPending: cargandoCoaches, isError: errorCargaCoaches, refetch: refetchCoaches,
     } = useUsuariosPorRol('coach');
     const coaches = coachesData || SIN_DATOS;
+    // "Dados de baja": el padrón por defecto YA NO trae las bajas (`GET /usuarios`
+    // sin `estado` las excluye), así que se piden con el hook dedicado (`estado=baja`).
+    // Cuelga de la misma familia `['usuarios']`: alta/edición/baja refrescan las dos.
+    const { data: bajasData } = useUsuariosBajaPorRol('coach');
     const { data: discData, isError: errorCargaDisciplinas, refetch: refetchDisciplinas } = useDisciplinas();
     // Sólo las activas son asignables (mismo filtro que hacía el fetch a mano).
     const disciplinas = useMemo(
@@ -260,9 +264,10 @@ const Coaches = () => {
 
     const activos = coaches.filter((c) => estadoCoach(c) === 'activo');
     // "Dados de baja" = SOLO bajas reales (`estado === 'baja'` o `activo === false`):
-    // no incluye otros estados no activos (p. ej. pendiente_activacion). La
-    // sección sigue oculta por defecto y se abre con el toggle.
-    const bajas = coaches.filter((c) => c.estado === 'baja' || c.activo === false);
+    // no incluye otros estados no activos (p. ej. pendiente_activacion). Viene de la
+    // consulta con `estado=baja` (el padrón general ya no las trae). La sección sigue
+    // oculta por defecto y se abre con el toggle.
+    const bajas = bajasData || SIN_DATOS;
 
     // Abre el modal de BORRADO DEFINITIVO con el error anterior limpio (si quedó
     // abierto un 409 de otro coach, no se arrastra a este). Va antes de
@@ -453,7 +458,7 @@ const Coaches = () => {
                 )}
 
                 {/* Coaches agrupados por estado */}
-                {coaches.length > 0 ? (
+                {(coaches.length > 0 || bajas.length > 0) ? (
                     <>
                         {activos.length > 0 && (
                             <div>

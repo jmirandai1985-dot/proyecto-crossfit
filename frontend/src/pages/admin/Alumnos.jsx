@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -36,8 +37,16 @@ const ESTADOS_PADRON = new Set(['activo', 'pendiente_activacion', 'rechazado', '
 // este texto: los errores llegan del backend (`detail`) y nunca coinciden.
 const MSG_EDICION_OK = 'Suscripción actualizada.';
 
+// Feedback de la BAJA (soft delete). El texto de error NO afirma que falló: la baja
+// se commitea antes de la auditoría, así que un 500 puede llegar con la baja YA
+// aplicada (ver `handleDelete`).
+const MSG_BAJA_OK = 'Alumno dado de baja';
+const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
+
 const Alumnos = () => {
     const { tenant_id } = useAuth();
+    // Refresco manual del padrón cuando la respuesta de la baja es dudosa (error).
+    const qc = useQueryClient();
     const [searchTerm, setSearchTerm] = useState('');
     // Filtro opcional del padrón: las cuentas `es_prueba` dejan de listarse.
     const [excluirPrueba, setExcluirPrueba] = useState(false);
@@ -72,6 +81,8 @@ const Alumnos = () => {
         plan_id: '', fecha_expiracion: '', creditos_totales: '', creditos_disponibles: '',
     });
     const [mensajeEdicion, setMensajeEdicion] = useState('');
+    // Resultado de la última baja ("Alumno dado de baja" / "Revisa la lista…").
+    const [mensajeBaja, setMensajeBaja] = useState('');
     // Error de descarga del comprobante (blob autenticado): se muestra junto al archivo.
     const [avisoComprobante, setAvisoComprobante] = useState('');
     const [editingAlumno, setEditingAlumno] = useState(null);
@@ -428,14 +439,21 @@ const Alumnos = () => {
 
     const handleDelete = async (alumno) => {
         if (!window.confirm(`¿Estás seguro de eliminar a ${alumno.nombre}?`)) return;
+        setMensajeBaja('');
         try {
             // La baja invalida `['usuarios']`: el servidor vuelve a mandar el padrón y con
             // el total recalculado (filtrar en el cliente dejaría el pie "Mostrando A-B de
             // N" mintiendo y la página con una fila de menos).
             await desactivarUsuario.mutateAsync(alumno.id);
+            // 204 sin cuerpo = baja aplicada. Antes la fila desaparecía sin decir nada.
+            setMensajeBaja(MSG_BAJA_OK);
         } catch (error) {
             console.error('Error al eliminar alumno:', error);
-            alert('Error al eliminar: ' + (error.response?.data?.detail || 'Intenta nuevamente'));
+            // La baja es lógica y se commitea ANTES de la auditoría: un error acá puede
+            // llegar con el alumno YA dado de baja. No se afirma que falló; se refresca
+            // el padrón para que la lista diga la verdad.
+            setMensajeBaja(MSG_BAJA_DUDOSA);
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
         }
     };
 
@@ -494,6 +512,20 @@ const Alumnos = () => {
                         </div>
                     )}
                 </div>
+
+                {/* Feedback de la BAJA: confirmación del 204 o aviso de "revisá la
+                    lista" (la baja pudo aplicarse aunque la respuesta haya fallado). */}
+                {mensajeBaja && (
+                    <p
+                        data-testid="mensaje-baja"
+                        role="status"
+                        className={`rounded-lg border px-4 py-3 text-sm font-medium ${mensajeBaja === MSG_BAJA_OK
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}
+                    >
+                        {mensajeBaja}
+                    </p>
+                )}
 
                 <div className="bg-zinc-900 rounded-lg shadow overflow-hidden">
                     <div className="px-6 py-4 border-b border-zinc-800">

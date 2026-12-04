@@ -86,9 +86,9 @@ console.log('\n== 5. Badge de estado ==');
 eq(badgeEstado({ estado: 'activo' }), { texto: 'activo', clase: 'bg-green-100 text-green-800' }, 'activo -> verde');
 eq(badgeEstado({ estado: 'pendiente_activacion' }), { texto: 'pendiente', clase: 'bg-amber-100 text-amber-800' }, 'pendiente_activacion -> "pendiente" ámbar');
 eq(badgeEstado({ estado: 'rechazado' }), { texto: 'rechazado', clase: 'bg-red-100 text-red-800' }, 'rechazado -> rojo');
-eq(badgeEstado({ estado: 'baja' }), { texto: 'baja', clase: 'bg-zinc-700 text-zinc-300' }, 'baja -> gris');
+eq(badgeEstado({ estado: 'baja' }), { texto: 'dado de baja', clase: 'bg-zinc-700 text-zinc-300' }, 'baja -> gris, rotulada "dado de baja"');
 eq(badgeEstado({ activo: true }), { texto: 'activo', clase: 'bg-green-100 text-green-800' }, 'sin `estado` pero activo -> activo (flag derivado)');
-eq(badgeEstado({}), { texto: 'baja', clase: 'bg-zinc-700 text-zinc-300' }, 'sin `estado` ni `activo` -> baja');
+eq(badgeEstado({}), { texto: 'dado de baja', clase: 'bg-zinc-700 text-zinc-300' }, 'sin `estado` ni `activo` -> baja');
 eq(badgeEstado({ estado: 'activo', activo: false }), { texto: 'activo', clase: 'bg-green-100 text-green-800' }, 'manda `estado`, no el flag');
 
 console.log('\n== 6. Params del padrón paginado (server-side) ==');
