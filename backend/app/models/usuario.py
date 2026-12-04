@@ -81,6 +81,14 @@ class Usuario(Base):
     nivel_version = Column(String(10), nullable=True)     # regla usada (anti-staleness)
     # ── Churn / KPIs: fecha en que el alumno se dio de baja (NULL = activo) ──
     fecha_baja = Column(TIMESTAMP(timezone=True), nullable=True)
+    # ── Baja DIFERIDA (migración 097) ────────────────────────────────────────
+    # Instante en que la baja se hace efectiva. Se llena al dar de baja a un ALUMNO
+    # con plan vigente = `fecha_expiracion` de su última suscripción con acceso.
+    # NULL = sin baja programada. Mientras esté seteado el alumno SIGUE
+    # `estado='activo'` (login y acceso intactos); el job diario
+    # (`maintenance/ejecutar_bajas_programadas.py`) lo pasa a baja cuando el día ya
+    # pasó. Coach/staff se dan de baja en el acto (no se programa).
+    baja_programada_en = Column(TIMESTAMP(timezone=True), nullable=True)
     # ── Retención de datos (B8, migración 065) ──────────────────────────────
     # CUÁNDO se anonimizó la fila (nombre/correo/teléfono/RUT reemplazados por el
     # Cron Job `retencion_cloud` a los 12 meses de la baja). NULL = todavía no se

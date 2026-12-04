@@ -6,7 +6,7 @@ from app.core.urls import url_frontend  # B.2
 import bcrypt
 from datetime import date, datetime, timezone, timedelta
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
@@ -22,7 +22,7 @@ from app.models.suscripcion import Suscripcion
 from app.schemas.usuario import (UsuarioCreate, UsuarioUpdate, UsuarioResponse,
                                 UsuarioListItem, nombre_mostrado)
 from app.core.dependencies import get_current_user, get_current_admin
-from app.core.estados import dia_chile
+from app.core.estados import da_acceso_hoy, dia_chile
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services.asignaciones_clases import (
     hay_que_liberar_coach,
@@ -716,6 +716,8 @@ def _items_con_membresia(db: Session, tenant_id: int, usuarios: list) -> List[di
             "rol": u.rol,
             "activo": u.activo,
             "estado": u.estado,
+            # Baja diferida: se muestra en la ficha rápida del buscador móvil.
+            "baja_programada_en": u.baja_programada_en,
             "fechaRegistro": u.created_at,
             "membresia": _resumen_membresia(
                 vigentes.get(u.id),
@@ -861,6 +863,13 @@ def actualizar_usuario(
     elif "activo" in update_data:
         update_data["estado"] = "activo" if update_data["activo"] else "baja"
 
+    # ── Baja DIFERIDA (migración 097) ──────────────────────────────────────────
+    # Si el admin REACTIVA (el estado resultante no es `baja`), la baja programada ya
+    # no corresponde: se limpia. Es lo ÚNICO que este PUT toca de la baja diferida;
+    # la baja por esta puerta sigue siendo inmediata (otra fase).
+    if "estado" in update_data and update_data["estado"] != "baja":
+        update_data["baja_programada_en"] = None
+
     # Si se proporciona nueva contraseña, hashearla
     if "password" in update_data:
         update_data["password_hash"] = hash_password(
@@ -963,6 +972,24 @@ def _preapprovals_a_cancelar(db: Session, tenant_id: int,
     return ids
 
 
+def _fin_de_acceso_vigente(db: Session, tenant_id: int,
+                           usuario_id: int) -> Optional[datetime]:
+    """Último día pagado: `fecha_expiracion` MÁS LEJANA de las suscripciones que dan
+    acceso HOY (el MISMO predicado que `POST /reservas`: `da_acceso_hoy`).
+
+    `None` = el alumno hoy no tiene plan que dé acceso (→ baja inmediata).
+    """
+    return (
+        db.query(func.max(Suscripcion.fecha_expiracion))
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == usuario_id,
+            da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+        )
+        .scalar()
+    )
+
+
 @router.delete("/{usuario_id}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_usuario(
     usuario_id: int,
@@ -975,14 +1002,18 @@ def eliminar_usuario(
       1. si el alumno tiene un cobro automático vivo en Mercado Pago se CANCELA en MP;
          si MP no confirma (red/4xx/5xx) se responde **502** —o **503** si la pasarela
          está apagada— y la base queda **SIN CAMBIOS**: el alumno NO se da de baja;
-      2. recién ahí se marca `estado='baja'` + `activo=False` (lo de siempre, sin
-         borrar filas);
-      3. la auditoría sigue con `registrar_auditoria` (savepoint): nunca rompe la baja.
+      2. **ALUMNO con un plan que DA ACCESO hoy** ⇒ baja DIFERIDA: se guarda
+         `baja_programada_en = fecha_expiracion` (su último día pagado) y NO se toca
+         `estado` ni `activo` — sigue entrando y reservando hasta ese día. El job
+         diario (`maintenance/ejecutar_bajas_programadas.py`) lo pasa a baja cuando el
+         día ya pasó;
+      3. **sin plan vigente (o staff/coach)** ⇒ baja inmediata, exactamente como hoy:
+         `estado='baja'` + `activo=False` (sin borrar filas);
+      4. la auditoría sigue con `registrar_auditoria` (savepoint): nunca rompe la baja.
 
     El estado de la SUSCRIPCIÓN no se toca a mano: el webhook de MP (`cancelled`) es el
     que guarda la traza (`mp_estado`), y una cancelación/pausa NO corta el acceso antes
-    de `fecha_expiracion`. La baja del ALUMNO sí lo saca del login
-    (`get_current_user` exige `usuarios.estado = 'activo'`).
+    de `fecha_expiracion`.
     """
     # 🔒 SEGURIDAD: tenant del token (antes no filtraba por tenant).
     tenant_id = current_user["tenant_id"]
@@ -998,10 +1029,10 @@ def eliminar_usuario(
         )
 
     # Una baja NO se repite: ni otra llamada a MP ni otra auditoría.
-    if _esta_dado_de_baja(usuario):
+    if _esta_dado_de_baja(usuario) or usuario.baja_programada_en is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Ese alumno ya está dado de baja.",
+            detail=("Ese alumno ya está dado de baja o tiene una baja programada."),
         )
 
     # ── 1. COBRO AUTOMÁTICO: se cancela en MP ANTES de tocar la base ──
@@ -1031,10 +1062,37 @@ def eliminar_usuario(
                         "minutos."),
             )
 
-    # ── 2. Baja lógica (sin borrar nada) ──
+    # ── 2. ¿BAJA DIFERIDA? Sólo ALUMNOS con un plan que DA ACCESO hoy ──
+    # Conserva el periodo pagado: NO se toca `estado` ni `activo` (sigue entrando y
+    # reservando hasta `fecha_expiracion`) y la baja real la hace el job diario
+    # (`maintenance/ejecutar_bajas_programadas.py`) cuando ese día ya pasó.
+    # Coach/staff NO se programan: bajan en el acto (ver el paso 3), para que
+    # `liberar_coach` los saque de horarios y clases de inmediato.
+    rol_liberado = usuario.rol.value if hasattr(usuario.rol, "value") else str(usuario.rol)
+    if rol_liberado == "alumno":
+        fin_pagado = _fin_de_acceso_vigente(db, tenant_id, usuario.id)
+        if fin_pagado is not None:
+            usuario.baja_programada_en = fin_pagado
+            db.commit()
+            # Auditoría best-effort (savepoint): no rompe la programación.
+            registrar_auditoria(
+                db,
+                tenant_id=current_user["tenant_id"],
+                usuario_id=current_user["usuario_id"],
+                accion="UPDATE",
+                entidad="usuario",
+                entidad_id=usuario.id,
+                detalle={
+                    "rol": rol_liberado,
+                    "baja_programada_en": fin_pagado.isoformat(),
+                    "preapprovals_cancelados": preapprovals,
+                },
+            )
+            return None
+
+    # ── 3. Baja lógica inmediata: sin plan vigente, o staff/coach ──
     # Soft delete: se sincronizan AMBOS campos. `estado` es la fuente de verdad y el
     # CHECK de la migración 034 exige activo == (estado == 'activo').
-    rol_liberado = usuario.rol.value if hasattr(usuario.rol, "value") else str(usuario.rol)
     usuario.estado = "baja"
     usuario.activo = False
 

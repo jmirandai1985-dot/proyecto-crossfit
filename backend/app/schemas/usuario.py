@@ -207,6 +207,10 @@ class UsuarioListItem(BaseModel):
     # Estado real del registro (para que la lista muestre Pendiente/Rechazado/Baja
     # y no un badge inventado a partir de `activo`).
     estado: Optional[str] = None
+    # Baja DIFERIDA (migración 097): el alumno SIGUE `activo`/`estado='activo'` y
+    # conserva el acceso hasta este instante (su último día pagado). NULL = sin baja
+    # programada. El padrón lo usa para rotular "baja programada" + la fecha.
+    baja_programada_en: Optional[datetime] = None
     fechaRegistro: Optional[datetime] = Field(None, alias="created_at")
     # ── Extras OPTATIVOS (solo con `?con_membresia=true`) ──────────────────────
     # Plan/vigencia del alumno y su última asistencia registrada: los necesita la

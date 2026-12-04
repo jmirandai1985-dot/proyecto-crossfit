@@ -14,6 +14,11 @@ Mercado Pago **mockeado**: nunca sale un request):
   6. clase de prueba: un RUT de una cuenta dada de baja se rechaza (409, no crea nada);
      un RUT nuevo se acepta (201).
 
+ALCANCE (baja programada): estos casos son la baja INMEDIATA —el alumno NO tiene un
+plan que dé acceso hoy— más la cancelación en Mercado Pago. La baja DIFERIDA (alumno
+con plan vigente que conserva el acceso hasta el último día pagado) se prueba en
+`tests/test_baja_programada.py`.
+
 Cómo se mockea MP:
   * la CANCELACIÓN pasa por el SDK (`requests`), así que se sustituye
     `mercadopago.http.http_client.HttpClient.request` (el único punto por el que pasan
@@ -259,15 +264,18 @@ def escenario(db):
             db, datos["tenant"], "alumno", f"baja.ya.{sufijo}@test.local",
             rut=datos["rut_baja"], estado="baja")
 
-        datos["expiracion"] = fin_del_dia_chile(hoy_santiago() + timedelta(days=20))
+        # PLAN VENCIDO a propósito: este archivo cubre la baja INMEDIATA (sin plan que
+        # dé acceso hoy) + la cancelación en MP. La baja DIFERIDA de un alumno con plan
+        # vigente vive en `tests/test_baja_programada.py`.
+        datos["expiracion"] = fin_del_dia_chile(hoy_santiago() - timedelta(days=5))
         datos["preapproval_id"] = f"preap-baja-{sufijo}"
         datos["suscripcion"] = _insertar_suscripcion(
             db, datos["tenant"], datos["alumno"], datos["plan"],
-            estado="activo", expiracion=datos["expiracion"],
+            estado="vencido", expiracion=datos["expiracion"],
             mp_preapproval_id=datos["preapproval_id"])
         datos["suscripcion_sin_mp"] = _insertar_suscripcion(
             db, datos["tenant"], datos["alumno_sin_mp"], datos["plan"],
-            estado="activo", expiracion=datos["expiracion"])
+            estado="vencido", expiracion=datos["expiracion"])
         db.commit()
     except Exception:
         db.rollback()
@@ -322,7 +330,7 @@ def test_baja_cancela_el_cobro_automatico_en_mp(cliente, db, escenario, mp_sdk):
     despues = _suscripcion(db, escenario["suscripcion"])
     assert despues == antes, (
         "la suscripción NO se toca a mano: el estado y la traza los escribe el webhook")
-    assert despues.estado == "activo" and despues.mp_estado is None
+    assert despues.estado == "vencido" and despues.mp_estado is None
 
     auditorias = _auditorias_de_baja(db, usuario_id)
     assert len(auditorias) == 1, "la baja queda auditada una sola vez"
@@ -402,8 +410,8 @@ def test_el_webhook_cancelled_despues_de_la_baja_no_reactiva(
     assert (fila.estado, fila.activo) == ("baja", False), (
         "el webhook no puede reactivar a un alumno dado de baja")
     sub = _suscripcion(db, escenario["suscripcion"])
-    assert sub.estado == "activo", (
-        "una cancelación de MP no corta el acceso antes de fecha_expiracion")
+    assert sub.estado == "vencido", (
+        "el webhook sólo guarda la traza: no cambia el estado de la suscripción")
     assert sub.mp_estado == "cancelled", "sólo se guarda la traza del webhook"
     assert sub.fecha_expiracion == escenario["expiracion"], "la fecha queda intacta"
 

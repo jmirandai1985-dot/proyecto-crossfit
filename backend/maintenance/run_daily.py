@@ -114,6 +114,21 @@ def run():
         logger.error(f"❌ Reconciliar renovaciones MP falló: {e}")
         resultados.append(False)
 
+    try:
+        # 8. Bajas PROGRAMADAS (migración 097): alumnos a los que se les dio de baja
+        # con plan vigente conservan el acceso hasta el último día pagado; acá se
+        # aplica la baja real cuando ese día ya pasó.
+        # Va DESPUÉS de marcar_vencidos y de activar_planes_en_cola: así, si el alumno
+        # volvió a tener un plan que da acceso hoy, el job NO lo da de baja (y limpia
+        # la programación).
+        logger.info("8/8 Ejecutando bajas programadas...")
+        from maintenance.ejecutar_bajas_programadas import ejecutar_bajas_programadas
+        resultados.append(_paso("8/8", "ejecutar_bajas_programadas",
+                                ejecutar_bajas_programadas))
+    except Exception as e:
+        logger.error(f"❌ Bajas programadas falló: {e}")
+        resultados.append(False)
+
     fallos = resultados.count(False)
     if fallos:
         logger.error(f"❌ JOB DIARIO TERMINADO CON {fallos} FALLO(S) de {len(resultados)} pasos")
