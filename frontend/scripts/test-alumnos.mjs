@@ -17,7 +17,8 @@
 //      aprobación manual queda plegada y el camino es Admin → Pendientes
 import { readFileSync } from 'node:fs';
 import {
-    badgeEstado, estadoSolicitudPlan, nombrePlan, paginaFueraDeRango, paginaValida, paramsAlumnos,
+    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan,
+    paginaFueraDeRango, paginaValida, paramsAlumnos,
     rangoMostrado, solicitudConComprobante, suscripcionDeAlumno, suscripcionVigente,
     suscripcionVigenteHoy, totalPaginas,
 } from '../src/utils/alumnos.js';
@@ -90,6 +91,19 @@ eq(badgeEstado({ estado: 'baja' }), { texto: 'dado de baja', clase: 'bg-zinc-700
 eq(badgeEstado({ activo: true }), { texto: 'activo', clase: 'bg-green-100 text-green-800' }, 'sin `estado` pero activo -> activo (flag derivado)');
 eq(badgeEstado({}), { texto: 'dado de baja', clase: 'bg-zinc-700 text-zinc-300' }, 'sin `estado` ni `activo` -> baja');
 eq(badgeEstado({ estado: 'activo', activo: false }), { texto: 'activo', clase: 'bg-green-100 text-green-800' }, 'manda `estado`, no el flag');
+
+// ── Baja DIFERIDA (migración 097) ──
+// El alumno sigue `activo` (login y acceso intactos) hasta su último día pagado: se
+// rotula "baja programada" en ámbar y la fecha va al lado, en DD/MM/YYYY de Chile.
+eq(badgeEstado({ estado: 'activo', baja_programada_en: '2026-05-31T23:59:59-04:00' }),
+    { texto: 'baja programada', clase: 'bg-amber-100 text-amber-800' },
+    'activo con baja programada -> "baja programada" ámbar');
+eq(badgeEstado({ estado: 'baja', baja_programada_en: '2026-05-31T23:59:59-04:00' }),
+    { texto: 'dado de baja', clase: 'bg-zinc-700 text-zinc-300' },
+    'la baja TOTAL manda sobre la fecha programada');
+eq(fechaBajaProgramada({ baja_programada_en: '2026-05-31T23:59:59-04:00' }),
+    '31/05/2026', 'fecha de la baja programada en DD/MM/YYYY (día de Chile)');
+eq(fechaBajaProgramada({ estado: 'activo' }), '', 'sin baja programada no hay fecha');
 
 console.log('\n== 6. Params del padrón paginado (server-side) ==');
 eq(paramsAlumnos(), { rol: 'alumno', limit: 25, skip: 0, buscar: undefined }, 'default: alumnos, 25 por página, página 1, sin búsqueda');

@@ -71,6 +71,12 @@ export const estadoDe = (usuario) =>
  */
 export const badgeEstado = (usuario) => {
     const est = estadoDe(usuario);
+    // Baja DIFERIDA (migración 097): el alumno sigue `activo` y conserva el acceso
+    // hasta su último día pagado. Se rotula "baja programada" (amarillo); la fecha
+    // va al lado del badge (`fechaBajaProgramada`).
+    if (est === 'activo' && usuario?.baja_programada_en) {
+        return { texto: 'baja programada', clase: 'bg-amber-100 text-amber-800' };
+    }
     return {
         texto: est === 'pendiente_activacion' ? 'pendiente'
             : est === 'baja' ? 'dado de baja'
@@ -80,6 +86,17 @@ export const badgeEstado = (usuario) => {
                 : est === 'rechazado' ? 'bg-red-100 text-red-800'
                     : 'bg-zinc-700 text-zinc-300',
     };
+};
+
+/**
+ * Fecha de la baja programada en `DD/MM/YYYY` (día de CHILE), o `''` si no hay.
+ * La fila del padrón la muestra al lado del badge "baja programada".
+ */
+export const fechaBajaProgramada = (usuario) => {
+    const iso = usuario?.baja_programada_en;
+    if (!iso) return '';
+    const [anio, mes, dia] = toChileFechaStr(iso).split('-');
+    return `${dia}/${mes}/${anio}`;
 };
 
 /**

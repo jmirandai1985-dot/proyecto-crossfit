@@ -27,8 +27,9 @@ import {
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
-    badgeEstado, estadoSolicitudPlan, nombrePlan, paginaFueraDeRango, paginaValida,
-    rangoMostrado, solicitudConComprobante, suscripcionDeAlumno, suscripcionVigente,
+    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan, paginaFueraDeRango,
+    paginaValida, rangoMostrado, solicitudConComprobante, suscripcionDeAlumno,
+    suscripcionVigente,
 } from '../../utils/alumnos';
 
 
@@ -686,6 +687,15 @@ const Alumnos = () => {
                                                 <span className={`px-3 py-1 rounded-full text-xs font-medium ${badgeEstado(alumno).clase}`}>
                                                     {badgeEstado(alumno).texto}
                                                 </span>
+                                                {fechaBajaProgramada(alumno) && (
+                                                    <span
+                                                        className="ml-2 text-xs text-zinc-400"
+                                                        data-testid={`baja-programada-${alumno.id}`}
+                                                        title="Último día pagado: conserva el acceso hasta esa fecha"
+                                                    >
+                                                        {fechaBajaProgramada(alumno)}
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="px-6 py-4 text-sm text-zinc-400">{fmtFecha(alumno.created_at)}</td>
                                             <td className="px-6 py-4 text-sm text-zinc-400">
