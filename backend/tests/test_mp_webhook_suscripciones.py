@@ -11,8 +11,9 @@ Dos bloques, **sin red y sin base**:
    malformado nunca se convierte en una URL rara; el endpoint no pide JWT.
 
 2. **Reglas del servicio** (`services/suscripciones_mp`) con una sesión de mentira:
-   `authorized` ⇒ activo, `pending` ⇒ pendiente, `cancelled`/`paused` ⇒ inactiva, un
-   aviso atrasado no desactiva un plan autorizado, y un cobro repetido no se duplica.
+   `authorized` ⇒ activo, `pending` ⇒ pendiente, `cancelled`/`paused` ⇒ **el estado NO
+   cambia** (MP dejó de cobrar; el acceso lo decide la fecha), un aviso atrasado no
+   desactiva un plan autorizado, y un cobro repetido no se duplica.
 
 La sesión de base es un doble (`_SesionFalsa`) y httpx se mockea con
 `httpx.MockTransport`: no sale ningún request real a MP ni se escribe en ninguna BD.
@@ -451,11 +452,16 @@ def test_si_la_base_falla_responde_200_y_hace_rollback(monkeypatch):
     ("authorized", EstadoSuscripcion.activo),
     ("AUTHORIZED", EstadoSuscripcion.activo),      # MP varía mayúsculas
     ("pending", EstadoSuscripcion.pendiente),
-    ("paused", EstadoSuscripcion.inactiva),
-    ("cancelled", EstadoSuscripcion.inactiva),
 ])
 def test_mapa_de_estados_del_preapproval(status, esperado):
     assert suscripciones_mp.estado_desde_preapproval(status) is esperado
+
+
+@pytest.mark.parametrize("status", ["cancelled", "paused", "CANCELLED", "Paused"])
+def test_cancelar_o_pausar_no_es_un_estado_del_negocio(status):
+    """MP dejó de cobrar: NO hay estado nuevo (el acceso lo decide la fecha)."""
+    assert suscripciones_mp.estado_desde_preapproval(status) is None
+    assert status.strip().lower() in suscripciones_mp.MP_ESTADOS_SIN_COBRO_AUTOMATICO
 
 
 @pytest.mark.parametrize("status", ["", None, "finished", "in_process"])
@@ -534,7 +540,8 @@ def test_pending_deja_la_suscripcion_pendiente(monkeypatch):
 
 
 @pytest.mark.parametrize("status", ["cancelled", "paused"])
-def test_cancelada_o_pausada_queda_inactiva(monkeypatch, status):
+def test_cancelada_o_pausada_conserva_el_acceso(monkeypatch, status):
+    """MP dejó de cobrar: la fila sigue `activo` (el periodo pagado se conserva)."""
     _mock_mp(monkeypatch, status=200, cuerpo=_preapproval(status))
     suscripcion = _suscripcion(estado=EstadoSuscripcion.activo,
                                preapproval_id="123456")
@@ -545,7 +552,29 @@ def test_cancelada_o_pausada_queda_inactiva(monkeypatch, status):
         json=_simulacion_panel())
 
     assert respuesta.json()["resultado"] == "actualizada"
-    assert suscripcion.estado is EstadoSuscripcion.inactiva
+    assert suscripcion.estado is EstadoSuscripcion.activo, (
+        "una cancelación/pausa de MP no puede cortar el acceso antes del vencimiento")
+    assert suscripcion.mp_estado == status
+
+
+@pytest.mark.parametrize("status", ["cancelled", "paused"])
+def test_el_mismo_aviso_dos_veces_no_repite_nada(monkeypatch, status):
+    """Idempotencia: el segundo aviso igual deja la fila como estaba y no re-avisa."""
+    _mock_mp(monkeypatch, status=200, cuerpo=_preapproval(status))
+    suscripcion = _suscripcion(estado=EstadoSuscripcion.activo,
+                               preapproval_id="123456")
+    sesion = _SesionFalsa(suscripcion=suscripcion)
+
+    primera = _app(sesion).post(
+        "/api/v1/mp/webhook?type=subscription_preapproval&data.id=123456",
+        json=_simulacion_panel())
+    segunda = _app(sesion).post(
+        "/api/v1/mp/webhook?type=subscription_preapproval&data.id=123456",
+        json=_simulacion_panel())
+
+    assert primera.json()["resultado"] == "actualizada"
+    assert segunda.json()["resultado"] == "sin_cambios"
+    assert suscripcion.estado is EstadoSuscripcion.activo
     assert suscripcion.mp_estado == status
 
 
@@ -606,41 +635,17 @@ def _post_cobro(sesion, monkeypatch, cuerpo=None):
               "data": {"id": "987654"}})
 
 
-def test_cobro_autorizado_se_registra_en_pagos(monkeypatch):
-    suscripcion = _suscripcion(estado=EstadoSuscripcion.activo,
-                               preapproval_id="123456")
-    sesion = _SesionFalsa(suscripcion=suscripcion)
-    llamadas = []
-
-    def handler(request):
-        llamadas.append(request)
-        return httpx.Response(200, json=_cobro())
-
-    monkeypatch.setattr(api_mp, "TRANSPORT", httpx.MockTransport(handler))
-
-    respuesta = _app(sesion).post(
-        "/api/v1/mp/webhook?type=subscription_authorized_payment"
-        "&data.id=987654",
-        json={"type": "subscription_authorized_payment",
-              "data": {"id": "987654"}})
-
-    assert respuesta.status_code == 200
-    assert respuesta.json()["resultado"] == "cobro_registrado"
-    # Se leyó el COBRO (no el preapproval): es otra ruta de la API.
-    assert [str(peticion.url) for peticion in llamadas] == [URL_COBRO]
-
-    assert len(sesion.agregados) == 1
-    pago = sesion.agregados[0]
-    assert isinstance(pago, Pago)
-    assert pago.tenant_id == 1 and pago.usuario_id == 55
-    assert pago.concepto == "membresia"
-    assert pago.referencia_tipo == "suscripcion" and pago.referencia_id == 77
-    assert pago.monto_clp == 44000 and pago.moneda == "CLP"
-    assert pago.estado == "aprobado"           # manda `payment.status`
-    assert pago.payment_id == "555000111"
-    assert pago.external_reference == "ap:987654"   # clave de idempotencia
-    assert pago.pagado_en is not None
-    assert pago.detalle_json["preapproval_id"] == "123456"
+# ⚠️ `test_cobro_autorizado_se_registra_en_pagos` VIVE EN
+# `tests/test_mp_webhook_suscripciones_integracion.py`.
+# Antes estaba acá con la sesión de mentira, y ese doble no puede modelar el
+# `populate_existing()` + `with_for_update()` con el que `renovar_cobro_aprobado`
+# relee el cobro (marcado con `FOR UPDATE`) antes de renovar: el test moría con
+# `AttributeError` y NO probaba nada del camino real de dinero. Es un camino que
+# escribe plata, así que se cubre contra la base TEST de verdad (plan, usuario,
+# suscripción y pago creados por el test, MP mockeado y limpieza al final). Los
+# casos de este bloque que NO renuevan (cobro repetido, sin suscripción, monto
+# inválido, estado desconocido, sin `payment`, sin id usable) siguen acá: cortan
+# antes de la renovación y el doble alcanza para fijar su contrato HTTP.
 
 
 def test_cobro_repetido_no_se_duplica(monkeypatch):

@@ -14,8 +14,9 @@ Qué se verifica, con filas REALES en `suscripciones` y `pagos`:
 2. Llega `subscription_authorized_payment`: se registra UN cobro en `pagos`
    (monto, moneda, estado, `payment_id` y `external_reference = ap:<id>`).
 3. El MISMO aviso otra vez: no duplica la fila de `pagos` ni toca el estado.
-4. Llega `cancelled`: la suscripción queda `inactiva` y **deja de dar acceso**
-   (`da_acceso_hoy`), aunque su `fecha_expiracion` siga en el futuro.
+4. Llega `cancelled` (o `paused`): la suscripción SIGUE `activo` y **sigue dando
+   acceso** (`da_acceso_hoy`) hasta `fecha_expiracion`: MP dejó de cobrar el mes
+   siguiente, no devuelve lo ya pagado.
 5. Un preapproval que MP no conoce (404): 200, sin filas nuevas.
 
 El PERIODO del plan (cobro recurrente) tiene sus propios casos, con fechas fijas:
@@ -49,6 +50,13 @@ La RENOVACIÓN por cobro (`_renovar_por_cobro_aprobado`) tiene además:
     `detalle_json["renovacion_aplicada"] = false` y la fecha y el cupo no cambian.
 16. El reintento del mismo cobro completa la renovación pendiente (sin duplicar el
     pago); con la marca ya en `true` responde `duplicado` y no renueva de nuevo.
+17. `test_cobro_autorizado_se_registra_en_pagos` (venía del archivo unitario, con una
+    sesión de mentira que no podía modelar el `FOR UPDATE` de la renovación): un cobro
+    aprobado deja UN pago COMPLETO (tenant, usuario, concepto, referencia, monto,
+    moneda, estado, `payment_id`, `external_reference`, `pagado_en`, `preapproval_id`)
+    **y** renueva el periodo (fecha nueva por `fin_de_plan_chile` + cupo repuesto) sin
+    tocar el estado de la suscripción activa. Corre contra la base TEST con filas
+    propias del test y MP mockeado.
 
 Seguridad: el fixture `db` falla cerrado si `DATABASE_URL` no es una branch de
 TEST, y el escenario borra TODO lo que crea (aunque el test falle).
@@ -374,7 +382,8 @@ def test_flujo_completo_actualiza_estado_y_registra_el_cobro(
     assert repetida.json()["resultado"] == "duplicado"
     assert len(_pagos(db, usuario_id)) == 1
 
-    # ── 5. `cancelled` ⇒ inactiva y SIN acceso hoy ──
+    # ── 5. `cancelled`: el acceso NO se corta (lo decide la fecha) ──
+    fecha_antes = _suscripcion(db, suscripcion_id).fecha_expiracion
     RESPUESTAS[f"/preapproval/{preapproval_id}"] = _preapproval(
         escenario, "cancelled")
     respuesta = _avisar(cliente, "subscription_preapproval", preapproval_id)
@@ -382,20 +391,82 @@ def test_flujo_completo_actualiza_estado_y_registra_el_cobro(
     assert respuesta.json()["resultado"] == "actualizada"
 
     suscripcion = _suscripcion(db, suscripcion_id)
-    assert suscripcion.estado is EstadoSuscripcion.inactiva
+    assert suscripcion.estado is EstadoSuscripcion.activo, (
+        "cancelar el cobro automático no puede cortar el acceso antes del vencimiento")
     assert suscripcion.mp_estado == "cancelled"
+    assert suscripcion.fecha_expiracion == fecha_antes, (
+        "la fecha del periodo pagado queda intacta")
 
-    # La fecha de expiración sigue en el futuro: lo que corta el acceso es el
-    # estado, no la fecha (es el caso que `da_acceso_hoy` tiene que cubrir).
+    # La fecha sigue en el futuro ⇒ SIGUE dando acceso: la fecha es la que manda.
     con_acceso = (db.query(Suscripcion)
                   .filter(Suscripcion.id == suscripcion_id,
                           da_acceso_hoy(Suscripcion.estado,
                                         Suscripcion.fecha_expiracion))
                   .first())
-    assert con_acceso is None
+    assert con_acceso is not None, "el alumno conserva el periodo que ya pagó"
 
     # El cobro ya registrado no se toca por el aviso de cancelación.
     assert len(_pagos(db, usuario_id)) == 1
+
+
+def test_cobro_autorizado_se_registra_en_pagos(cliente, db, crear_escenario):
+    """Un cobro APROBADO deja UN pago completo **y renueva** el periodo.
+
+    Reemplaza la versión con la sesión de mentira que vivía en
+    `tests/test_mp_webhook_suscripciones.py`: ese doble no podía modelar el
+    `populate_existing()` + `with_for_update()` con el que `renovar_cobro_aprobado`
+    relee el cobro antes de renovar, así que el test moría con `AttributeError` y no
+    ejercitaba nada del camino real. Acá corren la base TEST de verdad (MP sigue
+    mockeado con `MockTransport`) y el fixture borra plan/usuario/suscripción/pago/
+    avisos al final.
+    """
+    nuevo_vencimiento = fin_del_dia_chile(hoy_santiago() + timedelta(days=3))
+    escenario = crear_escenario(
+        estado=EstadoSuscripcion.activo, con_preapproval=True,
+        mp_estado="authorized", plan_creditos=8, creditos_suscripcion=0,
+        duracion_dias=30, fecha_expiracion=nuevo_vencimiento)
+    usuario_id = escenario["usuario"].id
+    suscripcion_id = escenario["suscripcion"].id
+    cobro_id = escenario["cobro_id"]
+    preapproval_id = escenario["preapproval_id"]
+    vencimiento_antes = escenario["suscripcion"].fecha_expiracion
+
+    assert _pagos(db, usuario_id) == []
+
+    # `MockTransport` responde `_cobro()` en `/authorized_payments/<id>`: el webhook
+    # lee el COBRO (no el preapproval) y lo aplica.
+    RESPUESTAS[f"/authorized_payments/{cobro_id}"] = _cobro(escenario)
+    respuesta = _avisar(cliente, "subscription_authorized_payment", cobro_id)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json() == {"ok": True, "resultado": "cobro_registrado"}
+
+    pagos = _pagos(db, usuario_id)
+    assert len(pagos) == 1, "un aviso = un pago (el reintento lo frena la idempotencia)"
+    pago = pagos[0]
+    assert pago.tenant_id == TENANT_ID and pago.usuario_id == usuario_id
+    assert pago.concepto == "membresia"
+    assert pago.referencia_tipo == "suscripcion"
+    assert pago.referencia_id == suscripcion_id
+    assert pago.monto_clp == 44000 and pago.moneda == "CLP"
+    assert pago.estado == "aprobado"            # manda `payment.status`
+    assert pago.payment_id == f"pago-{cobro_id}"
+    assert pago.external_reference == f"ap:{cobro_id}"   # clave de idempotencia
+    assert pago.pagado_en is not None
+    assert pago.detalle_json["preapproval_id"] == preapproval_id
+
+    # ── La RENOVACIÓN se aplicó: es el camino que relee el cobro con
+    # `populate_existing()` + `FOR UPDATE` (lo que el doble no podía ejercitar) ──
+    assert suscripciones_mp.estado_renovacion(pago) == \
+        suscripciones_mp.RENOVACION_APLICADA
+    suscripcion = _suscripcion(db, suscripcion_id)
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    # El ancla es `max(vencimiento actual, hoy)` y el fin lo fija `fin_de_plan_chile`.
+    assert suscripcion.fecha_expiracion == fin_de_plan_chile(
+        fecha_chile(vencimiento_antes), escenario["plan"].duracion_dias)
+    assert suscripcion.fecha_expiracion > vencimiento_antes
+    # El cupo vuelve al del plan (las clases NO se acumulan).
+    assert suscripcion.creditos_disponibles == escenario["plan"].creditos
 
 
 def test_preapproval_que_mp_no_conoce_responde_200_y_no_escribe(

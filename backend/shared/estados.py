@@ -16,10 +16,12 @@ Dos criterios viven acá:
    dos.
 
 2. **`suscripciones.estado` = "estuvo vigente"** (`ESTADOS_SUSCRIPCION_NUNCA_VIGENTES` +
-   `sql_suscripcion_vigente()`) y **"da acceso hoy"** (`ESTADOS_SUSCRIPCION_SIN_ACCESO`, que suma el
-   caso de Mercado Pago cancelado/pausado). Ver el docstring de cada uno: el primero es el criterio
+   `sql_suscripcion_vigente()`) y **"da acceso hoy"** (`ESTADOS_SUSCRIPCION_SIN_ACCESO`, que corta
+   la baja del BOX / los casos manuales). Ver el docstring de cada uno: el primero es el criterio
    de las métricas históricas (MRR del mes anterior, cohorte de retención/churn de 30 días); el
-   segundo corta el acceso de una suscripción `inactiva` aunque sus fechas todavía den.
+   segundo corta el acceso de una suscripción `inactiva` aunque sus fechas todavía den. Una
+   cancelación o pausa de Mercado Pago **NO** entra en ninguno de los dos: la fila sigue `activo`
+   y el acceso lo decide la `fecha_expiracion`.
 
 3. **`planes.es_comercial` = "es una membresía de cliente"** (`COLUMNA_ES_COMERCIAL` +
    `sql_plan_comercial()`): excluye de las métricas los planes que existen para dar acceso sin
@@ -93,8 +95,7 @@ def es_cancelada(valor) -> bool:
 #     fila así puede tener fechas que caigan dentro de la ventana, pero NUNCA contó: no suma MRR ni
 #     entra a la cohorte de retención de ningún mes.
 #   * vigentes → `activo` (lo está hoy), `vencido` (lo estuvo hasta su `fecha_expiracion`) e
-#     `inactiva` (Mercado Pago canceló o pausó el cobro recurrente, migración 068: SÍ estuvo
-#     vigente hasta ese momento, así que los meses anteriores siguen contando). Una `vencido` o una
+#     `inactiva` (baja del BOX / caso manual; migración 068). Una `vencido` o una
 #     `inactiva` SÍ cuentan para los meses en los que estuvieron vigentes: es justamente lo que se
 #     estaba perdiendo al filtrar por el estado de HOY.
 #
@@ -106,11 +107,13 @@ ESTADOS_SUSCRIPCION_VIGENTES: Final[tuple] = ("activo", "vencido", "inactiva")
 
 
 # ── `suscripciones.estado`: ¿esta suscripción DA ACCESO hoy? ──────────────────────────────────────
-# Tercer criterio, distinto de "estuvo vigente": el acceso se corta cuando Mercado Pago cancela o
-# pausa el cobro recurrente (`inactiva`), aunque la `fecha_expiracion` siga en el futuro (el alumno
-# ya no tiene un cobro vivo; si después se re-autoriza, el webhook la devuelve a `activo`).
-# `vencido` NO está acá a propósito: el día de vencimiento vale completo y quien decide es la fecha
-# (`sql_suscripcion_vigente` / `app.core.estados.vigente_hoy`).
+# Tercer criterio, distinto de "estuvo vigente": el acceso se corta cuando el BOX da de baja la
+# suscripción (`inactiva`), aunque la `fecha_expiracion` siga en el futuro. Una cancelación o
+# pausa de Mercado Pago NO corta nada: el cobro automático deja de existir, pero el alumno
+# conserva el periodo que ya pagó y la fila sigue `activo` con su `fecha_expiracion` (si después
+# se re-autoriza, el webhook simplemente vuelve a confirmar `activo`).
+# `vencido` NO está acá a propósito: el día de vencimiento vale completo y quien decide es la
+# fecha (`sql_suscripcion_vigente` / `app.core.estados.vigente_hoy`).
 ESTADOS_SUSCRIPCION_SIN_ACCESO: Final[tuple] = ("inactiva",)
 
 

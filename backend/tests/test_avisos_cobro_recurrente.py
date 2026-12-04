@@ -7,8 +7,9 @@ Mercado Pago mockeado: `httpx.MockTransport`, nunca sale a la red):
   2. El MISMO cobro aprobado otra vez (reintento de MP): no se repite nada.
   3. Cobro RECHAZADO: 1 aviso `cobro_rechazado` (texto neutro) + 1 correo.
   4. Reintento del mismo cobro rechazado: no se repite nada.
-  5. CANCELACIÓN en MP: 1 aviso `susc_cancelada` + 1 correo (sin prometer acceso).
-  6. PAUSA en MP: 1 aviso `suscripcion_pausada` + 1 correo.
+  5. CANCELACIÓN en MP: la suscripción SIGUE `activo` (conserva el periodo pagado)
+     y sale 1 aviso `susc_cancelada` + 1 correo, con la fecha hasta la que hay acceso.
+  6. PAUSA en MP: igual que la cancelación (`suscripcion_pausada`).
   7. Si el CORREO explota, el cobro y la renovación quedan intactos (un aviso nunca
      revierte el negocio).
   8. Ningún tipo nuevo pasa de 20 caracteres (`notificaciones.tipo`) ni de 50
@@ -394,29 +395,36 @@ def test_el_reintento_del_cobro_rechazado_no_repite_el_aviso(
 
 
 # ── 5 y 6. Baja del cobro automático en Mercado Pago ────────────────────────
-@pytest.mark.parametrize("status,tipo,texto", [
-    ("cancelled", "susc_cancelada", "cancelado"),
-    ("paused", "suscripcion_pausada", "pausado"),
+@pytest.mark.parametrize("status,tipo,verbo", [
+    ("cancelled", "susc_cancelada", "Cancelaste"),
+    ("paused", "suscripcion_pausada", "Pausaste"),
 ])
-def test_la_baja_en_mp_avisa_una_vez(cliente, db, crear_escenario,
-                                    status, tipo, texto):
-    """Cancelación o pausa: 1 aviso + 1 correo, y NO promete que el acceso sigue."""
-    escenario = crear_escenario(estado=EstadoSuscripcion.activo)
+def test_la_baja_en_mp_avisa_una_vez_y_conserva_el_acceso(
+        cliente, db, crear_escenario, status, tipo, verbo):
+    """Cancelación o pausa: la fila sigue `activo`, 1 aviso + 1 correo."""
+    vencimiento = fin_del_dia_chile(hoy_santiago() + timedelta(days=10))
+    escenario = crear_escenario(estado=EstadoSuscripcion.activo,
+                                fecha_expiracion=vencimiento)
     usuario_id = escenario["usuario"].id
     suscripcion_id = escenario["suscripcion"].id
 
     assert _avisar_preapproval(cliente, escenario, status) == "actualizada"
 
-    assert _suscripcion(db, suscripcion_id).estado is EstadoSuscripcion.inactiva
+    despues = _suscripcion(db, suscripcion_id)
+    assert despues.estado is EstadoSuscripcion.activo, (
+        "MP dejó de cobrar: el alumno conserva el periodo que ya pagó")
+    assert despues.fecha_expiracion == escenario["vencimiento_previo"], (
+        "la fecha del periodo pagado queda intacta")
+    assert despues.mp_estado == status
+
     avisos = _notificaciones(db, usuario_id)
     assert [a.tipo for a in avisos] == [tipo]
     mensaje = avisos[0].mensaje
+    assert mensaje.startswith(f"{verbo} el cobro automático de tu plan ")
     assert escenario["plan"].nombre in mensaje
-    assert texto in mensaje
-    # El acceso se corta YA (`inactiva`): el texto lo dice, no promete lo contrario.
-    assert "deshabilitado" in mensaje
-    assert "reactiva tu plan" in mensaje.lower()
-    assert "Tu último periodo pagado" in mensaje
+    assert "Tu acceso sigue hasta el" in mensaje
+    assert "Para seguir, compra un plan desde la app." in mensaje
+    assert "deshabilitado" not in mensaje, "el acceso NO se corta"
 
     correos = _correos(db, usuario_id)
     assert [c.tipo for c in correos] == [tipo]
@@ -426,6 +434,44 @@ def test_la_baja_en_mp_avisa_una_vez(cliente, db, crear_escenario,
     assert _avisar_preapproval(cliente, escenario, status) == "sin_cambios"
     assert len(_notificaciones(db, usuario_id)) == 1
     assert len(_correos(db, usuario_id)) == 1
+
+
+def test_cancelacion_de_un_plan_nunca_pagado_no_promete_acceso(
+        cliente, db, crear_escenario):
+    """Una fila `pendiente` (checkout abandonado) no tiene periodo pagado.
+
+    Tiene `fecha_expiracion` (se calcula al crear la fila), pero NUNCA dio acceso:
+    el aviso no puede decir "tu acceso sigue hasta…".
+    """
+    escenario = crear_escenario(estado=EstadoSuscripcion.pendiente,
+                                fecha_expiracion=fin_del_dia_chile(
+                                    hoy_santiago() + timedelta(days=10)))
+    usuario_id = escenario["usuario"].id
+
+    assert _avisar_preapproval(cliente, escenario, "cancelled") == "actualizada"
+
+    avisos = _notificaciones(db, usuario_id)
+    assert [a.tipo for a in avisos] == ["susc_cancelada"]
+    mensaje = avisos[0].mensaje
+    assert "Tu acceso sigue hasta el" not in mensaje
+    assert "Para seguir, compra un plan desde la app." in mensaje
+    # Y el estado sigue siendo el que era: la cancelación no "activa" ni "vence" nada.
+    assert _suscripcion(db, escenario["suscripcion"].id).estado is EstadoSuscripcion.pendiente
+
+
+def test_cancelacion_con_el_periodo_vencido_no_promete_acceso(
+        cliente, db, crear_escenario):
+    """Si ya venció, el aviso NO dice "tu acceso sigue hasta…" (sería mentira)."""
+    escenario = crear_escenario(estado=EstadoSuscripcion.activo)   # venció ayer
+    usuario_id = escenario["usuario"].id
+
+    assert _avisar_preapproval(cliente, escenario, "cancelled") == "actualizada"
+
+    avisos = _notificaciones(db, usuario_id)
+    assert [a.tipo for a in avisos] == ["susc_cancelada"]
+    mensaje = avisos[0].mensaje
+    assert "Tu acceso sigue hasta el" not in mensaje
+    assert "Para seguir, compra un plan desde la app." in mensaje
 
 
 # ── 7. Un aviso NUNCA revierte el cobro ni la renovación ────────────────────

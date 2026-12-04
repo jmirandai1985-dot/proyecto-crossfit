@@ -1661,35 +1661,37 @@ def send_suscripcion_cancelada(nombre: str, correo: str, plan_nombre: str,
                                fecha_vigencia: str = None,
                                alumno_id: int = None,
                                registrar: bool = True) -> bool:
-    """El cobro automático quedó CANCELADO: la suscripción pasa a `inactiva`.
+    """El cobro automático quedó CANCELADO. **El acceso NO se corta.**
 
-    ⚠️ El acceso se corta EN EL ACTO: `inactiva` está en
-    `shared.estados.ESTADOS_SUSCRIPCION_SIN_ACCESO` y `app.core.estados.da_acceso_hoy`
-    la excluye, así que este correo NO promete acceso hasta el vencimiento. Menciona
-    la fecha del último periodo pagado como DATO, aclarando que ya no está habilitado.
+    El alumno conserva el periodo que ya pagó: `fecha_vigencia` es el último día con
+    acceso (lo calcula el llamador con `vigente_el_dia`). Cuando ese día termine, el
+    job lo pasa a `vencido` como a cualquier otro plan: la FECHA manda, no el aviso de
+    Mercado Pago. Si el periodo ya venció, el llamador NO manda la fecha y el correo no
+    promete ningún acceso.
     """
     if not correo:
         return False
     nombre_seguro = _escape_html(nombre or "")
     plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
     titulo = "🚫 Tu cobro automático quedó cancelado"
-    saludo = (f"¡Hola, {nombre_seguro}! El cobro automático de tu plan "
-              f"<strong>{plan_seguro}</strong> quedó <strong>cancelado</strong> en "
-              "Mercado Pago, así que el acceso a la app quedó deshabilitado.")
-    detalle = ""
+    saludo = (f"¡Hola, {nombre_seguro}! Cancelaste el cobro automático de tu plan "
+              f"<strong>{plan_seguro}</strong> en Mercado Pago.")
     if fecha_vigencia:
-        detalle = ("<p>Tu último periodo pagado llegaba hasta el "
-                   f"<strong>{_escape_html(str(fecha_vigencia))}</strong>.</p>")
+        detalle = ("<p><strong>Tu acceso sigue hasta el "
+                   f"{_escape_html(str(fecha_vigencia))}</strong>: es el periodo que ya "
+                   "pagaste.</p>")
+    else:
+        detalle = ("<p>Tu periodo pagado ya terminó, así que el acceso quedó "
+                   "deshabilitado.</p>")
     cuerpo = (
-        f"{detalle}<p>Si quieres volver a entrenar, reactiva tu plan desde la "
-        "app: el pago se hace online en unos minutos y el acceso se habilita al "
-        "confirmarse.</p>"
+        f"{detalle}<p>Para seguir entrenando, compra un plan desde la app: el pago se "
+        "hace online en unos minutos y el acceso se habilita al confirmarse.</p>"
         "<p>Si cancelaste por un problema con el cobro, escríbenos y lo revisamos "
         "juntos.</p>"
         "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban Training "
         "Box 🏋️‍♂️</p>"
     )
-    html = _template(titulo, saludo, cuerpo, "Reactivar mi plan",
+    html = _template(titulo, saludo, cuerpo, "Comprar un plan",
                      url_frontend("/alumno/solicitar-plan"))
     ok = _enviar(correo, "🚫 Tu cobro automático quedó cancelado", html,
                  alumno_id, tipo="susc_cancelada", registrar=registrar)
@@ -1701,32 +1703,35 @@ def send_suscripcion_pausada(nombre: str, correo: str, plan_nombre: str,
                              fecha_vigencia: str = None,
                              alumno_id: int = None,
                              registrar: bool = True) -> bool:
-    """El cobro automático quedó PAUSADO: la suscripción pasa a `inactiva`.
+    """El cobro automático quedó PAUSADO. **El acceso NO se corta.**
 
-    Igual que la cancelación, la pausa de Mercado Pago deja la fila `inactiva`, así
-    que el acceso se corta en el acto y el texto NO promete lo contrario.
+    Misma regla que la cancelación: el alumno conserva el periodo pagado hasta
+    `fecha_vigencia` (el llamador la manda sólo si sigue vigente). La única diferencia
+    con `send_suscripcion_cancelada` es el texto (pausa vs. cancelación) y el `tipo`
+    con el que queda registrado en `notificaciones_enviadas`.
     """
     if not correo:
         return False
     nombre_seguro = _escape_html(nombre or "")
     plan_seguro = _escape_html(str(plan_nombre or "tu plan"))
     titulo = "⏸️ Tu cobro automático quedó en pausa"
-    saludo = (f"¡Hola, {nombre_seguro}! El cobro automático de tu plan "
-              f"<strong>{plan_seguro}</strong> quedó <strong>en pausa</strong> en "
-              "Mercado Pago, así que el acceso a la app quedó deshabilitado.")
-    detalle = ""
+    saludo = (f"¡Hola, {nombre_seguro}! Pausaste el cobro automático de tu plan "
+              f"<strong>{plan_seguro}</strong> en Mercado Pago.")
     if fecha_vigencia:
-        detalle = ("<p>Tu último periodo pagado llegaba hasta el "
-                   f"<strong>{_escape_html(str(fecha_vigencia))}</strong>.</p>")
+        detalle = ("<p><strong>Tu acceso sigue hasta el "
+                   f"{_escape_html(str(fecha_vigencia))}</strong>: es el periodo que ya "
+                   "pagaste.</p>")
+    else:
+        detalle = ("<p>Tu periodo pagado ya terminó, así que el acceso quedó "
+                   "deshabilitado.</p>")
     cuerpo = (
-        f"{detalle}<p>Cuando quieras retomarlo, reactiva tu plan desde la app: el "
-        "pago se hace online en unos minutos y el acceso se habilita al "
-        "confirmarse.</p>"
+        f"{detalle}<p>Cuando quieras retomar, compra un plan desde la app: el pago se "
+        "hace online en unos minutos y el acceso se habilita al confirmarse.</p>"
         "<p>Si la pausa fue un error, escríbenos y lo revisamos juntos.</p>"
         "<p>¡Te esperamos entrenando en el box!<br/>— El equipo de Urban Training "
         "Box 🏋️‍♂️</p>"
     )
-    html = _template(titulo, saludo, cuerpo, "Reactivar mi plan",
+    html = _template(titulo, saludo, cuerpo, "Comprar un plan",
                      url_frontend("/alumno/solicitar-plan"))
     ok = _enviar(correo, "⏸️ Tu cobro automático quedó en pausa", html,
                  alumno_id, tipo="suscripcion_pausada", registrar=registrar)

@@ -34,9 +34,15 @@ estado de la suscripción del otro.
 
 ESTADOS
 -------
-`authorized` ⇒ `activo` · `pending` ⇒ `pendiente` · `cancelled` / `paused` ⇒ `inactiva`
-(`inactiva` es un label nuevo del enum, migración 068, y corta el acceso en
-`app.core.estados.da_acceso_hoy`).
+`authorized` ⇒ `activo` · `pending` ⇒ `pendiente`.
+
+`cancelled` / `paused` **NO cambian el estado del negocio**: MP dejó de cobrar el mes
+siguiente, pero el alumno conserva lo que YA pagó. La fila sigue `activo` con su
+`fecha_expiracion` intacta y el acceso lo decide la FECHA (`da_acceso_hoy` /
+`marcar_plan_vencido`, que la pasa a `vencido` cuando el último día pagado termina).
+Del aviso se guarda sólo la traza en `mp_estado` (`cancelled`/`paused`) y se manda UN
+aviso al alumno. `inactiva` queda para las bajas del BOX y los casos manuales
+(`shared.estados.ESTADOS_SUSCRIPCION_SIN_ACCESO`).
 
 ALTA DESDE EL BOX (`POST /pagos/suscripcion`)
 ---------------------------------------------
@@ -83,8 +89,9 @@ transacción que lo registra, se aplica el periodo nuevo completo:
   2. `_reponer_cupo` deja `creditos_disponibles` en las clases del plan: las clases
      NO se acumulan, lo que sobraba se pierde. Un plan ILIMITADO no cambia (`NULL`);
   3. `_reactivar_acceso` devuelve el acceso si la fila quedó `inactiva` porque MP
-     canceló o pausó el cobro (`mp_estado` `cancelled`/`paused`). Una baja del BOX
-     (`inactiva` por otra razón) NO se reactiva.
+     canceló o pausó el cobro (`mp_estado` `cancelled`/`paused`) — filas HISTÓRICAS:
+     desde que la cancelación ya no pasa la fila a `inactiva`, una baja del BOX
+     (`inactiva` por otra razón) sigue sin reactivarse.
 
 El acceso que vuelve dura LO PAGADO: sin un cobro nuevo no hay renovación
 automática; al pasar la fecha, `maintenance/marcar_plan_vencido.py` deja la fila
@@ -113,7 +120,9 @@ su cobro automático:
     (`avisar_comprobante_cobro` + marca `comprobante_enviado`);
   * `cobro_rechazado` — el cobro no se completó (texto neutro: MP reintenta solo);
   * `susc_cancelada` / `suscripcion_pausada` — MP canceló o pausó el cobro
-    automático y la suscripción quedó `inactiva`.
+    automático. La suscripción sigue `activo` (el alumno conserva el periodo que ya
+    pagó) y el aviso dice hasta qué fecha tiene acceso; si el periodo ya venció, esa
+    frase no se manda.
 
 Los avisos van SIEMPRE después del commit del negocio y en try/except con
 `logger.warning`: un aviso no puede revertir un cobro, una renovación ni una baja.
@@ -142,6 +151,7 @@ from app.models.suscripcion import (
     EstadoSuscripcion, Suscripcion, es_suscripcion_pendiente_duplicada,
 )
 from app.models.usuario import Usuario
+from app.core.estados import ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
 from app.services import mercadopago_cliente as mp
 from app.services import matricula_service
 from app.services.aprobacion_planes import ORIGEN_MERCADOPAGO, plan_vigente_usable
@@ -151,7 +161,7 @@ from app.services.mercadopago_cliente import (
 from app.services.notificaciones_panel import notificar_alumno
 from app.utils.planes import creditos_de_plan
 from app.utils.santiago import (
-    ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago,
+    ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago, vigente_el_dia,
 )
 
 logger = logging.getLogger(__name__)
@@ -187,17 +197,24 @@ RENOVACION_DESCONOCIDA = "desconocida"
 
 # `preapproval.status` -> estado del negocio. Un status que no esté acá NO se adivina
 # (se deja el estado como está y se guarda la traza en `mp_estado`).
+# `cancelled`/`paused` NO están a propósito: ver `MP_ESTADOS_SIN_COBRO_AUTOMATICO`.
 MAPA_ESTADO_PREAPPROVAL = {
     "authorized": EstadoSuscripcion.activo,
     "pending": EstadoSuscripcion.pendiente,
-    "paused": EstadoSuscripcion.inactiva,
-    "cancelled": EstadoSuscripcion.inactiva,
 }
 
-# `mp_estado` que dejaron ESOS dos status: es la única `inactiva` que un cobro
-# aprobado puede deshacer (MP cobró igual, así que el cobro sigue vivo). Una
-# `inactiva` con otro `mp_estado` (o sin él) es una baja del BOX y NO se reactiva:
-# un cobro suelto no le devuelve el acceso a quien el box dio de baja.
+# MP avisa que DEJÓ DE COBRAR (el alumno canceló el débito automático o lo pausó).
+# Eso NO es un cambio de estado del negocio: el acceso lo decide la FECHA
+# (`fecha_expiracion`), porque el periodo ya pagado se conserva completo. Sólo se
+# guarda la traza en `mp_estado` y se avisa UNA vez.
+MP_ESTADOS_SIN_COBRO_AUTOMATICO = frozenset({"cancelled", "paused"})
+
+# `mp_estado` que dejaban ESOS dos status cuando la fila SÍ se pasaba a `inactiva`
+# (regla anterior). Se conserva para las filas históricas: es la única `inactiva` que
+# un cobro aprobado puede deshacer (`_reactivar_acceso`). Una `inactiva` con otro
+# `mp_estado` (o sin él) es una baja del BOX y NO se reactiva: un cobro suelto no le
+# devuelve el acceso a quien el box dio de baja. Las cancelaciones NUEVAS ya no crean
+# `inactiva` (ver `MP_ESTADOS_SIN_COBRO_AUTOMATICO`).
 MP_ESTADOS_INACTIVA = frozenset({"cancelled", "paused"})
 
 # ── Avisos al ALUMNO por el cobro mensual y por la baja del cobro automático ───
@@ -261,7 +278,12 @@ def valor_estado(estado) -> Optional[str]:
 
 
 def estado_desde_preapproval(status) -> Optional[EstadoSuscripcion]:
-    """Estado del negocio para un `status` de `preapproval`; `None` si no se conoce."""
+    """Estado del negocio para un `status` de `preapproval`.
+
+    `None` si no se conoce **o si MP dejó de cobrar** (`cancelled`/`paused`): eso no
+    es un estado del negocio, el acceso lo decide la fecha (ver
+    `MP_ESTADOS_SIN_COBRO_AUTOMATICO`).
+    """
     return MAPA_ESTADO_PREAPPROVAL.get(str(status or "").strip().lower())
 
 
@@ -271,9 +293,11 @@ def decidir_transicion(actual, objetivo: Optional[EstadoSuscripcion]) -> bool:
     Los avisos de MP se reintentan cada 15 min y NO llegan ordenados: un `pending`
     viejo puede aparecer DESPUÉS del `authorized`. Aplicarlo tal cual le quitaría el
     plan a un alumno que ya pagó, así que `pendiente` sólo se escribe cuando la fila
-    no está activa. El resto de los estados sí se aplica: una cancelación/pausa tiene
-    que revocar el acceso aunque llegue "tarde" (mejor cortar de más que seguir
-    habilitando a alguien que ya no paga), y `authorized` siempre gana.
+    no está activa. El resto de los estados sí se aplica: `authorized` siempre gana.
+
+    También se usa como GATE de los avisos que no cambian el estado: comparando el
+    `status` de MP anterior con el nuevo (`decidir_transicion(mp_anterior, status)`),
+    un reintento del mismo `cancelled`/`paused` no repite la notificación.
     """
     if objetivo is None:
         return False
@@ -391,12 +415,21 @@ def procesar_preapproval(db: Session, preapproval: dict) -> str:
 
     _vincular(suscripcion, preapproval_id)
     anterior = suscripcion.estado
+    mp_anterior = str(suscripcion.mp_estado or "").strip().lower()
     objetivo = estado_desde_preapproval(status)
 
     # La traza se guarda SIEMPRE (aunque el estado no cambie): es lo que después
     # permite explicar por qué la fila quedó como quedó.
     suscripcion.mp_estado = status[:30] or None
     suscripcion.mp_sincronizado_en = ahora_santiago()
+
+    # ── MP DEJÓ DE COBRAR (`cancelled` / `paused`): el acceso NO se corta ──
+    # El alumno conserva el periodo que ya pagó; la fila sigue `activo` con su
+    # `fecha_expiracion` intacta y el corte lo hace la fecha (`marcar_plan_vencido`).
+    if status in MP_ESTADOS_SIN_COBRO_AUTOMATICO:
+        return _procesar_sin_cobro_automatico(
+            db, suscripcion, status=status, mp_anterior=mp_anterior, via=via,
+            preapproval_id=preapproval_id)
 
     if objetivo is None:
         db.commit()
@@ -446,10 +479,42 @@ def procesar_preapproval(db: Session, preapproval: dict) -> str:
         "MP suscripciones: suscripción #%s %s -> %s (preapproval %s status=%s, "
         "vínculo=%s)", suscripcion.id, valor_estado(anterior),
         valor_estado(objetivo), preapproval_id, status, via)
-    if objetivo is EstadoSuscripcion.inactiva:
-        # Baja del cobro automático en MP (`cancelled`/`paused`): aviso único y
-        # siempre DESPUÉS del commit (no puede revertir el cambio de estado).
-        _avisar_suscripcion_inactiva(db, suscripcion, status)
+    # `cancelled`/`paused` NO llegan acá: se resuelven antes, en
+    # `_procesar_sin_cobro_automatico` (el estado no cambia y el aviso sale ahí).
+    return RESULTADO_ACTUALIZADA
+
+
+def _procesar_sin_cobro_automatico(db: Session, suscripcion: Suscripcion, *,
+                                   status: str, mp_anterior: str, via: str,
+                                   preapproval_id: str) -> str:
+    """MP avisó que DEJÓ DE COBRAR (`cancelled` / `paused`): el acceso NO se corta.
+
+    El alumno conserva el periodo que YA pagó: la suscripción sigue `activo` con su
+    `fecha_expiracion` intacta y, cuando ese día termine,
+    `maintenance/marcar_plan_vencido` la pasa a `vencido` como a cualquier otra (el
+    corte lo hace la FECHA, no el aviso de MP). `inactiva` queda para las bajas del
+    BOX y los casos manuales (`ESTADOS_SUSCRIPCION_SIN_ACCESO`).
+
+    Lo único que cambia acá es la traza (`mp_estado`, que el llamador ya escribió) y
+    el aviso, UNA sola vez: el gate es el MISMO `decidir_transicion`, comparando el
+    status de MP anterior con el nuevo. Un reintento del webhook con el mismo
+    `cancelled` no repite ni la campana ni el correo.
+    """
+    cambio_en_mp = decidir_transicion(mp_anterior, status)
+    db.commit()          # la traza se guarda aunque no haya nada que avisar
+    if not cambio_en_mp:
+        logger.info(
+            "MP suscripciones: suscripción #%s ya estaba sin cobro automático "
+            "(status=%s, estado=%s); sin aviso nuevo",
+            suscripcion.id, status, valor_estado(suscripcion.estado))
+        return RESULTADO_SIN_CAMBIOS
+    logger.info(
+        "MP suscripciones: suscripción #%s sin cobro automático (preapproval %s "
+        "status=%s, vínculo=%s); sigue %s hasta %s",
+        suscripcion.id, preapproval_id, status, via,
+        valor_estado(suscripcion.estado),
+        getattr(suscripcion, "fecha_expiracion", None))
+    _avisar_cobro_automatico_terminado(db, suscripcion, status)
     return RESULTADO_ACTUALIZADA
 
 
@@ -1190,23 +1255,23 @@ def _avisar_cobro_rechazado(db: Session, pago: Pago,
                        getattr(pago, "external_reference", "?"), error)
 
 
-def _avisar_suscripcion_inactiva(db: Session, suscripcion: Suscripcion,
-                                 status: str) -> None:
-    """Aviso de la BAJA del cobro automático en MP (`cancelled` / `paused`).
+def _avisar_cobro_automatico_terminado(db: Session, suscripcion: Suscripcion,
+                                       status: str) -> None:
+    """Aviso de que el cobro automático TERMINÓ (`cancelled` / `paused`).
 
-    Se llama desde `procesar_preapproval` DESPUÉS del commit y sólo dentro del gate
-    de transición (una sola vez por cambio a `inactiva`). Otro `status` no avisa.
+    Se llama desde `procesar_preapproval` DESPUÉS del commit y sólo dentro del gate de
+    transición (una sola vez por cambio de status de MP). Otro `status` no avisa.
 
-    ⚠️ El acceso se corta EN EL ACTO (`inactiva` está en
-    `shared.estados.ESTADOS_SUSCRIPCION_SIN_ACCESO`), así que el texto NO promete
-    acceso hasta el vencimiento: informa la fecha del último periodo pagado como
-    DATO y explica cómo reactivar.
+    El acceso NO se corta: el alumno conserva el periodo que ya pagó, así que el
+    mensaje promete el acceso hasta `fecha_expiracion` (el día de vencimiento vale
+    completo, `vigente_el_dia`). Si ese periodo YA venció, la frase del acceso no se
+    dice: no hay nada que prometer.
     """
     estado_mp = str(status or "").strip().lower()
     if estado_mp == "cancelled":
-        tipo, participio = TIPO_AVISO_SUSC_CANCELADA, "cancelado"
+        tipo, verbo = TIPO_AVISO_SUSC_CANCELADA, "Cancelaste"
     elif estado_mp == "paused":
-        tipo, participio = TIPO_AVISO_SUSC_PAUSADA, "pausado"
+        tipo, verbo = TIPO_AVISO_SUSC_PAUSADA, "Pausaste"
     else:
         return
     try:
@@ -1215,17 +1280,24 @@ def _avisar_suscripcion_inactiva(db: Session, suscripcion: Suscripcion,
             getattr(suscripcion, "plan_id", None))
         nombre_plan = _nombre_plan(plan)
         vence_txt = _fecha_texto(getattr(suscripcion, "fecha_expiracion", None))
-        mensaje = (f"Tu cobro automático del plan {nombre_plan} quedó {participio} "
-                   "en Mercado Pago, así que el acceso a la app quedó "
-                   "deshabilitado.")
-        if vence_txt:
-            mensaje += f" Tu último periodo pagado llegaba hasta el {vence_txt}."
-        mensaje += " Para volver a entrenar, reactiva tu plan en la app."
+        # "Sigue con acceso" = la fila DA acceso hoy: no es `pendiente`/`rechazado`
+        # (nunca dio acceso: un checkout abandonado tiene fecha pero no periodo
+        # pagado) y su día de vencimiento todavía no pasó.
+        sigue_vigente = (
+            bool(vence_txt)
+            and valor_estado(suscripcion.estado) not in ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
+            and vigente_el_dia(getattr(suscripcion, "fecha_expiracion", None)))
+        mensaje = f"{verbo} el cobro automático de tu plan {nombre_plan}."
+        if sigue_vigente:
+            mensaje += f" Tu acceso sigue hasta el {vence_txt}."
+        mensaje += " Para seguir, compra un plan desde la app."
         _avisar_alumno(db, usuario=usuario, tipo=tipo, mensaje=mensaje,
-                       nombre_plan=nombre_plan, vence_txt=vence_txt)
+                       nombre_plan=nombre_plan,
+                       vence_txt=vence_txt if sigue_vigente else None)
     except Exception as error:  # pragma: no cover - best-effort
         logger.warning(
-            "MP suscripciones: aviso de la baja de la suscripción #%s omitido: %s",
+            "MP suscripciones: aviso del fin del cobro automático de la "
+            "suscripción #%s omitido: %s",
             getattr(suscripcion, "id", "?"), error)
 
 

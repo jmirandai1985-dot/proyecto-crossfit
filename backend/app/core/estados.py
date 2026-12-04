@@ -111,11 +111,13 @@ def da_acceso_hoy(estado, columna_expiracion, columna_inicio=None, hoy=None):
     SQL crudo del mantenimiento sí exige `fecha_inicio <= fecha` para no contar una suscripción que
     todavía no empieza.
 
-    **Además** de las fechas, se descarta lo que Mercado Pago dejó sin cobro vivo
-    (`ESTADOS_SUSCRIPCION_SIN_ACCESO` = `inactiva`): una suscripción cancelada o pausada no da
-    acceso aunque su `fecha_expiracion` todavía esté en el futuro. Va acá —y no en cada endpoint—
-    para que los 7 lugares que preguntan "¿puede reservar?" digan lo mismo (`admin`, `asistencia`
-    y `reservas`).
+    **Además** de las fechas, se descarta la suscripción que el BOX dio de baja
+    (`ESTADOS_SUSCRIPCION_SIN_ACCESO` = `inactiva`): una baja manual no da acceso aunque
+    su `fecha_expiracion` todavía esté en el futuro. Una cancelación o pausa de Mercado
+    Pago NO entra acá: el cobro automático deja de existir, pero la fila sigue `activo`
+    y el alumno conserva el periodo que pagó (lo corta la fecha, no el aviso de MP). Va
+    acá —y no en cada endpoint— para que los 7 lugares que preguntan "¿puede reservar?"
+    digan lo mismo (`admin`, `asistencia` y `reservas`).
 
     ⚠️ La lista se lee de `shared.estados` en CADA llamada (no se captura al importar), igual que en
     `no_cancelada()`: un estado nuevo del enum se clasifica en un solo lugar.
