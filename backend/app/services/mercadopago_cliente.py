@@ -433,6 +433,41 @@ def leer_preapproval(preapproval_id) -> dict:
     return datos
 
 
+def cancelar_preapproval(preapproval_id) -> dict:
+    """Cancela el COBRO AUTOMÁTICO de una suscripción recurrente.
+
+    `PUT /preapproval/{id}` con `{"status": "cancelled"}` (referencia de MP:
+    Subscriptions → Update preapproval). A partir de acá MP deja de cobrar el mes
+    siguiente; lo que NO hace es tocar el acceso del alumno: la suscripción del box
+    sigue como está y el alumno conserva lo que ya pagó (eso lo decide el box, no la
+    pasarela).
+
+    Devuelve el dict del preapproval que respondió MP (`status`, `id`, ...). Si MP
+    falla — red, 4xx/5xx, respuesta vacía — levanta `ErrorMercadoPago` y NO se toca
+    nada más: el llamador decide qué hacer con la base.
+    """
+    config = configuracion()
+    sdk = _sdk(config["access_token"])
+    try:
+        respuesta = sdk.preapproval().update(
+            str(preapproval_id), {"status": "cancelled"})
+    except Exception as error:  # el SDK puede levantar sus propias excepciones
+        logger.warning("MP: fallo al cancelar el preapproval %s: %s",
+                       preapproval_id, type(error).__name__)
+        raise ErrorMercadoPago(
+            "No se pudo cancelar el cobro automático en Mercado Pago") from error
+
+    estado_http = respuesta.get("status") if isinstance(respuesta, dict) else None
+    datos = (respuesta or {}).get("response") or {}
+    if estado_http not in (200, 201) or not datos:
+        logger.warning("MP: respuesta inesperada al cancelar el preapproval %s "
+                       "(status=%s): %s", preapproval_id, estado_http,
+                       _motivo_mp(datos))
+        raise ErrorMercadoPago(
+            "Mercado Pago no confirmó la cancelación del cobro automático")
+    return datos
+
+
 def leer_pago(payment_id) -> dict:
     """Relee el pago REAL desde MP (nunca se confía en el body del webhook).
 

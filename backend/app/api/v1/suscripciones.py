@@ -2,6 +2,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime, timedelta, timezone
+import logging
+
 from pydantic import BaseModel
 from app.db.database import get_db
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion
@@ -11,11 +13,13 @@ from app.core.dependencies import get_current_admin
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services import churn_service
 from app.services import referidos_service
+from app.services import mercadopago_cliente as mp
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
 from app.utils.santiago import hoy_santiago, fin_de_plan_chile, fin_del_dia_chile   # HOY en Chile (la TZ del proceso es UTC)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 # ── Idempotencia del alta manual de plan (ACID) ───────────────────────────────
@@ -368,6 +372,105 @@ def editar_suscripcion(
                                       suscripcion.usuario_id)
 
     return suscripcion
+
+
+@router.post("/suscripciones/{suscripcion_id}/cancelar-recurrente")
+@limiter.limit(LIMIT_CRITICO)
+def cancelar_pago_recurrente(
+    suscripcion_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Cancela el **cobro automático** de la suscripción en Mercado Pago. Sólo eso.
+
+    Lo que hace: `PUT /preapproval/{id}` con `status="cancelled"` en MP, para que la
+    pasarela deje de cobrar el mes siguiente.
+
+    Lo que NO hace (a propósito):
+      * NO da de baja al alumno ni le toca el acceso: la suscripción del box queda
+        igual y el alumno conserva el periodo que ya pagó;
+      * NO cambia `suscripciones.estado`: la confirmación real llega por webhook
+        (`services/suscripciones_mp.procesar_preapproval`), que es el ÚNICO que
+        escribe el estado a partir de lo que dice MP. Escribirlo acá sería adivinar.
+
+    Reglas:
+      * 404 si la suscripción no existe o es de otro box (tenant del token);
+      * 409 si no tiene `mp_preapproval_id` (no hay cobro automático que cancelar);
+      * si MP falla (red/4xx/5xx o pasarela apagada) se responde 502/503 y la base
+        queda SIN CAMBIOS — no se escribe nada antes de tener el OK de MP;
+      * la auditoría es best-effort: si falla, la respuesta sigue siendo 200.
+    """
+    # 🔒 SEGURIDAD: tenant_id SIEMPRE del token JWT.
+    tenant_id = current_user["tenant_id"]
+
+    suscripcion = db.query(Suscripcion).filter(
+        Suscripcion.id == suscripcion_id,
+        Suscripcion.tenant_id == tenant_id,
+    ).first()
+    if suscripcion is None:
+        raise HTTPException(status_code=404, detail="Suscripción no encontrada")
+
+    preapproval_id = (suscripcion.mp_preapproval_id or "").strip()
+    if not preapproval_id:
+        raise HTTPException(
+            status_code=409,
+            detail=("Esta suscripción no tiene cobro automático de Mercado Pago: "
+                    "no hay nada que cancelar."),
+        )
+
+    # ── MP PRIMERO: si no confirma, la base no se toca ──
+    try:
+        datos_mp = mp.cancelar_preapproval(preapproval_id)
+    except mp.PagoOnlineNoDisponible:
+        logger.warning(
+            "MP no disponible al cancelar el cobro automático de la suscripción %s",
+            suscripcion.id)
+        raise HTTPException(
+            status_code=503,
+            detail=("Mercado Pago no está disponible ahora. El cobro automático NO "
+                    "se canceló y la suscripción quedó sin cambios."),
+        )
+    except mp.ErrorMercadoPago as error:
+        logger.warning(
+            "MP: no se pudo cancelar el cobro automático de la suscripción %s: %s",
+            suscripcion.id, error)
+        raise HTTPException(
+            status_code=502,
+            detail=("Mercado Pago no confirmó la cancelación. El cobro automático "
+                    "NO se canceló y la suscripción quedó sin cambios."),
+        )
+
+    # ── Auditoría (best-effort: NUNCA rompe la respuesta) ──
+    try:
+        registrar_auditoria(
+            db,
+            tenant_id=tenant_id,
+            usuario_id=current_user["usuario_id"],
+            accion="UPDATE",
+            entidad="suscripcion",
+            entidad_id=suscripcion.id,
+            detalle={
+                "accion": "cancelar_recurrente",
+                "usuario_id": suscripcion.usuario_id,
+                "mp_preapproval_id": preapproval_id,
+                "mp_estado": (datos_mp or {}).get("status"),
+                "nota": ("sólo se canceló el cobro automático; el alumno conserva "
+                         "su acceso hasta el fin del periodo pagado"),
+            },
+        )
+    except Exception as error:  # noqa: BLE001 — best-effort
+        logger.warning(
+            "No se pudo auditar la cancelación del cobro automático de la "
+            "suscripción %s: %s", suscripcion.id, error)
+
+    return {
+        "ok": True,
+        "mensaje": "Cobro automático cancelado en Mercado Pago",
+        "suscripcion_id": suscripcion.id,
+        "mp_preapproval_id": preapproval_id,
+        "mp_estado": (datos_mp or {}).get("status"),
+    }
 
 
 @router.get("/suscripciones")

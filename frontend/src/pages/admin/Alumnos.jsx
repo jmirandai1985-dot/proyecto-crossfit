@@ -10,6 +10,10 @@ import FichaAlumnoTabs from '../../components/FichaAlumnoTabs';
 // Vista MÓVIL del padrón (<768px): tarjetas con acordeón. La tabla de escritorio no
 // cambia; las dos vistas comparten los datos y las reglas (`utils/alumnos*`).
 import AlumnosMovil from './AlumnosMovil';
+// Pestaña "Pago recurrente": cancela SÓLO el cobro automático en Mercado Pago (el
+// alumno conserva su acceso). Vive en su propio componente para no seguir inflando
+// esta pantalla.
+import PagoRecurrentePanel from '../../components/PagoRecurrentePanel';
 import { fmtFechaChile, sumarDiasInstante, toChileFechaStr } from '../../utils/fecha';
 // El comprobante del alumno se pide al endpoint AUTENTICADO (blob): /static/uploads/...
 // se sirve sin token, así que no se puede abrir por URL pública.
@@ -42,6 +46,14 @@ const MSG_EDICION_OK = 'Suscripción actualizada.';
 // aplicada (ver `handleDelete`).
 const MSG_BAJA_OK = 'Alumno dado de baja';
 const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
+
+// Pestañas superiores de la pantalla. "Dar de baja alumno" queda PENDIENTE (así está
+// en el mockup aprobado): es una pestaña vacía con el aviso, NO un flujo a medio hacer.
+const PESTANAS = [
+    { id: 'alumnos', texto: 'Alumnos' },
+    { id: 'recurrente', texto: 'Pago recurrente' },
+    { id: 'baja', texto: 'Dar de baja alumno' },
+];
 
 const Alumnos = () => {
     const { tenant_id } = useAuth();
@@ -83,6 +95,8 @@ const Alumnos = () => {
     const [mensajeEdicion, setMensajeEdicion] = useState('');
     // Resultado de la última baja ("Alumno dado de baja" / "Revisa la lista…").
     const [mensajeBaja, setMensajeBaja] = useState('');
+    // Pestaña activa: "alumnos" (el padrón de siempre) | "recurrente" | "baja".
+    const [pestana, setPestana] = useState('alumnos');
     // Error de descarga del comprobante (blob autenticado): se muestra junto al archivo.
     const [avisoComprobante, setAvisoComprobante] = useState('');
     const [editingAlumno, setEditingAlumno] = useState(null);
@@ -459,7 +473,9 @@ const Alumnos = () => {
 
     // La primera carga del padrón: mismo spinner que antes, pero sólo mientras no haya
     // NINGUNA página en caché (al cambiar de página se sigue viendo la tabla anterior).
-    if (cargandoAlumnos) {
+    // Se limita a la pestaña "Alumnos": las otras no dependen del padrón y no tienen
+    // por qué esperar a que cargue.
+    if (cargandoAlumnos && pestana === 'alumnos') {
         return (
             <Layout>
                 <div className="flex items-center justify-center h-96">
@@ -478,7 +494,33 @@ const Alumnos = () => {
                 <div>
                     <h1 className="text-3xl font-bold text-zinc-100">Gestión de Alumnos</h1>
                     <p className="text-zinc-400 mt-1">Administra los miembros de tu box</p>
-                    {(estadoFiltro || altaFiltro) && (
+                    {/* Pestañas superiores (mockup aprobado): el padrón de siempre,
+                        "Pago recurrente" y "Dar de baja alumno" (pendiente). */}
+                    <div
+                        role="tablist"
+                        aria-label="Secciones de Gestión de Alumnos"
+                        className="mt-4 flex flex-wrap gap-2 border-b border-zinc-800"
+                    >
+                        {PESTANAS.map((p) => {
+                            const activa = pestana === p.id;
+                            return (
+                                <button
+                                    key={p.id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={activa}
+                                    onClick={() => setPestana(p.id)}
+                                    data-testid={`pestana-${p.id}`}
+                                    className={`-mb-px px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activa
+                                        ? 'border-orange-500 text-orange-400'
+                                        : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}
+                                >
+                                    {p.texto}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    {pestana === 'alumnos' && (estadoFiltro || altaFiltro) && (
                         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
                             <span className="text-zinc-400">Filtro activo:</span>
                             {estadoFiltro && (
@@ -513,6 +555,9 @@ const Alumnos = () => {
                     )}
                 </div>
 
+                {/* ══ Pestaña "Alumnos": el padrón de siempre, sin cambios ══ */}
+                {pestana === 'alumnos' && (
+                <>
                 {/* Feedback de la BAJA: confirmación del 204 o aviso de "revisá la
                     lista" (la baja pudo aplicarse aunque la respuesta haya fallado). */}
                 {mensajeBaja && (
@@ -757,6 +802,26 @@ const Alumnos = () => {
                         </div>
                     </div>
                 </div>
+
+                </>
+                )}
+
+                {/* ══ Pestaña "Pago recurrente": cobro automático de Mercado Pago ══ */}
+                {pestana === 'recurrente' && <PagoRecurrentePanel habilitado />}
+
+                {/* ══ Pestaña "Dar de baja alumno": PENDIENTE (mockup aprobado) ══ */}
+                {pestana === 'baja' && (
+                    <div
+                        className="bg-zinc-900 rounded-lg shadow px-6 py-12 text-center"
+                        data-testid="pestana-baja-pendiente"
+                    >
+                        <p className="text-lg font-bold text-zinc-100">Pendiente</p>
+                        <p className="text-sm text-zinc-400 mt-1">
+                            Esta sección todavía no está implementada. Mientras tanto, la baja
+                            de un alumno se hace desde la pestaña Alumnos → Eliminar.
+                        </p>
+                    </div>
+                )}
 
                 {showModal && (
                     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">

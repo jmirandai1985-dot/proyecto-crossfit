@@ -240,6 +240,9 @@ export const claves = {
     alumnosPaginados: (rol, porPagina, pagina, buscar, estado, excluirPrueba, alta) =>
         ['usuarios', 'alumnos', rol, porPagina, pagina, buscar || '', estado || '',
          excluirPrueba ? 'sin-prueba' : 'con-prueba', alta || ''],
+    // Nombres para la pestaña "Pago recurrente" (el listado de suscripciones trae
+    // `usuario_id`, no el nombre). Cuelga de `['usuarios']`, igual que el padrón.
+    alumnosRecurrente: ['usuarios', 'alumnos', 'recurrente'],
     // Suscripciones ACTIVAS del box (`GET /suscripciones?estado=activo`): de acá salen
     // la columna "Plan Activo", los créditos de cada fila y el "¿ya tiene plan?" del
     // comprobante. Familia propia `['suscripciones']` (distinta de `['membresia']`,
@@ -1997,6 +2000,23 @@ export function useUsuariosBajaPorRol(rol) {
 }
 
 // Grid semanal de horarios base (lunes a domingo) del box.
+// Alumnos del box para RESOLVER NOMBRES en la pestaña "Pago recurrente": el listado
+// de suscripciones (`GET /suscripciones`) trae `usuario_id` y `mp_preapproval_id`
+// pero no el nombre. Una sola consulta al tope del backend (1000) y `enabled`
+// ligado a la pestaña: el padrón no paga este request.
+// Cuelga de `['usuarios']`: dar de baja o editar un alumno la refresca sola.
+export function useAlumnosParaRecurrente(habilitado = true) {
+    return useQuery({
+        queryKey: claves.alumnosRecurrente,
+        queryFn: async () => (await api.get('/api/v1/usuarios/', {
+            params: { rol: 'alumno', limit: 1000 },
+        })).data || [],
+        staleTime: 60_000,
+        enabled: Boolean(habilitado),
+    });
+}
+
+// Grid semanal de horarios base (lunes a domingo) del box.
 export function useGridSemanalHorarios() {
     return useQuery({
         queryKey: claves.gridSemanalHorarios,
@@ -2518,6 +2538,27 @@ export function useEditarSuscripcion() {
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
             qc.invalidateQueries({ queryKey: ['membresia'] });
             qc.invalidateQueries({ queryKey: ['reportes'] });
+        },
+    });
+}
+
+// CANCELAR el COBRO AUTOMÁTICO de una suscripción
+// (`POST /suscripciones/{id}/cancelar-recurrente`). Sólo le pide a Mercado Pago que
+// deje de cobrar: NO da de baja al alumno ni le quita el acceso (conserva el periodo
+// que ya pagó). El `estado` de la suscripción lo escribe el webhook de MP
+// (`procesar_preapproval`), así que se invalidan las DOS familias: `['suscripciones']`
+// (la pestaña "Pago recurrente" y "Plan Activo") y `['usuarios']` (el padrón).
+// El motivo del rechazo viaja en `error.response.data.detail` (409 sin cobro
+// automático, 502 si MP no confirma).
+export function useCancelarPagoRecurrente() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (suscripcionId) => api.post(
+            `/api/v1/suscripciones/${suscripcionId}/cancelar-recurrente`,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
         },
     });
 }
