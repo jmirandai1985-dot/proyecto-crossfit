@@ -179,6 +179,14 @@ class Settings(BaseSettings):
     # un collector de prueba rompe el checkout de MP.
     MERCADOPAGO_TEST_BUYER_EMAIL: str = ""
 
+    # ── Cobro automático (suscripción recurrente / preapproval) ──────────────
+    # APAGADO por defecto (decisión de negocio 2026-11-26): `POST /pagos/suscripcion`
+    # crea un `preapproval` con el que MP le cobra SOLO todos los meses. La ruta y el
+    # código se conservan, pero no se ofrecen hasta que el negocio lo habilite
+    # explícitamente con `MP_SUSCRIPCION_RECURRENTE_HABILITADA=true`.
+    # El pago único (`/pagos/membresia`) NO depende de esta bandera.
+    MP_SUSCRIPCION_RECURRENTE_HABILITADA: bool = False
+
     @property
     def automation_api_key(self) -> str:
         """La key que valida los endpoints de automatizacion (KPIs/ML/segmentacion).

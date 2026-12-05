@@ -90,6 +90,12 @@ services:
       # mandar el correo real de la alumna con un collector de prueba.
       - key: MERCADOPAGO_TEST_BUYER_EMAIL
         sync: false
+      # ── Cobro automático (suscripción recurrente / preapproval) ──
+      # APAGADO en el repo y en este blueprint a propósito (decisión de negocio
+      # 2026-11-26): `MP_SUSCRIPCION_RECURRENTE_HABILITADA=true` habilita
+      # `POST /pagos/suscripcion`. Encenderlo es un cambio versionado acá.
+      - key: MP_SUSCRIPCION_RECURRENTE_HABILITADA
+        value: "false"
       # ── Archivos subidos por la app (app/services/storage.py) ──
       # PROD guarda en Cloudflare R2 (disco efímero: sin esto, cada deploy borra
       # los comprobantes, certificados e imágenes del Bazar).

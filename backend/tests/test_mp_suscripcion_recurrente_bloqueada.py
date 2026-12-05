@@ -25,6 +25,7 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from app.core.config import Settings, settings  # noqa: E402
 from app.services import suscripciones_mp  # noqa: E402
 
 
@@ -41,21 +42,25 @@ class _DbProhibida:
 
 
 def test_la_bandera_esta_apagada_por_defecto(monkeypatch):
-    monkeypatch.delenv(suscripciones_mp.BANDERA_RECURRENTE, raising=False)
+    """El DEFAULT del setting es `False`: sin configurar nada, la puerta está cerrada.
+
+    Se mira el default de la clase (no el valor ya resuelto del entorno) para que el
+    test valide el fail-closed aunque el `.env` de la máquina tenga otra cosa.
+    """
+    assert Settings.model_fields["MP_SUSCRIPCION_RECURRENTE_HABILITADA"].default is False
+
+    monkeypatch.setattr(settings, "MP_SUSCRIPCION_RECURRENTE_HABILITADA", False)
     assert suscripciones_mp.suscripcion_recurrente_habilitada() is False
-    for valor in ("", "0", "false", "no", "apagado", "off"):
-        monkeypatch.setenv(suscripciones_mp.BANDERA_RECURRENTE, valor)
-        assert suscripciones_mp.suscripcion_recurrente_habilitada() is False, valor
 
 
-@pytest.mark.parametrize("valor", ["1", "true", "TRUE", " si ", "yes", "on"])
-def test_la_bandera_solo_se_enciende_con_un_valor_explicito(monkeypatch, valor):
-    monkeypatch.setenv(suscripciones_mp.BANDERA_RECURRENTE, valor)
+@pytest.mark.parametrize("valor", [True, 1])
+def test_la_bandera_solo_se_enciende_si_el_setting_es_verdadero(monkeypatch, valor):
+    monkeypatch.setattr(settings, "MP_SUSCRIPCION_RECURRENTE_HABILITADA", valor)
     assert suscripciones_mp.suscripcion_recurrente_habilitada() is True
 
 
 def test_crear_suscripcion_mp_frena_antes_de_la_base_y_de_mp(monkeypatch):
-    monkeypatch.delenv(suscripciones_mp.BANDERA_RECURRENTE, raising=False)
+    monkeypatch.setattr(settings, "MP_SUSCRIPCION_RECURRENTE_HABILITADA", False)
 
     with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(
@@ -69,7 +74,7 @@ def test_crear_suscripcion_mp_frena_antes_de_la_base_y_de_mp(monkeypatch):
 
 
 def test_la_ruta_no_puede_iniciar_un_cobro_automatico(monkeypatch):
-    monkeypatch.delenv(suscripciones_mp.BANDERA_RECURRENTE, raising=False)
+    monkeypatch.setattr(settings, "MP_SUSCRIPCION_RECURRENTE_HABILITADA", False)
 
     from fastapi.testclient import TestClient
 

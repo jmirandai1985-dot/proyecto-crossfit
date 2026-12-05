@@ -134,7 +134,6 @@ eso la cancelación usa la forma corta `susc_cancelada` (ver las constantes
 ⚠️ El access token no se loguea ni se guarda en `detalle_json`.
 """
 import logging
-import os
 import re
 from datetime import datetime
 from typing import Optional, Tuple
@@ -151,6 +150,7 @@ from app.models.suscripcion import (
     EstadoSuscripcion, Suscripcion, es_suscripcion_pendiente_duplicada,
 )
 from app.models.usuario import Usuario
+from app.core.config import settings
 from app.core.estados import ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
 from app.services import mercadopago_cliente as mp
 from app.services import matricula_service
@@ -859,7 +859,9 @@ MENSAJE_EN_PROCESO = ("Ya hay una suscripción en proceso para este plan. "
 # hasta que el negocio lo habilite explícitamente con
 # `MP_SUSCRIPCION_RECURRENTE_HABILITADA=true`. El pago único (`/pagos/membresia`)
 # no depende de esta bandera.
-BANDERA_RECURRENTE = "MP_SUSCRIPCION_RECURRENTE_HABILITADA"
+# La bandera es un SETTING (`app/core/config.py`, `bool = False`) y no un
+# `os.getenv` suelto: se valida al arrancar y queda declarada junto al resto de la
+# configuración de pagos (`render.yaml`, `.env.example`).
 MENSAJE_RECURRENTE_APAGADA = ("El cobro automático no está habilitado en este box. "
                               "Paga tu plan con el checkout normal.")
 
@@ -867,11 +869,10 @@ MENSAJE_RECURRENTE_APAGADA = ("El cobro automático no está habilitado en este 
 def suscripcion_recurrente_habilitada() -> bool:
     """¿Está habilitado el cobro automático? **Apagado por defecto** (fail-closed).
 
-    Se lee la variable de entorno en CADA llamada (no se captura al importar) para
-    poder encenderla sin tocar código; cualquier valor distinto de `true/1/si/yes`
-    mantiene la puerta cerrada.
+    Sale de `settings.MP_SUSCRIPCION_RECURRENTE_HABILITADA` (default `False`): el
+    valor lo decide la configuración del entorno, no un `getenv` disperso.
     """
-    return os.getenv(BANDERA_RECURRENTE, "").strip().lower() in {"1", "true", "si", "yes", "on"}
+    return bool(settings.MP_SUSCRIPCION_RECURRENTE_HABILITADA)
 
 
 def _abrir_periodo(db: Session, suscripcion: Suscripcion) -> None:
