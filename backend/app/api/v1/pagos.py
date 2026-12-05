@@ -51,6 +51,28 @@ ROLES_STAFF = ("coach", "admin", "administrador")
 # estado con `GET /pagos/{id}`, pero no cancela cobros ajenos.
 ROLES_ADMIN = ("admin", "administrador")
 
+# ── El cobro automático es SÓLO del alumno (hallazgo #29) ────────────────────
+# `POST /pagos/suscripcion` crea un `preapproval` a nombre del usuario del token:
+# un `payer_email`, una tarjeta y un cargo mensual que el alumno autoriza. El staff
+# (coach/admin) pasa `require_full_access` por diseño, pero NUNCA debe poder
+# iniciar el cobro recurrente de otro: terminaría con una suscripción de MP a
+# nombre del staff y un plan del box a nombre del alumno. Sólo `alumno` entra.
+MENSAJE_SOLO_ALUMNOS = (
+    "Sólo un alumno puede activar el cobro automático de su plan. El staff "
+    "activa planes por el panel (mesón o aprobación manual)."
+)
+
+
+def _rol_de(current_user: dict) -> str:
+    """El rol del token como texto (`admin`, `alumno`, ...).
+
+    `current_user["rol"]` puede venir como miembro de `RolUsuario` (que es un
+    `str`, enum) o como string: acá se normaliza a texto en minúsculas.
+    """
+    rol = current_user.get("rol")
+    return str(getattr(rol, "value", rol) or "").strip().lower()
+
+
 
 def _no_disponible(error: mp.PagoOnlineNoDisponible) -> HTTPException:
     """503 con un mensaje accionable (nunca un 500 ni un `init_point` vacío)."""
@@ -117,8 +139,20 @@ def suscribirse_con_mercadopago(
     nace `pendiente` y el acceso lo abre el webhook cuando llega `authorized`, así
     que este endpoint NUNCA adelanta el plan.
 
-    Mismo guard que el resto de las secciones de pago (`require_full_access`).
+    Mismo guard que el resto de las secciones de pago (`require_full_access`) MÁS
+    uno propio (hallazgo #29): **sólo el rol `alumno`** puede iniciar el cobro
+    automático. `require_full_access` deja pasar al staff (coach/admin) porque es
+    su guard de secciones pagas, y un `preapproval` abierto con el token del staff
+    sería un cobro mensual a su nombre por el plan de otra persona. El staff
+    activa planes por el panel, no por acá: 403 con el motivo.
     """
+    if _rol_de(current_user) != "alumno":
+        logger.info(
+            "Cobro recurrente rechazado: el usuario %s tiene rol %r (sólo alumno)",
+            current_user.get("usuario_id"), _rol_de(current_user))
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=MENSAJE_SOLO_ALUMNOS)
+
     try:
         return suscripciones_mp.crear_suscripcion_mp(
             db, current_user=current_user, plan_id=datos.plan_id)
