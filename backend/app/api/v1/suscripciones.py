@@ -33,6 +33,47 @@ logger = logging.getLogger(__name__)
 VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 
 
+# ── Cobro automático VIVO: el alta manual choca con Mercado Pago (hallazgo #22) ─
+# Si el alumno tiene una suscripción vinculada a un `preapproval` de MP
+# (`mp_preapproval_id`) que todavía NO está cerrada, un alta manual le deja DOS
+# fuentes de plan: el cargo mensual de MP sigue cobrando y el admin, además, le
+# carga un plan a mano. El resultado es un cobro que el alumno no esperaba (o un
+# acceso que no corresponde a lo que paga). Esos tres estados son los que
+# "cierran" el cobro automático; en cualquier otro (`pendiente`, `activo`) el
+# alta manual se rechaza con 409 y un mensaje que dice qué hacer.
+ESTADOS_RECURRENTE_CERRADO = (
+    EstadoSuscripcion.vencido.value,
+    EstadoSuscripcion.inactiva.value,
+    EstadoSuscripcion.rechazado.value,
+)
+MENSAJE_RECURRENTE_VIVO = (
+    "Este alumno tiene un cobro automático de Mercado Pago vivo "
+    "(suscripción #{suscripcion_id}, estado '{estado}'): el alta manual le "
+    "dejaría dos cobros por el mismo plan. Cancela primero el cobro recurrente "
+    "y vuelve a intentarlo."
+)
+
+
+def _cobro_recurrente_vivo(db: Session, tenant_id: int, usuario_id: int):
+    """La suscripción del alumno con cobro automático de MP todavía VIVA.
+
+    `None` = el alumno no tiene ningún `preapproval` abierto (nunca se suscribió,
+    o su suscripción recurrente ya está `vencido`/`inactiva`/`rechazado`), así que
+    el alta manual no puede chocar con Mercado Pago.
+
+    Mira SÓLO las filas con `mp_preapproval_id` (las únicas que MP puede cobrar) y
+    las del MISMO box: una suscripción recurrente de otro tenant no bloquea nada.
+    """
+    return (db.query(Suscripcion)
+            .filter(Suscripcion.tenant_id == tenant_id,
+                    Suscripcion.usuario_id == usuario_id,
+                    Suscripcion.mp_preapproval_id.isnot(None),
+                    Suscripcion.estado.notin_(ESTADOS_RECURRENTE_CERRADO))
+            .order_by(Suscripcion.id.desc())
+            .first())
+
+
+
 class SuscripcionCreate(BaseModel):
     tenant_id: int
     usuario_id: int
@@ -76,6 +117,20 @@ def crear_suscripcion(
 ):
     # 🔒 SEGURIDAD: tenant_id SIEMPRE del token JWT (el body se ignora).
     data.tenant_id = current_user["tenant_id"]
+
+    # ── Cobro automático VIVO (hallazgo #22) ──
+    # Un alta manual sobre un alumno que tiene un `preapproval` de MP abierto deja
+    # DOS cobros por el mismo plan (MP sigue cobrando todos los meses). Se corta
+    # ANTES de tocar la base: nada se crea y el admin recibe un 409 con el paso
+    # que falta (cancelar el cobro recurrente).
+    recurrente = _cobro_recurrente_vivo(db, data.tenant_id, data.usuario_id)
+    if recurrente is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=MENSAJE_RECURRENTE_VIVO.format(
+                suscripcion_id=recurrente.id,
+                estado=getattr(recurrente.estado, "value", recurrente.estado)),
+        )
 
     # ── Idempotencia (ACID): mismo alumno + mismo plan dentro de la ventana ──
     # El `FOR UPDATE` sobre la fila del ALUMNO serializa dos altas simultáneas
