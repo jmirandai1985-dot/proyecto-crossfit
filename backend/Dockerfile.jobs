@@ -2,9 +2,9 @@
 # ============================================================
 # Dockerfile.jobs — imagen ÚNICA de los Cron Jobs de mantenimiento.
 #
-# Reemplaza a `backend/Dockerfile.cron` (mínima: no copiaba `app/`) y a
-# `backend/Dockerfile.cola` (copiaba los módulos de `maintenance/` UNO A UNO). Con
-# una sola imagen:
+# Reemplaza a `backend/Dockerfile.cron` (mínima: no copiaba `app/`) y a la imagen
+# exclusiva del cron de planes en cola (copiaba los módulos de `maintenance/` UNO A
+# UNO; se eliminó al migrar ese cron acá). Con una sola imagen:
 #   * el código SIEMPRE viaja completo: `app/`, `shared/` y `maintenance/` se copian
 #     como DIRECTORIOS, así que un job nuevo no puede quedar afuera por un `COPY`
 #     olvidado (fue el bug real de los crons de bajas programadas y de renovaciones
@@ -53,8 +53,8 @@ ENV TZ=America/Santiago \
 
 WORKDIR /app
 
-# Dependencias EXACTAS que necesitan los jobs, con las versiones de
-# `backend/requirements.txt` (las mismas que valida `Dockerfile.cola`):
+# Dependencias EXACTAS que necesitan los jobs, con las MISMAS versiones que
+# `backend/requirements.txt` (builds reproducibles):
 #   * `sqlalchemy` + `psycopg2-binary`: los jobs con `needs_app=True` (bajas
 #     programadas, renovaciones MP, planes en cola) y `app/db/database.py`, que crea
 #     el engine al importar.
