@@ -59,8 +59,15 @@ def test_run_daily_cuenta_los_fallos_en_el_resumen(monkeypatch, caplog):
                   {"verificar_salud": lambda: None})
     _modulo_falso(monkeypatch, "maintenance.neon_usage_alerts",
                   {"verificar_uso": lambda: False})
+    # Pasos 7 y 8 (renovaciones de MP y bajas programadas): ESCRIBEN en la base con
+    # el código real, así que también se mockean (el run tiene 8 pasos: 1/8 ... 8/8,
+    # hallazgo #28).
+    _modulo_falso(monkeypatch, "maintenance.reconciliar_renovaciones_mp",
+                  {"ejecutar_reconciliacion": lambda *a, **k: True})
+    _modulo_falso(monkeypatch, "maintenance.ejecutar_bajas_programadas",
+                  {"ejecutar_bajas_programadas": lambda *a, **k: True})
 
-    # 3/6 `activar_planes_en_cola` ESCRIBE en la base (activa planes reales: el
+    # 3/8 `activar_planes_en_cola` ESCRIBE en la base (activa planes reales: el
     # 2026-11-27 activó 2 en TEST). `run()` lo importa DENTRO de la función, así que
     # se mockea el atributo del módulo: el `from ... import activar_en_cola` se lleva
     # el mock y el paso devuelve None (None NO es fallo, ver `_paso`).
@@ -71,10 +78,15 @@ def test_run_daily_cuenta_los_fallos_en_el_resumen(monkeypatch, caplog):
     activar_en_cola.assert_called_once_with()
 
     texto = "\n".join(r.getMessage() for r in caplog.records)
-    assert "❌ JOB DIARIO TERMINADO CON 3 FALLO(S) de 6 pasos" in texto
+    assert "❌ JOB DIARIO TERMINADO CON 3 FALLO(S) de 8 pasos" in texto
     assert "✅ JOB DIARIO COMPLETADO" not in texto
-    assert "✅ 3/6 activar_planes_en_cola OK" in texto      # paso mockeado = OK
-    assert "✅ 4/6 transacciones_huerfanas OK" in texto     # es el 4º de 6 pasos
+    assert "✅ 3/8 activar_planes_en_cola OK" in texto      # paso mockeado = OK
+    assert "✅ 4/8 transacciones_huerfanas OK" in texto     # es el 4º de 8 pasos
+    # La numeración es 1/8 ... 8/8 (hallazgo #28): no quedan los viejos N/5 y N/6.
+    for viejo in ("1/5", "2/5", "3/6", "4/6", "5/6", "6/6", "7/7"):
+        assert viejo not in texto, f"quedó la numeración vieja {viejo}"
+    for nuevo in ("1/8", "2/8", "6/8", "7/8", "8/8"):
+        assert nuevo in texto, f"falta el paso {nuevo}"
 
 
 def test_run_monthly_cuenta_los_fallos_en_el_resumen(monkeypatch, caplog):

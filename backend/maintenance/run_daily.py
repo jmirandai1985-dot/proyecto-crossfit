@@ -50,54 +50,54 @@ def run():
 
     try:
         # 1. Backup
-        logger.info("1/5 Ejecutando backup_neon...")
+        logger.info("1/8 Ejecutando backup_neon...")
         from maintenance.backup_neon import ejecutar_backup
-        resultados.append(_paso("1/5", "backup_neon", ejecutar_backup))
+        resultados.append(_paso("1/8", "backup_neon", ejecutar_backup))
     except Exception as e:
         logger.error(f"❌ Backup falló: {e}")
         resultados.append(False)
 
     try:
         # 2. Planes vencidos
-        logger.info("2/5 Marcando planes vencidos...")
+        logger.info("2/8 Marcando planes vencidos...")
         from maintenance.marcar_plan_vencido import marcar_vencidos
-        resultados.append(_paso("2/5", "marcar_plan_vencido", marcar_vencidos))
+        resultados.append(_paso("2/8", "marcar_plan_vencido", marcar_vencidos))
     except Exception as e:
         logger.error(f"❌ Marcar vencidos falló: {e}")
         resultados.append(False)
 
     try:
         # 3. Planes en cola (se activan cuando terminó el plan actual)
-        logger.info("3/6 Activando planes en cola...")
+        logger.info("3/8 Activando planes en cola...")
         from maintenance.activar_planes_en_cola import activar_en_cola
-        resultados.append(_paso("3/6", "activar_planes_en_cola", activar_en_cola))
+        resultados.append(_paso("3/8", "activar_planes_en_cola", activar_en_cola))
     except Exception as e:
         logger.error(f"❌ Activar planes en cola falló: {e}")
         resultados.append(False)
 
     try:
         # 4. Transacciones huérfanas
-        logger.info("4/6 Limpiando transacciones huérfanas...")
+        logger.info("4/8 Limpiando transacciones huérfanas...")
         from maintenance.transacciones_huerfanas import limpiar_huerfanas
-        resultados.append(_paso("4/6", "transacciones_huerfanas", limpiar_huerfanas))
+        resultados.append(_paso("4/8", "transacciones_huerfanas", limpiar_huerfanas))
     except Exception as e:
         logger.error(f"❌ Limpiar huérfanas falló: {e}")
         resultados.append(False)
 
     try:
         # 5. Health check
-        logger.info("5/6 Verificando salud...")
+        logger.info("5/8 Verificando salud...")
         from maintenance.health_check import verificar_salud
-        resultados.append(_paso("5/6", "health_check", verificar_salud))
+        resultados.append(_paso("5/8", "health_check", verificar_salud))
     except Exception as e:
         logger.error(f"❌ Health check falló: {e}")
         resultados.append(False)
 
     try:
         # 6. Alertas Neon
-        logger.info("6/6 Verificando uso Neon...")
+        logger.info("6/8 Verificando uso Neon...")
         from maintenance.neon_usage_alerts import verificar_uso
-        resultados.append(_paso("6/6", "neon_usage", verificar_uso))
+        resultados.append(_paso("6/8", "neon_usage", verificar_uso))
     except Exception as e:
         logger.error(f"❌ Neon usage falló: {e}")
         resultados.append(False)
@@ -106,9 +106,9 @@ def run():
         # 7. Renovaciones de cobros recurrentes de MP que quedaron pendientes.
         # Va AL FINAL a propósito: reaprovecha lo que dejaron los pasos anteriores
         # (planes vencidos / en cola) y no frena el resto del job si falla.
-        logger.info("7/7 Reconciliando renovaciones de Mercado Pago...")
+        logger.info("7/8 Reconciliando renovaciones de Mercado Pago...")
         from maintenance.reconciliar_renovaciones_mp import ejecutar_reconciliacion
-        resultados.append(_paso("7/7", "reconciliar_renovaciones_mp",
+        resultados.append(_paso("7/8", "reconciliar_renovaciones_mp",
                                 ejecutar_reconciliacion))
     except Exception as e:
         logger.error(f"❌ Reconciliar renovaciones MP falló: {e}")
