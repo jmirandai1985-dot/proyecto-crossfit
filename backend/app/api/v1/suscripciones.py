@@ -528,19 +528,74 @@ def cancelar_pago_recurrente(
     }
 
 
+def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
+                         plan_nombre=None) -> dict:
+    """Una fila de `suscripciones` + el alumno y el plan (hallazgo #30).
+
+    Se emiten TODAS las columnas del modelo (leídas de la tabla, así nunca se
+    olvida una) para no romper a quien ya consume el listado, MÁS:
+
+      * `alumno_nombre` / `alumno_correo`: el nombre y el correo del alumno,
+      * `plan_nombre`: el nombre del plan,
+
+    que antes el panel tenía que cruzar por su cuenta contra `GET /usuarios`
+    (traía TODOS los alumnos del box para pintar una fila). `estado` sale como
+    texto (`activo`, `pendiente`, ...), igual que antes.
+    """
+    fila = {columna.name: getattr(suscripcion, columna.name, None)
+            for columna in Suscripcion.__table__.columns}
+    fila["estado"] = getattr(suscripcion.estado, "value", suscripcion.estado)
+    fila["alumno_nombre"] = alumno_nombre
+    fila["alumno_correo"] = alumno_correo
+    fila["plan_nombre"] = plan_nombre
+    return fila
+
+
 @router.get("/suscripciones")
 def listar_suscripciones(
     tenant_id: Optional[int] = Query(None),
     usuario_id: Optional[int] = None,
     estado: Optional[str] = None,
+    recurrente: Optional[bool] = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    # 🔒 SEGURIDAD: tenant_id del token; el query param se ignora.
+    """Listado de suscripciones del box, con el alumno y el plan ya resueltos.
+
+    🔒 SEGURIDAD: `tenant_id` del token; el query param se ignora.
+
+    Filtros:
+      * `usuario_id` — sólo las de ese alumno;
+      * `estado` — `activo`, `pendiente`, ...;
+      * `recurrente` — `true` = sólo las que tienen cobro automático de Mercado
+        Pago (`mp_preapproval_id`), `false` = sólo las que no. ANTES ese filtro se
+        hacía en el navegador sobre la lista COMPLETA (`GET /suscripciones?estado=activo`)
+        y el panel del cobro recurrente traía además todos los alumnos para cruzar
+        el nombre (hallazgo #30: "panel sin 1000 alumnos"). Sin el parámetro no se
+        filtra nada (comportamiento anterior).
+
+    El JOIN con `usuarios` y `planes` es un `LEFT OUTER`: una fila sin alumno o sin
+    plan (datos borrados) tiene que seguir apareciendo, con `null` en esos campos.
+    """
     tenant_id = current_user["tenant_id"]
-    query = db.query(Suscripcion).filter(Suscripcion.tenant_id == tenant_id)
+    query = (
+        db.query(Suscripcion, Usuario.nombre, Usuario.correo, Plan.nombre)
+        .outerjoin(Usuario, Usuario.id == Suscripcion.usuario_id)
+        .outerjoin(Plan, Plan.id == Suscripcion.plan_id)
+        .filter(Suscripcion.tenant_id == tenant_id)
+    )
     if usuario_id:
         query = query.filter(Suscripcion.usuario_id == usuario_id)
     if estado:
         query = query.filter(Suscripcion.estado == estado)
-    return query.order_by(Suscripcion.created_at.desc()).all()
+    if recurrente is not None:
+        query = query.filter(
+            Suscripcion.mp_preapproval_id.isnot(None) if recurrente
+            else Suscripcion.mp_preapproval_id.is_(None))
+
+    filas = query.order_by(Suscripcion.created_at.desc()).all()
+    return [
+        _suscripcion_publica(suscripcion, alumno_nombre=nombre,
+                             alumno_correo=correo, plan_nombre=plan_nombre)
+        for suscripcion, nombre, correo, plan_nombre in filas
+    ]
