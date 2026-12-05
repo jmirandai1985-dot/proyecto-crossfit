@@ -18,14 +18,18 @@ nunca recibe un comprobante de un periodo que todavía no se extendió, ni dos v
 USO
 ---
     # DRY-RUN (por defecto): NO escribe nada, sólo informa qué haría.
-    python -m maintenance.reconciliar_renovaciones_mp --tenant 1
+    python -m maintenance.reconciliar_renovaciones_mp
 
-    # Aplica de verdad.
+    # Aplica de verdad (así corre el Cron Job de Render).
+    python -m maintenance.reconciliar_renovaciones_mp --aplicar
+
+    # Filtrado a UN box (opcional).
     python -m maintenance.reconciliar_renovaciones_mp --tenant 1 --aplicar
 
-`--tenant` es OBLIGATORIO: el job escribe, así que no se corre "a ciegas" desde la
-línea de comandos. El paso del job diario (`ejecutar_reconciliacion`) sí resuelve
-los boxes con pendientes y los procesa uno por uno.
+Sin `--tenant` el alcance es GLOBAL: se usa `ejecutar_reconciliacion`, que resuelve
+por sí mismo los boxes con cobros pendientes (el mismo camino que el paso 7/7 del
+job diario). Un Cron Job NO puede depender de un id de tenant hardcodeado en
+`render.yaml`, así que `--tenant` quedó como FILTRO opcional y no como requisito.
 
 SEGURIDAD (por qué no renueva de más)
 ------------------------------------
@@ -218,16 +222,23 @@ def ejecutar_reconciliacion(aplicar: bool = True) -> bool:
 
 
 def main(argv=None) -> int:
-    """CLI: DRY-RUN por defecto; escribe sólo con `--aplicar`. `--tenant` requerido."""
+    """CLI: DRY-RUN por defecto; escribe sólo con `--aplicar`.
+
+    Sin `--tenant` el alcance es GLOBAL: `ejecutar_reconciliacion` resuelve los
+    boxes con cobros pendientes (el mismo camino que el job diario), así que el
+    Cron Job no depende de ningún id. Con `--tenant` se filtra a ese box.
+    Exit 0 si no hubo errores, 1 si alguna renovación falló.
+    """
     parser = argparse.ArgumentParser(
         description="Reintenta las renovaciones de cobros recurrentes de Mercado "
                     "Pago que quedaron pendientes (DRY-RUN por defecto).")
-    parser.add_argument("--tenant", type=int, required=True,
-                        help="id del box (tenant_id). OBLIGATORIO.")
+    parser.add_argument("--tenant", type=int, default=None,
+                        help="filtra a UN box (tenant_id). Sin esto, todos los "
+                             "boxes con cobros pendientes.")
     parser.add_argument("--aplicar", action="store_true",
                         help="escribe los cambios (sin esto es DRY-RUN)")
     parser.add_argument("--limite", type=int, default=LIMITE_POR_DEFECTO,
-                        help="máximo de cobros por corrida "
+                        help="máximo de cobros por box y por corrida "
                              f"(default {LIMITE_POR_DEFECTO})")
     args = parser.parse_args(argv)
 
@@ -239,9 +250,17 @@ def main(argv=None) -> int:
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
+    modo = "APLICAR" if args.aplicar else "DRY-RUN"
+    if args.tenant is None:
+        # Alcance GLOBAL: los boxes salen de la propia base (los que tienen cobros
+        # con `renovacion_aplicada=false`), NUNCA de un id fijo en render.yaml.
+        ok = ejecutar_reconciliacion(aplicar=args.aplicar)
+        print(f"[{modo}] todos los boxes -> {'OK' if ok else 'CON ERRORES'}")
+        return 0 if ok else 1
+
     resumen = reconciliar(tenant_id=args.tenant, aplicar=args.aplicar,
                           limite=args.limite)
-    print(f"[{'APLICAR' if args.aplicar else 'DRY-RUN'}] {resumen}")
+    print(f"[{modo}] {resumen}")
     return 0 if resumen["errores"] == 0 else 1
 
 

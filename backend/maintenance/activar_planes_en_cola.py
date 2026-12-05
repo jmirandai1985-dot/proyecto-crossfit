@@ -16,6 +16,7 @@ Uso (Cron Job de Render, `render.yaml`):
 Exit code: 0 si la transacción terminó (aunque no hubiera nada que activar),
 1 si falló (la excepción queda en el log y se hace rollback).
 """
+import argparse
 import logging
 import sys
 
@@ -45,7 +46,19 @@ def activar_en_cola():
         db.close()
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
+    """Punto de entrada CLI del job (contrato único de los Cron Jobs).
+
+    Sin argumentos: activa TODAS las solicitudes en cola cuyo plan actual ya no es
+    usable. Exit 0 si la transacción terminó (aunque no hubiera nada que activar),
+    1 si falló. La lógica NO vive acá: es la MISMA `activar_en_cola` que llama el
+    paso 3/6 de `run_daily.py`.
+    """
+    parser = argparse.ArgumentParser(
+        description="Activa las solicitudes `en_cola` cuyo plan actual ya no es "
+                    "usable (idempotente: sólo mira filas `en_cola`).")
+    parser.parse_args(argv)
+
     # Sin `basicConfig` el `logger.info` de `activar_en_cola` se pierde (el handler
     # por defecto de Python sólo emite WARNING+): Render mostraría un run verde sin
     # decir cuántas solicitudes se activaron. Mismo formato que `run_daily.py`.
@@ -53,4 +66,8 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    sys.exit(0 if activar_en_cola() else 1)
+    return 0 if activar_en_cola() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -21,9 +21,13 @@ REGLAS
 * Idempotente: sólo mira filas con `estado != 'baja'` (una vez dadas de baja, dejan de
   matchear).
 
-Lo corre el job diario (`maintenance/run_daily.py`, paso 8/8).
+Lo corre el Cron Job `box-crossfit-bajas-programadas-prod` de Render
+(`python -m maintenance.ejecutar_bajas_programadas`) y, en TEST, el paso 8/8 de
+`maintenance/run_daily.py`.
 """
+import argparse
 import logging
+import sys
 
 from app.core.estados import da_acceso_hoy, dia_chile
 from app.db.database import SessionLocal
@@ -101,3 +105,33 @@ def ejecutar_bajas_programadas() -> bool:
         return False
     finally:
         db.close()
+
+
+def main(argv=None) -> int:
+    """Punto de entrada CLI del job (contrato único de los Cron Jobs).
+
+    NO tiene argumentos obligatorios: el alcance es GLOBAL (todas las bajas
+    programadas cuyo último día pagado ya pasó), así que un `required=True` sólo
+    obligaría a hardcodear datos en `render.yaml`.
+
+    Exit 0 si el job completó (aunque no hubiera bajas que aplicar) y 1 si falló,
+    igual que `activar_planes_en_cola` y `reconciliar_renovaciones_mp`. La lógica
+    NO vive acá: es la MISMA función que llama el paso 8/8 de `run_daily.py`.
+    """
+    parser = argparse.ArgumentParser(
+        description="Aplica las bajas programadas cuyo último día pagado ya pasó "
+                    "(idempotente: sólo mira filas con estado != 'baja').")
+    parser.parse_args(argv)
+
+    # Sin `basicConfig` el `logger.info` de la función se pierde (el handler por
+    # defecto sólo emite WARNING+) y Render mostraría un run VERDE sin el conteo
+    # de bajas aplicadas. Mismo formato que `run_daily.py`.
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
+    return 0 if ejecutar_bajas_programadas() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
