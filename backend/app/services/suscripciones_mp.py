@@ -22,12 +22,14 @@ el `flush` y el `commit` del alta):
    que devuelve MP la primera vez.
 2. `preapproval.external_reference`: `sus:<id>` (o el id pelado de la fila) que manda
    el alta de este backend; también sirve si el panel lo escribe a mano.
-3. `preapproval.payer_email` contra `usuarios.correo` (sin distinguir mayúsculas): la
-   suscripción MÁS RECIENTE de ese alumno. Último recurso, heredado del tiempo en que
-   las suscripciones se creaban desde el panel de MP con un link genérico.
 
-Si ninguno coincide, NO se inventa una suscripción: se loguea `sin_suscripcion` y se
-responde 200 (MP reintenta cada 15 min; crear filas a ciegas duplicaría planes).
+⚠️ NO hay tercer fallback por `payer_email`: el correo no identifica una suscripción y
+menos aún un box (dos alumnos pueden compartir correo de familia, y un vínculo por
+correo podría mover la suscripción de OTRO tenant). Si no coinciden el id ni la
+referencia, NO se inventa una suscripción: se loguea `sin_suscripcion` con el
+`preapproval_id`, el `external_reference` y el `payer_email` (para poder atarlo a mano
+desde el panel) y se responde 200 (MP reintenta cada 15 min; crear filas a ciegas
+duplicaría planes).
 Tampoco se toca una fila que ya está vinculada a OTRO preapproval (`otro_preapproval`):
 un alumno con dos cobros recurrentes no puede ver cómo el aviso de uno le cambia el
 estado de la suscripción del otro.
@@ -138,7 +140,6 @@ import re
 from datetime import datetime
 from typing import Optional, Tuple
 
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -245,11 +246,10 @@ MAPA_ESTADO_COBRO = {
     "cancelled": "cancelado",
 }
 
-# Cómo se encontró la suscripción (queda en el log: dice si el vínculo por correo está
-# haciendo el trabajo o si ya alcanza con el id guardado).
+# Cómo se encontró la suscripción (queda en el log: dice si el vínculo está en el id
+# guardado o si hubo que usar la referencia del alta).
 VIA_PREAPPROVAL = "mp_preapproval_id"
 VIA_REFERENCIA = "external_reference"
-VIA_CORREO = "payer_email"
 
 RESULTADO_ACTUALIZADA = "actualizada"
 RESULTADO_SIN_CAMBIOS = "sin_cambios"
@@ -342,27 +342,14 @@ def _suscripcion_por_referencia(db: Session, referencia):
         Suscripcion.id == suscripcion_id).first()
 
 
-def _suscripcion_por_correo(db: Session, correo):
-    """La suscripción más reciente del alumno dueño de ese correo (o `None`)."""
-    correo = str(correo or "").strip()
-    if "@" not in correo:
-        return None
-    usuario = (db.query(Usuario)
-               .filter(func.lower(Usuario.correo) == correo.lower())
-               .order_by(Usuario.id)
-               .first())
-    if usuario is None:
-        return None
-    return (db.query(Suscripcion)
-            .filter(Suscripcion.usuario_id == usuario.id)
-            .order_by(Suscripcion.fecha_inicio.desc(), Suscripcion.id.desc())
-            .first())
-
-
 def buscar_suscripcion(
     db: Session, preapproval: dict,
 ) -> Tuple[Optional[Suscripcion], Optional[str]]:
-    """(suscripción, cómo se encontró). Ver el orden en el docstring del módulo."""
+    """(suscripción, cómo se encontró). Ver el orden en el docstring del módulo.
+
+    Sólo dos caminos: el id de MP guardado y la `external_reference` del alta. NO se
+    busca por `payer_email` (el correo no identifica una suscripción ni un box).
+    """
     suscripcion = _suscripcion_por_preapproval(
         db, str(preapproval.get("id") or "").strip())
     if suscripcion is not None:
@@ -373,10 +360,14 @@ def buscar_suscripcion(
     if suscripcion is not None:
         return suscripcion, VIA_REFERENCIA
 
-    suscripcion = _suscripcion_por_correo(db, preapproval.get("payer_email"))
-    if suscripcion is not None:
-        return suscripcion, VIA_CORREO
-
+    # Sin coincidencia: se registra el caso (con las tres pistas, para poder atarlo a
+    # mano desde el panel de MP) y NO se inventa una suscripción.
+    logger.info(
+        "MP suscripciones: preapproval %s sin coincidencia por id ni por "
+        "external_reference (external_reference=%s, payer_email=%s); no se vincula",
+        str(preapproval.get("id") or "?")[:64],
+        str(preapproval.get("external_reference") or "-")[:40],
+        str(preapproval.get("payer_email") or "-")[:60])
     return None, None
 
 

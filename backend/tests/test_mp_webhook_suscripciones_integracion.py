@@ -276,10 +276,11 @@ def _preapproval(escenario, status, **extra):
     datos = {
         "id": escenario["preapproval_id"],
         "status": status,
-        # El vínculo por correo es el que se prueba: la suscripción NO tiene
-        # `mp_preapproval_id` todavía.
+        # El vínculo que se prueba es `external_reference` (`sus:<id>`): desde
+        # 2026-12-05 NO hay fallback por `payer_email`, así que la fila se ata con la
+        # referencia que manda el alta de este backend.
         "payer_email": escenario["correo"],
-        "external_reference": None,
+        "external_reference": f"sus:{escenario['suscripcion'].id}",
         "auto_recurring": {"transaction_amount": 44000, "currency_id": "CLP",
                            "frequency": 1, "frequency_type": "months"},
         "date_created": "2026-10-31T09:00:00.000-04:00",
