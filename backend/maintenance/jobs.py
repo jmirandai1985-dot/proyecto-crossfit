@@ -69,7 +69,8 @@ class Job:
 
 # ── El registro ──────────────────────────────────────────────────────────────
 # ORDEN: el mismo de `render.yaml` (los 5 de la auditoría B4, los horarios, la
-# activación de planes, la retención de TEST 6-8, la de PROD 9-11 y los dos nuevos).
+# activación de planes, la retención de TEST 6-8, la de PROD 9-11, los dos nuevos
+# y el marcado diario de vencidos).
 # Al agregar un job: una entrada acá, su `main()` en el módulo y su bloque cron en
 # `render.yaml`. `tests/test_jobs_registry.py` falla si falta cualquiera de los tres.
 JOBS: tuple[Job, ...] = (
@@ -190,6 +191,18 @@ JOBS: tuple[Job, ...] = (
         module="maintenance.reconciliar_renovaciones_mp",
         schedule="20 4 * * *",                  # 01:20 CLT (UTC-3) — diario
         description="Reintenta las renovaciones MP con `renovacion_aplicada=false`.",
+        needs_app=True,
+    ),
+    # 14) Vencidos a DIARIO: `marcar_plan_vencido` sólo corría dentro de
+    #     `mantenimiento_cloud` (días 1 y 15), así que una suscripción que vencía un
+    #     día 2 seguía `activo` —con acceso— hasta el 15. Corre después de
+    #     `activar-planes-prod` (03:01 UTC) para que un plan en cola ya esté activo
+    #     cuando se marcan los vencidos.
+    Job(
+        name="box-crossfit-marcar-vencidos-prod",
+        module="maintenance.marcar_plan_vencido",
+        schedule="5 3 * * *",                   # 00:05 CLT (UTC-3) — diario
+        description="Marca 'vencido' las suscripciones activas cuyo último día pasó.",
         needs_app=True,
     ),
 )

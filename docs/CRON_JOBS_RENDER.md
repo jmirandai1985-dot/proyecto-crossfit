@@ -169,7 +169,8 @@ python -c "import yaml; d=yaml.safe_load(open('render.yaml', encoding='utf-8'));
 #    ('cron', 'box-crossfit-retencion-auditoria-prod'),
 #    ('cron', 'box-crossfit-retencion-anonimizar-prod'),
 #    ('cron', 'box-crossfit-bajas-programadas-prod'),
-#    ('cron', 'box-crossfit-reconciliar-renovaciones-prod')]
+#    ('cron', 'box-crossfit-reconciliar-renovaciones-prod'),
+#    ('cron', 'box-crossfit-marcar-vencidos-prod')]
 ```
 
 `backend/tests/test_jobs_registry.py` valida automáticamente que **cada** `type: cron` de
@@ -536,12 +537,13 @@ un cron: `retencion_cloud` tiene 6 entradas porque son 6 crons con argumentos di
 Agregar un job son **tres** cambios: el `main()` del módulo, la entrada en `JOBS` y el bloque cron
 en `render.yaml`.
 
-### 10.3 Los 2 jobs nuevos
+### 10.3 Los 3 jobs nuevos
 
 | # | Job (`name`) | Schedule (UTC) | Hora CLT | `dockerCommand` | Escribe en PROD |
 |---|---|---|---|---|---|
 | 12 | `box-crossfit-bajas-programadas-prod` | `10 4 * * *` | 01:10 diario | `python -m maintenance.ejecutar_bajas_programadas` | sí |
 | 13 | `box-crossfit-reconciliar-renovaciones-prod` | `20 4 * * *` | 01:20 diario | `python -m maintenance.reconciliar_renovaciones_mp --aplicar` | sí |
+| 14 | `box-crossfit-marcar-vencidos-prod` | `5 3 * * *` | 00:05 diario | `python -m maintenance.marcar_plan_vencido` | sí |
 
 * **Bajas programadas** (migración 097): pasa a `estado='baja'` + `activo=False` a los alumnos cuyo
   `baja_programada_en` ya pasó, y **re-verifica el acceso** antes de hacerlo (si volvió a tener un

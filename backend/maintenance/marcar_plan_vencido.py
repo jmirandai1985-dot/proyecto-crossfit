@@ -22,8 +22,17 @@ Si el negocio quiere baja automática al vencer el plan, es un cambio de
 producto aparte y debe setear los DOS campos de forma consistente
 (`estado='baja'` + `activo=False`, mismo par que el soft delete de
 `usuarios.py`) más `fecha_baja` para los KPIs de churn.
+
+LO CORRE UN CRON DIARIO (auditoría 2026-12): hasta ahora este job sólo se
+ejecutaba dentro de `mantenimiento_cloud` los días 1 y 15 (y en el runner
+`run_daily.py`), así que una suscripción que vencía un día 2 seguía `activo`
+—con acceso— hasta el día 15. Ahora tiene su propio Cron Job de Render
+(`box-crossfit-marcar-vencidos-prod`, todos los días a las 00:05 CLT),
+registrado en `maintenance/jobs.py`.
 """
+import argparse
 import logging
+import sys
 
 from app.core.estados import dia_chile   # el DÍA de una columna timestamptz, en hora de Chile
 from app.db.database import SessionLocal
@@ -68,3 +77,34 @@ def marcar_vencidos():
         return False
     finally:
         db.close()
+
+
+def main(argv=None) -> int:
+    """Punto de entrada CLI del job (contrato único de los Cron Jobs).
+
+    NO tiene argumentos obligatorios: el alcance es GLOBAL (todas las
+    suscripciones `activo` cuyo último día pagado ya pasó), así que un
+    `required=True` sólo obligaría a hardcodear datos en `render.yaml`.
+
+    Exit 0 si el job completó (aunque no hubiera nada que marcar) y 1 si falló,
+    igual que `activar_planes_en_cola`, `ejecutar_bajas_programadas` y
+    `reconciliar_renovaciones_mp`. La lógica NO vive acá: es la MISMA función
+    (`marcar_vencidos`) que llama el paso 2/8 de `run_daily.py`.
+    """
+    parser = argparse.ArgumentParser(
+        description="Marca 'vencido' las suscripciones activas cuyo último día "
+                    "pagado ya pasó (idempotente: sólo mira filas 'activo').")
+    parser.parse_args(argv)
+
+    # Sin `basicConfig` el `logger.info` de la función se pierde (el handler por
+    # defecto sólo emite WARNING+) y Render mostraría un run VERDE sin el conteo
+    # de suscripciones marcadas. Mismo formato que `run_daily.py`.
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+
+    return 0 if marcar_vencidos() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

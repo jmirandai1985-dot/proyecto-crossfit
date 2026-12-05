@@ -8,7 +8,8 @@
 #      + los 3 de RETENCIÓN de TEST (B8) en modo ENSAYO (`DRY_RUN=1`)
 #      + los 3 de RETENCIÓN de PROD (B8) en modo ENSAYO (`DRY_RUN=1`)
 #      + la baja programada diaria (migración 097, 01:10 CLT) y la reconciliación
-#        diaria de renovaciones de Mercado Pago (01:20 CLT) = 15 `type: cron`.
+#        diaria de renovaciones de Mercado Pago (01:20 CLT)
+#      + el marcado DIARIO de planes vencidos (hallazgo #14, 00:05 CLT) = 16 `type: cron`.
 # Todos los crons corren la MISMA imagen (`backend/Dockerfile.jobs`), que copia
 # `app/`, `shared/` y `maintenance/` completos y valida en el build que cada módulo
 # del registro `backend/maintenance/jobs.py` importe y exponga `main()`.
@@ -498,6 +499,39 @@ services:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: DATABASE_URL
+        sync: false
+
+  # ─────────────────────────────────────────────────────────────
+  # 14) VENCIDOS A DIARIO (auditoría 2026-12, hallazgo #14)
+  # ─────────────────────────────────────────────────────────────
+  # `marcar_plan_vencido` sólo corría dentro de `box-crossfit-mantenimiento-prod`
+  # (días 1 y 15): una suscripción que vencía un día 2 seguía `activo` —y daba
+  # acceso— hasta el 15. Este cron la marca TODOS los días.
+  #
+  # Misma estructura que `box-crossfit-activar-planes-prod` (# 5c): imagen única,
+  # `ENVIRONMENT=production` fijo y `DATABASE_URL` como secreto del servicio
+  # (`sync: false`) — escribe con el rol de escritura de la APP, no con `MAINT_DB_URL`.
+  #
+  # Horario: 03:05 UTC (00:05 CLT), 4 min DESPUÉS de `activar-planes-prod` (03:01):
+  # el plan en cola del alumno ya está activo cuando se marcan los vencidos, así que
+  # no se marca como vencido un plan que se renovó esa misma madrugada. Y queda
+  # lejos de las bajas programadas (04:10) y de la reconciliación MP (04:20).
+  - type: cron
+    name: box-crossfit-marcar-vencidos-prod
+    runtime: docker
+    plan: starter
+    region: oregon
+    schedule: "5 3 * * *"                       # 00:05 CLT (UTC-3) — diario
+    dockerfilePath: backend/Dockerfile.jobs
+    dockerContext: backend
+    dockerCommand: python -m maintenance.marcar_plan_vencido
+    envVars:
+      # Sin ENVIRONMENT=production, app/core/config.py cae al fail-safe de TEST
+      # (intenta cargar .env.test, que no existe en la imagen). No es un secreto.
+      - key: ENVIRONMENT
+        value: production
+      # Se pega en el dashboard de Render (Environment → Secret Files/Vars).
       - key: DATABASE_URL
         sync: false
 
