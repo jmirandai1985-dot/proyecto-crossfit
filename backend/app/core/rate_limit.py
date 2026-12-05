@@ -19,6 +19,14 @@ limiter = Limiter(key_func=get_remote_address)
 LIMIT_LOGIN = "5/minute"          # fuerza bruta de login
 LIMIT_REGISTRO = "5/hour"          # abuso de registro masivo
 LIMIT_CRITICO = "30/minute"        # cambios sensibles (pagos/aprobaciones)
+# Webhooks de Mercado Pago (`/pagos/webhook/mercadopago` y `/mp/webhook`): NO son
+# tráfico de usuario (hallazgo #27). Mercado Pago manda los avisos desde SUS IPs,
+# reintenta cada 15 min y, en una campaña de cobros recurrentes, puede notificar
+# decenas de suscripciones en segundos desde la misma IP. Con `LIMIT_CRITICO`
+# (30/min) el endpoint respondía 429 y el aviso no se aplicaba hasta la
+# reconciliación del día siguiente. Límite PROPIO y mucho más alto: el de los demás
+# endpoints no se toca.
+LIMIT_WEBHOOK_MP = "300/minute"
 # POST /reservas: es un write del ALUMNO, no del admin, y detrás de una misma IP
 # puede estar todo un box reservando la clase de las 19:00 (NAT de la sede/WiFi
 # compartido). El límite es anti-abuso (un token filtrado no puede barrer clases

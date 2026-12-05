@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from app.api.v1 import mp_webhook as mp_webhook_api
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_full_access
-from app.core.rate_limit import LIMIT_CRITICO, limiter
+from app.core.rate_limit import LIMIT_CRITICO, LIMIT_WEBHOOK_MP, limiter
 from app.db.database import get_db
 from app.models.pago import Pago
 from app.models.pago import PagoEvento  # noqa: F401  (tipo del evento del webhook)
@@ -268,6 +268,7 @@ def cancelar_pago(
 
 
 @router.post("/webhook/mercadopago")
+@limiter.limit(LIMIT_WEBHOOK_MP)
 def webhook_mercadopago(
     request: Request,
     db: Session = Depends(get_db),

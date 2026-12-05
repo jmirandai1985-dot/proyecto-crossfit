@@ -55,7 +55,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.rate_limit import LIMIT_CRITICO, limiter
+from app.core.rate_limit import LIMIT_WEBHOOK_MP, limiter
 from app.db.database import get_db
 from app.services import mercadopago_cliente as mp
 from app.services import pagos
@@ -371,7 +371,7 @@ def _procesar_pago(db: Session, request: Request, *, recurso_id: str,
 
 
 @router.post("/webhook")
-@limiter.limit(LIMIT_CRITICO)
+@limiter.limit(LIMIT_WEBHOOK_MP)
 def webhook_suscripciones(
     request: Request,
     tipo_query: Optional[str] = Query(None, alias="type"),
