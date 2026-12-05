@@ -52,6 +52,15 @@ ESTADOS_FINALES = ("aprobado", "reembolsado", "expirado")
 # firmado es el del ENVÍO. 300 s alcanza de sobra y acota el replay.
 TOLERANCIA_FIRMA_SEGUNDOS = 300
 
+# Timeout EXPLÍCITO de cada llamada al SDK (hallazgo #17 de la auditoría de pago
+# recurrente). Equivale a los 10_000 ms que se pidieron: el SDK fijado
+# (`mercadopago==3.6.0`) recibe `request_options` como objeto `RequestOptions` y
+# mide el timeout en SEGUNDOS (`connection_timeout`, float; su default son 60 s).
+# Sin esto, una llamada que MP no contesta deja el worker colgado hasta 60 s por
+# reintento (con `max_retries` propio del SDK) y el webhook —que MP corta a los
+# 22 s— termina en timeouts repetidos en vez de fallar rápido.
+TIMEOUT_LLAMADA_SEGUNDOS = 10.0
+
 # Medios que se excluyen en el Bazar. `ticket` (efectivo en kiosco) se acredita
 # días después: el pedido ya venció y el stock se devolvió, así que el pago
 # entraría "tarde" y habría que reponer stock a mano.
@@ -162,6 +171,19 @@ def _sdk(access_token: str):
     sdk = mercadopago.SDK(access_token)
     _SDK_CACHE[access_token] = sdk
     return sdk
+
+
+def _opciones_request():
+    """`RequestOptions` con el timeout explícito, para UNA llamada al SDK.
+
+    Se arma por llamada (el SDK escribe el access token sobre el objeto, así que
+    no se comparte) y se importa perezosamente por la misma razón que el SDK: un
+    entorno sin `mercadopago` instalado tiene que poder importar este módulo.
+    Ver `TIMEOUT_LLAMADA_SEGUNDOS`.
+    """
+    from mercadopago.config import RequestOptions
+
+    return RequestOptions(connection_timeout=TIMEOUT_LLAMADA_SEGUNDOS)
 
 
 def _url_retorno(config: dict, pago_id: int) -> dict:
@@ -385,7 +407,8 @@ def crear_preapproval(*, suscripcion_id: int, motivo: str, email: str,
         preapproval["back_url"] = back_url
 
     try:
-        respuesta = sdk.preapproval().create(preapproval)
+        respuesta = sdk.preapproval().create(preapproval,
+                                             request_options=_opciones_request())
     except Exception as error:  # el SDK puede levantar sus propias excepciones
         logger.warning("MP: fallo al crear el preapproval de la suscripción %s: %s",
                        suscripcion_id, type(error).__name__)
@@ -418,7 +441,8 @@ def leer_preapproval(preapproval_id) -> dict:
     config = configuracion()
     sdk = _sdk(config["access_token"])
     try:
-        respuesta = sdk.preapproval().get(str(preapproval_id))
+        respuesta = sdk.preapproval().get(
+            str(preapproval_id), request_options=_opciones_request())
     except Exception as error:
         logger.warning("MP: fallo al leer el preapproval %s: %s",
                        preapproval_id, type(error).__name__)
@@ -450,7 +474,8 @@ def cancelar_preapproval(preapproval_id) -> dict:
     sdk = _sdk(config["access_token"])
     try:
         respuesta = sdk.preapproval().update(
-            str(preapproval_id), {"status": "cancelled"})
+            str(preapproval_id), {"status": "cancelled"},
+            request_options=_opciones_request())
     except Exception as error:  # el SDK puede levantar sus propias excepciones
         logger.warning("MP: fallo al cancelar el preapproval %s: %s",
                        preapproval_id, type(error).__name__)
@@ -479,7 +504,8 @@ def leer_pago(payment_id) -> dict:
     config = configuracion()
     sdk = _sdk(config["access_token"])
     try:
-        respuesta = sdk.payment().get(str(payment_id))
+        respuesta = sdk.payment().get(
+            str(payment_id), request_options=_opciones_request())
     except Exception as error:
         logger.warning("MP: fallo al leer el pago %s: %s",
                        payment_id, type(error).__name__)
