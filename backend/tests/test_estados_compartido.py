@@ -169,8 +169,12 @@ def test_f_las_tres_imagenes_docker_copian_shared():
 
     Las tres dejan el paquete en el MISMO lugar (`shared/` bajo el WORKDIR `/app`), pero la ruta
     de ORIGEN depende del contexto del build:
-      * `backend/Dockerfile` y `backend/Dockerfile.cron` → contexto `backend/` (docker-compose /
-        build hook) ⇒ `COPY shared/ shared/` y `COPY shared/estados.py`.
+      * `backend/Dockerfile` → contexto `backend/` (docker-compose / build hook) ⇒
+        `COPY shared/ shared/`.
+      * `backend/Dockerfile.jobs` (la imagen **única** de los Cron Jobs: render.yaml →
+        `dockerfilePath: backend/Dockerfile.jobs`, `dockerContext: backend`) ⇒ `COPY shared/
+        ./shared/` y además `COPY app/ ./app/`: copia los TRES directorios completos (`app/`,
+        `shared/`, `maintenance/`), así que ningún módulo de job puede quedar afuera de la imagen.
       * `Dockerfile.render` (raíz; el del Web Service de Render: render.yaml → `dockerfilePath:
         Dockerfile.render`, `dockerContext: .`) ⇒ `COPY backend/shared/ shared/`.
 
@@ -179,13 +183,15 @@ def test_f_las_tres_imagenes_docker_copian_shared():
     `app.core.estados`).
     """
     web = (RAIZ / "Dockerfile").read_text(encoding="utf-8-sig")
-    cron = (RAIZ / "Dockerfile.cron").read_text(encoding="utf-8-sig")
+    jobs = (RAIZ / "Dockerfile.jobs").read_text(encoding="utf-8-sig")
     render = _dockerfile_render()
 
     assert "COPY shared/ shared/" in web
-    assert "COPY shared/__init__.py" in cron and "COPY shared/estados.py" in cron
+    # Imagen única de los Cron Jobs: `shared/` sigue viajando y la app TAMBIÉN (los jobs con
+    # `needs_app=True` —bajas programadas, renovaciones MP, planes en cola— la importan).
+    assert "COPY shared/" in jobs
+    assert "COPY app/" in jobs
     assert "COPY backend/shared/ shared/" in render
-    assert "COPY app/" not in cron          # invariante: la imagen del job no lleva la app
 
 
 def _labels_del_enum_suscripcion(rel: str) -> set:
