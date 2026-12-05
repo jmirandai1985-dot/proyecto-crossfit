@@ -150,6 +150,7 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import (
     EstadoSuscripcion, Suscripcion, es_suscripcion_pendiente_duplicada,
 )
+from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
 from app.core.config import settings
 from app.core.estados import ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
@@ -634,6 +635,72 @@ def renovacion_aplicada(pago: Pago) -> bool:
     return estado_renovacion(pago) == RENOVACION_APLICADA
 
 
+def _registrar_ingreso_cobro(db: Session, pago: Pago,
+                             suscripcion: Suscripcion) -> bool:
+    """Ingreso en caja del cobro recurrente APROBADO (hallazgo #4). NO commitea.
+
+    Se escribe en la MISMA transacción del cobro: `procesar_cobro` guarda el pago
+    y este ingreso con el mismo `commit`, así que o quedan los dos o no queda
+    ninguno (nunca un cobro cobrado que no llegó a la caja, ni un ingreso de un
+    pago que no se registró).
+
+    POR QUÉ FALTABA: el cobro mensual de MP se registraba en `pagos`, pero la caja
+    (`transacciones_financieras`) se escribía sólo en la aprobación manual
+    (`services/aprobacion_planes.activar_plan`) y en el alta del mesón
+    (`POST /suscripciones`). Un plan renovado por débito automático no aparecía en
+    los reportes de ingreso.
+
+    IDEMPOTENTE por `external_reference` del cobro (`ap:<id de MP>`, UNIQUE en
+    `pagos`): la referencia viaja en la `descripcion` —la tabla no tiene columna
+    propia y el esquema NO se toca— y se busca con `contains(..., autoescape=True)`
+    antes de insertar, así un reintento del mismo aviso (o la reconciliación) no
+    duplica el ingreso.
+
+    Devuelve True si insertó la fila.
+    """
+    referencia = str(getattr(pago, "external_reference", "") or "").strip()
+    if not referencia:
+        return False
+    monto = int(pago.monto_clp or 0)
+    if monto <= 0:
+        return False
+
+    ya_existe = (
+        db.query(TransaccionFinanciera.id)
+        .filter(
+            TransaccionFinanciera.tenant_id == pago.tenant_id,
+            TransaccionFinanciera.categoria == "membresia",
+            TransaccionFinanciera.referencia_tipo == "suscripcion",
+            TransaccionFinanciera.descripcion.contains(referencia, autoescape=True),
+        )
+        .first()
+    )
+    if ya_existe is not None:
+        logger.info(
+            "MP suscripciones: el cobro %s ya tenía su ingreso en caja "
+            "(transacción #%s); no se duplica", referencia,
+            getattr(ya_existe, "id", "?"))
+        return False
+
+    db.add(TransaccionFinanciera(
+        tenant_id=pago.tenant_id,
+        tipo="ingreso",
+        categoria="membresia",
+        monto=monto,
+        # La `external_reference` va acá porque es la ÚNICA clave de idempotencia
+        # disponible sin migración (ver el docstring).
+        descripcion=(f"Cobro recurrente MP {referencia} "
+                     f"(suscripción #{suscripcion.id})"),
+        referencia_tipo="suscripcion",
+        referencia_id=suscripcion.id,
+        fecha=hoy_santiago(),
+    ))
+    logger.info(
+        "MP suscripciones: ingreso registrado para el cobro %s ($%s CLP, "
+        "suscripción #%s)", referencia, monto, suscripcion.id)
+    return True
+
+
 def _marcar_renovacion(pago: Pago, *, aplicada: bool,
                        error: Optional[str] = None) -> None:
     """Deja la marca de la renovación en `pagos.detalle_json`. NO commitea.
@@ -676,10 +743,13 @@ def _marcar_comprobante(pago: Pago, *, enviado: bool = True) -> None:
 def procesar_cobro(db: Session, cobro: dict) -> str:
     """Registra un `authorized_payment` (cobro recurrente) en `pagos`.
 
-    No crea `transacciones_financieras` a propósito: la caja se sigue escribiendo por
-    la MISMA ruta que la aprobación manual (`services/aprobacion_planes.activar_plan`),
-    y un cobro recurrente no activa un plan nuevo. Queda como pendiente para
-    producción (ver el reporte): hoy el cobro se registra y se ve en `pagos`.
+    El cobro APROBADO escribe también su ingreso en la caja
+    (`transacciones_financieras`, `categoria='membresia'`,
+    `referencia_tipo='suscripcion'`) en la MISMA transacción del pago, y de forma
+    IDEMPOTENTE por `external_reference` (`_registrar_ingreso_cobro`, hallazgo #4).
+    Antes la caja sólo se escribía en la aprobación manual y en el alta del mesón,
+    así que un plan renovado por débito automático no aparecía en los reportes de
+    ingreso.
 
     Lo que SÍ hace, además de registrar el cobro: la PRIMERA vez que el cobro queda
     `aprobado` aplica el periodo nuevo completo (`renovar_cobro_aprobado`): corre
@@ -783,6 +853,11 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             # snapshot de MP, así que la marca se vuelve a poner (si no, un reintento
             # mandaría el comprobante otra vez).
             _marcar_comprobante(existente, enviado=True)
+        if estado == "aprobado" and not ya_pagado:
+            # Hallazgo #4: el ingreso en caja se escribe en ESTA transacción (la del
+            # cobro), la primera vez que el cobro queda aprobado. Idempotente por
+            # `external_reference`: el reintento del aviso no lo duplica.
+            _registrar_ingreso_cobro(db, existente, suscripcion)
         # 1a) El estado del COBRO se guarda en su transacción, ANTES de renovar.
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
@@ -819,6 +894,11 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         # Nace PENDIENTE de renovación: si el proceso muere antes de aplicarla, la
         # conciliación diaria igual lo encuentra con `renovacion_aplicada = false`.
         _marcar_renovacion(pago, aplicada=False)
+        # Hallazgo #4: el ingreso en caja va en la MISMA transacción del cobro
+        # (`db.commit()` de abajo). Si el INSERT choca por el UNIQUE de
+        # `external_reference` (otra ejecución del mismo aviso), el rollback se
+        # lleva también este ingreso: nunca queda plata contada dos veces.
+        _registrar_ingreso_cobro(db, pago, suscripcion)
     db.add(pago)
     try:
         # 1a) El PAGO se guarda en SU PROPIA transacción: se responde 200 por él pase
