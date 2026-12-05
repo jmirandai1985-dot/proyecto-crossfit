@@ -25,7 +25,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.api.v1 import kpis                                  # noqa: E402
-from app.core.dependencies import get_current_user            # noqa: E402
+from app.core.dependencies import get_current_admin            # noqa: E402
 
 RAIZ = BACKEND.parent
 
@@ -73,11 +73,12 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
     assert "ids_prueba_mes" not in datos
 
 
-def test_la_ruta_exige_el_token_del_usuario():
+def test_la_ruta_exige_el_token_del_admin():
+    """Contrato de auth de `/mes-en-curso`: SÓLO administradores (fix 2026-12-05)."""
     ruta = next(r for r in kpis.router.routes
                 if getattr(r, "path", "").endswith("/mes-en-curso"))
     dependencias = [d.call for d in ruta.dependant.dependencies]
-    assert get_current_user in dependencias
+    assert get_current_admin in dependencias
     assert ruta.methods == {"GET"}, "es sólo lectura: no escribe monthly_kpis"
 
 

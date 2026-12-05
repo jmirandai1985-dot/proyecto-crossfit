@@ -17,8 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.core.dependencies import (get_current_admin, get_current_user,
-                                   require_bi_desbloqueada)
+from app.core.dependencies import get_current_admin, require_bi_desbloqueada
 from app.core.estados import dia_chile       # el DÍA de Chile (no el de la sesión de Postgres)
 from app.models.churn_gestion import ChurnGestion
 from app.models.daily_kpis import DailyKpi
@@ -440,8 +439,9 @@ def get_estado_bi(
 @router.get("/diario")
 def get_kpis_diario(
     fecha: date = Query(None, description="Fecha específica (YYYY-MM-DD); default: hoy"),
+    # El ROL se valida antes de pedir la sesión: un alumno recibe 403 sin abrir conexión.
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """KPIs del día para la pestaña DIARIA."""
     tenant_id = current_user["tenant_id"]
@@ -475,8 +475,8 @@ def get_kpis_diario(
 def get_kpis_mensual(
     year: int = Query(..., description="Año (YYYY)"),
     month: int = Query(..., description="Mes (1-12)"),
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """KPIs del mes para la pestaña MENSUAL."""
     tenant_id = current_user["tenant_id"]
@@ -521,8 +521,8 @@ def get_kpis_mensual(
 # ── 2b) GET /api/v1/kpis/mensual/periodos (selector de la pestaña MENSUAL) ───
 @router.get("/mensual/periodos")
 def get_kpis_mensual_periodos(
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """Meses del tenant que tienen fila en `monthly_kpis`, con su `default`.
 
@@ -579,8 +579,8 @@ def get_kpis_mensual_periodos(
 # ── 2c) GET /api/v1/kpis/mes-en-curso (tarjetas del Dashboard) ─────────────
 @router.get("/mes-en-curso")
 def get_kpis_mes_en_curso(
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """KPIs del MES EN CURSO (hoy en Chile), calculados EN VIVO.
 
@@ -695,9 +695,11 @@ def _meta_serie(serie: dict) -> dict:
     return {k: serie[k] for k in ("promedio", "observaciones", "disponible")}
 
 
-@router.get("/estacionalidad")
+@router.get("/estacionalidad", dependencies=[Depends(get_current_admin)])
 def get_estacionalidad(
     db: Session = Depends(get_db),
+    # `get_current_admin` (en el decorador) se resuelve ANTES que esta guarda: un
+    # alumno recibe 403 y nunca llega al chequeo del BI.
     # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
     current_user: dict = Depends(require_bi_desbloqueada),
 ):
@@ -806,8 +808,10 @@ def get_predictions_churn(
     solo_activos: bool = Query(
         False, description="Si true, la lista sólo incluye alumnos con "
                            "suscripción vigente hoy (misma base que Alumnos activos)."),
+    # CHURN es BI del box: EXCLUSIVO de administradores. El rol se valida antes de
+    # pedir la sesión (un alumno recibe 403 sin abrir conexión).
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """Predicciones de CHURN del box (array + conteos por nivel).
 
@@ -1032,10 +1036,11 @@ def actualizar_estado_gestion_churn(
 
 
 # ── 4) GET /api/v1/kpis/forecast (BI - FORECAST) ─────────────────────────────
-@router.get("/forecast")
+@router.get("/forecast", dependencies=[Depends(get_current_admin)])
 def get_predictions_forecast(
     meses: int = Query(3, description="Cuántos meses proyectar (default 3)"),
     db: Session = Depends(get_db),
+    # `get_current_admin` (decorador) corre ANTES: un alumno recibe 403, no 423.
     # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
     current_user: dict = Depends(require_bi_desbloqueada),
 ):
@@ -1077,9 +1082,10 @@ BLOQUES_HORARIOS = (
 # (ingresos netos del mes / alumnos activos; la misma definición que muestra
 # Reportes.jsx) y se reusa desde el frontend, que compone el LTV:
 #     LTV = ARPU × vida_promedio_meses
-@router.get("/financiero")
+@router.get("/financiero", dependencies=[Depends(get_current_admin)])
 def get_financiero(
     db: Session = Depends(get_db),
+    # `get_current_admin` (decorador) corre ANTES: un alumno recibe 403, no 423.
     # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
     current_user: dict = Depends(require_bi_desbloqueada),
 ):
@@ -1275,9 +1281,10 @@ def get_financiero(
 
 
 # ── 7) GET /api/v1/kpis/bloques-horarios (BI - pico vs valle) ────────────────
-@router.get("/bloques-horarios")
+@router.get("/bloques-horarios", dependencies=[Depends(get_current_admin)])
 def get_bloques_horarios(
     db: Session = Depends(get_db),
+    # `get_current_admin` (decorador) corre ANTES: un alumno recibe 403, no 423.
     # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
     current_user: dict = Depends(require_bi_desbloqueada),
 ):
@@ -1369,9 +1376,10 @@ def get_bloques_horarios(
 
 
 # ── 8) GET /api/v1/kpis/cohortes (BI - retención por cohorte) ────────────────
-@router.get("/cohortes")
+@router.get("/cohortes", dependencies=[Depends(get_current_admin)])
 def get_cohortes(
     db: Session = Depends(get_db),
+    # `get_current_admin` (decorador) corre ANTES: un alumno recibe 403, no 423.
     # BI exclusivo: 423 mientras dure la ventana de 6 meses desde la 1ª activación.
     current_user: dict = Depends(require_bi_desbloqueada),
 ):

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from app.db.database import get_db
 from typing import Optional
 from app.models.usuario import Usuario
-from app.core.dependencies import get_current_admin, get_current_user
+from app.core.dependencies import get_current_admin
 from app.utils.santiago import hoy_santiago   # HOY en Chile (la TZ del proceso es UTC)
 
 router = APIRouter()
@@ -18,8 +18,9 @@ router = APIRouter()
 @router.get("/{tenant_id}/ocupacion-hoy")
 def ocupacion_hoy(
     tenant_id: Optional[int] = None,
+    # El rol se valida antes de pedir la sesión: un alumno recibe 403 sin abrir conexión.
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """Devuelve las clases de HOY de CrossFit/Levantamiento Olimpico con coach.
     Requiere usuario autenticado. 🔒 SEGURIDAD: tenant_id del token (el path param se ignora)."""

@@ -6,7 +6,7 @@
   mecanismo que `app/api/v1/ml.py`, del que se IMPORTAN los helpers: no se
   duplica la lógica de auth ni el mapeo de errores).
 - `GET  /api/v1/segmentacion`: resumen para el panel (conteos por arquetipo,
-  fecha del modelo). Auth: token del usuario (`get_current_user`).
+  fecha del modelo). Auth: token de administrador (`get_current_admin`).
 
 La lógica de dominio vive en `ml/segmentacion.py` y la persistencia en
 `ml/persistencia.py`; acá solo se orquesta y se traduce a HTTP.
@@ -19,7 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.v1.ml import _clasificar_error, _verificar_api_key_n8n
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_admin
 from app.db.database import get_db
 from app.models.segmentacion_alumno import SegmentacionAlumno
 from app.models.usuario import RolUsuario, Usuario
@@ -98,8 +98,10 @@ def reentrenar_segmentacion(
 
 @router.get("")
 def resumen_segmentacion(
+    # Segmentación del box: EXCLUSIVO de administradores. El rol se valida antes de
+    # pedir la sesión (un alumno recibe 403 sin abrir conexión).
+    current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
 ):
     """Resumen de la segmentación vigente del box (conteos por arquetipo).
 
