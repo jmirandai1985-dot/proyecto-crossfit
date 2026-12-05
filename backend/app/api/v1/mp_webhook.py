@@ -60,6 +60,7 @@ from app.db.database import get_db
 from app.services import mercadopago_cliente as mp
 from app.services import pagos
 from app.services import suscripciones_mp
+from app.utils.santiago import ahora_santiago
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,12 @@ TOPICO_PAGO = "payment"
 # (`preapproval` / `authorized_payments`). Los procesan los DOS endpoints de
 # webhook con el MISMO camino y la MISMA firma (ver `procesar_aviso_suscripcion`).
 TOPICOS_SUSCRIPCION = TOPICOS_PREAPPROVAL | {TOPICO_COBRO}
+
+# `pagos_eventos.tipo` es VARCHAR(30) y `subscription_authorized_payment` mide 31
+# caracteres: la BITÁCORA guarda el topic recortado (es una columna de log; el
+# `tipo` completo se usa para decidir y viaja entero en el log). Recortar acá es
+# preferible a una migración para un campo de auditoría.
+LARGO_TIPO_BITACORA = 30
 
 
 # Forma de un id de MP. Se valida ANTES de armar la URL: el id viene del body de un
@@ -208,6 +215,70 @@ def _validar_firma(request: Request, recurso_id: str, etiqueta: str) -> Optional
     return x_request_id
 
 
+def _tipo_bitacora(tipo) -> Optional[str]:
+    """Topic como entra en `pagos_eventos.tipo` (VARCHAR(30)); `None` si viene vacío."""
+    return (str(tipo or "").strip()[:LARGO_TIPO_BITACORA]) or None
+
+
+def _registrar_bitacora(db: Session, *, notificacion_id: Optional[str],
+                        tipo: Optional[str], recurso_id: Optional[str],
+                        request_id: Optional[str],
+                        ts_header: Optional[str]):
+    """Anota el aviso de suscripción en `pagos_eventos` (helper de `services/pagos`).
+
+    Hallazgo #15: hasta acá los avisos de `preapproval` / `authorized_payment` NO
+    dejaban ninguna fila en la bitácora (sólo log), así que no había forma de
+    auditar qué llegó, con qué firma y qué se hizo con eso.
+
+    Es BEST-EFFORT: la bitácora no puede tumbar el aviso del dinero. Si no hay
+    `notificacion_id` (MP no lo mandó) o el `UNIQUE` dice que ya está anotado, el
+    helper devuelve `None` y el aviso se procesa igual —el estado y los cobros ya
+    son idempotentes por su cuenta—.
+
+    Se guarda `firma_valida=True` porque sólo se llama después de validar la
+    firma, más el `recurso_id` (`data.id`) y, al cerrar, el `resultado`
+    (`_cerrar_bitacora`).
+    """
+    if not notificacion_id:
+        return None
+    try:
+        return pagos.registrar_evento(
+            db, notificacion_id=notificacion_id, tipo=_tipo_bitacora(tipo),
+            recurso_id=(str(recurso_id)[:64] if recurso_id else None),
+            firma_valida=True, request_id=request_id, ts_header=ts_header)
+    except Exception as error:  # noqa: BLE001 - la bitácora es best-effort
+        try:
+            db.rollback()
+        except Exception:  # pragma: no cover - la sesión ya está rota
+            pass
+        logger.warning(
+            "Webhook MP (%s): no se pudo anotar el aviso %s en pagos_eventos (%s)",
+            tipo or "?", str(notificacion_id)[:64], type(error).__name__)
+        return None
+
+
+def _cerrar_bitacora(db: Session, evento, resultado: str,
+                     procesado: bool = True) -> None:
+    """Cierra la fila de `pagos_eventos` con el `resultado` real del aviso.
+
+    `procesado=False` deja `procesado_en` en NULL: la fila queda visible como
+    pendiente (es lo que hace `services/pagos` con un aviso que no se pudo aplicar).
+    """
+    if evento is None:
+        return
+    try:
+        evento.resultado = str(resultado or "")[:40]
+        if procesado:
+            evento.procesado_en = ahora_santiago()
+        db.commit()
+    except Exception as error:  # noqa: BLE001 - best-effort
+        db.rollback()
+        logger.warning(
+            "Webhook MP: no se pudo cerrar el aviso %s de pagos_eventos (%s)",
+            str(getattr(evento, "notificacion_id", "?"))[:64],
+            type(error).__name__)
+
+
 def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
                                recurso_id: Optional[str],
                                notificacion_id: Optional[str] = None,
@@ -231,8 +302,11 @@ def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
     `no_leido`, `error`, `ignorado`, ...). Nunca lanza: MP corta a los 22 s y
     reintenta cada 15 min.
 
-    `notificacion_id`, `request_id` y `ts_header` son la traza del aviso (los usa
-    la bitácora de `pagos_eventos`, ver `docs/…` / hallazgo #15).
+    Hallazgo #15: CADA aviso deja su fila en `pagos_eventos` (helper de
+    `services/pagos.registrar_evento`): `firma_valida=True`, el `recurso_id`
+    (`data.id`), el `request_id`/`ts` del encabezado y, al terminar, el
+    `resultado` real. Si no hay `notificacion_id` o la bitácora falla, el aviso se
+    procesa igual (es best-effort).
     """
     if tipo not in TOPICOS_SUSCRIPCION:
         logger.info("Webhook MP (%s): topic sin nada que leer; se ignora",
@@ -244,6 +318,10 @@ def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
         logger.info("Webhook MP (%s): sin data.id válido; se ignora", tipo or "?")
         return "ignorado"
 
+    evento = _registrar_bitacora(
+        db, notificacion_id=notificacion_id, tipo=tipo, recurso_id=recurso_id,
+        request_id=request_id, ts_header=ts_header)
+
     if tipo in TOPICOS_PREAPPROVAL:
         recurso = _leer_preapproval(recurso_id)
     else:
@@ -251,6 +329,7 @@ def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
 
     if recurso is None:
         # MP no lo pudo confirmar (id de prueba, 401, timeout...): 200 y afuera.
+        _cerrar_bitacora(db, evento, "no_leido")
         return "no_leido"
 
     try:
@@ -263,9 +342,12 @@ def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
         logger.exception(
             "Webhook MP (%s): fallo al aplicar el aviso %s",
             tipo, str(recurso_id)[:64])
+        # `procesado_en` queda NULL: la fila se ve como pendiente en la bitácora.
+        _cerrar_bitacora(db, evento, "error", procesado=False)
         return "error"
 
     logger.info("Webhook MP (%s): %s -> %s", tipo, str(recurso_id)[:64], resultado)
+    _cerrar_bitacora(db, evento, resultado)
     return resultado
 
 

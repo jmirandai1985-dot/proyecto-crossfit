@@ -450,7 +450,13 @@ def test_preapproval_sin_suscripcion_asociada_no_escribe_nada(monkeypatch):
 
 
 def test_si_la_base_falla_responde_200_y_hace_rollback(monkeypatch):
-    """Un error REAL de base no se propaga a MP (reintentar no lo arregla)."""
+    """Un error REAL de base no se propaga a MP (reintentar no lo arregla).
+
+    El rollback es lo que hay que ver: la sesión queda limpia después del fallo.
+    Desde el hallazgo #15 el aviso también se anota en `pagos_eventos` (helper de
+    `services/pagos`, best-effort) y ese intento revierte su propia unidad de
+    trabajo, así que puede haber MÁS de un rollback en la misma petición.
+    """
     _mock_mp(monkeypatch, status=200, cuerpo=_preapproval("authorized"))
     sesion = _SesionFalsa(suscripcion=_suscripcion(), falla_commit=True)
 
@@ -460,7 +466,7 @@ def test_si_la_base_falla_responde_200_y_hace_rollback(monkeypatch):
 
     assert respuesta.status_code == 200
     assert respuesta.json() == {"ok": True, "resultado": "error"}
-    assert sesion.rollbacks == 1
+    assert sesion.rollbacks >= 1
 
 
 # ── 2. Reglas de estado (servicio, sin base) ────────────────────────────────
