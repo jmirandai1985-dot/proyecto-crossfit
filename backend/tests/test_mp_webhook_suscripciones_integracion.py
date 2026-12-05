@@ -1084,3 +1084,94 @@ def test_un_aviso_con_firma_alterada_responde_401(cliente):
 
     assert intacta.status_code == 200, intacta.text
     assert intacta.json() == {"ok": True, "resultado": "no_leido"}
+
+
+# ── Hallazgo #23: los topics de SUSCRIPCIÓN por los DOS endpoints ────────────
+# En el panel de Mercado Pago la URL de notificación se configura UNA sola vez por
+# aplicación: el aviso de una suscripción tiene que aplicarse igual si esa URL es
+# la de cobros (`/pagos/webhook/mercadopago`) o la de suscripciones
+# (`/mp/webhook`). Los dos validan la MISMA firma HMAC (real, sin parchear).
+ENDPOINTS_SUSCRIPCION = ("/api/v1/mp/webhook",
+                         "/api/v1/pagos/webhook/mercadopago")
+
+
+def _avisar_en(cliente, camino, topic, recurso_id):
+    """POST del aviso firmado al endpoint indicado (mismo body y misma firma)."""
+    return cliente.post(
+        f"{camino}?type={topic}&data.id={recurso_id}",
+        json={"id": f"notif-{topic[:3]}-{recurso_id}", "type": topic,
+              "data": {"id": recurso_id}},
+        headers=_firmar_aviso(recurso_id))
+
+
+def _resultado(respuesta) -> str:
+    """El resultado viaja como `resultado` (mp) o como `status` (pagos)."""
+    cuerpo = respuesta.json()
+    return cuerpo.get("resultado") or cuerpo.get("status")
+
+
+@pytest.mark.parametrize("camino", ENDPOINTS_SUSCRIPCION)
+def test_el_aviso_de_preapproval_se_aplica_por_los_dos_endpoints(
+        cliente, db, crear_escenario, camino):
+    """`subscription_preapproval` `authorized`: estado + vínculo, dé igual la URL."""
+    escenario = crear_escenario()
+    preapproval_id = escenario["preapproval_id"]
+    RESPUESTAS[f"/preapproval/{preapproval_id}"] = _preapproval(
+        escenario, "authorized")
+
+    respuesta = _avisar_en(cliente, camino, "subscription_preapproval",
+                           preapproval_id)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert _resultado(respuesta) == "actualizada"
+    suscripcion = _suscripcion(db, escenario["suscripcion"].id)
+    assert suscripcion.estado is EstadoSuscripcion.activo
+    assert suscripcion.mp_preapproval_id == preapproval_id
+
+
+@pytest.mark.parametrize("camino", ENDPOINTS_SUSCRIPCION)
+def test_el_aviso_de_cobro_se_registra_por_los_dos_endpoints(
+        cliente, db, crear_escenario, camino):
+    """`subscription_authorized_payment`: UN pago por cobro, dé igual la URL."""
+    escenario = crear_escenario(estado=EstadoSuscripcion.activo,
+                                con_preapproval=True)
+    cobro_id = escenario["cobro_id"]
+    RESPUESTAS[f"/authorized_payments/{cobro_id}"] = _cobro(escenario)
+
+    respuesta = _avisar_en(cliente, camino, "subscription_authorized_payment",
+                           cobro_id)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert _resultado(respuesta) == "cobro_registrado"
+    pagos = _pagos(db, escenario["usuario"].id)
+    assert len(pagos) == 1
+    assert pagos[0].external_reference == f"ap:{cobro_id}"
+
+
+@pytest.mark.parametrize("camino", ENDPOINTS_SUSCRIPCION)
+def test_un_payment_de_cobro_recurrente_sin_fila_queda_desconocido(
+        cliente, db, crear_escenario, monkeypatch, camino):
+    """`payment` de un cobro mensual que no está en `pagos`: 'desconocido', sin error.
+
+    El cobro recurrente se registra por `subscription_authorized_payment`
+    (`ap:<id>`); si MP manda también el `payment` suelto y no hay fila que lo
+    reclame, el aviso se anota como desconocido y NO se crea nada.
+    """
+    from app.services import mercadopago_cliente
+
+    escenario = crear_escenario()
+    payment_id = f"pago-sin-fila-{escenario['cobro_id']}"
+
+    def _pago_de_mentira(_pid):
+        return {"id": payment_id, "status": "approved",
+                "transaction_amount": 44000, "currency_id": "CLP",
+                "external_reference": f"sus:{escenario['suscripcion'].id}",
+                "payment_method_id": "visa", "payment_type_id": "credit_card"}
+
+    monkeypatch.setattr(mercadopago_cliente, "leer_pago", _pago_de_mentira)
+
+    respuesta = _avisar_en(cliente, camino, "payment", payment_id)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert _resultado(respuesta) == "desconocido"
+    assert _pagos(db, escenario["usuario"].id) == []

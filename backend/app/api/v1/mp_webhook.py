@@ -84,6 +84,12 @@ TOPICO_COBRO = "subscription_authorized_payment"
 # registrada en el panel de MP.
 TOPICO_PAGO = "payment"
 
+# Topics de suscripción: los dos cuyo `data.id` se lee en la API de Suscripciones
+# (`preapproval` / `authorized_payments`). Los procesan los DOS endpoints de
+# webhook con el MISMO camino y la MISMA firma (ver `procesar_aviso_suscripcion`).
+TOPICOS_SUSCRIPCION = TOPICOS_PREAPPROVAL | {TOPICO_COBRO}
+
+
 # Forma de un id de MP. Se valida ANTES de armar la URL: el id viene del body de un
 # endpoint público y no puede convertirse en un path traversal. `fullmatch` (y no
 # `match`) para que el patrón cubra TODO el string y no sólo su comienzo; el `strip()`
@@ -202,6 +208,67 @@ def _validar_firma(request: Request, recurso_id: str, etiqueta: str) -> Optional
     return x_request_id
 
 
+def procesar_aviso_suscripcion(db: Session, *, tipo: Optional[str],
+                               recurso_id: Optional[str],
+                               notificacion_id: Optional[str] = None,
+                               request_id: Optional[str] = None,
+                               ts_header: Optional[str] = None) -> str:
+    """Aplica un aviso de `preapproval` / `authorized_payment` YA autenticado.
+
+    Es el camino ÚNICO de los topics de suscripción, compartido por los DOS
+    endpoints de webhook de Mercado Pago (hallazgo #23): el de suscripciones
+    (`POST /api/v1/mp/webhook`) y el de cobros
+    (`POST /api/v1/pagos/webhook/mercadopago`). En el panel de MP la URL de
+    notificación se configura UNA sola vez por aplicación, así que da igual cuál de
+    las dos quedó registrada: un `subscription_preapproval` o un
+    `subscription_authorized_payment` se aplica por acá en los dos casos.
+
+    NO valida la firma: la valida el llamador, con el MISMO
+    `MERCADOPAGO_WEBHOOK_SECRET` (fail-closed 401/503). Este camino sólo se ejecuta
+    DESPUÉS de esa validación.
+
+    Devuelve el `resultado` (`actualizada`, `cobro_registrado`, `duplicado`,
+    `no_leido`, `error`, `ignorado`, ...). Nunca lanza: MP corta a los 22 s y
+    reintenta cada 15 min.
+
+    `notificacion_id`, `request_id` y `ts_header` son la traza del aviso (los usa
+    la bitácora de `pagos_eventos`, ver `docs/…` / hallazgo #15).
+    """
+    if tipo not in TOPICOS_SUSCRIPCION:
+        logger.info("Webhook MP (%s): topic sin nada que leer; se ignora",
+                    tipo or "?")
+        return "ignorado"
+    # `fullmatch` para que el id (que viene de un endpoint público) no pueda
+    # convertirse en un path traversal de la URL de MP.
+    if not recurso_id or not _ID_VALIDO.fullmatch(str(recurso_id)):
+        logger.info("Webhook MP (%s): sin data.id válido; se ignora", tipo or "?")
+        return "ignorado"
+
+    if tipo in TOPICOS_PREAPPROVAL:
+        recurso = _leer_preapproval(recurso_id)
+    else:
+        recurso = _leer_cobro_autorizado(recurso_id)
+
+    if recurso is None:
+        # MP no lo pudo confirmar (id de prueba, 401, timeout...): 200 y afuera.
+        return "no_leido"
+
+    try:
+        if tipo in TOPICOS_PREAPPROVAL:
+            resultado = suscripciones_mp.procesar_preapproval(db, recurso)
+        else:
+            resultado = suscripciones_mp.procesar_cobro(db, recurso)
+    except Exception:  # noqa: BLE001 - nunca 5xx: MP reintenta y no arregla nada
+        db.rollback()
+        logger.exception(
+            "Webhook MP (%s): fallo al aplicar el aviso %s",
+            tipo, str(recurso_id)[:64])
+        return "error"
+
+    logger.info("Webhook MP (%s): %s -> %s", tipo, str(recurso_id)[:64], resultado)
+    return resultado
+
+
 def _procesar_pago(db: Session, request: Request, *, recurso_id: str,
                    notificacion_id: str) -> dict:
     """Aviso `type=payment`: firma HMAC obligatoria y el camino del webhook de cobros.
@@ -292,27 +359,11 @@ def webhook_suscripciones(
     # (plantillas, ajenos, sin `data.id`) siguen respondiendo 200 sin firma.
     _validar_firma(request, recurso_id, tipo)
 
-    if tipo in TOPICOS_PREAPPROVAL:
-        recurso = _leer_preapproval(recurso_id)
-    else:
-        recurso = _leer_cobro_autorizado(recurso_id)
-
-    if recurso is None:
-        # MP no lo pudo confirmar (id de prueba, 401, timeout...): 200 y afuera.
-        return {"ok": True, "resultado": "no_leido"}
-
-    try:
-        if tipo in TOPICOS_PREAPPROVAL:
-            resultado = suscripciones_mp.procesar_preapproval(db, recurso)
-        else:
-            resultado = suscripciones_mp.procesar_cobro(db, recurso)
-    except Exception:  # noqa: BLE001 - nunca 5xx: MP reintenta y no arregla nada
-        db.rollback()
-        logger.exception(
-            "Webhook MP suscripciones: fallo al aplicar el aviso %s (%s)",
-            recurso_id[:64], tipo)
-        return {"ok": True, "resultado": "error"}
-
-    logger.info("Webhook MP suscripciones: %s %s -> %s",
-                tipo, recurso_id[:64], resultado)
+    # Mismo camino que el webhook de cobros (`/pagos/webhook/mercadopago`) para
+    # estos topics: leer el recurso en MP, aplicarlo y anotarlo en `pagos_eventos`.
+    resultado = procesar_aviso_suscripcion(
+        db, tipo=tipo, recurso_id=recurso_id,
+        notificacion_id=str(cuerpo.get("id") or "").strip()[:64],
+        request_id=request.headers.get("x-request-id"),
+        ts_header=mp.ts_de_firma(request.headers.get("x-signature")))
     return {"ok": True, "resultado": resultado}

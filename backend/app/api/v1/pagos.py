@@ -24,6 +24,7 @@ from fastapi import (
 )
 from sqlalchemy.orm import Session
 
+from app.api.v1 import mp_webhook as mp_webhook_api
 from app.core.config import settings
 from app.core.dependencies import get_current_user, require_full_access
 from app.core.rate_limit import LIMIT_CRITICO, limiter
@@ -304,7 +305,10 @@ def webhook_mercadopago(
     cuerpo = cuerpo or {}
     recurso_en_body = (cuerpo.get("data") or {}).get("id")
     recurso_id = str(data_id or recurso_en_body or "").strip() or None
-    tipo = str(tipo_query or cuerpo.get("type") or "").strip()[:30] or None
+    # SIN truncar: `subscription_authorized_payment` mide 31 caracteres y
+    # `subscription_preapproval` 23. Antes se recortaba a 30 y el topic del cobro
+    # mensual llegaba irreconocible (nunca entraba a ninguna rama).
+    tipo = str(tipo_query or cuerpo.get("type") or "").strip()[:40] or None
     # El `id` del body es un UUID: clave de idempotencia, no un dato de negocio.
     notificacion_id = str(cuerpo.get("id") or "").strip()[:64]
 
@@ -338,6 +342,18 @@ def webhook_mercadopago(
     # Mismo camino que usa `POST /api/v1/mp/webhook` para `type=payment`: una sola
     # definición de "aplicar un cobro" (ids mínimos, idempotencia, relectura en MP
     # y `activar_plan`), aunque el panel de MP tenga UNA sola URL registrada.
+    #
+    # Los topics de SUSCRIPCIÓN (hallazgo #23) se delegan en el OTRO webhook
+    # (`app/api/v1/mp_webhook.py`) para que se apliquen igual sin importar cuál de
+    # las dos URLs quedó configurada en Mercado Pago: la firma se valida acá
+    # (arriba, con el MISMO `MERCADOPAGO_WEBHOOK_SECRET`) y el procesamiento es el
+    # mismo `procesar_aviso_suscripcion` de `/api/v1/mp/webhook`.
+    if tipo in mp_webhook_api.TOPICOS_SUSCRIPCION:
+        return {"status": mp_webhook_api.procesar_aviso_suscripcion(
+            db, tipo=tipo, recurso_id=recurso_id,
+            notificacion_id=notificacion_id, request_id=x_request_id,
+            ts_header=ts_header)}
+
     return {"status": pagos.procesar_aviso_pago(
         db, notificacion_id=notificacion_id, tipo=tipo, recurso_id=recurso_id,
         request_id=x_request_id, ts_header=ts_header)}
@@ -367,7 +383,9 @@ def _registrar_intento_invalido(db: Session, *, notificacion_id: str,
         db.add(PagoEvento(
             proveedor="mercadopago",
             notificacion_id=notificacion_id,
-            tipo=tipo,
+            # `pagos_eventos.tipo` es VARCHAR(30) y el topic del cobro mensual
+            # (`subscription_authorized_payment`) mide 31: la bitácora lo recorta.
+            tipo=(tipo[:30] if tipo else None),
             recurso_id=recurso_id,
             firma_valida=False,
             request_id=request_id,
