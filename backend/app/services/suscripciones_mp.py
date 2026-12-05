@@ -725,6 +725,13 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
                 "MP suscripciones: cobro %s ya registrado (pago #%s, estado=%s, "
                 "renovación=%s); no se duplica",
                 referencia, existente.id, estado, marca_antes)
+            # REINTENTO DEL COMPROBANTE (hallazgo #20): si la renovación ya está
+            # aplicada pero el correo del comprobante falló en el aviso anterior, la
+            # marca `comprobante_enviado` quedó SIN escribir y este reintento de MP
+            # es la oportunidad de mandarlo. El helper respeta la marca (una sola
+            # vez por cobro) y no escribe nada si ya se había enviado.
+            if estado == "aprobado" and marca_antes == RENOVACION_APLICADA:
+                avisar_comprobante_cobro(db, existente, suscripcion)
             return RESULTADO_DUPLICADO
         # El mismo cobro cambió de estado (p. ej. `scheduled` -> `processed`).
         # `pagado_en` se escribe UNA sola vez, la primera vez que el cobro queda
@@ -1145,15 +1152,19 @@ def _enviar_correo_aviso(tipo: str, usuario, nombre_plan: str,
 
 def _avisar_alumno(db: Session, *, usuario, tipo: str, mensaje: str,
                    nombre_plan: str, monto_txt: Optional[str] = None,
-                   vence_txt: Optional[str] = None) -> None:
+                   vence_txt: Optional[str] = None) -> bool:
     """Campana del alumno + correo, cada uno con su try/except.
 
     Un aviso NUNCA puede revertir un cobro, una renovación ni una baja: si algo
     falla se loguea un warning y el negocio sigue. Se llama siempre DESPUÉS del
     commit del negocio (ver los llamadores).
+
+    Devuelve `True` SÓLO si el CORREO salió (la campana no cuenta): es lo que
+    `avisar_comprobante_cobro` necesita para decidir si deja la marca
+    `comprobante_enviado` (hallazgo #20). Sin usuario no hay correo posible.
     """
     if usuario is None:
-        return
+        return False
     try:
         notificar_alumno(db, usuario.id, tipo, mensaje)
     except Exception as error:  # pragma: no cover - la primitiva ya es best-effort
@@ -1166,6 +1177,8 @@ def _avisar_alumno(db: Session, *, usuario, tipo: str, mensaje: str,
         logger.warning(
             "MP suscripciones: no se pudo mandar el correo '%s' del alumno %s: %s",
             tipo, usuario.id, error)
+        return False
+    return True
 
 
 def avisar_comprobante_cobro(db: Session, pago: Pago,
@@ -1183,8 +1196,11 @@ def avisar_comprobante_cobro(db: Session, pago: Pago,
        un reintento del webhook o una segunda pasada de la conciliación no repiten
        ni la campana ni el correo.
 
-    La marca se guarda ANTES de enviar: el comprobante es "una sola vez por cobro"
-    y un fallo de SMTP no se reintenta (mismo criterio que el resto de los avisos).
+    La marca se guarda DESPUÉS del envío, y sólo si el correo salió (hallazgo #20):
+    antes se escribía ANTES de mandar, así que un SMTP caído dejaba el cobro
+    marcado como "comprobante enviado" y el alumno no lo recibía nunca. Ahora, si
+    el envío falla la marca NO queda y el próximo aviso del mismo cobro (o la
+    conciliación, si la renovación sigue pendiente) lo reintenta.
     Best-effort: cualquier error se loguea y NUNCA revierte el cobro ni la
     renovación (la sesión y su rollback son del llamador).
 
@@ -1203,9 +1219,6 @@ def avisar_comprobante_cobro(db: Session, pago: Pago,
                 referencia)
             return False
 
-        _marcar_comprobante(pago, enviado=True)
-        db.commit()
-
         usuario, plan = _usuario_y_plan(
             db, getattr(pago, "usuario_id", None),
             getattr(suscripcion, "plan_id", None))
@@ -1215,9 +1228,22 @@ def avisar_comprobante_cobro(db: Session, pago: Pago,
         mensaje = f"✅ Cobramos tu plan {nombre_plan} ({monto_txt})."
         if vence_txt:
             mensaje += f" Tu nueva fecha de vencimiento es el {vence_txt}."
-        _avisar_alumno(db, usuario=usuario, tipo=TIPO_AVISO_COBRO_APROBADO,
-                       mensaje=mensaje, nombre_plan=nombre_plan,
-                       monto_txt=monto_txt, vence_txt=vence_txt)
+        correo_ok = _avisar_alumno(
+            db, usuario=usuario, tipo=TIPO_AVISO_COBRO_APROBADO,
+            mensaje=mensaje, nombre_plan=nombre_plan,
+            monto_txt=monto_txt, vence_txt=vence_txt)
+        if not correo_ok:
+            # La marca NO se escribe: el comprobante se reintenta en el próximo
+            # aviso del cobro. La campana, si salió, ya quedó (no se duplica más
+            # de lo que permite `notificar_alumno`).
+            logger.warning(
+                "MP suscripciones: el comprobante del cobro %s NO se pudo enviar; "
+                "queda sin marca para reintentar", referencia)
+            return False
+
+        # Recién ACÁ, con el correo ya enviado, se deja la marca.
+        _marcar_comprobante(pago, enviado=True)
+        db.commit()
         return True
     except Exception as error:  # pragma: no cover - best-effort
         logger.warning("MP suscripciones: comprobante del cobro %s omitido: %s",

@@ -608,7 +608,12 @@ def test_la_conciliacion_no_repite_el_comprobante(
 # ── 12. El correo del job falla: la renovación queda aplicada igual ─────────
 def test_fallo_del_correo_en_la_conciliacion_no_revierte_la_renovacion(
         cliente, db, crear_escenario, monkeypatch):
-    """Un SMTP caído no deshace la renovación que el job acaba de aplicar."""
+    """Un SMTP caído no deshace la renovación que el job acaba de aplicar.
+
+    Hallazgo #20: la marca `comprobante_enviado` se escribe SÓLO si el correo
+    salió, así que un fallo de SMTP la deja sin escribir (el comprobante se
+    reintenta en el próximo aviso del mismo cobro) en vez de darlo por enviado.
+    """
     escenario = crear_escenario(plan_creditos=8, creditos_suscripcion=0)
     usuario_id = escenario["usuario"].id
     suscripcion_id = escenario["suscripcion"].id
@@ -633,7 +638,10 @@ def test_fallo_del_correo_en_la_conciliacion_no_revierte_la_renovacion(
     assert _suscripcion(db, suscripcion_id).fecha_expiracion == nueva
     pago = _pagos(db, usuario_id)[0]
     assert pago.detalle_json["renovacion_aplicada"] is True
-    assert pago.detalle_json["comprobante_enviado"] is True
-    # El aviso de la campana sí quedó; el correo no (y no se reintenta).
+    # Hallazgo #20: el correo falló, así que la marca NO queda (antes se escribía
+    # ANTES de enviar y el alumno no recibía el comprobante nunca).
+    assert pago.detalle_json.get("comprobante_enviado") is not True
+    # El aviso de la campana sí quedó; el correo no (y el cobro queda sin marca
+    # para reintentarlo en el próximo aviso del mismo cobro).
     assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
     assert _correos(db, usuario_id) == []
