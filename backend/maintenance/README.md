@@ -16,6 +16,16 @@ Los horarios se definen en `maintenance/crontab` (copiado a
 `/etc/cron.d/box-maintenance` en la imagen). El contenedor usa
 `TZ=America/Santiago`, así que las horas son CLT.
 
+> **En Render NO hay `run_daily.py` programado.** Lo que corre en la nube son los Cron Jobs de
+> `render.yaml`, **uno por trabajo** (`python -m maintenance.<job>`), todos con la imagen única
+> `backend/Dockerfile.jobs` y declarados en el registro `backend/maintenance/jobs.py`.
+> `run_daily.py` es el **runner del contenedor local** (`docker-compose.yml`): cada uno de sus pasos
+> corre en Render por su **propio** cron — planes vencidos y transacciones huérfanas →
+> `box-crossfit-mantenimiento-prod`; planes en cola → `box-crossfit-activar-planes-prod`;
+> renovaciones de MP → `box-crossfit-reconciliar-renovaciones-prod`; bajas programadas →
+> `box-crossfit-bajas-programadas-prod`; backup → `proyecto-crossfit`. Guía:
+> `docs/CRON_JOBS_RENDER.md`.
+
 ### En Docker (Fase 1.4)
 
 ```bash
@@ -155,7 +165,7 @@ encendida a las 02:30 (logs del 22/08, 11/09, 24/09 y 25/09) y, por default, con
 
 | Pieza | Qué es |
 |---|---|
-| Runner | **Cron Job** de Render (`Dockerfile.cron`: imagen mínima con `pg_dump` 18 + `boto3`) |
+| Runner | **Cron Job** de Render (`backend/Dockerfile.jobs`: la imagen única, con `pg_dump`/`psql` 18 + `boto3`) |
 | Origen | `PROD_DB_DIRECT_URL` → rol **`backup_ro`** de Neon (solo lectura, `GRANT pg_read_all_data`), conexión **directa** (sin `-pooler`) |
 | Destino | **Cloudflare R2**, bucket privado `box-crossfit-backups`, prefijo `daily/`, retención **90 días** |
 | Secretos | Environment Group de Render **`backups-prod`** (cero credenciales en el repo) |
@@ -166,7 +176,7 @@ encendida a las 02:30 (logs del 22/08, 11/09, 24/09 y 25/09) y, por default, con
   local y **re-lista** para confirmar la subida. La retención la aplica el lifecycle del
   bucket (90 días): el runner no borra nada.
 - `DRY_RUN=1` (o ausente ⇒ `1`): dump + asserts + lista el bucket y termina **sin subir
-  nada**. Ojo: la imagen **ya no** trae `DRY_RUN` (se quitó de `Dockerfile.cron` para que no
+  nada**. Ojo: la imagen **no** trae `DRY_RUN` (se quitó de `backend/Dockerfile.jobs` para que no
   haya un default que falle abierto): hoy el valor verdadero vive en el Environment Group
   `backups-prod` de Render, y si ese grupo lo pierde el run queda **verde sin subir** (el que
   avisa es el watchdog: objeto viejo en R2).
@@ -179,14 +189,16 @@ encendida a las 02:30 (logs del 22/08, 11/09, 24/09 y 25/09) y, por default, con
 ### Verificación local (sin R2; usa TEST y es solo lectura)
 ```bash
 # construir la imagen (el contexto es backend/)
-docker build -f backend/Dockerfile.cron backend -t box-crossfit-backup-cron:local
+docker build -f backend/Dockerfile.jobs backend -t box-crossfit-jobs:local
 
 # guardas: versión del cliente, sin variables y con URL del pooler (estas últimas: exit 2)
-docker run --rm --entrypoint pg_dump box-crossfit-backup-cron:local --version
-docker run --rm box-crossfit-backup-cron:local
+# OJO: el CMD de la imagen única es `maintenance.jobs --list`, así que el script se elige con
+# `--entrypoint python ... -m maintenance.<job>` (antes la imagen era exclusiva del backup).
+docker run --rm --entrypoint pg_dump box-crossfit-jobs:local --version
+docker run --rm --entrypoint python box-crossfit-jobs:local -m maintenance.backup_cloud
 docker run --rm -e PROD_DB_DIRECT_URL='postgresql://u:p@ep-fake-pooler.c-2...neon.tech/neondb' \
   -e R2_ENDPOINT=x -e R2_BUCKET=x -e R2_ACCESS_KEY_ID=x -e R2_SECRET_ACCESS_KEY=x \
-  box-crossfit-backup-cron:local
+  --entrypoint python box-crossfit-jobs:local -m maintenance.backup_cloud
 ```
 Registrado el 2026-09-26: `pg_dump 18.6` · sin variables ⇒ lista las 5 que faltan (exit 2) ·
 URL `-pooler` ⇒ rechazada (exit 2) · dump+asserts contra TEST ⇒
@@ -196,7 +208,7 @@ alembic=035_precio_snapshot_solicitudes | VEREDICTO: OK`.
 ### El Cron Job de backup en Render (ya existe: se llama `proyecto-crossfit`)
 1. Dashboard → **New → Cron Job** → **nombre `proyecto-crossfit`** (así se llama el job que ya
    corre el backup) + repo + rama (`main`).
-2. Runtime **Docker**: *Dockerfile Path* = `backend/Dockerfile.cron`;
+2. Runtime **Docker**: *Dockerfile Path* = `backend/Dockerfile.jobs`;
    *Docker Build Context Directory* = `backend`.
 3. **Environment**: *Link Environment Group* → **`backups-prod`** (entran las 10 variables).
    Confirma `DRY_RUN=1` para el primer disparo.
@@ -306,9 +318,9 @@ local logueaba "✅ Backup completado" con el dump fallando). El watchdog es un 
 
 | Job | ¿Existe? | Schedule (UTC) | Hora CLT | Dockerfile / comando | Env group | Exit ≠ 0 |
 |---|---|---|---|---|---|---|
-| **`proyecto-crossfit`** (backup) | **sí, ya corriendo** | `0 6 * * *` | 03:00 diario | `backend/Dockerfile.cron` · `python -m maintenance.backup_cloud` | `backups-prod` | 2/3/4/5 |
-| `box-crossfit-watchdog` | **hay que crearlo** | `0 12 * * *` | 09:00 diario | `backend/Dockerfile.cron` · `python -m maintenance.watchdog_backups` | `r2-lectura` + `alertas` | 2/6/7 |
-| `box-crossfit-restore-drill` | **hay que crearlo** | `0 13 1 * *` | 10:00 el día 1 | `backend/Dockerfile.cron` · `python -m maintenance.restore_drill` | `backups-prod` + `neon-api` + `alertas` | 2/8/9/10/11/12/13 |
+| **`proyecto-crossfit`** (backup) | **sí, ya corriendo** | `0 6 * * *` | 03:00 diario | `backend/Dockerfile.jobs` · `python -m maintenance.backup_cloud` | `backups-prod` | 2/3/4/5 |
+| `box-crossfit-watchdog` | **hay que crearlo** | `0 12 * * *` | 09:00 diario | `backend/Dockerfile.jobs` · `python -m maintenance.watchdog_backups` | `r2-lectura` + `alertas` | 2/6/7 |
+| `box-crossfit-restore-drill` | **hay que crearlo** | `0 13 1 * *` | 10:00 el día 1 | `backend/Dockerfile.jobs` · `python -m maintenance.restore_drill` | `backups-prod` + `neon-api` + `alertas` | 2/8/9/10/11/12/13 |
 
 > Resumen de lo que falta hacer a mano: **3 env groups nuevos** (`alertas`, `neon-api`,
 > `r2-lectura`; el job de backup ya tiene los suyos) y **2 Cron Jobs nuevos** (watchdog + drill).
@@ -496,7 +508,7 @@ en el repo, no hay que construir nada.
 2. **Nombre**: `box-crossfit-watchdog`, `box-crossfit-restore-drill` y
    `box-crossfit-mantenimiento-prod` (los 3 que faltan; el de mantenimiento tiene su propia tabla
    en la sección de la Fase 6).
-3. **Dockerfile Path**: `backend/Dockerfile.cron` · **Docker Context**: `backend`.
+3. **Dockerfile Path**: `backend/Dockerfile.jobs` · **Docker Context**: `backend`.
 4. **Command**: el de la tabla de arriba (`python -m maintenance.<script>`).
 5. **Schedule**: el de la tabla (`0 12 * * *`, `0 13 1 * *` — en UTC).
 6. **Environment Group(s)**: los de la tabla (`r2-lectura` + `alertas`; `backups-prod` +
@@ -588,8 +600,9 @@ reporte viaja **dentro de la alerta** (o queda sólo en el log si el run está v
 
 ### Por qué `psql` directo y no importar la app (decisión D1)
 
-- **`Dockerfile.cron` no copia `app/`** y la imagen no tiene SQLAlchemy: el job habla con la
-  base por `psql`. Cero dependencias nuevas, cero `pip install` nuevo, cero pool de conexiones.
+- **El job no importa `app/`**: habla con la base por `psql` (la imagen única
+  `backend/Dockerfile.jobs` sí trae la app para los jobs que la usan, pero este script no la
+  toca). Cero `pip install` propio, cero pool de conexiones.
 - **`ROLLBACK`/`COMMIT` es nativo**: los 4 pasos van en una sola transacción y la guarda de
   volumen se evalúa *dentro* del SQL (`DO $$ … RAISE EXCEPTION … $$`), no depende del código.
 - **Los 5 scripts locales no se refactorizan**: siguen igual, sirviendo a TEST (y al contenedor
@@ -1033,7 +1046,7 @@ borra nada en Neon). `TZ=America/Santiago` ya viene en la imagen.
 |---|---|
 | Name | `box-crossfit-mantenimiento-prod` |
 | Repo / Branch | `proyecto-crossfit` / `main` |
-| Dockerfile Path | `backend/Dockerfile.cron` |
+| Dockerfile Path | `backend/Dockerfile.jobs` |
 | Docker Context | `backend` |
 | Command | `python -m maintenance.mantenimiento_cloud` |
 | Schedule | `0 8 1,15 * *` (UTC) = 05:00 CLT (04:00 con horario de invierno: es UTC fijo) |
@@ -1161,8 +1174,8 @@ la contaba en el aforo. La lista es **exacta a propósito** (nada de `LIKE` "por
 el `ILIKE` cubría de más ahora lo delata la detección **A.6** (rojo) contra esa misma lista.
 
 `shared/` es un paquete **neutral** (sólo importa `typing`), porque lo copian las **TRES** imágenes
-de Docker: `Dockerfile.cron` copia `maintenance/` **+ `shared/`** y deliberadamente **no** lleva la
-app; `Dockerfile` (web, contexto `backend/`) usa `COPY shared/ shared/`; y `Dockerfile.render` (la
+de Docker: `backend/Dockerfile.jobs` (cron: copia `app/`, `shared/` y `maintenance/` **completos**);
+`Dockerfile` (web, contexto `backend/`) usa `COPY shared/ shared/`; y `Dockerfile.render` (la
 combinada nginx+uvicorn del Web Service de Render, contexto **la raíz del repo**) usa
 `COPY backend/shared/ shared/`. Si una de las tres se olvida de `shared/`, el proceso muere **al
 arrancar** con *No module named 'shared'* —no en un endpoint cualquiera: `app/main.py` importa todos
@@ -1564,8 +1577,9 @@ proyecto), copiadas a SQL porque el job no importa `app.*`:
   `kpis_populate.py` ni se adivina con `ILIKE '%cancel%'`. Se agregó el paquete **neutral**
   `backend/shared/` (`estados.py` con `ESTADO_CANCELADO`, `ESTADOS_CANCELADA`, `lista_sql()` y
   `es_cancelada()`; sólo importa `typing`), que copian **las tres** imágenes de Docker (`Dockerfile`
-  —web—, `Dockerfile.cron` —que lo copia explícitamente y sigue **sin** llevar la app: por eso no
-  puede importar nada— y `Dockerfile.render` —la combinada de Render—). El job arma
+  —web—, `backend/Dockerfile.jobs` —cron, que hoy copia `app/`, `shared/` y `maintenance/`
+  completos, para que ningún módulo quede afuera— y `Dockerfile.render` —la combinada de
+  Render—). El job arma
   `sql_viva()`/`sql_cancelada()` con `lista_sql()`; la app importa por
   `app/core/estados.py` (re-exporta la constante y agrega `no_cancelada()` para SQLAlchemy) en **6
   módulos** —`reservas.py` (incluido el `UPDATE` crudo del `DELETE /reservas/{id}`), `asistencia.py`,
@@ -1662,7 +1676,8 @@ proyecto), copiadas a SQL porque el job no importa `app.*`:
   `test_f` y `test_g` (la celda del mes en curso da 170.000 contra 90.000 de hoy). Comando completo del
   README ⇒ **231 passed, 1 skipped**. Sin red, sin base y sin PROD.
 - **Fase 6 (entrega 2, 2026-09-27):** se escribió `maintenance/mantenimiento_cloud.py`, se agregó
-  su `COPY` en `Dockerfile.cron` (sin `pip install` nuevo), se aplicó el **fix H1** en
+  su `COPY` en la imagen del cron —hoy `backend/Dockerfile.jobs`, que copia `maintenance/`
+  completo— (sin `pip install` nuevo), se aplicó el **fix H1** en
   `run_daily.py`/`run_monthly.py` (el `_paso()` nuevo mira el valor de retorno real: un `False` se
   loguea como ❌ y el resumen final dice cuántos pasos fallaron) y la **guarda de entorno (H4)** en
   `app/api/v1/mantenimiento.py` (**va en un commit separado**: fuera de TEST esos endpoints n8n
@@ -1805,7 +1820,7 @@ avisa `AVISO (config)` y, si algo falla, no hay correo. **No** se enlaza `backup
 |---|---|
 | Name | `box-crossfit-kpis-ml` |
 | Repo / Branch | `proyecto-crossfit` / `main` |
-| Dockerfile Path | `backend/Dockerfile.cron` |
+| Dockerfile Path | `backend/Dockerfile.jobs` |
 | Docker Context | `backend` |
 | Command | `python -m maintenance.kpis_cloud` |
 | Schedule | `0 10 * * *` (UTC) = **06:00 CLT** en invierno / **07:00 CLT** en verano (Chile = UTC-4 / UTC-3) |
@@ -1856,8 +1871,9 @@ no manda nada. Las alertas de las notificaciones siguen siendo las de n8n.
   `silhouette=0.3998`, `k=5`) y `kpis/populate/predictions` (full refresh).
   **PROD no se tocó**: en este trabajo no hay ninguna conexión a PROD (el Cron Job lo crea el
   dueño).
-- `py -3.12 -m py_compile maintenance/kpis_cloud.py` ⇒ rc 0. El `COPY` del módulo ya está en
-  `Dockerfile.cron` (sin `pip install` nuevo: el job sólo usa la stdlib + `alertas`).
+- `py -3.12 -m py_compile maintenance/kpis_cloud.py` ⇒ rc 0. El módulo viaja en la imagen única
+  (`backend/Dockerfile.jobs` copia `maintenance/` completo; sin `pip install` nuevo: el job sólo
+  usa la stdlib + `alertas`).
 
 ### Qué NO hace (a propósito)
 
@@ -1896,8 +1912,9 @@ Migración: `065_retencion_datos` (crea `asistencias_archivo`, `reservas_archivo
 
 ### Por qué `psql` y no la app (misma decisión D1 que la Fase 6)
 
-`backend/Dockerfile.cron` copia **sólo** `maintenance/` + `shared/`: no hay `app/`, ni
-SQLAlchemy, ni el modelo de settings. Todo el SQL va por `psql` con `ON_ERROR_STOP=1`, en
+Este job **no importa `app/`**: no usa SQLAlchemy ni el modelo de settings (la imagen única
+`backend/Dockerfile.jobs` sí trae la app para los otros jobs, pero acá no se toca). Todo el SQL va
+por `psql` con `ON_ERROR_STOP=1`, en
 procesos con **lista de argumentos** (sin `shell=True`), y los números que llegan al SQL se
 validan antes como enteros en rango (`_entero`). El bloqueo tampoco puede ser
 `pg_try_advisory_lock` (no hay conexión larga): vive en la tabla `retencion_bloqueos`

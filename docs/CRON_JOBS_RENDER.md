@@ -6,15 +6,16 @@
 > todo el trabajo y terminaba en `ROLLBACK`, con el run en verde). Ahora están versionados en
 > `render.yaml` (`type: cron`) y el modo de ejecución es explícito.
 >
-> Fuentes: `render.yaml` (bloque *CRON JOBS*), `backend/Dockerfile.cron`,
-> `backend/maintenance/README.md` (detalle de cada script y de cada variable) y
-> `backend/maintenance/{backup_cloud,watchdog_backups,restore_drill,mantenimiento_cloud,kpis_cloud}.py`.
+> Fuentes: `render.yaml` (bloque *CRON JOBS*), `backend/Dockerfile.jobs` (la imagen **única**),
+> `backend/maintenance/jobs.py` (el registro central de jobs), `backend/maintenance/README.md`
+> (detalle de cada script y de cada variable) y los módulos de `backend/maintenance/`.
 
-## 1. Los 5 jobs de PROD (+ 3 de retención en TEST y 3 en PROD, todos en modo ensayo)
+## 1. Los 5 jobs de PROD (+ 3 de retención en TEST, 3 en PROD y 2 nuevos)
 
 > **+ 3 jobs de retención (B8) de TEST** y **+ 3 de PROD**, todos declarados en `render.yaml` con
 > `DRY_RUN="1"` por default (cuentan filas y no borran nada): ver **§8** (TEST) y **§9** (PROD).
-> Son **11 `type: cron`** en total (+ el web service).
+> **+ 2 jobs nuevos** —bajas programadas (01:10 CLT) y renovaciones de Mercado Pago (01:20 CLT)—:
+> ver **§10**. Son **15 `type: cron`** en total (+ el web service).
 
 `schedule` en Render **siempre es UTC**. Chile es UTC-3 de septiembre a abril y UTC-4 el resto
 del año, así que la hora CLT de abajo se corre 1 h en invierno.
@@ -31,14 +32,15 @@ Común a los 5:
 
 | Campo | Valor | Por qué |
 |---|---|---|
-| `runtime` | `docker` | La imagen la construye `backend/Dockerfile.cron` (no `Dockerfile.render`): copia **sólo** los módulos de `maintenance/` + `shared/`, sin FastAPI ni SQLAlchemy |
-| `dockerfilePath` / `dockerContext` | `backend/Dockerfile.cron` / `backend` | Si se apunta al Dockerfile del web service, el job arranca uvicorn y el run queda vivo hasta el corte de 12 h |
+| `runtime` | `docker` | La imagen la construye `backend/Dockerfile.jobs` (**una sola** para todos los jobs; no `Dockerfile.render`): copia `app/`, `shared/` y `maintenance/` **completos** |
+| `dockerfilePath` / `dockerContext` | `backend/Dockerfile.jobs` / `backend` | Si se apunta al Dockerfile del web service, el job arranca uvicorn y el run queda vivo hasta el corte de 12 h |
 | `plan` | `starter` | Los Cron Jobs **no existen** en el free tier; el mínimo facturado es **US$1/mes** por job (se cobra por segundo de ejecución, con ese piso) |
 | `region` | `oregon` | La misma del Web Service `box-crossfit` (us-west-2, ya probada contra Neon) |
 | `autoDeploy` | (default) | El job se reconstruye cuando cambia `backend/`: un arreglo en `maintenance/` llega sin tocar el dashboard |
 
-`dockerCommand` es **obligatorio** en los 5: si se omite, Render usa el `CMD` de la imagen
-(`python -m maintenance.backup_cloud`) y el job de mantenimiento terminaría haciendo un backup.
+`dockerCommand` es **obligatorio** en **todos** los jobs: si se omite, Render usa el `CMD` de la
+imagen (`python -m maintenance.jobs --list`, que sólo imprime el registro y sale 0) y el run
+quedaría **verde sin haber hecho el trabajo**.
 
 ## 2. Env groups: tienen que existir ANTES de sincronizar
 
@@ -89,8 +91,9 @@ PROD** (§9) sí se **crean** en el primer sync.
 
 ## 4. `DRY_RUN`: fail-closed, y la precedencia que hay que conocer
 
-`backend/Dockerfile.cron` **ya no define `DRY_RUN`** (antes traía `DRY_RUN=1`, y por eso un env
-group incompleto producía runs verdes que no aplicaban nada). Qué hace hoy cada script:
+`backend/Dockerfile.jobs` **no define `DRY_RUN`** (la imagen mínima anterior traía `DRY_RUN=1`, y
+por eso un env group incompleto producía runs verdes que no aplicaban nada). Qué hace hoy cada
+script:
 
 | Script | Sin `DRY_RUN` | Qué se hizo |
 |---|---|---|
@@ -112,7 +115,7 @@ No borrar la clave: sin ella el job sale con exit 2 a propósito.
 
 Esto es para el contenedor **local** `maintenance` (el que corre `docker compose --profile
 mantenimiento up -d maintenance`). Los Cron Jobs de Render **no** pasan por acá: Render les
-inyecta el entorno del env group directamente y `Dockerfile.cron` no tiene daemon de cron.
+inyecta el entorno del env group directamente y `Dockerfile.jobs` no tiene daemon de cron.
 
 ```bash
 # 1. El entrypoint dice cuántas variables volcó y qué falta (nunca imprime valores)
@@ -159,12 +162,21 @@ python -c "import yaml; d=yaml.safe_load(open('render.yaml', encoding='utf-8'));
 #   [('web', 'box-crossfit'), ('cron', 'proyecto-crossfit'),
 #    ('cron', 'box-crossfit-mantenimiento-prod'), ('cron', 'box-crossfit-watchdog'),
 #    ('cron', 'box-crossfit-restore-drill'), ('cron', 'box-crossfit-kpis-ml'),
+#    ('cron', 'box-crossfit-expirar-pendientes'), ('cron', 'box-crossfit-activar-planes-prod'),
 #    ('cron', 'box-crossfit-retencion-archivar'), ('cron', 'box-crossfit-retencion-auditoria'),
 #    ('cron', 'box-crossfit-retencion-anonimizar'),
 #    ('cron', 'box-crossfit-retencion-archivar-prod'),
 #    ('cron', 'box-crossfit-retencion-auditoria-prod'),
-#    ('cron', 'box-crossfit-retencion-anonimizar-prod')]
+#    ('cron', 'box-crossfit-retencion-anonimizar-prod'),
+#    ('cron', 'box-crossfit-bajas-programadas-prod'),
+#    ('cron', 'box-crossfit-reconciliar-renovaciones-prod')]
 ```
+
+`backend/tests/test_jobs_registry.py` valida automáticamente que **cada** `type: cron` de
+`render.yaml` tenga su entrada en `backend/maintenance/jobs.py` con el **mismo `name`** y el
+**mismo `schedule`**, y que ningún cron use una imagen distinta de `backend/Dockerfile.jobs`:
+si los dos archivos se desincronizan, el test falla (y `py -3.12 -m pytest
+tests/test_jobs_registry.py -q --noconftest` lo muestra sin base de datos).
 
 Con el Render CLI instalado, `render blueprints validate` valida contra el esquema oficial
 (incluye `fromGroup` y `dockerCommand`).
@@ -187,12 +199,16 @@ Por qué `15:00 UTC` y días 1/2/3 (la grilla completa, en UTC):
 
 | Hora UTC | Job | Frecuencia |
 |---|---|---|
+| 03:01 | activar planes en cola (`box-crossfit-activar-planes-prod`) | diario |
+| 04:10 | bajas programadas (§10) | diario |
+| 04:20 | renovaciones de Mercado Pago (§10) | diario |
 | 06:00 | backup (`proyecto-crossfit`) | diario |
 | 08:00 | mantenimiento | días 1 y 15 |
 | 10:00 | KPIs/ML | diario |
 | 12:00 | watchdog | diario |
 | 13:00 | restore drill | día 1 |
 | **15:00** | **retención (§8)** | **días 1, 2 y 3** |
+| cada hora | expiración de pagos online (`box-crossfit-expirar-pendientes`) | `0 * * * *` |
 
 15:00 UTC queda 9 h después del backup y 2 h después del restore drill del día 1 (el job más
 caro de la grilla): ningún cron pisa a otro y ninguno compite por la base con el archivado.
@@ -279,10 +295,10 @@ es `alembic_version = 065_retencion_datos`, con `asistencias_archivo`, `reservas
 ## 9. Retención de datos en PROD (B8): los mismos 3 jobs, también en ENSAYO
 
 Los 3 trabajos de §8 están declarados **dos veces** en `render.yaml`: una contra TEST (grupo
-`retencion-test`) y otra contra **PROD** (grupo `retencion-prod`). Mismo binario, mismo
-`Dockerfile.cron`, mismo contexto `backend` y mismo `dockerCommand`; lo único que cambia es el
-env group y el `schedule`. Los de PROD también arrancan con **`DRY_RUN="1"`**: la primera corrida
-cuenta filas y **no escribe**.
+`retencion-test`) y otra contra **PROD** (grupo `retencion-prod`). Mismo binario, misma imagen
+`backend/Dockerfile.jobs`, mismo contexto `backend` y mismo `dockerCommand`; lo único que cambia es
+el env group y el `schedule`. Los de PROD también arrancan con **`DRY_RUN="1"`**: la primera
+corrida cuenta filas y **no escribe**.
 
 | # | Job (`name`) | Schedule (UTC) | Hora CLT | `dockerCommand` | Env groups | Exit ≠ 0 |
 |---|---|---|---|---|---|---|
@@ -291,7 +307,7 @@ cuenta filas y **no escribe**.
 | 11 | `box-crossfit-retencion-anonimizar-prod` | `0 17 6 * *` | 14:00 el día 6 | `python -m maintenance.retencion_cloud anonimizar` | `retencion-prod` + `alertas` | 2/3/5/6/7 |
 
 `runtime`, `plan`, `region`, `dockerfilePath`/`dockerContext` y `autoDeploy` son los de la tabla
-"Común a los 5" (§1): `docker`, `starter`, `oregon`, `backend/Dockerfile.cron` + `backend`.
+"Común a los 5" (§1): `docker`, `starter`, `oregon`, `backend/Dockerfile.jobs` + `backend`.
 
 Dos detalles que no son obvios:
 
@@ -305,10 +321,13 @@ Dos detalles que no son obvios:
 
 ### 9.1 Por qué 17:00 UTC en los días 4/5/6
 
-Grilla completa en UTC (los 11 `type: cron` del blueprint):
+Grilla completa en UTC (los 15 `type: cron` del blueprint):
 
 | Hora UTC | Job | Frecuencia |
 |---|---|---|
+| 03:01 | activar planes en cola (`box-crossfit-activar-planes-prod`) | diario |
+| 04:10 | bajas programadas (§10) | diario |
+| 04:20 | renovaciones de Mercado Pago (§10) | diario |
 | 06:00 | backup (`proyecto-crossfit`) | diario |
 | 08:00 | mantenimiento | días 1 y 15 |
 | 10:00 | KPIs/ML | diario |
@@ -316,6 +335,7 @@ Grilla completa en UTC (los 11 `type: cron` del blueprint):
 | 13:00 | restore drill | día 1 |
 | 15:00 | retención **TEST** (§8) | días 1, 2 y 3 |
 | **17:00** | **retención PROD (§9)** | **días 4, 5 y 6** |
+| cada hora | expiración de pagos online (`box-crossfit-expirar-pendientes`) | `0 * * * *` |
 
 * **17:00 UTC** es la primera franja libre después de las 15:00 de TEST: ningún job de PROD ni de
   TEST la usa, y queda 2 h después del último de retención de TEST (margen para que un run largo
@@ -481,6 +501,75 @@ No hay suite nueva para PROD: el código es el mismo y lo que cambia es **config
 (`RETENCION_DB_URL`, `ENVIRONMENT`, `DRY_RUN`). Lo que sí se prueba en PROD es el arranque real:
 el ensayo del punto 5 de §9.5 valida en un solo run la URL directa, el rol `retencion_rw`, la
 migración 065 y los permisos (`exit 0` = todo eso está bien).
+
+## 10. Imagen única, registro central y los 2 jobs nuevos (bajas y renovaciones MP)
+
+Todos los Cron Jobs corren la **misma** imagen, `backend/Dockerfile.jobs`, y cada uno está además
+declarado en el registro `backend/maintenance/jobs.py`. Los dos jobs nuevos existen porque el
+script ya estaba en el repo pero **ningún cron lo ejecutaba**: en PROD la baja programada nunca se
+aplicaba y un cobro recurrente de Mercado Pago con `renovacion_aplicada=false` nunca extendía el
+plan.
+
+### 10.1 La imagen (`backend/Dockerfile.jobs`)
+
+| Pieza | Detalle |
+|---|---|
+| Qué copia | `app/`, `shared/` y `maintenance/` **completos** (directorios, no listas de archivos): un módulo nuevo no puede quedar afuera de la imagen |
+| Dependencias | `sqlalchemy`, `psycopg2-binary`, `pydantic`, `pydantic-settings`, `python-dotenv`, `boto3` + `postgresql-client-18` (`pg_dump`/`psql` de la MISMA major que Neon) |
+| Smoke test del build | Importa **cada** módulo de `JOBS` y exige `main()`: si un job no importa o pierde su `main()`, el **build falla** y el deploy no llega a Render (`jobs registrados: 15` / `sin main(): []`) |
+| `CMD` por defecto | `python -m maintenance.jobs --list` (imprime el registro y sale 0): si un servicio se quedara sin `dockerCommand`, el run es verde **pero no hace nada** |
+
+Reemplazó a las dos imágenes anteriores, que ya no están en uso: la mínima de mantenimiento (copiaba
+los módulos **uno a uno**, y por eso un job nuevo moría con *No module named
+'maintenance.<x>'*) y la exclusiva del job de planes en cola.
+
+### 10.2 El registro (`backend/maintenance/jobs.py`)
+
+`JOBS` es la lista única de jobs; cada entrada tiene `name`, `module`, `schedule` (UTC),
+`description` y `needs_app`. La correspondencia con `render.yaml` es **1:1 por `name`** (un job =
+un cron: `retencion_cloud` tiene 6 entradas porque son 6 crons con argumentos distintos):
+
+* `backend/tests/test_jobs_registry.py` falla si un `type: cron` no está en `JOBS`, si una entrada
+  programada no tiene cron, si el `schedule` difiere o si algún cron usa otra imagen.
+* `python -m maintenance.jobs` imprime la tabla (no toca la base).
+
+Agregar un job son **tres** cambios: el `main()` del módulo, la entrada en `JOBS` y el bloque cron
+en `render.yaml`.
+
+### 10.3 Los 2 jobs nuevos
+
+| # | Job (`name`) | Schedule (UTC) | Hora CLT | `dockerCommand` | Escribe en PROD |
+|---|---|---|---|---|---|
+| 12 | `box-crossfit-bajas-programadas-prod` | `10 4 * * *` | 01:10 diario | `python -m maintenance.ejecutar_bajas_programadas` | sí |
+| 13 | `box-crossfit-reconciliar-renovaciones-prod` | `20 4 * * *` | 01:20 diario | `python -m maintenance.reconciliar_renovaciones_mp --aplicar` | sí |
+
+* **Bajas programadas** (migración 097): pasa a `estado='baja'` + `activo=False` a los alumnos cuyo
+  `baja_programada_en` ya pasó, y **re-verifica el acceso** antes de hacerlo (si volvió a tener un
+  plan que da acceso hoy, limpia la programación en vez de darlo de baja). Idempotente: sólo mira
+  filas con `estado != 'baja'`.
+* **Renovaciones de MP**: reintenta la renovación de los cobros con
+  `detalle_json['renovacion_aplicada'] = 'false'` **explícito**. Sin `--tenant`: el alcance es
+  **todos** los boxes con cobros pendientes (los resuelve `ejecutar_reconciliacion`), porque un cron
+  no puede llevar un id hardcodeado. `--aplicar` es seguro a diario: bloquea la suscripción
+  (`SELECT … FOR UPDATE`) y **relee la marca dentro del bloqueo**, así que dos corridas seguidas no
+  renuevan dos veces.
+* Los dos corren **después** de `activar-planes` (03:01 UTC) y con 20 min entre sí, para no competir
+  por el pool de Neon.
+
+### 10.4 Secretos de los jobs nuevos: `DATABASE_URL` es `sync: false`
+
+Los dos escriben con el rol de **escritura de la app**, así que su `envVars` es el mismo que el de
+`box-crossfit-activar-planes-prod`:
+
+| Variable | Cómo se carga |
+|---|---|
+| `ENVIRONMENT` | `value: production` (no es secreto y va en `render.yaml`) |
+| `DATABASE_URL` | **`sync: false`**: Render **no** la toma del blueprint. Después del primer sync hay que **pegarla a mano en cada Cron Job nuevo**, en *Environment → Environment Variables*, copiando el valor del **Web Service `box-crossfit`** |
+
+Ninguno de los dos usa los grupos de `mantenimiento-prod`: `MAINT_DB_URL` es el rol `maint_rw` y no
+ve las tablas de la app. Si `DATABASE_URL` quedara sin cargar, el job **aborta al importar** (el
+fail-fast de `app/core/config.py` rechaza la URL local con `ENVIRONMENT=production`): el run queda
+**rojo** y no escribe nada.
 
 
 
