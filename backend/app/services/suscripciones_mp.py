@@ -557,9 +557,34 @@ def _snapshot(cobro: dict) -> Optional[dict]:
     if isinstance(pago_mp, dict):
         datos["payment"] = sin_none({
             clave: pago_mp.get(clave) for clave in
+            # `date_approved`: la fecha REAL del cobro (la que usa `pagado_en`,
+            # ver `_fecha_pago_aprobado`); queda en la auditoría del pago.
             ("id", "status", "status_detail", "payment_method_id",
-             "payment_type_id")})
+             "payment_type_id", "date_approved")})
     return datos or None
+
+
+def _fecha_pago_aprobado(cobro: dict) -> Optional[datetime]:
+    """Cuándo se COBRÓ de verdad el periodo, en orden de confianza (hallazgo #24).
+
+    1. `payment.date_approved` — el instante REAL en que MP acreditó el pago;
+    2. `debit_date` — el día en que MP intentó el débito del cobro programado;
+    3. `date_created` — cuándo se CREÓ el cobro (puede ser días antes del débito).
+
+    Antes se usaba `date_created` para todo: un cobro programado el 01 y aprobado
+    el 05 quedaba con `pagado_en = 01`, una fecha en la que no había entrado plata
+    (y que el comprobante al alumno mostraba como "cobramos"). Se cae al siguiente
+    campo SÓLO si MP no manda el anterior.
+    """
+    pago_mp = cobro.get("payment")
+    if isinstance(pago_mp, dict):
+        fecha = _fecha(pago_mp.get("date_approved"))
+        if fecha is not None:
+            return fecha
+    fecha = _fecha(cobro.get("debit_date"))
+    if fecha is not None:
+        return fecha
+    return _fecha(cobro.get("date_created"))
 
 
 def _completar_pago(pago: Pago, cobro: dict, estado: str) -> None:
@@ -575,7 +600,8 @@ def _completar_pago(pago: Pago, cobro: dict, estado: str) -> None:
     if pago_mp.get("status_detail"):
         pago.estado_detalle = str(pago_mp.get("status_detail"))[:60]
     if estado == "aprobado" and pago.pagado_en is None:
-        pago.pagado_en = _fecha(cobro.get("date_created")) or ahora_santiago()
+        # Fecha REAL del cobro (ver `_fecha_pago_aprobado`): `date_approved` manda.
+        pago.pagado_en = _fecha_pago_aprobado(cobro) or ahora_santiago()
     pago.detalle_json = _snapshot(cobro)
 
 
