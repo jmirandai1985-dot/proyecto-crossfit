@@ -1,0 +1,96 @@
+# syntax=docker/dockerfile:1
+# ============================================================
+# Dockerfile.jobs — imagen ÚNICA de los Cron Jobs de mantenimiento.
+#
+# Reemplaza a `backend/Dockerfile.cron` (mínima: no copiaba `app/`) y a
+# `backend/Dockerfile.cola` (copiaba los módulos de `maintenance/` UNO A UNO). Con
+# una sola imagen:
+#   * el código SIEMPRE viaja completo: `app/`, `shared/` y `maintenance/` se copian
+#     como DIRECTORIOS, así que un job nuevo no puede quedar afuera por un `COPY`
+#     olvidado (fue el bug real de los crons de bajas programadas y de renovaciones
+#     de Mercado Pago: la imagen no traía el módulo y el job moría con
+#     "No module named 'maintenance.<x>'").
+#   * el BUILD falla si un módulo del registro `maintenance/jobs.py` no importa o no
+#     expone `main()` (smoke test de abajo): el error se ve en el deploy y no en el
+#     cron de las 4 de la mañana.
+#   * `render.yaml` sólo fija `dockerCommand`: `python -m maintenance.<job>`.
+#
+# Contexto de build = backend/  (para que `COPY maintenance/` resuelva):
+#   docker build -f backend/Dockerfile.jobs backend -t box-crossfit-jobs:local
+# ============================================================
+FROM python:3.12-slim
+
+# pg_dump/psql de la MISMA major que el servidor de Neon (18.x). Debian 13 (trixie)
+# trae el cliente 17 y `pg_dump` ABORTA contra un servidor 18:
+#   "pg_dump: error: aborting because of server version mismatch
+#    detail: server version: 18.6; pg_dump version: 17.11"
+# (el bug que dejó los backups sin funcionar hasta el 26/09). Se instala el 18 desde
+# el repo oficial PGDG y se VERIFICA en el build: si PGDG o la base cambian de major,
+# el build falla acá en vez de fallar en silencio de noche.
+# `psql` lo usan mantenimiento/expirar_pendientes/retencion_cloud/restore_drill.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+    && grep -q '^VERSION_CODENAME=trixie' /etc/os-release \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-18 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pg_dump --version \
+    && pg_dump --version | grep -q " 18\."
+
+# TZ=Chile (nombres de archivo del backup y cortes de día) y salida sin buffer para
+# que Render muestre el run en vivo.
+# ⚠️ NO se define `DRY_RUN` acá (auditoría B4): un env group incompleto producía
+#    corridas VERDES que no aplicaban nada. El valor sale del env group de cada Cron
+#    Job, declarado en `render.yaml` (`DRY_RUN: "0"` en `mantenimiento-prod`/`kpis-prod`).
+ENV TZ=America/Santiago \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /app
+
+# Dependencias EXACTAS que necesitan los jobs, con las versiones de
+# `backend/requirements.txt` (las mismas que valida `Dockerfile.cola`):
+#   * `sqlalchemy` + `psycopg2-binary`: los jobs con `needs_app=True` (bajas
+#     programadas, renovaciones MP, planes en cola) y `app/db/database.py`, que crea
+#     el engine al importar.
+#   * `pydantic` + `pydantic-settings` + `python-dotenv`: `app/core/config.py`.
+#   * `boto3`: backup_cloud, watchdog_backups y restore_drill (R2 / API de Neon).
+# NO se instalan fastapi, uvicorn, pandas, openpyxl, scikit-learn ni requests: ningún
+# job los importa (`kpis_cloud` hace HTTP con `urllib` de la stdlib).
+RUN pip install --no-cache-dir \
+    sqlalchemy==2.0.25 \
+    psycopg2-binary==2.9.9 \
+    pydantic==2.5.3 \
+    pydantic-settings==2.1.0 \
+    python-dotenv==1.0.0 \
+    boto3==1.43.108
+
+# ── Código: los tres directorios COMPLETOS (no listas de archivos) ────────────
+# `shared/` lo importa `app/core/estados.py`; `app/` es lo que necesitan los jobs
+# con `needs_app=True`; `maintenance/` trae TODOS los módulos (incluido el registro
+# `jobs.py`) y con él los scripts `cron_job.sh` / `docker-entrypoint.sh` del target
+# `maintenance` de `backend/Dockerfile`.
+COPY app/ ./app/
+COPY shared/ ./shared/
+COPY maintenance/ ./maintenance/
+
+# ── Smoke test del build ─────────────────────────────────────────────────────
+# Importa CADA módulo del registro y exige `main()` (el contrato de
+# `maintenance/jobs.py`). Si un job nuevo importa un paquete que no está en la lista
+# de arriba, o si alguien le saca el `main()`, el BUILD falla: nunca llega a Render.
+RUN python -c "import importlib, sys; from maintenance.jobs import JOBS; faltan = [(j.module, 'sin main()') for j in JOBS if not callable(getattr(importlib.import_module(j.module), 'main', None))]; print('jobs registrados:', len(JOBS)); print('sin main():', faltan); sys.exit(1 if faltan else 0)"
+
+# Usuario no-root (mismo patrón que las otras imágenes de mantenimiento).
+RUN useradd --create-home --uid 1000 boxapp \
+    && chown -R boxapp:boxapp /app
+USER boxapp
+
+# CMD por DEFECTO: sólo imprime el registro. Render SIEMPRE corre el job por
+# `dockerCommand` (`python -m maintenance.<job>`), así que este default no puede
+# disparar un mantenimiento por accidente.
+CMD ["python", "-m", "maintenance.jobs", "--list"]
