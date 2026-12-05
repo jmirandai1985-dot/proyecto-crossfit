@@ -6,7 +6,12 @@
 #      + la activación diaria de planes pagados EN COLA (MercadoPago, 2026-11-22;
 #        a las 00:01 CLT desde el 2026-11-25 con `box-crossfit-activar-planes-prod`)
 #      + los 3 de RETENCIÓN de TEST (B8) en modo ENSAYO (`DRY_RUN=1`)
-#      + los 3 de RETENCIÓN de PROD (B8) en modo ENSAYO (`DRY_RUN=1`) = 13 `type: cron`.
+#      + los 3 de RETENCIÓN de PROD (B8) en modo ENSAYO (`DRY_RUN=1`)
+#      + la baja programada diaria (migración 097, 01:10 CLT) y la reconciliación
+#        diaria de renovaciones de Mercado Pago (01:20 CLT) = 15 `type: cron`.
+# Todos los crons corren la MISMA imagen (`backend/Dockerfile.jobs`), que copia
+# `app/`, `shared/` y `maintenance/` completos y valida en el build que cada módulo
+# del registro `backend/maintenance/jobs.py` importe y exponga `main()`.
 # La BD es externa (Neon) → NO se declara database en este archivo.
 # n8n queda FUERA de este blueprint (corre fuera de Render).
 # Los pasos manuales, los env groups y la verificación de los Cron Jobs están en
@@ -113,10 +118,20 @@ services:
   #
   # Reglas que NO se pueden romper en este bloque:
   #   * `dockerfilePath`/`dockerContext` apuntan a `backend/`: la imagen de cron NO es
-  #     la del web service (`Dockerfile.render`); `backend/Dockerfile.cron` sólo copia
-  #     los módulos de `maintenance/` (sin FastAPI/SQLAlchemy).
+  #     la del web service (`Dockerfile.render`).
+  #   * TODOS los jobs usan la MISMA imagen, `backend/Dockerfile.jobs`, que copia
+  #     `app/`, `shared/` y `maintenance/` COMPLETOS. Antes había una imagen por job
+  #     (`Dockerfile.cron` para los que hablan con `psql` y `Dockerfile.cola` para el
+  #     único que importaba la app) y el `COPY` módulo por módulo fue el bug que dejó
+  #     a los jobs nuevos sin poder arrancar ("No module named 'maintenance.<x>'").
+  #     El build de esa imagen hace un smoke test: importa cada módulo de
+  #     `maintenance/jobs.py` y exige `main()`; si falla, el deploy no llega a Render.
+  #   * El registro `backend/maintenance/jobs.py` es la fuente de verdad del par
+  #     módulo ↔ cron; `backend/tests/test_jobs_registry.py` falla si este archivo y
+  #     el registro se desincronizan (agregar un job son TRES cambios: el `main()` del
+  #     módulo, la entrada en el registro y el bloque de acá).
   #   * `dockerCommand` es OBLIGATORIO en cada job: si falta, Render usa el CMD de la
-  #     imagen (`maintenance.backup_cloud`) y un job de mantenimiento haría un backup.
+  #     imagen (`maintenance.jobs --list`) y un job de mantenimiento no corre.
   #   * Los env groups (`backups-prod`, `r2-lectura`, `alertas`, `neon-api`,
   #     `mantenimiento-prod`, `kpis-prod`) YA existen en el dashboard con sus secretos:
   #     se referencian con `fromGroup` y NO se declaran acá (el repo no lleva valores).
@@ -135,7 +150,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 6 * * *"                    # 03:00 CLT — diario
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.backup_cloud
     envVars:
@@ -152,7 +167,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 8 1,15 * *"                 # 05:00 CLT los días 1 y 15
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.mantenimiento_cloud
     envVars:
@@ -170,7 +185,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 12 * * *"                   # 09:00 CLT — 6 h después del backup
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.watchdog_backups
     envVars:
@@ -187,7 +202,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 13 1 * *"                   # 10:00 CLT el día 1 de cada mes
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.restore_drill
     envVars:
@@ -204,7 +219,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 10 * * *"                   # 06:00 CLT (07:00 con horario de verano)
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.kpis_cloud
     envVars:
@@ -229,7 +244,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 * * * *"                       # cada hora en punto (UTC): delay máximo ~1 h
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.expirar_pendientes
     envVars:
@@ -245,10 +260,10 @@ services:
   #     03:01 UTC = 00:01 CLT, para que un plan en cola se active apenas
   #     empieza el día y no 2-3 h después (el alumno con `creditos_disponibles = 0`
   #     no puede reservar hasta que el plan nuevo esté activo).
-  #     La imagen TIENE que ser `backend/Dockerfile.cola`: `Dockerfile.cron` es
-  #     mínima (no copia `app/`) y este script importa SQLAlchemy +
-  #     `services.aprobacion_planes`; con la imagen de mantenimiento el job muere
-  #     con "No module named 'app'" / "No module named 'maintenance.activar_...'".
+  #     Este job importa SQLAlchemy + `services.aprobacion_planes`, así que necesita
+  #     la app en la imagen: desde 2026-12-05 corre con la imagen ÚNICA
+  #     `backend/Dockerfile.jobs` (antes usaba `Dockerfile.cola`, una imagen exclusiva
+  #     que copiaba los módulos de `maintenance/` uno a uno; se retiró).
   #     Escribe en PROD ⇒ `DATABASE_URL` es la de la APP (rol de escritura), como
   #     secreto del servicio (`sync: false`). No usa los grupos de
   #     `mantenimiento-prod`: `MAINT_DB_URL` es el rol `maint_rw` y no ve la app.
@@ -259,7 +274,7 @@ services:
     plan: starter
     region: oregon
     schedule: "1 3 * * *"                       # 00:01 CLT (UTC-3) — diario
-    dockerfilePath: backend/Dockerfile.cola
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.activar_planes_en_cola
     envVars:
@@ -300,7 +315,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 15 1 * *"                   # 12:00 CLT el día 1 — archiva asistencias/reservas
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud archivar
     envVars:
@@ -319,7 +334,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 15 2 * *"                   # 12:00 CLT el día 2 — TTL de auditoría (2 años)
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud auditoria
     envVars:
@@ -334,7 +349,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 15 3 * *"                   # 12:00 CLT el día 3 — IRREVERSIBLE, nunca junto al archivo
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud anonimizar
     envVars:
@@ -381,7 +396,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 17 4 * *"                   # 14:00 CLT el día 4 — archiva asistencias/reservas
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud archivar
     envVars:
@@ -399,7 +414,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 17 5 * *"                   # 14:00 CLT el día 5 — TTL de auditoría (2 años)
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud auditoria
     envVars:
@@ -414,7 +429,7 @@ services:
     plan: starter
     region: oregon
     schedule: "0 17 6 * *"                   # 14:00 CLT el día 6 — IRREVERSIBLE, nunca junto al archivo
-    dockerfilePath: backend/Dockerfile.cron
+    dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.retencion_cloud anonimizar
     envVars:
@@ -424,4 +439,59 @@ services:
       - fromGroup: alertas
       # El pepper NO se declara en el servicio (`sync: false`) a propósito: vive en el
       # env group, y una variable del servicio GANARÍA sobre la del grupo (quedaría vacía).
+
+  # ─────────────────────────────────────────────────────────────
+  # 12-13) JOBS NUEVOS (2026-12-05): los dos scripts existían, pero NINGÚN cron los
+  # corría. En PROD eso significaba:
+  #   * la baja programada (migración 097) nunca se aplicaba: el alumno seguía
+  #     entrando y reservando después de su último día pagado;
+  #   * un cobro recurrente de MP con `renovacion_aplicada=false` no extendía el plan
+  #     nunca: el webhook YA respondió 200 y Mercado Pago no vuelve a avisar.
+  # Los dos ESCRIBEN en PROD ⇒ `DATABASE_URL` es la de la APP (rol de escritura), como
+  # secreto del servicio (`sync: false`), igual que `box-crossfit-activar-planes-prod`.
+  # No usan los grupos de `mantenimiento-prod`: `MAINT_DB_URL` es el rol `maint_rw` y
+  # no ve las tablas de la app.
+  #
+  # Horarios: 04:10 y 04:20 UTC (01:10 y 01:20 CLT), desfasados 20 min para no competir
+  # por el pool de Neon, y DESPUÉS de `activar-planes` (03:01 UTC): así la baja
+  # programada ve el plan nuevo ya activado y NO da de baja a quien renovó (el script
+  # re-verifica el acceso y, si lo tiene, limpia la programación).
+  # ─────────────────────────────────────────────────────────────
+  - type: cron
+    name: box-crossfit-bajas-programadas-prod
+    runtime: docker
+    plan: starter
+    region: oregon
+    schedule: "10 4 * * *"                      # 01:10 CLT (UTC-3) — diario
+    dockerfilePath: backend/Dockerfile.jobs
+    dockerContext: backend
+    dockerCommand: python -m maintenance.ejecutar_bajas_programadas
+    envVars:
+      # Sin ENVIRONMENT=production, app/core/config.py cae al fail-safe de TEST
+      # (intenta cargar .env.test, que no existe en la imagen). No es un secreto.
+      - key: ENVIRONMENT
+        value: production
+      # Se pega en el dashboard de Render (Environment → Secret Files/Vars).
+      - key: DATABASE_URL
+        sync: false
+
+  - type: cron
+    name: box-crossfit-reconciliar-renovaciones-prod
+    runtime: docker
+    plan: starter
+    region: oregon
+    schedule: "20 4 * * *"                      # 01:20 CLT (UTC-3) — diario
+    dockerfilePath: backend/Dockerfile.jobs
+    dockerContext: backend
+    # `--aplicar` es SEGURO en corrida diaria: el job sólo mira pagos con
+    # `renovacion_aplicada = false` EXPLÍCITO, bloquea la suscripción
+    # (`SELECT ... FOR UPDATE`) y RELEE la marca dentro del bloqueo, así que dos
+    # corridas seguidas no renuevan dos veces. Sin `--tenant`: el alcance es todos los
+    # boxes con cobros pendientes (un cron no puede llevar un id hardcodeado).
+    dockerCommand: python -m maintenance.reconciliar_renovaciones_mp --aplicar
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        sync: false
 
