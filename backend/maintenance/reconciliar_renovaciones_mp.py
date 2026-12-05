@@ -207,9 +207,17 @@ def ejecutar_reconciliacion(aplicar: bool = True) -> bool:
     """
     db = SessionLocal()
     try:
+        # `_pendientes()` ordena por `pagos.id` para conciliar fila por fila, pero
+        # `ORDER BY` es INVÁLIDO con `SELECT DISTINCT` cuando la expresión no está en
+        # la lista de selección:
+        #   ProgrammingError: InvalidColumnReference: for SELECT DISTINCT, ORDER BY
+        #   expressions must appear in select list
+        # (el job `box-crossfit-reconciliar-renovaciones-prod` fallaba con eso). Acá
+        # sólo importan los `tenant_id`, así que se quita el ORDER BY con
+        # `.order_by(None)` y el orden se resuelve en Python con `sorted()`.
         tenants = sorted({int(fila[0]) for fila in
                           _pendientes(db).with_entities(Pago.tenant_id)
-                          .distinct().all()})
+                          .order_by(None).distinct().all()})
     finally:
         db.close()
     if not tenants:
