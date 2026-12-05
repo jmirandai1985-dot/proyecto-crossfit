@@ -940,9 +940,12 @@ def actualizar_usuario(
 # Mercado Pago le seguiría cobrando todos los meses y nadie lo vería en el panel. Por
 # eso el `preapproval` se cancela ANTES de tocar la base: si MP no confirma, la baja
 # NO se aplica (mejor reintentar que dejar un cobro huérfano).
-# Estados con cobro automático VIVO: `activo` (cobra el mes siguiente) y `vencido`
-# (MP todavía puede renovar/reintentar). `pendiente`/`rechazado`/`inactiva` no cobran.
-ESTADOS_CON_COBRO_AUTOMATICO = ("activo", "vencido")
+# Estados con cobro automático VIVO: `activo` (cobra el mes siguiente), `vencido`
+# (MP todavía puede renovar/reintentar) y `pendiente` (el `preapproval` YA existe en
+# Mercado Pago: es un débito autorizado que todavía no cobró, y si el alumno se va hay
+# que darlo de baja igual — si no, el primer cobro le llega después de la baja).
+# `rechazado`/`inactiva` no cobran y no hace falta llamar a MP.
+ESTADOS_CON_COBRO_AUTOMATICO = ("activo", "vencido", "pendiente")
 
 
 def _preapprovals_a_cancelar(db: Session, tenant_id: int,
