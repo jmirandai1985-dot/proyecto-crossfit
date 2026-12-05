@@ -20,9 +20,14 @@ por "ese id no existe" (la simulación del panel manda ids de prueba como `12345
 sólo genera reintentos inútiles. Todo lo que puede fallar —red, 404, 401, 5xx,
 respuesta que no es JSON, error de base— se loguea y se traduce a 200.
 
-Excepción deliberada: `type=payment` SÍ responde 401 (firma inválida) o 503 (sin
-`MERCADOPAGO_WEBHOOK_SECRET`), igual que el webhook de cobros. Ahí se activa un
-plan con plata real: fail-closed antes que procesar una notificación sin firma.
+Excepción deliberada (fail-closed): los topics que **mueven plata** responden 401
+(firma ausente o inválida) o 503 (sin `MERCADOPAGO_WEBHOOK_SECRET`), igual que el
+webhook de cobros, con el MISMO secreto:
+  * `type=payment` (Checkout Pro: activa un plan),
+  * `subscription_preapproval` / `preapproval` (alta y estado del débito automático),
+  * `subscription_authorized_payment` (cada cobro mensual: extiende el plan).
+Un aviso sin firma verificable no se lee ni se aplica; el intento queda en el log.
+Los topics ignorados (plantillas, ajenos, sin `data.id` válido) siguen dando 200.
 
 Eso es seguro porque el endpoint NO confía en el body:
 
@@ -160,19 +165,20 @@ def _leer_cobro_autorizado(recurso_id: str) -> Optional[dict]:
     return _leer(URL_COBRO_AUTORIZADO, recurso_id)
 
 
-def _procesar_pago(db: Session, request: Request, *, recurso_id: str,
-                   notificacion_id: str) -> dict:
-    """Aviso `type=payment`: firma HMAC obligatoria y el camino del webhook de cobros.
+def _validar_firma(request: Request, recurso_id: str, etiqueta: str) -> Optional[str]:
+    """Valida la firma HMAC del aviso y devuelve el `x-request-id` del pedido.
 
-    Es la ÚNICA rama de este endpoint que puede responder 401/503 (fail-closed):
-    acá se activa un plan con dinero real, así que una firma que no se puede
-    verificar no se procesa. El estado y el monto NO salen del body: los relee
-    `pagos.procesar_aviso_pago` en Mercado Pago con el token del servidor.
+    Fail-closed y compartida por los DOS caminos que pueden mover plata: `payment`
+    (Checkout Pro) y los topics de suscripción (`preapproval` y
+    `authorized_payment`, que activan o extienden un plan pago). Sin
+    `MERCADOPAGO_WEBHOOK_SECRET` responde **503**; con una firma ausente, vencida o
+    mal firmada responde **401** y deja el intento en el log (con el `request_id` y
+    la IP, nunca con el header completo).
     """
     secreto = (settings.MERCADOPAGO_WEBHOOK_SECRET or "").strip()
     if not secreto:
         logger.error(
-            "Webhook MP (payment) rechazado: MERCADOPAGO_WEBHOOK_SECRET vacío")
+            "Webhook MP (%s) rechazado: MERCADOPAGO_WEBHOOK_SECRET vacío", etiqueta)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Webhook de pagos no configurado")
@@ -183,21 +189,34 @@ def _procesar_pago(db: Session, request: Request, *, recurso_id: str,
         mp.validar_firma(x_signature, x_request_id, recurso_id, secreto)
     except mp.FirmaInvalida as error:
         logger.warning(
-            "Webhook MP (payment) con firma inválida (%s, request_id=%s, ip=%s)",
-            error.motivo, x_request_id,
+            "Webhook MP (%s) con firma inválida (%s, request_id=%s, ip=%s)",
+            etiqueta, error.motivo, x_request_id,
             request.client.host if request.client else "?")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Firma inválida")
     except mp.ErrorMercadoPago as error:  # SDK ausente o roto
-        logger.error("Webhook MP (payment) sin validador disponible: %s", error)
+        logger.error("Webhook MP (%s) sin validador disponible: %s", etiqueta, error)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Webhook de pagos no disponible")
+    return x_request_id
+
+
+def _procesar_pago(db: Session, request: Request, *, recurso_id: str,
+                   notificacion_id: str) -> dict:
+    """Aviso `type=payment`: firma HMAC obligatoria y el camino del webhook de cobros.
+
+    Es una de las ramas de este endpoint que puede responder 401/503 (fail-closed):
+    acá se activa un plan con dinero real, así que una firma que no se puede
+    verificar no se procesa. El estado y el monto NO salen del body: los relee
+    `pagos.procesar_aviso_pago` en Mercado Pago con el token del servidor.
+    """
+    x_request_id = _validar_firma(request, recurso_id, "payment")
 
     resultado = pagos.procesar_aviso_pago(
         db, notificacion_id=notificacion_id, tipo=TOPICO_PAGO,
         recurso_id=recurso_id, request_id=x_request_id,
-        ts_header=mp.ts_de_firma(x_signature))
+        ts_header=mp.ts_de_firma(request.headers.get("x-signature")))
     logger.info("Webhook MP (payment): %s -> %s", recurso_id[:64], resultado)
     return {"ok": True, "resultado": resultado}
 
@@ -213,9 +232,13 @@ def webhook_suscripciones(
 ):
     """Notificación de Planes y suscripciones de Mercado Pago. Público.
 
-    Responde 200 siempre (ver el docstring del módulo) SALVO `type=payment` con
-    firma inválida o sin secreto configurado (401/503, fail-closed): ése se
-    delega en el camino firmado del webhook de cobros y puede activar un plan.
+    Responde 200 siempre (ver el docstring del módulo) SALVO cuando la firma no se
+    puede verificar o falta el secreto (**401/503**, fail-closed). Eso aplica a los
+    topics que mueven plata: `type=payment` (Checkout Pro, delegado en el camino
+    firmado del webhook de cobros), `subscription_preapproval`/`preapproval` y
+    `subscription_authorized_payment` — los tres usan el MISMO
+    `MERCADOPAGO_WEBHOOK_SECRET`. Los topics ignorados (plantillas, ajenos, sin
+    `data.id` válido) siguen respondiendo 200 sin firma.
 
     El body sólo aporta `type` y `data.id`: el estado y el monto salen de MP,
     nunca de acá.
@@ -260,6 +283,14 @@ def webhook_suscripciones(
     if not recurso_id or not _ID_VALIDO.fullmatch(recurso_id):
         logger.info("Webhook MP suscripciones: sin data.id válido; se ignora")
         return {"ok": True, "resultado": "ignorado"}
+
+    # ── Firma OBLIGATORIA en los topics de suscripción ──────────────────────
+    # `preapproval` y `authorized_payment` cambian el estado de un plan PAGO (alta,
+    # renovación, cupo), así que un aviso sin firma verificable no se lee ni se
+    # aplica: 401 (firma ausente/inválida) o 503 (sin secreto), igual que `payment`
+    # y con el MISMO `MERCADOPAGO_WEBHOOK_SECRET`. Los topics ignorados de arriba
+    # (plantillas, ajenos, sin `data.id`) siguen respondiendo 200 sin firma.
+    _validar_firma(request, recurso_id, tipo)
 
     if tipo in TOPICOS_PREAPPROVAL:
         recurso = _leer_preapproval(recurso_id)

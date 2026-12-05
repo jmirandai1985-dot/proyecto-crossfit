@@ -141,6 +141,22 @@ def _token(monkeypatch):
     limiter.reset()
 
 
+@pytest.fixture(autouse=True)
+def _firma_por_defecto(monkeypatch, request):
+    """Da la firma por VÁLIDA: este archivo prueba el contrato y las reglas de estado.
+
+    Desde 2026-12-05 los topics de suscripción exigen `x-signature` (401/503 sin
+    ella). El comportamiento de la firma —faltante, inválida y válida— tiene su
+    propio archivo: `tests/test_mp_webhook_firma_suscripciones.py`. Acá se
+    reemplaza el validador por un no-op para no repetir el HMAC en 25 casos.
+    El test de `payment` queda AFUERA: ése sí ejerce la validación real (espera 401).
+    """
+    monkeypatch.setattr(settings, "MERCADOPAGO_WEBHOOK_SECRET",
+                        "secreto-de-prueba", raising=False)
+    if "payment_va_por_el_camino_firmado" not in request.node.name:
+        monkeypatch.setattr(api_mp.mp, "validar_firma", lambda *a, **k: None)
+
+
 def _mock_mp(monkeypatch, *, status=404, cuerpo=None, error=None):
     """Inyecta un `httpx.MockTransport` y devuelve la lista de llamadas."""
     llamadas = []
