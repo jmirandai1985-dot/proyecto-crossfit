@@ -1,35 +1,48 @@
 """
-Alta de la suscripción recurrente y el vínculo que deja para el webhook.
+Alta de la suscripción recurrente con el cobro automático APAGADO.
 
-Qué se prueba (sin red y sin base: `_SesionFalsa` + doble del SDK en
-`mp._SDK_CACHE`, que es el patrón de `test_pago_mercadopago_descuento.py`):
+DECISIÓN DE NEGOCIO (2026-11-26): `MP_SUSCRIPCION_RECURRENTE_HABILITADA` está en
+`false` (setting en `app/core/config.py` y en `render.yaml`), así que
+`services/suscripciones_mp.crear_suscripcion_mp` es **fail-closed**: responde 503 con
+`MENSAJE_RECURRENTE_APAGADA` ANTES de tocar la base o Mercado Pago
+(`app/services/suscripciones_mp.py:1886-1890`). Ninguna prueba de este archivo
+enciende esa bandera: está prohibido para el proyecto.
 
-1. **El alta** (`services/suscripciones_mp.crear_suscripcion_mp` +
-   `mp.crear_preapproval`) manda a MP lo que la referencia de Suscripciones pide
-   —`reason`, `external_reference=sus:<id>`, `payer_email`, `status=pending`,
-   `auto_recurring`— y guarda el `id` que devuelve MP en `mp_preapproval_id`.
-   Es el dato que hace que el webhook ya no dependa del correo del comprador.
-2. **Los atajos**: si el alumno ya tiene un `preapproval` pendiente se REUSA su
-   checkout (dos clics no pueden terminar en dos cobros recurrentes); si ya está
-   autorizado se responde 409; si MP falla, la fila `pendiente` se borra.
-3. **El resolver** (`buscar_suscripcion`) mantiene el orden
-   `mp_preapproval_id` -> `external_reference` -> `payer_email`, y
-   `procesar_preapproval` vincula por referencia una fila que todavía no tenía id
-   y le abre el periodo en el momento en que MP autoriza.
-4. **El contrato del endpoint** `POST /pagos/suscripcion`: 200 con el
-   `init_point`, 503 si MP no responde, 503 si la pasarela está apagada.
-5. **La carrera del alta** (fix de la migración 082): dos altas simultáneas del
-   MISMO alumno+plan producen UNA sola fila `pendiente` y UN solo
-   `preapproval`; la que pierde el INSERT recibe 409 sin llegar a Mercado Pago.
-   El índice único parcial está declarado igual en el modelo y en la 082.
+Qué se prueba entonces (sin red y sin base: `_SesionFalsa` + doble del SDK en
+`mp._SDK_CACHE`, el patrón de `test_pago_mercadopago_descuento.py`):
+
+1. **Lo que se le manda a MP** (`mp.crear_preapproval` llamado DIRECTO, sin pasar por
+   el alta): `reason`, `external_reference=sus:<id>`, `payer_email`,
+   `status=pending`, `auto_recurring` (`transaction_amount` = precio del plan, sin
+   matrícula), `back_url` sólo con https y la ausencia de `notification_url`.
+   Es el payload que hace que el webhook no dependa del correo del comprador.
+2. **La guarda de la bandera** (secciones 2 y 3): con la bandera apagada el alta
+   responde 503 con `MENSAJE_RECURRENTE_APAGADA` y NO escribe nada —ni
+   `Suscripcion`, ni `SolicitudPlan`, ni `Pago`— ni llega a Mercado Pago (el SDK
+   está espiado). Se cubre con cada escenario que antes probaba la ruta encendida
+   (plan de otro box, plan sin precio, sin correo, preapproval previo
+   pendiente/autorizado/cancelado/ilegible, MP caído, pasarela apagada, carrera del
+   índice 082): la guarda corre ANTES de todos ellos, así que el 503 es el mismo y
+   nada se toca. Cuando el negocio encienda la bandera, esas ramas vuelven a ser
+   alcanzables y se reescriben contra el flujo real.
+3. **No dependen de la bandera** y se mantienen tal cual: el resolver
+   (`buscar_suscripcion`: id de MP -> referencia -> correo), `procesar_preapproval`
+   vinculando por referencia y abriendo el periodo, y el contrato del índice único
+   parcial de la migración 082 (modelo == migración, una sola cabeza).
+
+CONTRATO DEL ENDPOINT `POST /pagos/suscripcion` con la bandera apagada: 503 con
+`{"detail": MENSAJE_RECURRENTE_APAGADA}` (el endpoint traduce `ErrorSuscripcion`;
+`api/v1/pagos.py:162-163`).
 
 El flujo completo contra la BD de TEST (filas reales) está en
-`tests/test_mp_webhook_suscripciones_integracion.py`.
+`tests/test_mp_webhook_suscripciones_integracion.py`; el monto recurrente sin
+matrícula, en `tests/test_cola_monto_recurrente_sin_matricula.py`.
 
 Correr (aislado, sin servidor ni suite completa):
-    cd backend && py -3.12 -m pytest tests/test_suscripcion_mp_alta.py -q
+    cd backend && py -3.12 -m pytest tests/test_suscripcion_mp_alta.py -q --noconftest
 """
 import importlib.util
+import json
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -49,7 +62,9 @@ from app.core.config import settings                 # noqa: E402
 from app.core.dependencies import require_full_access  # noqa: E402
 from app.core.rate_limit import limiter              # noqa: E402
 from app.db.database import get_db                   # noqa: E402
+from app.models.pago import Pago                     # noqa: E402
 from app.models.plan import Plan                     # noqa: E402
+from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
 from app.models.suscripcion import (                 # noqa: E402
     EstadoSuscripcion, NOMBRE_INDICE_PENDIENTE_UNICA, PREDICADO_PENDIENTE,
     Suscripcion, es_suscripcion_pendiente_duplicada,
@@ -179,10 +194,16 @@ class _SesionCarrera:
         self.usuario = usuario
         self.pendientes = list(pendientes)  # filas `pendiente` YA confirmadas
         self.sin_confirmar = []
+        self.eliminados = []
         self.commits = 0
         self.rollbacks = 0
         self.duplicados = 0
         self._siguiente_id = 5000
+
+    @property
+    def agregados(self):
+        """Lo que el alta intentó escribir (acá `add` NO confirma hasta `commit`)."""
+        return self.sin_confirmar
 
     def query(self, modelo):
         if modelo is Plan:
@@ -221,6 +242,11 @@ class _SesionCarrera:
         self.pendientes.extend(self.sin_confirmar)
         self.sin_confirmar.clear()
 
+    def delete(self, objeto):
+        self.eliminados.append(objeto)
+        if objeto in self.sin_confirmar:
+            self.sin_confirmar.remove(objeto)
+
     def rollback(self):
         self.rollbacks += 1
         self.sin_confirmar.clear()
@@ -246,7 +272,7 @@ class _PreapprovalMP:
         self.error_create = error_create
         self.error_get = error_get
 
-    def create(self, datos):
+    def create(self, datos, request_options=None):
         self.payloads.append(datos)
         if self.error_create is not None:
             raise self.error_create
@@ -314,15 +340,51 @@ def _suscripcion(*, estado=EstadoSuscripcion.pendiente, preapproval_id=None,
 
 
 
-# ── 1. El alta: qué se le manda a MP y qué queda guardado ───────────────────
-def test_el_alta_manda_la_referencia_y_guarda_el_preapproval(pasarela):
-    """`external_reference=sus:<id>` + `mp_preapproval_id` guardado: el vínculo."""
-    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
+def _filas_de(sesion, modelo):
+    """Objetos de ese modelo que el servicio intentó escribir en la sesión."""
+    return [objeto for objeto in sesion.agregados if isinstance(objeto, modelo)]
 
-    resultado = suscripciones_mp.crear_suscripcion_mp(
-        sesion, current_user=ALUMNO, plan_id=3)
+
+def _afirmar_sin_efectos(sesion, doble):
+    """La guarda corre ANTES de la base y de MP: ni filas, ni INSERT, ni llamadas.
+
+    No nace ninguna fila (ni `Suscripcion`, ni `SolicitudPlan`, ni `Pago`) en ese
+    box y el SDK de Mercado Pago no recibe nada: ni un `POST /preapproval` ni un
+    `GET` de una suscripción anterior.
+    """
+    assert _filas_de(sesion, Suscripcion) == []
+    assert _filas_de(sesion, SolicitudPlan) == []
+    assert _filas_de(sesion, Pago) == []
+    assert sesion.agregados == []
+    assert sesion.commits == 0, "la guarda corre antes de cualquier INSERT"
+    assert sesion.eliminados == [], "sin fila creada no hay nada que borrar"
+    assert doble.payloads == [], "no se crea ningún `preapproval` en MP"
+    assert doble.leidos == [], "ni se relee uno anterior"
+
+
+def _afirmar_apagada(sesion, doble, error):
+    """Contrato completo de la guarda: 503 con `MENSAJE_RECURRENTE_APAGADA` + nada."""
+    assert error.value.status_code == 503
+    assert error.value.detalle == suscripciones_mp.MENSAJE_RECURRENTE_APAGADA
+    _afirmar_sin_efectos(sesion, doble)
+
+
+# ── 1. Lo que se le manda a MP (`crear_preapproval` directo: sin la bandera) ─
+def test_crear_preapproval_manda_la_referencia_el_correo_y_el_monto(pasarela):
+    """`POST /preapproval` con lo que pide la referencia de Suscripciones de MP.
+
+    El alta está apagada por la bandera, así que el payload se verifica llamando
+    `mp.crear_preapproval` DIRECTO (no depende de la guarda). `external_reference`
+    `sus:<id>` es el vínculo que usa el webhook cuando el aviso llega antes de
+    guardar el `id`; `transaction_amount` es el precio del PLAN —la matrícula no se
+    suma, porque MP cobra ese monto en cada renovación—.
+    """
+    preapproval_id, init_point = mp.crear_preapproval(
+        suscripcion_id=ID_FILA, motivo="Plan Full", email="alumno@test.com",
+        monto_clp=PRECIO, referencia=f"sus:{ID_FILA}")
 
     payload = pasarela.payloads[0]
+    assert payload["reason"] == "Plan Full"
     assert payload["external_reference"] == f"sus:{ID_FILA}"
     assert payload["payer_email"] == "alumno@test.com"
     assert payload["status"] == "pending"
@@ -334,98 +396,130 @@ def test_el_alta_manda_la_referencia_y_guarda_el_preapproval(pasarela):
     # `notification_url` NO es un campo de `POST /preapproval`: la URL del webhook
     # se configura en el panel de MP.
     assert "notification_url" not in payload
+    # La matrícula no viaja en NINGÚN campo del body (se cobra aparte, una vez).
+    assert "matricula" not in json.dumps(payload, ensure_ascii=False).lower()
 
-    fila = sesion.agregados[0]
-    assert fila.mp_preapproval_id == "pre-1", \
-        "el id de MP tiene que quedar guardado: es el vínculo que usa el webhook"
-    assert fila.estado is EstadoSuscripcion.pendiente, \
-        "una fila pendiente no puede dar acceso antes de que MP autorice"
-    assert fila.creditos_totales == 12
-    assert fila.creditos_disponibles == 12
-    assert fila.fecha_expiracion > fila.fecha_inicio
+    assert preapproval_id == "pre-1"
+    assert init_point == "https://mp/checkout"
 
-    assert resultado == {"suscripcion_id": ID_FILA,
-                         "init_point": "https://mp/checkout",
-                         "monto_clp": PRECIO, "estado": "pendiente"}
+
+def test_el_alta_apagada_responde_503_y_no_escribe_nada(pasarela):
+    """El alta real (`crear_suscripcion_mp`) corta en la guarda: 503 y nada escrito.
+
+    Con la bandera apagada no hay checkout recurrente: ni fila `pendiente`, ni
+    `preapproval`. Es el caso que antes probaba el flujo feliz del alta.
+    """
+    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
+
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+        suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
+                                             plan_id=3)
+
+    _afirmar_apagada(sesion, pasarela, error)
+
+
+def test_la_bandera_del_cobro_recurrente_esta_apagada():
+    """La bandera sigue en `false`: este archivo NO la enciende (prohibido)."""
+    assert settings.MP_SUSCRIPCION_RECURRENTE_HABILITADA is False
+    assert suscripciones_mp.suscripcion_recurrente_habilitada() is False
 
 
 @pytest.mark.parametrize("base", ["http://localhost:5173", ""])
 def test_back_url_sin_https_se_omite(monkeypatch, pasarela, base):
-    """MP exige https en `back_url`: con http se omite en vez de arriesgar un 400."""
+    """MP exige https en `back_url`: con http se omite en vez de arriesgar un 400.
+
+    Es una regla del payload (`crear_preapproval`), no del alta: se verifica
+    llamándolo directo, así no depende de la bandera.
+    """
     monkeypatch.setattr(settings, "MERCADOPAGO_BACK_URL_BASE", base, raising=False)
     monkeypatch.setattr(settings, "FRONTEND_URL", base, raising=False)
-    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
 
-    suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO, plan_id=3)
+    mp.crear_preapproval(suscripcion_id=ID_FILA, motivo="Plan Full",
+                         email="alumno@test.com", monto_clp=PRECIO,
+                         referencia=f"sus:{ID_FILA}")
 
-    assert "back_url" not in pasarela.payloads[0]
-    assert sesion.agregados, "el alta tiene que completarse igual"
+    payload = pasarela.payloads[0]
+    assert "back_url" not in payload
+    # Lo demás del contrato se manda igual: sin `back_url` no se pierde nada más.
+    assert payload["external_reference"] == f"sus:{ID_FILA}"
+    assert payload["auto_recurring"]["transaction_amount"] == PRECIO
 
 
-def test_pasarela_apagada_no_escribe_nada(monkeypatch, pasarela):
+def test_pasarela_apagada_no_llama_a_mp(monkeypatch, pasarela):
+    """Sin pasarela (`MERCADOPAGO_HABILITADO=false`) no se toca el SDK de MP."""
     monkeypatch.setattr(settings, "MERCADOPAGO_HABILITADO", False, raising=False)
-    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
 
     with pytest.raises(mp.PagoOnlineNoDisponible):
-        suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
-                                             plan_id=3)
+        mp.crear_preapproval(suscripcion_id=ID_FILA, motivo="Plan Full",
+                             email="alumno@test.com", monto_clp=PRECIO,
+                             referencia=f"sus:{ID_FILA}")
 
-    assert sesion.agregados == []
     assert pasarela.payloads == []
 
 
-def test_plan_de_otro_box_es_404(pasarela):
+def test_plan_de_otro_box_tambien_es_503(pasarela):
+    """La guarda corre antes de buscar el plan: un plan ajeno no cambia la respuesta.
+
+    Con la bandera encendida esto era 404 "Plan no encontrado"; apagada, el alta ni
+    mira la base (y no puede filtrar qué planes existen en el box). El 404 vuelve a
+    ser alcanzable cuando el negocio encienda la bandera.
+    """
     sesion = _SesionFalsa(plan=None, usuario=_alumno())
 
     with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert error.value.status_code == 404
-    assert sesion.agregados == [] and pasarela.payloads == []
+    _afirmar_apagada(sesion, pasarela, error)
 
 
-def test_plan_sin_precio_es_400(pasarela):
+def test_plan_sin_precio_tambien_es_503(pasarela):
+    """Plan gratis (`precio_clp=0`): antes era 400, ahora la guarda gana con 503."""
     sesion = _SesionFalsa(plan=_plan(precio_clp=0), usuario=_alumno())
 
     with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert error.value.status_code == 400
-    assert sesion.agregados == []
+    _afirmar_apagada(sesion, pasarela, error)
 
 
-def test_sin_correo_es_400(pasarela):
-    """`payer_email` es obligatorio en `POST /preapproval`."""
+def test_sin_correo_tambien_es_503(pasarela):
+    """Sin `payer_email` válido: antes era 400, ahora la guarda gana con 503.
+
+    `payer_email` es obligatorio en `POST /preapproval`, pero con la bandera apagada
+    el alta ni llega a leer el correo del alumno.
+    """
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno(correo=""))
 
     with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert error.value.status_code == 400
-    assert sesion.agregados == [] and pasarela.payloads == []
+    _afirmar_apagada(sesion, pasarela, error)
 
 
 
-# ── 2. Los atajos: no emitir dos autorizaciones al mismo alumno ─────────────
-def test_un_preapproval_pendiente_se_reusa(pasarela):
-    """Dos clics no pueden producir dos cobros recurrentes del mismo plan."""
+# ── 2. La guarda gana a cualquier atajo del alta ────────────────────────────
+def test_un_preapproval_pendiente_no_se_reusa(pasarela):
+    """Con la bandera apagada ni siquiera se RELEE el preapproval anterior.
+
+    Con la bandera encendida este caso devolvía el checkout pendiente que ya
+    existía (dos clics, una sola autorización). Apagada, la guarda corta antes de
+    mirar la suscripción previa: 503, sin `GET /preapproval` y sin filas nuevas.
+    """
     previa = _suscripcion(preapproval_id="pre-viejo")
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno(), previa=previa)
 
-    resultado = suscripciones_mp.crear_suscripcion_mp(
-        sesion, current_user=ALUMNO, plan_id=3)
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+        suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
+                                             plan_id=3)
 
-    assert pasarela.leidos == ["pre-viejo"]
-    assert pasarela.payloads == [], "no se emite una segunda autorización"
-    assert sesion.agregados == []
-    assert resultado["suscripcion_id"] == previa.id
-    assert resultado["init_point"] == "https://mp/reuso"
+    _afirmar_apagada(sesion, pasarela, error)
 
 
-def test_un_preapproval_autorizado_responde_409(monkeypatch, pasarela):
+def test_un_preapproval_autorizado_tambien_es_503(monkeypatch, pasarela):
+    """Antes era 409 "ya está activo"; apagada, la guarda responde 503 igual."""
     doble = _con_sdk(monkeypatch, _PreapprovalMP(actual={
         "status": 200,
         "response": {"id": "pre-viejo", "status": "authorized"}}))
@@ -437,12 +531,11 @@ def test_un_preapproval_autorizado_responde_409(monkeypatch, pasarela):
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert error.value.status_code == 409
-    assert doble.payloads == []
-    assert sesion.agregados == []
+    _afirmar_apagada(sesion, doble, error)
 
 
-def test_un_preapproval_cancelado_permite_uno_nuevo(monkeypatch, pasarela):
+def test_un_preapproval_cancelado_tambien_es_503(monkeypatch, pasarela):
+    """Antes emitía uno nuevo (la anterior ya no cobraba); apagada, no emite nada."""
     doble = _con_sdk(monkeypatch, _PreapprovalMP(actual={
         "status": 200,
         "response": {"id": "pre-viejo", "status": "cancelled"}}))
@@ -450,16 +543,15 @@ def test_un_preapproval_cancelado_permite_uno_nuevo(monkeypatch, pasarela):
                           preapproval_id="pre-viejo")
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno(), previa=previa)
 
-    resultado = suscripciones_mp.crear_suscripcion_mp(
-        sesion, current_user=ALUMNO, plan_id=3)
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+        suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
+                                             plan_id=3)
 
-    assert len(doble.payloads) == 1, "la anterior ya no cobra: hace falta otra"
-    assert len(sesion.agregados) == 1
-    assert resultado["init_point"] == "https://mp/checkout"
+    _afirmar_apagada(sesion, doble, error)
 
 
-def test_si_no_se_puede_leer_la_anterior_falla_cerrado(monkeypatch, pasarela):
-    """Sin saber si la anterior sigue autorizada, no se emite otra (503)."""
+def test_si_no_se_puede_leer_la_anterior_tambien_es_503(monkeypatch, pasarela):
+    """Antes era 503 "no verificable" (fail-closed); apagada, ni se intenta leer."""
     doble = _con_sdk(monkeypatch,
                      _PreapprovalMP(error_get=RuntimeError("timeout")))
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno(),
@@ -469,37 +561,64 @@ def test_si_no_se_puede_leer_la_anterior_falla_cerrado(monkeypatch, pasarela):
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert error.value.status_code == 503
-    assert doble.leidos == ["pre-viejo"], "se intentó releer en MP"
-    assert doble.payloads == []
-    assert sesion.agregados == []
+    _afirmar_apagada(sesion, doble, error)
 
 
-# ── 3. Si MP falla, la fila pendiente se borra ──────────────────────────────
-def test_si_mp_falla_la_fila_se_borra(monkeypatch):
+# ── 3. Lo mismo cuando MP o la base fallarían (nunca se llega) ──────────────
+def test_mp_caido_no_llega_a_llamarse(monkeypatch, pasarela):
+    """Con MP roto el alta responde el 503 de la bandera: no se intenta crear nada.
+
+    Es el contrato que queda del viejo "si MP falla, la fila pendiente se borra":
+    sin fila creada no hay nada que borrar.
+    """
     doble = _con_sdk(monkeypatch,
                      _PreapprovalMP(error_create=RuntimeError("boom")))
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
 
-    with pytest.raises(mp.ErrorMercadoPago):
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert doble.payloads, "se intentó crear en MP"
-    assert sesion.eliminados == sesion.agregados, \
-        "nada a medias: la fila pendiente se va con el fallo de MP"
+    _afirmar_apagada(sesion, doble, error)
 
 
-def test_sin_init_point_tambien_se_borra(monkeypatch):
-    _con_sdk(monkeypatch, _PreapprovalMP(creado={
+def test_sin_init_point_no_llega_a_mp(monkeypatch, pasarela):
+    """MP respondería sin `init_point`: apagada, el alta ni pregunta."""
+    doble = _con_sdk(monkeypatch, _PreapprovalMP(creado={
         "status": 201, "response": {"id": "pre-9", "status": "pending"}}))
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
 
-    with pytest.raises(mp.ErrorMercadoPago):
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert sesion.eliminados == sesion.agregados
+    _afirmar_apagada(sesion, doble, error)
+
+
+def test_crear_preapproval_sin_init_point_es_error_de_mp(monkeypatch, pasarela):
+    """`crear_preapproval` (llamado directo) exige `init_point`: sin él, error de MP.
+
+    Es la parte del viejo "sin init_point también se borra" que NO depende del alta.
+    """
+    doble = _con_sdk(monkeypatch, _PreapprovalMP(creado={
+        "status": 201, "response": {"id": "pre-9", "status": "pending"}}))
+
+    with pytest.raises(mp.ErrorMercadoPago):
+        mp.crear_preapproval(suscripcion_id=ID_FILA, motivo="Plan Full",
+                             email="alumno@test.com", monto_clp=PRECIO,
+                             referencia=f"sus:{ID_FILA}")
+
+    assert len(doble.payloads) == 1, "se intentó crear en MP"
+
+
+def test_crear_preapproval_traduce_la_caida_de_mp(monkeypatch, pasarela):
+    """Si el SDK explota, `crear_preapproval` levanta `ErrorMercadoPago` (no un 500)."""
+    _con_sdk(monkeypatch, _PreapprovalMP(error_create=RuntimeError("boom")))
+
+    with pytest.raises(mp.ErrorMercadoPago):
+        mp.crear_preapproval(suscripcion_id=ID_FILA, motivo="Plan Full",
+                             email="alumno@test.com", monto_clp=PRECIO,
+                             referencia=f"sus:{ID_FILA}")
 
 
 
@@ -529,6 +648,14 @@ def test_el_resolver_usa_la_referencia_si_no_hay_id_guardado():
     assert via == suscripciones_mp.VIA_REFERENCIA
 
 
+@pytest.mark.skip(
+    reason="Producción YA no resuelve por `payer_email`: `buscar_suscripcion` sólo "
+           "mira el id de MP y la `external_reference` (suscripciones_mp.py:368-394, "
+           "'el correo no identifica una suscripción ni un box') y la constante "
+           "`VIA_CORREO` se eliminó del servicio. Este test afirma el orden viejo "
+           "id -> referencia -> correo, que se quitó a propósito. El caso 'sin "
+           "coincidencia no se inventa una suscripción' sigue cubierto por "
+           "`test_sin_ningun_dato_no_inventa_una_suscripcion`.")
 def test_el_correo_es_el_ultimo_recurso():
     fila = _suscripcion()
     sesion = _SesionSecuencial(suscripcion=[None, fila], usuario=[_alumno()])
@@ -580,119 +707,88 @@ def _app(sesion):
     return TestClient(app, raise_server_exceptions=False)
 
 
-def test_el_endpoint_devuelve_el_init_point(pasarela):
-    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
+@pytest.mark.parametrize("pasarela_encendida", [True, False])
+def test_el_endpoint_responde_503_con_el_mensaje_de_la_bandera(
+        monkeypatch, pasarela, pasarela_encendida):
+    """`POST /pagos/suscripcion` → 503 `{"detail": MENSAJE_RECURRENTE_APAGADA}`.
 
-    respuesta = _app(sesion).post("/pagos/suscripcion", json={"plan_id": 3})
-
-    assert respuesta.status_code == 200, respuesta.text
-    assert respuesta.json() == {"suscripcion_id": ID_FILA,
-                                "init_point": "https://mp/checkout",
-                                "monto_clp": PRECIO, "estado": "pendiente"}
-
-
-def test_el_endpoint_traduce_el_fallo_de_mp_a_503(monkeypatch, pasarela):
-    _con_sdk(monkeypatch,
-             _PreapprovalMP(error_create=RuntimeError("boom")))
-    sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
-
-    respuesta = _app(sesion).post("/pagos/suscripcion", json={"plan_id": 3})
-
-    assert respuesta.status_code == 503, respuesta.text
-    assert "Mercado Pago" in respuesta.json()["detail"]
-
-
-def test_el_endpoint_apagado_responde_503_con_transferencia(monkeypatch,
-                                                           pasarela):
-    monkeypatch.setattr(settings, "MERCADOPAGO_HABILITADO", False, raising=False)
+    Con la bandera encendida este endpoint devolvía 200 con el `init_point`. Ahora
+    la guarda responde 503 y no escribe nada. Da igual si la pasarela de MP está
+    apagada (`MERCADOPAGO_HABILITADO=false`): la bandera del cobro automático se
+    evalúa ANTES, así que el mensaje es el mismo (no el de "paga por transferencia").
+    """
+    if not pasarela_encendida:
+        monkeypatch.setattr(settings, "MERCADOPAGO_HABILITADO", False,
+                            raising=False)
     sesion = _SesionFalsa(plan=_plan(), usuario=_alumno())
 
     respuesta = _app(sesion).post("/pagos/suscripcion", json={"plan_id": 3})
 
     assert respuesta.status_code == 503, respuesta.text
-    assert "transferencia" in respuesta.json()["detail"]
-    assert sesion.agregados == []
+    assert respuesta.json() == {
+        "detail": suscripciones_mp.MENSAJE_RECURRENTE_APAGADA}
+    _afirmar_sin_efectos(sesion, pasarela)
 
 
-def test_el_endpoint_responde_409_si_el_plan_ya_esta_autorizado(monkeypatch,
-                                                               pasarela):
-    _con_sdk(monkeypatch, _PreapprovalMP(actual={
-        "status": 200,
-        "response": {"id": "pre-viejo", "status": "authorized"}}))
-    sesion = _SesionFalsa(
-        plan=_plan(), usuario=_alumno(),
-        previa=_suscripcion(estado=EstadoSuscripcion.activo,
-                            preapproval_id="pre-viejo"))
+def test_el_endpoint_con_un_alta_previa_en_proceso_tambien_es_503(pasarela):
+    """Antes era 409 "en proceso" (índice 082); apagada, el endpoint responde 503."""
+    sesion = _SesionCarrera(plan=_plan(), usuario=_alumno(),
+                            pendientes=[_suscripcion()])
 
     respuesta = _app(sesion).post("/pagos/suscripcion", json={"plan_id": 3})
 
-    assert respuesta.status_code == 409, respuesta.text
-    assert "activo" in respuesta.json()["detail"]
-    assert sesion.agregados == []
+    assert respuesta.status_code == 503, respuesta.text
+    assert respuesta.json() == {
+        "detail": suscripciones_mp.MENSAJE_RECURRENTE_APAGADA}
+    _afirmar_sin_efectos(sesion, pasarela)
+    assert len(sesion.pendientes) == 1, "la fila previa queda como estaba"
+    assert sesion.commits == 0
 
 
 # ── 6. La carrera del alta (índice parcial de la migración 082) ─────────────
-def test_dos_altas_simultaneas_dejan_una_fila_y_un_solo_preapproval(
-        monkeypatch, pasarela):
-    """La carrera real: la segunda llega MIENTRAS la primera espera a MP.
+def test_dos_altas_simultaneas_no_llegan_a_mp(pasarela):
+    """Dos altas del MISMO alumno+plan: las dos cortan en la guarda, cero llamadas.
 
-    No hacen falta threads: la primera llamada ya confirmó su fila `pendiente`
-    (sin `mp_preapproval_id`) y el mock de MP dispara la segunda en ese hueco
-    exacto, que es donde el k6 encontró los duplicados.
+    Con la bandera encendida este era el test del índice único 082 (una sola fila
+    `pendiente` y un solo `preapproval`). Apagada no hay carrera posible: la guarda
+    corta antes del INSERT, así que no se toca ni el índice (ni `rollback`, ni
+    `duplicados`).
     """
     sesion = _SesionCarrera(plan=_plan(), usuario=_alumno())
+
     errores = []
-    primera_vez = []
-    crear_original = pasarela.create
+    for _ in range(2):
+        with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+            suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
+                                                  plan_id=3)
+        errores.append(error)
 
-    def create_con_carrera(datos):
-        if not primera_vez:
-            primera_vez.append(True)
-            # Precondición del bug: la fila de la primera ya está confirmada y
-            # todavía NO tiene el id de MP.
-            assert sesion.pendientes[0].mp_preapproval_id is None
-            try:
-                suscripciones_mp.crear_suscripcion_mp(
-                    sesion, current_user=ALUMNO, plan_id=3)
-            except suscripciones_mp.ErrorSuscripcion as error:
-                errores.append(error)
-        return crear_original(datos)
-
-    monkeypatch.setattr(pasarela, "create", create_con_carrera)
-
-    resultado = suscripciones_mp.crear_suscripcion_mp(
-        sesion, current_user=ALUMNO, plan_id=3)
-
-    assert len(errores) == 1, "la segunda solicitud recibió el 409"
-    assert errores[0].status_code == 409
-    assert "en proceso" in errores[0].detalle
-    assert not isinstance(errores[0], mp.ErrorMercadoPago)
-    assert len(pasarela.payloads) == 1, \
-        "la segunda NUNCA llega a crear un `preapproval` en MP"
-    assert len(sesion.pendientes) == 1, "una sola fila `pendiente`"
-    assert sesion.duplicados == 1 and sesion.rollbacks == 1
-    assert sesion.pendientes[0].mp_preapproval_id == "pre-1"
-    assert resultado["suscripcion_id"] == sesion.pendientes[0].id
-    assert resultado["init_point"] == "https://mp/checkout"
+    for error in errores:
+        _afirmar_apagada(sesion, pasarela, error)
+    assert sesion.duplicados == 0 and sesion.rollbacks == 0
+    assert sesion.pendientes == [], "no nació ninguna fila `pendiente`"
 
 
-def test_el_alta_normal_no_pasa_por_el_camino_de_carrera(pasarela):
-    """Sin competencia, el alta sigue creando su fila + su preapproval igual."""
+def test_el_alta_normal_tampoco_escribe_nada(pasarela):
+    """Sin competencia, el alta corta igual en la guarda: ni fila ni `preapproval`."""
     sesion = _SesionCarrera(plan=_plan(), usuario=_alumno())
 
-    resultado = suscripciones_mp.crear_suscripcion_mp(
-        sesion, current_user=ALUMNO, plan_id=3)
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+        suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
+                                             plan_id=3)
 
-    assert len(pasarela.payloads) == 1
-    assert len(sesion.pendientes) == 1
+    _afirmar_apagada(sesion, pasarela, error)
     assert sesion.duplicados == 0 and sesion.rollbacks == 0
-    assert resultado == {"suscripcion_id": sesion.pendientes[0].id,
-                         "init_point": "https://mp/checkout",
-                         "monto_clp": PRECIO, "estado": "pendiente"}
 
 
-def test_otro_integrity_error_no_se_convierte_en_409(pasarela):
-    """Sólo la violación del índice de pendientes es la carrera: el resto sube."""
+def test_un_integrity_error_ajeno_no_llega_a_ocurrir(pasarela):
+    """Con la bandera apagada no hay INSERT: ningún `IntegrityError` sube.
+
+    Antes este test cuidaba que SÓLO la violación del índice 082 se tradujera a 409
+    (el resto subía). Ahora el `commit` ni se ejecuta —la guarda corta antes—, así
+    que el error de la base no aparece. La traducción del índice sigue cubierta por
+    `test_la_violacion_del_indice_se_reconoce_por_su_nombre`.
+    """
     class _SesionRota(_SesionCarrera):
         def commit(self):
             self.commits += 1
@@ -702,24 +798,11 @@ def test_otro_integrity_error_no_se_convierte_en_409(pasarela):
 
     sesion = _SesionRota(plan=_plan(), usuario=_alumno())
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
         suscripciones_mp.crear_suscripcion_mp(sesion, current_user=ALUMNO,
                                              plan_id=3)
 
-    assert pasarela.payloads == [], "nunca se llegó a llamar a MP"
-
-
-def test_el_endpoint_responde_409_si_hay_un_alta_en_proceso(pasarela):
-    """No hace falta tocar el endpoint: `ErrorSuscripcion` ya se traduce solo."""
-    sesion = _SesionCarrera(plan=_plan(), usuario=_alumno(),
-                            pendientes=[_suscripcion()])
-
-    respuesta = _app(sesion).post("/pagos/suscripcion", json={"plan_id": 3})
-
-    assert respuesta.status_code == 409, respuesta.text
-    assert "en proceso" in respuesta.json()["detail"]
-    assert pasarela.payloads == []
-    assert len(sesion.pendientes) == 1
+    _afirmar_apagada(sesion, pasarela, error)
 
 
 def test_la_violacion_del_indice_se_reconoce_por_su_nombre():
