@@ -160,7 +160,9 @@ from app.services.aprobacion_planes import ORIGEN_MERCADOPAGO, plan_vigente_usab
 from app.services.mercadopago_cliente import (
     estado_desde_mp, monto_clp, sin_none,
 )
-from app.services.notificaciones_panel import notificar_alumno
+from app.services.notificaciones_panel import (
+    notificar_admins_del_tenant, notificar_alumno,
+)
 from app.utils.planes import creditos_de_plan
 from app.utils.santiago import (
     ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago, vigente_el_dia,
@@ -867,6 +869,83 @@ def _cobro_incluido_en_apertura(db: Session, pago: Pago,
         excluir_pago_id=getattr(pago, "id", None))
 
 
+def _monto_del_plan(db: Session, suscripcion: Suscripcion) -> Optional[int]:
+    """Precio de lista del plan de esa suscripción (`None` si no se puede leer)."""
+    plan_id = getattr(suscripcion, "plan_id", None)
+    if not plan_id:
+        return None
+    plan = db.query(Plan).filter(Plan.id == plan_id).first()
+    if plan is None:
+        return None
+    return monto_clp(plan.precio_clp)
+
+
+def _monto_coincide_con_el_plan(db: Session, suscripcion: Suscripcion,
+                                monto_cobrado) -> bool:
+    """¿El monto del cobro es el precio del plan? (D4, hallazgo #16)
+
+    Sin plan legible no hay contra qué comparar y se deja pasar (`True`): el
+    `RenovacionSinPlan` de `renovar_cobro_aprobado` ya cubre ese caso.
+    """
+    esperado = _monto_del_plan(db, suscripcion)
+    if esperado is None:
+        return True
+    return int(monto_clp(monto_cobrado)) == int(esperado)
+
+
+def _avisar_admin_monto_no_coincide(db: Session, pago: Pago,
+                                    suscripcion: Suscripcion,
+                                    monto_cobrado, monto_esperado) -> None:
+    """Aviso en la campana de los ADMINS del box (mismo mecanismo que pagos.py).
+
+    `notificaciones_panel.notificar_admins_del_tenant` es el helper que ya usa
+    `services/pagos._alertar_admins` para un monto que no coincide: no se inventa un
+    canal nuevo. Best-effort: un aviso NUNCA tumba el cobro.
+    """
+    referencia = str(getattr(pago, "external_reference", "") or "")
+    plan = (db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
+            if getattr(suscripcion, "plan_id", None) else None)
+    mensaje = (
+        f"⚠️ Cobro recurrente {referencia or '?'}: Mercado Pago cobró "
+        f"{_monto_texto(monto_cobrado)} y el plan {_nombre_plan(plan)} cuesta "
+        f"{_monto_texto(monto_esperado)}. NO se renovó el periodo; revisa el cobro "
+        "en Mercado Pago antes de tocar el plan del alumno.")
+    try:
+        creados = notificar_admins_del_tenant(
+            db, suscripcion.tenant_id, TIPO_AVISO_ADMIN_MONTO_NO_COINCIDE, mensaje)
+        logger.info(
+            "MP suscripciones: monto no coincidente del cobro %s avisado a %s "
+            "admin(es) del box %s", referencia or "?", creados, suscripcion.tenant_id)
+    except Exception as error:  # pragma: no cover - best-effort
+        logger.warning(
+            "MP suscripciones: no se pudo avisar a los admins del monto no "
+            "coincidente del cobro %s: %s", referencia or "?", error)
+
+
+def _marcar_monto_no_coincide(db: Session, pago: Pago, suscripcion: Suscripcion,
+                              monto_cobrado) -> bool:
+    """Deja `renovacion_aplicada=false` + motivo y avisa al admin UNA sola vez.
+
+    El PAGO ya está guardado en su propia transacción (la plata entró), así que acá
+    sólo se escribe la marca y se commitea. Devuelve `True` si la marca es NUEVA
+    (recién ahora se detectó): es lo que dispara la campana, para que un reintento
+    del mismo aviso de MP no la repita.
+    """
+    aviso_nuevo = estado_motivo_renovacion(pago) != MOTIVO_MONTO_NO_COINCIDE
+    esperado = _monto_del_plan(db, suscripcion)
+    _marcar_renovacion(pago, aplicada=False, motivo=MOTIVO_MONTO_NO_COINCIDE)
+    db.commit()
+    logger.warning(
+        "MP suscripciones: el cobro %s NO renueva: monto %s CLP != precio del plan "
+        "%s CLP (suscripción #%s)",
+        getattr(pago, "external_reference", "?"), monto_cobrado, esperado,
+        getattr(suscripcion, "id", "?"))
+    if aviso_nuevo:
+        _avisar_admin_monto_no_coincide(db, pago, suscripcion, monto_cobrado,
+                                        esperado)
+    return aviso_nuevo
+
+
 def procesar_cobro(db: Session, cobro: dict) -> str:
     """Registra un `authorized_payment` (cobro recurrente) en `pagos`.
 
@@ -942,6 +1021,10 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             # PENDIENTE (el pago se guardó y la renovación falló), este aviso es la
             # oportunidad de completarla, SIN volver a registrar el cobro.
             if estado == "aprobado" and marca_antes == RENOVACION_PENDIENTE:
+                # D4 (#16): un monto que no es el del plan NO renueva nunca.
+                if not _monto_coincide_con_el_plan(db, suscripcion, monto):
+                    _marcar_monto_no_coincide(db, existente, suscripcion, monto)
+                    return RESULTADO_MONTO_NO_COINCIDE
                 renovado = renovar_cobro_aprobado(
                     db, existente, suscripcion) is not None
                 if renovado:
@@ -1015,6 +1098,10 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             return RESULTADO_COBRO_ACTUALIZADO
         if (estado == "aprobado"
                 and estado_renovacion(existente) == RENOVACION_PENDIENTE):
+            # D4 (#16): el monto tiene que ser el precio del plan para renovar.
+            if not _monto_coincide_con_el_plan(db, suscripcion, monto):
+                _marcar_monto_no_coincide(db, existente, suscripcion, monto)
+                return RESULTADO_MONTO_NO_COINCIDE
             renovado = renovar_cobro_aprobado(db, existente, suscripcion) is not None
             # Comprobante: sólo si la renovación quedó aplicada; el helper además
             # garantiza un solo envío por cobro (marca `comprobante_enviado`).
@@ -1088,6 +1175,12 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         avisar_comprobante_cobro(db, pago, suscripcion)
         return RESULTADO_COBRO_REGISTRADO
 
+    # D4 (#16): si el monto NO es el precio del plan no se renueva. El pago ya está
+    # guardado (la plata entró) y queda con la marca + el aviso al admin.
+    if not _monto_coincide_con_el_plan(db, suscripcion, monto):
+        _marcar_monto_no_coincide(db, pago, suscripcion, monto)
+        return RESULTADO_MONTO_NO_COINCIDE
+
     # 1b/1c/1d) Renovación en su propia transacción (ver `renovar_cobro_aprobado`).
     renovado = renovar_cobro_aprobado(db, pago, suscripcion) is not None
     # Comprobante: sólo si la renovación recién quedó APLICADA. Si quedó pendiente
@@ -1151,6 +1244,18 @@ MENSAJE_SOLO_PLANES_MENSUALES = (
 # exactamente 30 días, que es el default del modelo y el valor de todos los planes
 # mensuales del repo (`fin_de_plan_chile(inicio, 30)`).
 DIAS_PLAN_MENSUAL = 30
+
+# ── MONTO DISTINTO AL DEL PLAN (auditoría 2026-12, hallazgo #16 / decisión D4) ──
+# Un cobro recurrente cuyo monto no es el precio del plan NO renueva el periodo:
+# se registra el pago (la plata entró), se deja la marca con este motivo y se avisa
+# a los admins del box. Renovar con un monto raro regalaría o cobraría de más todos
+# los meses, porque `transaction_amount` es el que se repite.
+MOTIVO_MONTO_NO_COINCIDE = "monto_no_coincide"
+# Resultado que `procesar_cobro` devuelve al webhook (200) cuando no renovó por esto.
+RESULTADO_MONTO_NO_COINCIDE = "monto_no_coincide"
+# `tipo` del aviso en la campana del admin. `notificaciones.tipo` es VARCHAR(20):
+# `monto_no_coincide` (17) entra; `pago_monto_no_coincide` (21) NO entraría.
+TIPO_AVISO_ADMIN_MONTO_NO_COINCIDE = "monto_no_coincide"
 
 # ── Interruptor del COBRO AUTOMÁTICO (decisión de negocio 2026-11-26) ─────────
 # `POST /pagos/suscripcion` crea un `preapproval` de Mercado Pago: el alumno
@@ -1324,7 +1429,10 @@ def renovar_cobro_aprobado(db: Session, pago: Pago,
 
     Devuelve el resumen (`fecha_expiracion`, `creditos_disponibles`, `reactivada`) o
     `None` si no se pudo aplicar. Si OTRO proceso ya la había aplicado, devuelve
-    `{"ya_aplicada": True}`: no es un error y no se toca nada.
+    `{"ya_aplicada": True}`: no es un error y no se toca nada. Si el MONTO del cobro
+    no es el precio del plan devuelve `{"monto_no_coincide": True}` y deja el pago
+    marcado con ese motivo, sin renovar (D4, hallazgo #16): así tampoco renueva la
+    conciliación diaria, que entra por esta misma función.
     """
     referencia = pago.external_reference
     # Bloqueo de la fila del COBRO + relectura de la marca: el webhook y la
@@ -1340,6 +1448,13 @@ def renovar_cobro_aprobado(db: Session, pago: Pago,
             "proceso se adelantó); no se renueva de nuevo", referencia)
         db.rollback()          # suelta el bloqueo sin escribir nada
         return {"ya_aplicada": True}
+
+    # D4 (hallazgo #16): un cobro cuyo monto NO es el del plan no renueva NUNCA,
+    # ni siquiera desde la conciliación diaria (que también entra por acá).
+    if not _monto_coincide_con_el_plan(db, suscripcion, pago.monto_clp):
+        db.rollback()          # suelta el bloqueo antes de marcar
+        _marcar_monto_no_coincide(db, pago, suscripcion, pago.monto_clp)
+        return {"monto_no_coincide": True}
 
     try:
         resultado = _renovar_por_cobro_aprobado(db, suscripcion)

@@ -127,6 +127,11 @@ def _conciliar_pago(pago_id: int, aplicar: bool) -> dict:
             # `renovar_cobro_aprobado` ya revirtió y marcó el pago como pendiente.
             detalle["resultado"] = "error"
             return detalle
+        if resultado.get("monto_no_coincide"):
+            # D4 (hallazgo #16): el monto del cobro no es el del plan ⇒ NO se
+            # renueva. `renovar_cobro_aprobado` ya dejó la marca y el motivo.
+            detalle["resultado"] = "monto_no_coincide"
+            return detalle
         if resultado.get("ya_aplicada"):
             # Otro proceso la aplicó entre el chequeo y el bloqueo del cobro.
             detalle["resultado"] = "ya_aplicada"
