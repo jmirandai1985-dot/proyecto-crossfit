@@ -215,6 +215,14 @@ DIAS_TOLERANCIA_PRIMER_COBRO = 2
 # una clave en el JSONB, sin columnas nuevas.
 CLAVE_COMPROBANTE_ENVIADO = "comprobante_enviado"
 
+# Ingreso en caja del cobro: `transacciones_financieras` NO tiene clave única para
+# el `ap:<id>` (la referencia viaja en la `descripcion`), así que el "ya existe" de
+# `_registrar_ingreso_cobro` es un check-then-insert. Esta marca —en el propio
+# `pagos.detalle_json`, escrita DENTRO del `FOR UPDATE` del pago— es lo que impide
+# que el webhook y `maintenance/resolver_cobros_en_proceso` (o dos sesiones
+# cualesquiera) registren la caja DOS veces (test de concurrencia, caso B).
+CLAVE_CAJA_REGISTRADA = "caja_registrada"
+
 RENOVACION_APLICADA = "aplicada"
 RENOVACION_PENDIENTE = "pendiente"
 RENOVACION_DESCONOCIDA = "desconocida"
@@ -657,6 +665,30 @@ def renovacion_aplicada(pago: Pago) -> bool:
     return estado_renovacion(pago) == RENOVACION_APLICADA
 
 
+def caja_registrada(pago: Pago) -> bool:
+    """¿El ingreso en caja de ESTE cobro ya se registró? (`false`/ausente -> False).
+
+    Se lee de `pagos.detalle_json` (`CLAVE_CAJA_REGISTRADA`), igual que el resto de
+    las marcas: sin columnas nuevas. La escribe `procesar_cobro` en la MISMA
+    transacción del ingreso y DENTRO del `FOR UPDATE` del pago.
+    """
+    datos = pago.detalle_json if isinstance(pago.detalle_json, dict) else {}
+    return datos.get(CLAVE_CAJA_REGISTRADA) is True
+
+
+def _marcar_caja_registrada(pago: Pago) -> None:
+    """Deja `caja_registrada = true` en `pagos.detalle_json`. NO commitea.
+
+    ⚠️ `detalle_json` es JSONB sin `MutableDict`: se asigna SIEMPRE un dict NUEVO.
+    Es la ÚLTIMA marca de la transacción del cobro: `_completar_pago` reescribe el
+    JSON con el snapshot de MP, así que esto va después (igual que
+    `renovacion_aplicada` y `comprobante_enviado`).
+    """
+    datos = dict(pago.detalle_json) if isinstance(pago.detalle_json, dict) else {}
+    datos[CLAVE_CAJA_REGISTRADA] = True
+    pago.detalle_json = datos
+
+
 def _registrar_ingreso_cobro(db: Session, pago: Pago,
                              suscripcion: Suscripcion) -> bool:
     """Ingreso en caja del cobro recurrente APROBADO (hallazgo #4). NO commitea.
@@ -1045,6 +1077,28 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             if estado == "aprobado" and marca_antes == RENOVACION_APLICADA:
                 avisar_comprobante_cobro(db, existente, suscripcion)
             return RESULTADO_DUPLICADO
+        # ── LOCK del PAGO antes de escribir nada (hallazgo de concurrencia) ──
+        # El webhook y `maintenance/resolver_cobros_en_proceso` pueden aplicar el
+        # MISMO cobro a la vez. El ingreso en caja (`_registrar_ingreso_cobro`) es un
+        # check-then-insert sobre `transacciones_financieras` (esa tabla no tiene
+        # clave única para el `ap:<id>`) y la sesión es `autoflush=False`, así que sin
+        # este bloqueo las DOS transacciones pasaban el "ya existe" y la caja quedaba
+        # duplicada (test de concurrencia, caso B). `populate_existing()` es seguro
+        # acá porque `existente` todavía no tiene cambios pendientes.
+        bloqueado = (db.query(Pago)
+                     .filter(Pago.external_reference == referencia)
+                     .populate_existing()
+                     .with_for_update()
+                     .one_or_none())
+        if bloqueado is None:   # el pago desapareció (no pasa hoy): nada que hacer
+            db.rollback()
+            return RESULTADO_DUPLICADO
+        existente = bloqueado
+        # Releer DENTRO del lock lo que se leyó sin bloquear arriba: el otro proceso
+        # pudo haber aplicado el cobro mientras esperábamos el bloqueo.
+        marca_antes = estado_renovacion(existente)
+        comprobante_antes = comprobante_enviado(existente)
+        caja_antes = caja_registrada(existente)
         # El mismo cobro cambió de estado (p. ej. `scheduled` -> `processed`).
         # `pagado_en` se escribe UNA sola vez, la primera vez que el cobro queda
         # aprobado: es el gate de "este cobro ya renovó el periodo".
@@ -1082,11 +1136,21 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             # snapshot de MP, así que la marca se vuelve a poner (si no, un reintento
             # mandaría el comprobante otra vez).
             _marcar_comprobante(existente, enviado=True)
-        if estado == "aprobado" and not ya_pagado:
+        if (estado == "aprobado" and not ya_pagado
+                and not caja_antes):
             # Hallazgo #4: el ingreso en caja se escribe en ESTA transacción (la del
-            # cobro), la primera vez que el cobro queda aprobado. Idempotente por
-            # `external_reference`: el reintento del aviso no lo duplica.
+            # cobro), la primera vez que el cobro queda aprobado, y con el PAGO YA
+            # BLOQUEADO (`FOR UPDATE`, arriba): dos procesos concurrentes no pueden
+            # pasar los dos el "ya existe" de `_registrar_ingreso_cobro` — el segundo
+            # espera el lock y, al entrar, ve `caja_registrada` (y `pagado_en`).
             _registrar_ingreso_cobro(db, existente, suscripcion)
+            _marcar_caja_registrada(existente)
+        elif caja_antes:
+            # `_completar_pago` reescribió `detalle_json` con el snapshot de MP: la
+            # marca de la caja se REPONE (mismo criterio que `comprobante_enviado`).
+            # Sin esto, el segundo proceso borraría la marca y el ingreso volvería a
+            # quedar como "sin registrar".
+            _marcar_caja_registrada(existente)
         # 1a) El estado del COBRO se guarda en su transacción, ANTES de renovar.
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
@@ -1141,6 +1205,11 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         # `external_reference` (otra ejecución del mismo aviso), el rollback se
         # lleva también este ingreso: nunca queda plata contada dos veces.
         _registrar_ingreso_cobro(db, pago, suscripcion)
+        # Gemela de la rama de arriba: acá NO se toma `FOR UPDATE` porque la fila
+        # todavía no existe y el UNIQUE de `external_reference` (mismo commit) deja
+        # que SÓLO UNA transacción inserte el pago ⇒ sólo una escribe la caja. La
+        # marca queda igual, para que cualquier camino posterior lo sepa.
+        _marcar_caja_registrada(pago)
     db.add(pago)
     try:
         # 1a) El PAGO se guarda en SU PROPIA transacción: se responde 200 por él pase
