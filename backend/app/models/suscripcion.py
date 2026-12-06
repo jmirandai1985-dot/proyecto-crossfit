@@ -80,6 +80,11 @@ class Suscripcion(Base):
     fecha_inicio = Column(TIMESTAMP(timezone=True),
                           nullable=False, server_default=func.now())
     fecha_expiracion = Column(TIMESTAMP(timezone=True), nullable=False)
+    # ── Espejo informativo del cobro recurrente (migración 098) ──
+    # Cuándo MP va a hacer el próximo cobro (`auto_recurring.next_payment_date`).
+    # NO decide nada: el acceso lo sigue dando `fecha_expiracion` y la fecha real
+    # la manda MP en cada aviso. NULL en las compras que no son de MP.
+    next_payment_date = Column(TIMESTAMP(timezone=True), nullable=True)
     voucher_url = Column(String(500), nullable=True)
     # NO ACTION, como la BASE real: `suscripciones_aprobado_por_fkey` nació sin
     # ON DELETE (`sql/schema_clean.sql`) y así protege el registro de quién
@@ -105,6 +110,14 @@ class Suscripcion(Base):
     # auditar por qué quedó así sin volver a consultar la API.
     mp_estado = Column(String(30), nullable=True)
     mp_sincronizado_en = Column(TIMESTAMP(timezone=True), nullable=True)
+    # Id del PAGADOR en MP (migración 098): el alumno del lado de Mercado Pago.
+    # Sirve para cruzar un aviso con la persona sin depender del correo (que cambia)
+    # ni del `preapproval` (que es del plan, no de la persona).
+    mp_payer_id = Column(String(64), nullable=True)
+    # Contador de versión de la fila (migración 098): qué versión del `preapproval`
+    # originó esta suscripción / control de concurrencia al aplicar avisos. Nace en
+    # 0 en la base (`server_default`) para no necesitar backfill.
+    version = Column(Integer, nullable=False, server_default=text("0"), default=0)
     created_at = Column(TIMESTAMP(timezone=True),
                         nullable=False, server_default=func.now())
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False,
