@@ -205,6 +205,20 @@ JOBS: tuple[Job, ...] = (
         description="Marca 'vencido' las suscripciones activas cuyo último día pasó.",
         needs_app=True,
     ),
+    # 15) Pendientes de Mercado Pago que quedaron sin activar (punto B de la
+    #     auditoría): ocupan el índice único 082 y bloquean al alumno para volver a
+    #     contratar ese plan (409 "en proceso" en el alta y en el alta manual).
+    #     REGISTRADO SIN `schedule` A PROPÓSITO: el Cron Job lo crea Jebbus en el
+    #     dashboard. Cuando exista en `render.yaml` hay que copiar acá el MISMO
+    #     horario (si no, `test_jobs_registry` falla).
+    Job(
+        name="box-crossfit-cerrar-pendientes-prod",
+        module="maintenance.cerrar_pendientes_por_silencio",
+        schedule=None,
+        description=("Cierra las suscripciones 'pendiente' de más de 7 días que MP "
+                     "canceló o pausó."),
+        needs_app=True,
+    ),
 )
 
 
