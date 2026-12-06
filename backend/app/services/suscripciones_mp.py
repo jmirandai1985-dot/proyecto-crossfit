@@ -188,6 +188,26 @@ PREFIJO_COBRO_AUTORIZADO = "ap:"
 #                cobro que nunca estuvo aprobado): NINGÚN camino lo reintenta.
 CLAVE_RENOVACION_APLICADA = "renovacion_aplicada"
 CLAVE_RENOVACION_ERROR = "renovacion_error"
+# POR QUÉ se aplicó (o no) la renovación de un cobro. Hoy el único valor es
+# `incluido_en_apertura`: el primer cobro del preapproval es el PRIMER MES que ya
+# abrió la autorización, así que se marca como aplicado SIN correr la fecha
+# (decisión D1 de la auditoría de pago recurrente, hallazgo #1).
+CLAVE_RENOVACION_MOTIVO = "renovacion_motivo"
+MOTIVO_INCLUIDO_EN_APERTURA = "incluido_en_apertura"
+
+# ── PRIMER COBRO = PRIMER MES (hallazgo #1 / decisión D1) ────────────────────
+# La autorización de MP abre el periodo (`_abrir_periodo`) y ese periodo ES el
+# primer mes pagado: si el primer cobro lo extendiera, el alumno pagaría un mes y
+# recibiría dos (o el vencimiento se correría antes de tiempo sin plata nueva).
+# Se considera "incluido en la apertura" cuando es el PRIMER cobro aprobado del
+# preapproval Y además:
+#   * la fila sigue `pendiente` (el cobro llegó ANTES que la autorización): no hay
+#     periodo abierto y la autorización que viene abre UN solo periodo; o
+#   * su fecha cae dentro de ±DIAS_TOLERANCIA_PRIMER_COBRO días de la apertura
+#     (`fecha_inicio`, que escribe `_abrir_periodo` al autorizar).
+# Los cobros SIGUIENTES extienden como siempre.
+DIAS_TOLERANCIA_PRIMER_COBRO = 2
+
 # Comprobante del cobro aprobado: se manda UNA sola vez por cobro, y sólo cuando la
 # renovación ya quedó aplicada (ver `avisar_comprobante_cobro`). Misma mecánica:
 # una clave en el JSONB, sin columnas nuevas.
@@ -702,11 +722,17 @@ def _registrar_ingreso_cobro(db: Session, pago: Pago,
 
 
 def _marcar_renovacion(pago: Pago, *, aplicada: bool,
-                       error: Optional[str] = None) -> None:
+                       error: Optional[str] = None,
+                       motivo: Optional[str] = None) -> None:
     """Deja la marca de la renovación en `pagos.detalle_json`. NO commitea.
 
     ⚠️ `detalle_json` es JSONB y la columna NO usa `MutableDict`: mutar el dict en su
     lugar NO se persiste. Por eso se asigna SIEMPRE un dict NUEVO.
+
+    `motivo` explica POR QUÉ quedó aplicada sin extender (`incluido_en_apertura`,
+    hallazgo #1). Si no se pasa y la marca ya estaba aplicada, se CONSERVA el que
+    había: `procesar_cobro` vuelve a marcarla cuando el mismo cobro cambia de
+    estado (`scheduled` -> `processed`) y ese motivo no puede perderse.
     """
     datos = dict(pago.detalle_json) if isinstance(pago.detalle_json, dict) else {}
     datos[CLAVE_RENOVACION_APLICADA] = bool(aplicada)
@@ -714,7 +740,18 @@ def _marcar_renovacion(pago: Pago, *, aplicada: bool,
         datos[CLAVE_RENOVACION_ERROR] = str(error)[:60]
     else:
         datos.pop(CLAVE_RENOVACION_ERROR, None)
+    if motivo:
+        datos[CLAVE_RENOVACION_MOTIVO] = str(motivo)[:40]
+    elif not aplicada:
+        datos.pop(CLAVE_RENOVACION_MOTIVO, None)
     pago.detalle_json = datos
+
+
+def estado_motivo_renovacion(pago: Pago) -> Optional[str]:
+    """Motivo con el que se aplicó la renovación (`incluido_en_apertura` o `None`)."""
+    datos = pago.detalle_json if isinstance(pago.detalle_json, dict) else {}
+    motivo = datos.get(CLAVE_RENOVACION_MOTIVO)
+    return str(motivo) if motivo else None
 
 
 def comprobante_enviado(pago: Pago) -> bool:
@@ -740,6 +777,96 @@ def _marcar_comprobante(pago: Pago, *, enviado: bool = True) -> None:
     pago.detalle_json = datos
 
 
+def _hay_cobros_aprobados(db: Session, suscripcion: Suscripcion, *,
+                          excluir_pago_id: Optional[int] = None) -> bool:
+    """¿Este preapproval ya tiene OTRO cobro recurrente `aprobado`? (sin el actual).
+
+    Es lo que distingue el PRIMER cobro del preapproval (el que paga el primer mes
+    que abre la autorización) de los meses siguientes (que extienden el periodo).
+
+    Se cuenta POR PREAPPROVAL, no por fila: cuando el cobro recurrente quedó EN COLA
+    y la cola activa el plan, el preapproval se traspasa a la fila nueva (hallazgo
+    #3) y el primer cobro quedó guardado con `referencia_id` del ANCLA. Si se contara
+    por fila, ese primer cobro sería invisible para la fila activa y el segundo se
+    trataría como "primer mes" (no extendería). El vínculo viene de
+    `detalle_json["preapproval_id"]`, que `_snapshot` guarda en cada cobro.
+    """
+    consulta = db.query(Pago.id).filter(
+        Pago.tenant_id == suscripcion.tenant_id,
+        Pago.estado == "aprobado",
+        # Sólo cobros recurrentes: un pago de Checkout Pro nunca es el "primer mes"
+        # de un `preapproval` (y no lleva este prefijo).
+        Pago.external_reference.like(f"{PREFIJO_COBRO_AUTORIZADO}%"),
+    )
+    preapproval_id = str(suscripcion.mp_preapproval_id or "").strip()
+    if preapproval_id:
+        consulta = consulta.filter(
+            Pago.detalle_json["preapproval_id"].astext == preapproval_id)
+    else:
+        # Sin vínculo de MP no hay preapproval que comparar: se cae a la fila.
+        consulta = consulta.filter(
+            Pago.referencia_tipo == "suscripcion",
+            Pago.referencia_id == suscripcion.id)
+    if excluir_pago_id is not None:
+        consulta = consulta.filter(Pago.id != excluir_pago_id)
+    return consulta.first() is not None
+
+
+def primer_cobro_incluido_en_apertura(db: Session, *, suscripcion: Suscripcion,
+                                      pago: Pago,
+                                      excluir_pago_id: Optional[int] = None) -> bool:
+    """¿Este cobro aprobado es el PRIMER MES que ya cubre la apertura? (hallazgo #1)
+
+    Decisión D1: la autorización abre el periodo y ese periodo ES el primer mes, así
+    que el primer cobro NO extiende nada. La regla, en orden:
+
+    1. Sólo el PRIMER cobro aprobado del preapproval puede venir incluido
+       (`_hay_cobros_aprobados`): un segundo cobro es un mes nuevo y siempre
+       extiende.
+    2. Si la fila todavía está `pendiente` —el cobro llegó ANTES que la autorización—
+       tampoco se extiende: no hay periodo abierto que correr y la autorización que
+       viene va a abrir UN solo periodo (`_abrir_periodo`).
+    3. Si el periodo ya está abierto (`activo`/`vencido`/`inactiva`), se exige que la
+       fecha del cobro caiga dentro de ±`DIAS_TOLERANCIA_PRIMER_COBRO` días de
+       `fecha_inicio` (el instante de la apertura, que escribe `_abrir_periodo` al
+       autorizar): ése es el cobro de ese primer mes. Un cobro que llega mucho
+       después es el mes siguiente y extiende (D3: el periodo arranca cuando MP
+       aprueba el cobro).
+
+    La marca queda en el PAGO (`pagos.detalle_json`) porque `suscripciones` no tiene
+    ninguna columna JSON y agregarla sería una migración; el "periodo abierto" ya
+    está en la suscripción (`estado` + `fecha_inicio`), así que no hace falta otra
+    columna.
+    """
+    if suscripcion is None or pago is None:
+        return False
+    if str(pago.estado or "") != "aprobado":
+        return False
+    if _hay_cobros_aprobados(db, suscripcion, excluir_pago_id=excluir_pago_id):
+        return False
+    # (2) El cobro llegó ANTES que la autorización: la fila sigue `pendiente`, o sea
+    # que NO hay periodo abierto que extender. La autorización que viene va a abrir
+    # UN solo periodo (`_abrir_periodo`), así que este cobro es ese primer mes.
+    if valor_estado(suscripcion.estado) == EstadoSuscripcion.pendiente.value:
+        return True
+    # (3) Con el periodo ya abierto (`activo`/`vencido`/`inactiva`): sólo el cobro de
+    # esos días es "el primer mes"; uno que llega mucho después es el mes siguiente y
+    # extiende (D3: el periodo arranca cuando MP aprueba el cobro).
+    apertura = fecha_chile(suscripcion.fecha_inicio)
+    cobrado = fecha_chile(pago.pagado_en)
+    if apertura is None or cobrado is None:
+        return False
+    return abs((cobrado - apertura).days) <= DIAS_TOLERANCIA_PRIMER_COBRO
+
+
+def _cobro_incluido_en_apertura(db: Session, pago: Pago,
+                                suscripcion: Suscripcion) -> bool:
+    """Atajo con el `excluir_pago_id` correcto para un pago que YA existe."""
+    return primer_cobro_incluido_en_apertura(
+        db, suscripcion=suscripcion, pago=pago,
+        excluir_pago_id=getattr(pago, "id", None))
+
+
 def procesar_cobro(db: Session, cobro: dict) -> str:
     """Registra un `authorized_payment` (cobro recurrente) en `pagos`.
 
@@ -755,6 +882,12 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
     `aprobado` aplica el periodo nuevo completo (`renovar_cobro_aprobado`): corre
     `fecha_expiracion`, repone el cupo del plan y devuelve el acceso si MP lo había
     cortado.
+
+    EXCEPCIÓN (hallazgo #1 / decisión D1): el PRIMER cobro del preapproval paga el
+    mes que YA abrió la autorización (`_abrir_periodo`), así que se registra con
+    `detalle_json["renovacion_motivo"] = "incluido_en_apertura"` y NO extiende el
+    periodo (`primer_cobro_incluido_en_apertura`). Sin esto el alumno pagaba un mes
+    y recibía dos. Los cobros siguientes renuevan como siempre.
 
     DOS TRANSACCIONES, en este orden (un cobro aprobado no se puede perder):
 
@@ -838,7 +971,15 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         # `_completar_pago` reescribe `detalle_json` con el snapshot de MP, así que la
         # marca de la renovación se vuelve a escribir SIEMPRE (no puede perderse).
         if marca_antes == RENOVACION_PENDIENTE:
-            _marcar_renovacion(existente, aplicada=False)
+            # El cobro pudo nacer `en_proceso` y aprobarse después: si es el PRIMER
+            # cobro del preapproval, el mes que ya abrió la autorización lo cubre y no
+            # hay que extender (hallazgo #1).
+            if estado == "aprobado" and _cobro_incluido_en_apertura(
+                    db, existente, suscripcion):
+                _marcar_renovacion(existente, aplicada=True,
+                                   motivo=MOTIVO_INCLUIDO_EN_APERTURA)
+            else:
+                _marcar_renovacion(existente, aplicada=False)
         elif marca_antes == RENOVACION_APLICADA:
             _marcar_renovacion(existente, aplicada=True)
         elif estado == "aprobado" and ya_pagado:
@@ -847,7 +988,12 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             # la conciliación lo renueven otra vez.
             _marcar_renovacion(existente, aplicada=True)
         elif estado == "aprobado":
-            _marcar_renovacion(existente, aplicada=False)
+            # Primer mes cubierto por la apertura ⇒ aplicado SIN extender (D1).
+            if _cobro_incluido_en_apertura(db, existente, suscripcion):
+                _marcar_renovacion(existente, aplicada=True,
+                                   motivo=MOTIVO_INCLUIDO_EN_APERTURA)
+            else:
+                _marcar_renovacion(existente, aplicada=False)
         if comprobante_antes:
             # El comprobante ya se mandó: `_completar_pago` reescribió el JSON con el
             # snapshot de MP, así que la marca se vuelve a poner (si no, un reintento
@@ -890,10 +1036,19 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         external_reference=referencia,
     )
     _completar_pago(pago, cobro, estado)
+    incluido_en_apertura = False
     if estado == "aprobado":
-        # Nace PENDIENTE de renovación: si el proceso muere antes de aplicarla, la
-        # conciliación diaria igual lo encuentra con `renovacion_aplicada = false`.
-        _marcar_renovacion(pago, aplicada=False)
+        # D1 (hallazgo #1): el PRIMER cobro del preapproval paga el mes que ya abrió
+        # la autorización, así que se marca APLICADO con motivo y NO extiende nada.
+        # Los cobros siguientes nacen PENDIENTES y renuevan como siempre.
+        incluido_en_apertura = _cobro_incluido_en_apertura(db, pago, suscripcion)
+        if incluido_en_apertura:
+            _marcar_renovacion(pago, aplicada=True,
+                               motivo=MOTIVO_INCLUIDO_EN_APERTURA)
+        else:
+            # Nace PENDIENTE de renovación: si el proceso muere antes de aplicarla, la
+            # conciliación diaria igual lo encuentra con `renovacion_aplicada = false`.
+            _marcar_renovacion(pago, aplicada=False)
         # Hallazgo #4: el ingreso en caja va en la MISMA transacción del cobro
         # (`db.commit()` de abajo). Si el INSERT choca por el UNIQUE de
         # `external_reference` (otra ejecución del mismo aviso), el rollback se
@@ -921,6 +1076,16 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         _avisar_cobro_rechazado(db, pago, suscripcion)
         return RESULTADO_COBRO_REGISTRADO
     if estado != "aprobado":
+        return RESULTADO_COBRO_REGISTRADO
+
+    if incluido_en_apertura:
+        # Hallazgo #1: el cobro paga el mes que la autorización ya abrió. Se registra
+        # (y se cobra en caja), se manda el comprobante y NO se corre la fecha.
+        logger.info(
+            "MP suscripciones: el cobro %s es el PRIMER MES del preapproval "
+            "(incluido en la apertura de la suscripción #%s); el periodo NO se "
+            "extiende", referencia, suscripcion.id)
+        avisar_comprobante_cobro(db, pago, suscripcion)
         return RESULTADO_COBRO_REGISTRADO
 
     # 1b/1c/1d) Renovación en su propia transacción (ver `renovar_cobro_aprobado`).
