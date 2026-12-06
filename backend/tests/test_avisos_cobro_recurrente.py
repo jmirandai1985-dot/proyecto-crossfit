@@ -18,13 +18,31 @@ Mercado Pago mockeado: `httpx.MockTransport`, nunca sale a la red):
  10. La CONCILIACIÓN lo manda al aplicar la renovación, con la FECHA NUEVA.
  11. Dos pasadas de la conciliación: un solo comprobante (marca del pago).
  12. Si el correo del job falla, la renovación queda aplicada igual.
+ 13. La firma HMAC del webhook es OBLIGATORIA: un aviso con `x-signature` alterada
+     responde 401 y no se procesa.
+
+FIRMA DE LOS AVISOS (desde `cda6f38` los topics de suscripción la exigen): cada
+POST lleva `x-signature` + `x-request-id` calculados con el
+`MERCADOPAGO_WEBHOOK_SECRET` del entorno (`_firmar_aviso`, la misma lógica que
+`tests/test_mp_webhook_suscripciones_integracion.py`). El validador del backend NO
+se parchea: sin firma válida el webhook responde 401 `MissingSignatureHeader`, que
+es exactamente lo que dejó este archivo en rojo.
+
+PRIMER COBRO (hallazgo #1, decisión D1): el primer cobro del preapproval no
+extiende un periodo que la autorización ya abrió. Acá eso NO cambia ninguna
+aserción: el escenario fija `fecha_inicio = ahora` y el cobro mockeado tiene
+`date_created = 2026-10-31`, o sea que el cobro queda FUERA de los ±2 días de la
+apertura y se trata como el mes siguiente (extiende), igual que antes.
 
 `EMAIL_MODO=noop`: `email_service` NO abre SMTP y registra el intento como
 `simulado` en `notificaciones_enviadas`; esa fila es la que cuenta como "correo".
 
     cd backend && py -3.12 -m pytest tests/test_avisos_cobro_recurrente.py -q
 """
+import hashlib
+import hmac
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -245,11 +263,39 @@ def _cobro(escenario, **extra):
     return datos
 
 
+def _firmar_aviso(data_id: str) -> dict:
+    """Headers `x-signature` + `x-request-id`, como los manda Mercado Pago.
+
+    Misma lógica que `tests/test_mp_webhook_suscripciones_integracion.py` (commit
+    `b55e292`): el manifest que valida el SDK
+    (`WebhookSignatureValidator.validate`) es
+
+        id:<data.id>;request-id:<x-request-id>;ts:<ts>;
+
+    firmado con HMAC-SHA256 y el secreto de la aplicación
+    (`MERCADOPAGO_WEBHOOK_SECRET`, del entorno — NUNCA literal en el test).
+    `ts` va en **segundos** y el validador tolera 300 s de desfasaje.
+
+    La firma es REAL: el validador del backend NO se parchea en ningún lado.
+    """
+    secreto = (settings.MERCADOPAGO_WEBHOOK_SECRET or "").strip()
+    assert secreto, ("MERCADOPAGO_WEBHOOK_SECRET vacío en el entorno: "
+                     "no se puede firmar el aviso")
+    ts = int(time.time())
+    request_id = f"req-{uuid.uuid4().hex[:16]}"
+    manifest = f"id:{data_id};request-id:{request_id};ts:{ts};"
+    firma = hmac.new(secreto.encode(), manifest.encode(),
+                     hashlib.sha256).hexdigest()
+    return {"x-signature": f"ts={ts},v1={firma}", "x-request-id": request_id}
+
+
 def _avisar(cliente, topic, recurso_id):
+    """POST del aviso de MP **firmado** (sin firma válida el webhook responde 401)."""
     return cliente.post(
         f"/api/v1/mp/webhook?type={topic}&data.id={recurso_id}",
         json={"id": f"notif-{recurso_id}", "type": topic,
-              "data": {"id": recurso_id}})
+              "data": {"id": recurso_id}},
+        headers=_firmar_aviso(recurso_id))
 
 
 def _avisar_cobro(cliente, escenario, **extra) -> str:
@@ -645,3 +691,35 @@ def test_fallo_del_correo_en_la_conciliacion_no_revierte_la_renovacion(
     # para reintentarlo en el próximo aviso del mismo cobro).
     assert len(_notificaciones(db, usuario_id, "cobro_aprobado")) == 1
     assert _correos(db, usuario_id) == []
+
+
+# ── 13. La firma HMAC es obligatoria (no se parchea el validador) ───────────
+def test_un_aviso_con_firma_alterada_responde_401(cliente):
+    """Un aviso manipulado no se procesa: 401 y nada se lee en MP.
+
+    Se usa el MISMO topic y el MISMO `data.id` que un aviso legítimo; lo único que
+    cambia es el hash de `x-signature`. El control (firma intacta) confirma que el
+    401 viene de la manipulación y no de un helper mal armado.
+    """
+    recurso_id = f"preap-firma-{_sufijo()}"
+    camino = (f"/api/v1/mp/webhook?type=subscription_preapproval"
+              f"&data.id={recurso_id}")
+    cuerpo = {"id": f"notif-{recurso_id}", "type": "subscription_preapproval",
+              "data": {"id": recurso_id}}
+
+    # 1) Firma manipulada: el hash no corresponde al manifest ⇒ 401.
+    headers = _firmar_aviso(recurso_id)
+    ts_y_version = headers["x-signature"].split("v1=")[0]
+    headers["x-signature"] = f"{ts_y_version}v1={'0' * 64}"
+
+    alterada = cliente.post(camino, json=cuerpo, headers=headers)
+    assert alterada.status_code == 401, alterada.text
+    assert alterada.json()["detail"] == "Firma inválida"
+
+    # 2) Control: con la firma intacta NO hay 401 (MP devuelve 404 para ese id
+    #    ⇒ `no_leido`, pero la guarda de firma ya pasó).
+    intacta = cliente.post(camino, json=cuerpo,
+                           headers=_firmar_aviso(recurso_id))
+    assert intacta.status_code == 200, intacta.text
+    assert intacta.json() == {"ok": True, "resultado": "no_leido"}
+
