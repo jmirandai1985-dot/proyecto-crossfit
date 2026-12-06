@@ -794,6 +794,58 @@ def _cerrar_planes_no_usables(db: Session, solicitud, ahora) -> list[int]:
     return cerradas
 
 
+def _traspasar_preapproval(db: Session, solicitud, suscripcion):
+    """Mueve el vínculo de Mercado Pago del ANCLA a la fila que se activa (hallazgo #3).
+
+    CASO REAL: un cobro recurrente puede quedar EN COLA (el alumno ya tenía un plan
+    pagado vigente). El alta dejó una `Suscripcion` `pendiente` que guarda el
+    `mp_preapproval_id` —el ANCLA— y la cola crea OTRA fila `activo` sin vínculo. Los
+    cobros mensuales resuelven por `mp_preapproval_id`
+    (`services/suscripciones_mp.procesar_cobro`), así que se acreditaban en el ancla
+    `pendiente`: el alumno pagaba y **la fila que da acceso no se extendía nunca**.
+
+    Qué hace, en este orden:
+      1. busca el ancla: la `pendiente` del MISMO alumno y plan con
+         `mp_preapproval_id` (la más nueva si hubiera varias);
+      2. le quita el vínculo y la marca `rechazado` (libera el índice único parcial
+         082 —`uq_suscripciones_pendiente_por_alumno_plan`— sin borrar historial);
+      3. copia `mp_preapproval_id` y `mp_estado` a la fila nueva.
+    El `flush` del medio es obligatorio: `mp_preapproval_id` es UNIQUE y no puede
+    estar en las dos filas al mismo tiempo.
+
+    Devuelve el id del ancla si movió el vínculo, `None` si no había nada que mover
+    (la activación sigue exactamente como antes). NO commitea.
+    """
+    ancla = (
+        db.query(Suscripcion)
+        .filter(Suscripcion.tenant_id == solicitud.tenant_id,
+                Suscripcion.usuario_id == solicitud.alumno_id,
+                Suscripcion.plan_id == solicitud.plan_id,
+                Suscripcion.estado == "pendiente",
+                Suscripcion.mp_preapproval_id.isnot(None))
+        .order_by(Suscripcion.id.desc())
+        .first()
+    )
+    if ancla is None:
+        return None
+
+    preapproval_id = ancla.mp_preapproval_id
+    mp_estado = ancla.mp_estado
+    ancla.mp_preapproval_id = None
+    ancla.estado = "rechazado"
+    db.flush()          # libera el UNIQUE de `mp_preapproval_id`
+
+    suscripcion.mp_preapproval_id = preapproval_id
+    suscripcion.mp_estado = mp_estado
+    db.flush()
+
+    logger.info(
+        "Plan en cola: el preapproval %s pasa del ancla #%s (pendiente → rechazado) "
+        "a la suscripción #%s, que es la que da acceso (solicitud #%s)",
+        preapproval_id, ancla.id, suscripcion.id, solicitud.id)
+    return ancla.id
+
+
 def activar_planes_en_cola(db: Session) -> list[int]:
     """Activa las solicitudes EN COLA cuyo plan actual ya NO es usable.
 
@@ -805,6 +857,11 @@ def activar_planes_en_cola(db: Session) -> list[int]:
 
     NO commitea (el llamador —job o test— decide la transacción).
     Devuelve los ids de las suscripciones creadas.
+
+    Si la solicitud viene de un ALTA RECURRENTE (cobro automático de MP que quedó en
+    cola), el `mp_preapproval_id` del ancla `pendiente` se TRASPASA a la suscripción
+    nueva (`_traspasar_preapproval`, hallazgo #3): los cobros mensuales resuelven por
+    ese id y tienen que acreditarse en la fila que da acceso, no en el ancla.
     """
     pendientes = db.query(SolicitudPlan).filter(
         SolicitudPlan.estado == "en_cola").all()
@@ -840,6 +897,18 @@ def activar_planes_en_cola(db: Session) -> list[int]:
             suscripcion.pago_id = solicitud.pago_id
         db.add(suscripcion)
         db.flush()  # asigna el id para la notificación sin commitear
+
+        # ── Cobro RECURRENTE en cola: el vínculo de MP pasa a ESTA fila (#3) ──
+        # `_encolar_recurrente` no deja `pago_id` (el alta del preapproval no crea
+        # una fila en `pagos`) y marca `origen_pago='mercadopago'`; una compra de
+        # Checkout Pro SÍ deja `pago_id`. Sin esto, los cobros mensuales seguirían
+        # acreditándose en el ancla `pendiente` y el alumno pagaría sin que la fila
+        # que da acceso se extienda.
+        # `getattr`: el modelo SIEMPRE trae `origen_pago` (NOT NULL, default manual),
+        # pero un doble de test puede no declararlo.
+        origen = getattr(solicitud, "origen_pago", ORIGEN_MANUAL) or ORIGEN_MANUAL
+        if solicitud.pago_id is None and origen == ORIGEN_MERCADOPAGO:
+            _traspasar_preapproval(db, solicitud, suscripcion)
 
         solicitud.estado = "approved"
 

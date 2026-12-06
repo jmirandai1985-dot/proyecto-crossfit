@@ -1,29 +1,32 @@
-"""REPRODUCCIÓN (no invariante): plan EN COLA + cobro recurrente de Mercado Pago.
+"""INVARIANTE del cobro recurrente EN COLA (hallazgo #3) — TEST real.
 
-⚠️ **ESTE ARCHIVO DOCUMENTA EL COMPORTAMIENTO ACTUAL** (main @ b55e292). No afirma
-cómo *debería* ser: registra lo que hoy hace el sistema para decidir si el arreglo
-de la cola recurrente es mínimo o requiere rediseño. Si la cola se corrige, este
-test hay que actualizarlo A PROPÓSITO (las aserciones son el registro de lo visto).
+⚠️ Este archivo NACIÓ como reproducción (main @ b55e292) y registraba el
+comportamiento roto: el cobro recurrente que quedaba en cola dejaba el
+`mp_preapproval_id` en el ANCLA `pendiente`, la cola creaba otra fila `activo` SIN
+vínculo y el 2º cobro mensual se acreditaba en el ancla ⇒ el alumno pagaba y la
+suscripción que da acceso no se extendía nunca. Arreglado el traspaso
+(`aprobacion_planes._traspasar_preapproval`), las aserciones ahora fijan el
+INVARIANTE (el propio docstring pedía actualizarlas a propósito al corregir la cola).
 
-ESCENARIO (uno solo, numerado como en el pedido)
+ESCENARIO
   1. Alumno con plan pagado VIGENTE y usable (`activo`, con créditos y fecha futura).
   2. Llega el `preapproval` `authorized` ⇒ el cobro queda EN COLA (`SolicitudPlan`
      'en_cola') y la `Suscripcion` ancla queda `pendiente` con `mp_preapproval_id`.
-  3. Se agota el plan anterior y se activa la cola ⇒ ¿qué pasa con el ancla?
-  4. Llega el SEGUNDO cobro recurrente aprobado (`authorized_payment`) del mismo
-     preapproval ⇒ ¿se activa el ancla, se duplica el acceso o se pierde el vínculo?
-  5. Se pregunta a la baja (`usuarios._preapprovals_a_cancelar`) si encuentra algo
-     que cancelar en Mercado Pago.
+  3. Se agota el plan anterior y el job activa la cola ⇒ el vínculo de MP pasa a la
+     fila nueva (que da acceso) y el ancla queda `rechazado`, sin bloquear el índice
+     único parcial 082.
+  4. Llega el 2º cobro recurrente aprobado del mismo preapproval ⇒ renueva la fila
+     ACTIVA; el ancla no se mueve y no hay dos filas `activo` del mismo preapproval.
+  5. La baja (`usuarios._preapprovals_a_cancelar`) sigue encontrando qué cancelar.
 
 CÓMO CORRE
   * Rama **TEST** de Neon (el fixture `db` falla cerrado si `DATABASE_URL` no es de
     TEST). Escribe SOLO las filas de su escenario y las borra en el teardown.
-  * Mercado Pago mockeado (`httpx.MockTransport`) y la firma REAL del webhook,
-    igual que `test_mp_webhook_suscripciones_integracion.py`.
-  * `activar_planes_en_cola` es GLOBAL y en el espejo de TEST hay 27 solicitudes
-    'en_cola' (8 se activarían ahora). Para no tocar datos ajenos se la ejecuta en
-    una transacción, se REGISTRA lo que hizo y se hace `rollback`; la activación
-    que queda persistida es la de la solicitud de este escenario.
+  * Mercado Pago mockeado (`httpx.MockTransport`) y la firma REAL del webhook.
+  * La activación la hace `activar_planes_en_cola` **REAL**, restringida a la
+    solicitud de este escenario: ver `_activar_cola` (las solicitudes 'en_cola' de
+    otros alumnos se "aparcan" dentro de la misma transacción y se devuelven antes
+    del commit; la lógica de la función no se toca ni se replica).
 
     cd backend; $env:ENVIRONMENT='test'
     py -3.12 -m pytest tests/test_cola_recurrente_integracion.py -q --noconftest -s
@@ -38,7 +41,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import text
+from sqlalchemy import text, update
 
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
@@ -53,7 +56,8 @@ from app.models.solicitud_plan import SolicitudPlan                # noqa: E402
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion  # noqa: E402
 from app.models.usuario import RolUsuario, Usuario                 # noqa: E402
 from app.services import aprobacion_planes                         # noqa: E402
-from app.utils.santiago import ahora_santiago, fecha_chile         # noqa: E402
+from app.services import suscripciones_mp                          # noqa: E402
+from app.utils.santiago import fecha_chile, fin_de_plan_chile      # noqa: E402
 
 TENANT_ID = 1
 TOKEN_MP = "token-de-prueba-cola-recurrente"
@@ -277,6 +281,14 @@ def _borrar_escenario(db, datos):
                    {"u": usuario_id})
         db.execute(text("DELETE FROM notificaciones_enviadas WHERE alumno_id = :u"),
                    {"u": usuario_id})
+        db.execute(text("DELETE FROM pagos_eventos WHERE recurso_id LIKE :pre"),
+                   {"pre": f"%{datos['preapproval_id']}%"})
+        # Ingresos en caja del cobro recurrente (hallazgo #4: una por cobro).
+        db.execute(text("DELETE FROM transacciones_financieras "
+                        "WHERE referencia_tipo = 'suscripcion' "
+                        "  AND referencia_id IN "
+                        "      (SELECT id FROM suscripciones WHERE usuario_id = :u)"),
+                   {"u": usuario_id})
         db.execute(text("DELETE FROM pagos WHERE usuario_id = :u"), {"u": usuario_id})
         db.execute(text("DELETE FROM solicitudes_planes WHERE alumno_id = :u"),
                    {"u": usuario_id})
@@ -307,63 +319,73 @@ def _mi_solicitud(db, datos):
             .first())
 
 
+def _pagos(db, usuario_id):
+    """Cobros del alumno (el commit lo hizo el WEBHOOK, en otra sesión)."""
+    from app.models.pago import Pago
+
+    db.expire_all()
+    return (db.query(Pago).filter(Pago.usuario_id == usuario_id)
+            .order_by(Pago.id).all())
+
+
+def _suscripcion(db, suscripcion_id):
+    """Relee UNA suscripción (el commit lo hizo el WEBHOOK, en otra sesión)."""
+    db.expire_all()
+    return (db.query(Suscripcion)
+            .filter(Suscripcion.id == suscripcion_id).first())
+
+
 def _activar_cola(db, datos):
-    """Corre el `activar_planes_en_cola` REAL sin dejar rastro en datos ajenos.
+    """Corre el `activar_planes_en_cola` REAL, restringido a MI solicitud.
 
-    La función es GLOBAL (recorre TODA la tabla) y en el espejo de TEST hay otras
-    26 solicitudes 'en_cola' de otros alumnos. Para no activarlas:
+    La función es GLOBAL (recorre toda la tabla y en TEST hay otras solicitudes
+    'en_cola' de otros alumnos), y su lógica NO se toca ni se replica. Para que
+    procese sólo la solicitud de este escenario, dentro de la MISMA transacción:
 
-      (a) se la ejecuta en esta transacción para REGISTRAR su salida real y enseguida
-          se hace `rollback` (no se persiste nada);
-      (b) se aplica SOLO la activación de la solicitud de este escenario, con los
-          MISMOS pasos y las MISMAS funciones del servicio (`_cerrar_planes_no_usables`,
-          `creditos_de_plan`, `fin_de_plan_chile`), tal como hacen las líneas
-          818-844 de `activar_planes_en_cola`.
+      1. se "aparcan" las solicitudes de los DEMÁS (`estado='pending'`, un valor
+         válido del modelo): las otras sesiones no ven el cambio (MVCC: no hay
+         commit) y así la función no las activa;
+      2. se llama a la función REAL, que ahora sólo ve la mía;
+      3. se devuelve cada solicitud ajena a 'en_cola' ANTES del `commit`, así que
+         las filas ajenas quedan exactamente como estaban (sin cambio neto).
 
-    Devuelve (creadas_por_la_funcion, id_de_la_suscripcion_nueva).
+    Lo que se persiste es la activación que hizo la función real, con sus pasos
+    reales (`_cerrar_planes_no_usables`, la `Suscripcion` nueva, el traspaso del
+    preapproval, la notificación y el correo).
+
+    Devuelve la lista de ids de las suscripciones creadas.
     """
+    alumno_id = datos["usuario"].id
     solicitud = _mi_solicitud(db, datos)
     assert solicitud is not None, "el preapproval no dejó la solicitud en cola"
+    assert solicitud.estado == "en_cola", (
+        f"precondición: mi solicitud tiene que estar 'en_cola' (visto: "
+        f"{solicitud.estado})")
 
-    creadas: list = []
-    activas_mias: list = []
+    ajenas = [fila[0] for fila in db.query(SolicitudPlan.id).filter(
+        SolicitudPlan.estado == "en_cola",
+        SolicitudPlan.alumno_id != alumno_id).all()]
+    print(f"\n[PASO 3] solicitudes 'en_cola' de otros alumnos que se aparcan: "
+          f"{len(ajenas)}")
+
+    if ajenas:
+        db.execute(update(SolicitudPlan)
+                   .where(SolicitudPlan.id.in_(ajenas))
+                   .values(estado="pending"))
+        db.flush()
+
     try:
         creadas = aprobacion_planes.activar_planes_en_cola(db)
-        activas_mias = [
-            s.id for s in db.query(Suscripcion).filter(
-                Suscripcion.usuario_id == datos["usuario"].id,
-                Suscripcion.estado == "activo").all()]
-    except Exception as error:  # pragma: no cover - se reporta, no se rompe el test
-        print(f"\n[PASO 3] activar_planes_en_cola (real) falló: "
-              f"{type(error).__name__}: {error}")
     finally:
-        db.rollback()
-    print(f"\n[PASO 3] activar_planes_en_cola REAL (revertido): "
-          f"creadas={len(creadas)} · activas de MI alumno={activas_mias}")
+        if ajenas:
+            db.execute(update(SolicitudPlan)
+                       .where(SolicitudPlan.id.in_(ajenas))
+                       .values(estado="en_cola"))
+            db.flush()
 
-    # (b) Activación persistida, sólo la de este escenario.
-    solicitud = _mi_solicitud(db, datos)
-    assert aprobacion_planes.plan_vigente_usable(
-        db, solicitud.tenant_id, solicitud.alumno_id) is None, (
-        "precondición del job: el plan anterior ya no es usable")
-    plan = db.query(Plan).filter(Plan.id == solicitud.plan_id).first()
-    ahora = ahora_santiago()
-    cerradas = aprobacion_planes._cerrar_planes_no_usables(db, solicitud, ahora)
-    nueva = Suscripcion(
-        tenant_id=solicitud.tenant_id, usuario_id=solicitud.alumno_id,
-        plan_id=solicitud.plan_id, estado=EstadoSuscripcion.activo,
-        creditos_totales=aprobacion_planes.creditos_de_plan(plan),
-        creditos_disponibles=aprobacion_planes.creditos_de_plan(plan),
-        fecha_inicio=ahora,
-        fecha_expiracion=aprobacion_planes.fin_de_plan_chile(
-            ahora, plan.duracion_dias))
-    db.add(nueva)
-    db.flush()
-    solicitud.estado = "approved"
     db.commit()
-    print(f"[PASO 3] activación persistida (sólo mi solicitud): "
-          f"cerradas={cerradas} · nueva=#{nueva.id} · solicitud={solicitud.estado}")
-    return len(creadas), nueva.id
+    print(f"[PASO 3] activar_planes_en_cola REAL -> creadas={creadas}")
+    return creadas
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -372,9 +394,10 @@ def _activar_cola(db, datos):
 def test_cola_recurrente_con_segundo_cobro(cliente, db, escenario):
     """Plan vigente + `preapproval` authorized (cola) + 2º cobro recurrente.
 
-    Cada aserción es el REGISTRO de lo observado en la rama TEST (main @ b55e292),
-    con el mensaje de qué se vio. No se corrige nada: si el comportamiento cambia,
-    el test lo delata para actualizarlo a propósito.
+    Invariante del hallazgo #3: al activarse la cola, el `mp_preapproval_id` pasa a
+    la suscripción que da acceso (el ancla queda `rechazado`), así que el cobro
+    mensual siguiente RENUEVA esa fila. Sin el traspaso, el cobro se acreditaba en
+    el ancla `pendiente` y el alumno pagaba sin recibir el mes.
     """
     usuario_id = escenario["usuario"].id
     ancla_id = escenario["ancla"].id
@@ -410,28 +433,75 @@ def test_cola_recurrente_con_segundo_cobro(cliente, db, escenario):
     assert ancla.mp_preapproval_id == escenario["preapproval_id"], (
         "OBSERVADO: el ancla guarda el mp_preapproval_id (vínculo de MP)")
 
+    # ── PASO 2b: el PRIMER cobro del preapproval (el de la autorización) ─────
+    # D1: paga el PRIMER MES, que es justo el que quedó EN COLA ⇒ se registra con
+    # `renovacion_motivo="incluido_en_apertura"` y NO extiende nada. Queda con
+    # `referencia_id` del ancla (la fila activa todavía no existe), así que el
+    # "primer cobro" se cuenta POR PREAPPROVAL (hallazgo #1 + #3).
+    fecha_ancla_inicial = escenario["ancla"].fecha_expiracion
+    primer_cobro = f"{escenario['cobro_id']}-mes1"
+    RESPUESTAS[f"/authorized_payments/{primer_cobro}"] = _cobro(
+        escenario, id=primer_cobro,
+        payment={"id": f"pago-{primer_cobro}", "status": "approved",
+                 "status_detail": "accredited", "payment_method_id": "visa",
+                 "payment_type_id": "credit_card"})
+    primero = _avisar(cliente, "subscription_authorized_payment", primer_cobro)
+    assert primero.status_code == 200, primero.text
+    print(f"\n[PASO 2b] webhook 1er cobro (el del mes en cola) -> {primero.json()}")
+    assert primero.json()["resultado"] == "cobro_registrado"
+
+    ancla = _suscripcion(db, ancla_id)
+    assert ancla.fecha_expiracion == fecha_ancla_inicial, (
+        "el PRIMER cobro no extiende el mes que quedó en cola (D1): "
+        f"{fecha_chile(fecha_ancla_inicial)} -> {fecha_chile(ancla.fecha_expiracion)}")
+    pagos_del_ancla = [p for p in _pagos(db, usuario_id)
+                       if p.referencia_id == ancla_id]
+    assert len(pagos_del_ancla) == 1, (
+        f"el primer cobro se guarda contra el ancla (visto: {len(pagos_del_ancla)})")
+    assert pagos_del_ancla[0].detalle_json.get("renovacion_motivo") == \
+        suscripciones_mp.MOTIVO_INCLUIDO_EN_APERTURA, (
+        "el primer cobro queda marcado como incluido en la apertura "
+        f"(visto: {pagos_del_ancla[0].detalle_json})")
+
     # ── PASO 3: se agota el plan viejo y se activa la cola ──────────────────
     db.execute(text("UPDATE suscripciones SET creditos_disponibles = 0 WHERE id = :s"),
                {"s": escenario["vigente"].id})
     db.commit()
     print("\n[PASO 3] plan vigente agotado: creditos_disponibles = 0")
 
-    _creadas_reales, nueva_id = _activar_cola(db, escenario)
+    creadas = _activar_cola(db, escenario)
     tras_cola = _foto(db, usuario_id, "PASO 3 — después de activar la cola")
+    assert len(creadas) == 1, (
+        "la activación restringida tiene que crear SÓLO mi suscripción "
+        f"(creadas={creadas})")
+    nueva_id = creadas[0]
     viejo = next(s for s in tras_cola if s.id == escenario["vigente"].id)
     ancla = next(s for s in tras_cola if s.id == ancla_id)
     nueva = next(s for s in tras_cola if s.id == nueva_id)
 
     assert _estado(viejo) == "vencido", (
-        f"OBSERVADO: el plan agotado quedó 'vencido' (visto: {_estado(viejo)})")
+        f"el plan agotado tiene que quedar 'vencido' (visto: {_estado(viejo)})")
     assert _estado(nueva) == "activo", (
-        "OBSERVADO: la cola creó una suscripción 'activo' nueva")
-    assert nueva.mp_preapproval_id is None, (
-        "OBSERVADO: la suscripción que crea la cola NO tiene mp_preapproval_id "
-        "(el vínculo de MP se queda en el ancla)")
-    assert _estado(ancla) == "pendiente", (
-        "OBSERVADO: el ancla sigue 'pendiente' — la cola no la activa ni la cierra "
-        f"(visto: {_estado(ancla)})")
+        "la cola crea una suscripción 'activo' nueva")
+    # ── Hallazgo #3: el vínculo de MP pasa a la fila que DA ACCESO ──
+    assert nueva.mp_preapproval_id == escenario["preapproval_id"], (
+        "la suscripción que da acceso tiene que quedar VINCULADA al preapproval "
+        f"(visto: {nueva.mp_preapproval_id!r})")
+    assert _estado(ancla) == "rechazado", (
+        "el ancla se cierra como 'rechazado' (libera el índice único parcial 082 "
+        f"sin borrar historial; visto: {_estado(ancla)})")
+    assert ancla.mp_preapproval_id is None, (
+        "el ancla no puede quedarse con el vínculo (es UNIQUE y ya lo tiene la "
+        f"fila activa; visto: {ancla.mp_preapproval_id!r})")
+    # Un solo dueño del preapproval y ninguna fila `pendiente` que bloquee un alta.
+    duenios = [s.id for s in tras_cola
+               if s.mp_preapproval_id == escenario["preapproval_id"]]
+    assert duenios == [nueva_id], (
+        f"dos filas no pueden reclamar el mismo preapproval (visto: {duenios})")
+    pendientes = [s.id for s in tras_cola if _estado(s) == "pendiente"]
+    assert pendientes == [], (
+        "no queda ancla 'pendiente' del mismo alumno+plan: el índice único parcial "
+        f"082 queda libre para un alta nueva (visto: {pendientes})")
 
     # ── PASO 4: SEGUNDO cobro recurrente aprobado del mismo preapproval ─────
     fecha_acceso_antes = nueva.fecha_expiracion
@@ -455,19 +525,23 @@ def test_cola_recurrente_con_segundo_cobro(cliente, db, escenario):
     print(f"[PASO 4] suscripciones 'activo' del alumno: {[s.id for s in activas]}")
 
     assert segundo.json()["resultado"] == "cobro_registrado", (
-        f"OBSERVADO: el 2º cobro se registró (visto: {segundo.json()})")
-    assert _estado(ancla) == "pendiente", (
-        "OBSERVADO: el 2º cobro NO activa el ancla; sigue 'pendiente' y sólo se "
-        f"mueven fecha y cupo (visto: {_estado(ancla)})")
-    assert ancla.fecha_expiracion != fecha_ancla_antes, (
-        "OBSERVADO: el 2º cobro SÍ corrió la fecha del ANCLA "
+        f"el 2º cobro se registra (visto: {segundo.json()})")
+    assert _estado(ancla) == "rechazado", (
+        f"el ancla queda cerrada, sin recibir la extensión (visto: {_estado(ancla)})")
+    assert ancla.fecha_expiracion == fecha_ancla_antes, (
+        "el 2º cobro NO puede correr la fecha del ancla: ya no es la fila vinculada "
         f"({fecha_chile(fecha_ancla_antes)} -> {fecha_chile(ancla.fecha_expiracion)})")
     assert len(activas) == 1 and activas[0].id == nueva_id, (
-        f"OBSERVADO: NO se duplica el acceso — hay 1 sola 'activo' "
-        f"(visto: {[s.id for s in activas]})")
-    assert nueva.fecha_expiracion == fecha_acceso_antes, (
-        "OBSERVADO: la suscripción que DA ACCESO no se movió con el 2º cobro "
+        f"NO se duplica el acceso — hay 1 sola 'activo' (visto: "
+        f"{[s.id for s in activas]})")
+    # ── Hallazgo #3: el cobro mensual RENUEVA la fila que da acceso ──
+    assert nueva.fecha_expiracion > fecha_acceso_antes, (
+        "el 2º cobro tiene que EXTENDER la suscripción que da acceso "
         f"({fecha_chile(fecha_acceso_antes)} -> {fecha_chile(nueva.fecha_expiracion)})")
+    assert fecha_chile(nueva.fecha_expiracion) == fecha_chile(fin_de_plan_chile(
+        fecha_chile(fecha_acceso_antes), escenario["plan_nuevo"].duracion_dias)), (
+        "la extensión usa la MISMA regla de siempre (un periodo más desde el "
+        f"vencimiento vigente; visto: {fecha_chile(nueva.fecha_expiracion)})")
 
     # ── PASO 5: ¿la baja (por mp_preapproval_id) encuentra qué cancelar? ────
     a_cancelar = usuarios_api._preapprovals_a_cancelar(db, TENANT_ID, usuario_id)
@@ -479,14 +553,14 @@ def test_cola_recurrente_con_segundo_cobro(cliente, db, escenario):
         "OBSERVADO: la baja SÍ encuentra el preapproval a cancelar "
         f"(visto: {a_cancelar})")
 
-    # ── Resumen final del registro ──────────────────────────────────────────
+    # ── Resumen final ───────────────────────────────────────────────────────
     print("\n" + "=" * 72)
-    print("RESUMEN DE LA REPRODUCCION (main @ b55e292)")
-    print(f"  - el 2o cobro activa el ancla?        NO  (sigue '{_estado(ancla)}')")
-    print(f"  - queda duplicado el acceso?          NO  ({len(activas)} 'activo')")
-    print("  - el acceso refleja el 2o pago?       NO  (la 'activo' no se movio; la")
-    print("                                             fecha corrio en el ancla)")
-    print(f"  - la baja encuentra la suscripcion?   SI  ({a_cancelar})")
+    print("RESUMEN DEL INVARIANTE (hallazgo #3)")
+    print(f"  - el vínculo de MP quedó en la fila de acceso?  SI  (sub #{nueva.id})")
+    print(f"  - el ancla quedó cerrada sin vínculo?           SI  ({_estado(ancla)})")
+    print(f"  - queda duplicado el acceso?                    NO  ({len(activas)} 'activo')")
+    print("  - el acceso refleja el 2º pago?                 SI  (la 'activo' se movió)")
+    print(f"  - la baja encuentra la suscripción?             SI  ({a_cancelar})")
     print("=" * 72)
 
 
