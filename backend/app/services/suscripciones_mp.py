@@ -1103,12 +1103,19 @@ class ErrorSuscripcion(Exception):
 
     Igual que `services/pagos.ErrorPago`: `status_code` es el código con el que se
     responde y `detalle` el mensaje que ve el alumno (nunca un 500).
+
+    `motivo` es el código CORTO y estable de la regla que rechazó el alta
+    (`requiere_compra_previa`, `solo_planes_mensuales`, ...), igual que
+    `mercadopago_cliente.PagoOnlineNoDisponible.motivo`: sirve para tests y para el
+    log, sin agregarle campos al JSON del endpoint (que sigue devolviendo `detail`).
     """
 
-    def __init__(self, detalle: str, status_code: int = 400):
+    def __init__(self, detalle: str, status_code: int = 400,
+                 motivo: Optional[str] = None):
         super().__init__(detalle)
         self.detalle = detalle
         self.status_code = status_code
+        self.motivo = motivo
 
 
 MENSAJE_YA_ACTIVA = ("Ya tienes este plan activo: no necesitas pagarlo de nuevo. "
@@ -1120,6 +1127,30 @@ MENSAJE_NO_VERIFICABLE = ("No pudimos verificar tu suscripción anterior en Merc
 MENSAJE_EN_PROCESO = ("Ya hay una suscripción en proceso para este plan. "
                       "Espera unos segundos y revisa tu suscripción antes de "
                       "reintentar.")
+
+# ── Guardas del ALTA recurrente (auditoría 2026-12, hallazgo #11) ───────────
+# D5: el cobro automático SOLO se inicia si el alumno ya tiene al menos una compra
+# aprobada previa (si no, sería su primera compra hecha por débito automático, sin
+# ningún pago confirmado en el box).
+MOTIVO_REQUIERE_COMPRA_PREVIA = "requiere_compra_previa"
+MENSAJE_REQUIERE_COMPRA_PREVIA = (
+    "El cobro automático se activa sólo si ya tienes una compra aprobada en el "
+    "box. Compra un plan (o pídele al box que active el tuyo) y vuelve a "
+    "intentarlo."
+)
+# Sólo planes MENSUALES: el `preapproval` cobra `frequency=1 / frequency_type=months`
+# (ver `mercadopago_cliente.crear_preapproval`), así que un plan de 90/180/365 días
+# cobraría un mes y daría tres/seis/doce: los planes largos quedan en pago normal.
+MOTIVO_SOLO_PLANES_MENSUALES = "solo_planes_mensuales"
+MENSAJE_SOLO_PLANES_MENSUALES = (
+    "El cobro automático es sólo para planes mensuales. Este plan es de otra "
+    "duración: págalo con el checkout normal."
+)
+# La duración de un plan se representa SÓLO con `planes.duracion_dias` (Integer,
+# default 30): no hay `es_mensual` ni "periodicidad" en el esquema. "Mensual" =
+# exactamente 30 días, que es el default del modelo y el valor de todos los planes
+# mensuales del repo (`fin_de_plan_chile(inicio, 30)`).
+DIAS_PLAN_MENSUAL = 30
 
 # ── Interruptor del COBRO AUTOMÁTICO (decisión de negocio 2026-11-26) ─────────
 # `POST /pagos/suscripcion` crea un `preapproval` de Mercado Pago: el alumno
@@ -1659,6 +1690,39 @@ def _previa_reutilizable(db: Session, alumno_id: int, plan_id: int):
             .first())
 
 
+def _es_plan_mensual(plan) -> bool:
+    """¿El plan dura UN mes? (hallazgo #11: sólo mensuales en el recurrente).
+
+    La duración de un plan se representa SÓLO con `planes.duracion_dias` (Integer,
+    default 30): NO hay `es_mensual` ni periodidad en el esquema. El `preapproval`
+    de MP cobra `frequency=1 / frequency_type=months`, así que un plan de 90/180/365
+    días cobraría UN mes y daría tres/seis/doce ⇒ sólo entran los `DIAS_PLAN_MENSUAL`.
+    """
+    try:
+        return int(plan.duracion_dias) == DIAS_PLAN_MENSUAL
+    except (TypeError, ValueError):   # pragma: no cover - duracion_dias es NOT NULL
+        return False
+
+
+def _tiene_compra_aprobada(db: Session, tenant_id: int, alumno_id: int) -> bool:
+    """¿El alumno ya tiene ALGUNA compra aprobada en este box? (D5, hallazgo #11)
+
+    Dos caminos, los dos reales:
+      * un pago `aprobado` en `pagos` (Checkout Pro de un plan o del Bazar);
+      * una suscripción de un plan PAGADO en el historial: es la MISMA definición de
+        "membresía pagada" que usan la matrícula y la regla de la cola
+        (`matricula_service.alumno_es_nuevo`), no una nueva.
+    """
+    pago = (db.query(Pago.id)
+            .filter(Pago.tenant_id == tenant_id,
+                    Pago.usuario_id == alumno_id,
+                    Pago.estado == "aprobado")
+            .first())
+    if pago is not None:
+        return True
+    return not matricula_service.alumno_es_nuevo(db, tenant_id, alumno_id)
+
+
 def crear_suscripcion_mp(db: Session, *, current_user: dict, plan_id: int) -> dict:
     """Crea la suscripción `pendiente` + su `preapproval` y devuelve el checkout.
 
@@ -1695,6 +1759,14 @@ def crear_suscripcion_mp(db: Session, *, current_user: dict, plan_id: int) -> di
     el premio de referidos NO se aplican: acá el cobro se repite todos los meses con
     el `transaction_amount` autorizado, así que congelar un descuento de una sola vez
     lo regalaría para siempre (y el crédito de referido se consume una única vez).
+
+    GUARDAS DEL ALTA (auditoría 2026-12, hallazgo #11) — 409 antes de crear nada:
+      * `requiere_compra_previa` (D5): el alumno tiene que tener al menos una compra
+        aprobada (un pago `aprobado` o una membresía pagada en el historial);
+      * `solo_planes_mensuales`: el `preapproval` cobra todos los meses, así que un
+        plan de 90/180/365 días quedaría pagando un mes y recibiendo tres/seis/doce.
+    La COLA no cambia: si el alumno ya tiene un plan vigente y usable el cobro sigue
+    entrando en cola (`_encolar_recurrente`) como siempre.
     """
     if not suscripcion_recurrente_habilitada():
         # Fail-closed ANTES de tocar la base o Mercado Pago (decisión 2026-11-26):
@@ -1725,6 +1797,23 @@ def crear_suscripcion_mp(db: Session, *, current_user: dict, plan_id: int) -> di
         raise ErrorSuscripcion(
             "Tu usuario no tiene un correo válido: el box tiene que completarlo "
             "antes de que puedas suscribirte", 400)
+
+    # ── Guardas del ALTA (hallazgo #11) — ANTES de crear la fila o el checkout ──
+    # (a) D5: el cobro automático se inicia con una compra aprobada previa.
+    if not _tiene_compra_aprobada(db, tenant_id, alumno_id):
+        logger.info(
+            "MP suscripciones: el alumno %s no tiene ninguna compra aprobada; no "
+            "puede iniciar el cobro automático", alumno_id)
+        raise ErrorSuscripcion(MENSAJE_REQUIERE_COMPRA_PREVIA, 409,
+                               motivo=MOTIVO_REQUIERE_COMPRA_PREVIA)
+    # (b) Sólo planes MENSUALES: el `preapproval` cobra todos los meses.
+    if not _es_plan_mensual(plan):
+        logger.info(
+            "MP suscripciones: el plan %s dura %r días (no es mensual); no se "
+            "ofrece el cobro automático al alumno %s",
+            plan.id, getattr(plan, "duracion_dias", None), alumno_id)
+        raise ErrorSuscripcion(MENSAJE_SOLO_PLANES_MENSUALES, 409,
+                               motivo=MOTIVO_SOLO_PLANES_MENSUALES)
 
     # ── ¿Ya hay una autorización viva para este plan? ──
     previa = _previa_reutilizable(db, alumno_id, plan.id)
