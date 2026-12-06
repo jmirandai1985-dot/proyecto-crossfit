@@ -27,6 +27,14 @@ Este servicio cierra ese hueco con la regla de negocio fijada por Jebbus:
   * MP falla (red, 4xx, 5xx) ⇒ NO se toca, se loguea y se reintenta al día siguiente;
   * sin `mp_preapproval_id` ⇒ NO se toca (no hay nada que preguntar), se loguea.
 
+CARRERA CON EL WEBHOOK: entre leer las candidatas y escribir pasa una llamada HTTP, y
+`procesar_preapproval` aplica `authorized` SIEMPRE (`decidir_transicion`, l.331). Por
+eso el cierre es un UPDATE CONDICIONAL (`WHERE id = :id AND estado = 'pendiente' AND
+mp_preapproval_id = :mp`): si la fila cambió mientras se consultaba MP, no se toca y
+cuenta como `sin_cambios`. No se toma ningún lock (ni `FOR UPDATE`) mientras se habla
+con MP, y un error de UNA fila —de MP o inesperado— no aborta el lote: se cuenta en
+`errores` y se sigue con la siguiente.
+
 Nunca borra filas y nunca toca `pagos`. Es idempotente: una fila ya `rechazado` no
 vuelve a entrar en la consulta. Lo corre
 `maintenance/cerrar_pendientes_por_silencio.py` (Cron Job de Render).
@@ -86,14 +94,15 @@ def cerrar_pendientes_por_silencio(
     corte = ahora - timedelta(days=dias)
     resumen = {"cerradas": 0, "sin_cambios": 0, "errores": 0}
 
-    for suscripcion in _candidatas(db, corte, tenant_id).all():
-        preapproval_id = (suscripcion.mp_preapproval_id or "").strip()
+    for candidata in _candidatas(db, corte, tenant_id).all():
+        suscripcion_id = candidata.id
+        tenant = candidata.tenant_id
+        preapproval_id = (candidata.mp_preapproval_id or "").strip()
         if not preapproval_id:
             resumen["sin_cambios"] += 1
             logger.info(
                 "Cierre por silencio: la suscripción #%s (tenant %s) no tiene "
-                "mp_preapproval_id; no se toca", suscripcion.id,
-                suscripcion.tenant_id)
+                "mp_preapproval_id; no se toca", suscripcion_id, tenant)
             continue
 
         try:
@@ -103,7 +112,18 @@ def cerrar_pendientes_por_silencio(
             logger.warning(
                 "Cierre por silencio: no se pudo leer el preapproval %s de la "
                 "suscripción #%s (%s); se reintenta mañana",
-                preapproval_id, suscripcion.id, type(error).__name__)
+                preapproval_id, suscripcion_id, type(error).__name__)
+            continue
+        except Exception:  # noqa: BLE001 - una fila rota NO puede abortar el lote
+            # `leer_preapproval` puede dejar escapar cosas que NO son
+            # `ErrorMercadoPago` (p. ej. `PagoOnlineNoDisponible` desde
+            # `configuracion()`, o un fallo al construir el SDK: ambos fuera del
+            # `try` del cliente MP). Se cuentan como error de ESTA fila y se sigue.
+            resumen["errores"] += 1
+            logger.exception(
+                "Cierre por silencio: error inesperado al leer el preapproval %s de "
+                "la suscripción #%s; se sigue con la siguiente fila",
+                preapproval_id, suscripcion_id)
             continue
 
         status = str((datos or {}).get("status") or "").strip().lower()
@@ -111,19 +131,54 @@ def cerrar_pendientes_por_silencio(
             resumen["sin_cambios"] += 1
             logger.info(
                 "Cierre por silencio: la suscripción #%s sigue %r en MP; no se toca",
-                suscripcion.id, status or "?")
+                suscripcion_id, status or "?")
             continue
 
-        suscripcion.estado = EstadoSuscripcion.rechazado
-        # `suscripciones.mp_estado` es VARCHAR(30): el status crudo de MP, sin tocar.
-        suscripcion.mp_estado = status[:30]
+        # ── ESCRITURA CONDICIONAL (sin locks mientras se habla con MP) ──
+        # Entre leer las candidatas y esta línea pasó una llamada HTTP: un webhook
+        # pudo ACTIVAR la suscripción (`procesar_preapproval` aplica `authorized`
+        # siempre, `decidir_transicion` l.331). El UPDATE sólo gana si la fila SIGUE
+        # `pendiente` y con el MISMO preapproval; si no, no toca nada.
+        # `suscripciones.mp_estado` es VARCHAR(30): el status crudo de MP.
+        actualizadas = (
+            db.query(Suscripcion)
+            .filter(
+                Suscripcion.id == suscripcion_id,
+                Suscripcion.estado == EstadoSuscripcion.pendiente,
+                Suscripcion.mp_preapproval_id == preapproval_id,
+            )
+            .update(
+                {
+                    Suscripcion.estado: EstadoSuscripcion.rechazado,
+                    Suscripcion.mp_estado: status[:30],
+                },
+                synchronize_session=False,
+            )
+        )
+        if actualizadas != 1:
+            # La fila cambió mientras se consultaba MP (webhook / otra ejecución):
+            # NO se pisa lo que ya escribió el otro camino.
+            resumen["sin_cambios"] += 1
+            logger.info(
+                "Cierre por silencio: la suscripción #%s (tenant %s) cambió durante "
+                "la consulta a MP (%s fila actualizada); no se toca",
+                suscripcion_id, tenant, actualizadas)
+            continue
+
         resumen["cerradas"] += 1
         logger.info(
             "Cierre por silencio: suscripción #%s (tenant %s) 'pendiente' -> "
-            "'rechazado' (MP status=%s)", suscripcion.id, suscripcion.tenant_id,
-            status)
+            "'rechazado' (MP status=%s)", suscripcion_id, tenant, status)
 
     if resumen["cerradas"]:
-        # Una sola transacción para todos los cierres: si falla, no queda a medias.
-        db.commit()
+        # Una sola transacción para todos los cierres: si el commit falla no queda
+        # nada a medias (y el resumen no miente porque la excepción sale).
+        try:
+            db.commit()
+        except Exception:  # noqa: BLE001 - se revierte y se propaga
+            db.rollback()
+            logger.exception(
+                "Cierre por silencio: falló el commit de %s cierre(s); se revirtió "
+                "todo", resumen["cerradas"])
+            raise
     return resumen

@@ -17,6 +17,10 @@ Regla que se fija (Jebbus): `pendiente` + más de 7 días ⇒ se le pregunta a M
   h) después del `rechazado` se puede crear OTRA `pendiente` del mismo alumno+plan:
      el índice único parcial 082 (`uq_suscripciones_pendiente_por_alumno_plan`) ya
      no la bloquea (y sigue vivo para el resto: dos `pendiente` chocan).
+  i) CARRERA: el webhook ACTIVA la fila mientras MP responde 'cancelled' → el job no
+     la pisa (escritura condicional: `sin_cambios`, la fila queda 'activo').
+  j) Una excepción que NO es `ErrorMercadoPago` en la primera fila cuenta en
+     `errores` y el lote sigue: la segunda se cierra igual.
 
     cd backend; $env:ENVIRONMENT='test'
     py -3.12 -m pytest tests/test_cerrar_pendientes_por_silencio_integracion.py -q --noconftest
@@ -59,18 +63,28 @@ class _LeerPreapproval:
     """Espía de `mercadopago_cliente.leer_preapproval` (cero red).
 
     Anota los ids consultados y responde `status`; si `error` está cargado, lo lanza
-    (es lo que hace el cliente real cuando MP no responde).
+    (es lo que hace el cliente real cuando MP no responde). `errores_por_llamada`
+    permite un error distinto por consulta (o `None` para responder normalmente) y
+    `antes_de_responder` simula lo que hace el WEBHOOK mientras MP responde.
     """
 
     def __init__(self):
         self.ids = []
         self.status = "cancelled"
         self.error = None
+        self.errores_por_llamada = []
+        self.antes_de_responder = None
 
     def __call__(self, preapproval_id):
         self.ids.append(preapproval_id)
+        if self.errores_por_llamada:
+            error = self.errores_por_llamada.pop(0)
+            if error is not None:
+                raise error
         if self.error is not None:
             raise self.error
+        if self.antes_de_responder is not None:
+            self.antes_de_responder(preapproval_id)
         return {"id": preapproval_id, "status": self.status}
 
 
@@ -306,3 +320,55 @@ def test_el_rechazado_libera_el_indice_unico(db, escenario, leer):
         db.commit()
     db.rollback()
     assert _pendientes(db, escenario["alumno"], escenario["plan"]) == [nueva]
+
+
+# ── i) carrera: el webhook activa la fila mientras MP responde ──────────────
+def test_no_sobrescribe_una_fila_activada_durante_la_consulta(db, escenario, leer):
+    """Entre la consulta a MP y el cierre puede correr el webhook: no se pisa."""
+    datos = _crear(escenario, db, dias=8)
+    leer.status = "cancelled"
+
+    def _webhook_activa(_preapproval_id):
+        # Lo que hace `procesar_preapproval` con un 'authorized': la fila pasa a
+        # 'activo' con su PROPIO commit (otra transacción ya confirmada).
+        db.execute(text("UPDATE suscripciones SET estado = 'activo' WHERE id = :i"),
+                   {"i": datos["suscripcion"]})
+        db.commit()
+
+    leer.antes_de_responder = _webhook_activa
+
+    resumen = _cerrar(escenario, db)
+
+    assert resumen == {"cerradas": 0, "sin_cambios": 1, "errores": 0}
+    fila = _suscripcion(db, datos["suscripcion"])
+    assert fila.estado == "activo", "el job NO pisa lo que escribió el webhook"
+    assert fila.mp_estado is None, "tampoco le escribe la traza de MP encima"
+
+
+# ── j) un error inesperado no aborta el lote ────────────────────────────────
+def test_un_error_inesperado_no_aborta_el_lote(db, escenario, leer):
+    """Una fila que revienta cuenta en `errores` y las demás se cierran igual."""
+    primera = _crear(escenario, db, dias=8)
+    # Segundo ALUMNO del mismo box y plan: dos `pendiente` del mismo alumno+plan
+    # chocarían con el índice único parcial 082.
+    otro = _insertar_usuario(db, escenario["tenant"],
+                             f"sil2.{escenario['sufijo']}@test.local")
+    db.commit()
+    preap2 = f"preap-sil-{uuid.uuid4().hex[:10]}"
+    segunda = _insertar_suscripcion(
+        db, escenario["tenant"], otro, escenario["plan"], dias=8,
+        mp_preapproval_id=preap2)
+    db.commit()
+
+    # 1ª consulta: un error que NO es `ErrorMercadoPago`; 2ª: MP dice 'cancelled'.
+    leer.errores_por_llamada = [RuntimeError("fallo del SDK (simulado)"), None]
+    leer.status = "cancelled"
+
+    resumen = _cerrar(escenario, db)
+
+    assert resumen == {"cerradas": 1, "sin_cambios": 0, "errores": 1}
+    assert leer.ids == [primera["preapproval"], preap2], "se siguió con la 2ª fila"
+    assert _suscripcion(db, primera["suscripcion"]).estado == "pendiente"
+    fila2 = _suscripcion(db, segunda)
+    assert (fila2.estado, fila2.mp_estado) == ("rechazado", "cancelled"), \
+        "el lote no se abortó: la fila siguiente se cerró igual"
