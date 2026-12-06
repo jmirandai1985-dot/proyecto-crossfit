@@ -252,6 +252,14 @@ export const claves = {
     // comprobante. Familia propia `['suscripciones']` (distinta de `['membresia']`,
     // que es la puerta del propio alumno).
     suscripcionesActivas: ['suscripciones', 'activas'],
+    // Suscripciones CON COBRO AUTOMÁTICO del box
+    // (`GET /suscripciones?recurrente=true`): alimenta la pestaña "Pago recurrente".
+    // NO es la misma clave que `suscripcionesActivas` porque el criterio es otro
+    // (`mp_preapproval_id` cargado, sin importar el `estado`): un cobro automático
+    // puede estar `pendiente` (MP todavía no autorizó) o `vencido` (se le pasó el
+    // periodo) y sigue siendo recurrente. La invalidación por prefijo
+    // `['suscripciones']` (cancelar, editar, alta) la refresca igual.
+    suscripcionesRecurrentes: ['suscripciones', 'recurrentes'],
     // Las de UN alumno: la consulta que hace el comprobante al abrirse.
     suscripcionesAlumno: (usuarioId) => ['suscripciones', 'alumno', usuarioId],
     // Descuento vigente del alumno y precio final de cada plan (lo calcula el backend).
@@ -2491,6 +2499,22 @@ export function useSuscripcionesActivas() {
         queryKey: claves.suscripcionesActivas,
         queryFn: async () => (await api.get('/api/v1/suscripciones', {
             params: { estado: 'activo' },
+        })).data || [],
+        staleTime: 60_000,
+    });
+}
+
+// Suscripciones CON COBRO AUTOMÁTICO del box (`GET /suscripciones?recurrente=true`).
+// El criterio lo aplica el SERVIDOR (`mp_preapproval_id IS NOT NULL`): antes la
+// pestaña "Pago recurrente" pedía la lista de ACTIVAS (`?estado=activo`) y volvía a
+// filtrar en el navegador, así que dejaba afuera los cobros que MP todavía no
+// autorizó (`pendiente`) y los que ya pasaron su periodo (`vencido`) — los dos son
+// igual de recurrentes y son justo los que el admin necesita ver para cancelarlos.
+export function useSuscripcionesRecurrentes() {
+    return useQuery({
+        queryKey: claves.suscripcionesRecurrentes,
+        queryFn: async () => (await api.get('/api/v1/suscripciones', {
+            params: { recurrente: true },
         })).data || [],
         staleTime: 60_000,
     });

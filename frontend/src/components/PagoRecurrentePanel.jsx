@@ -1,18 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
     SIN_DATOS, useAlumnosParaRecurrente, useCancelarPagoRecurrente,
-    usePlanesActivos, useSuscripcionesActivas,
+    usePlanesActivos, useSuscripcionesRecurrentes,
 } from '../hooks/queries';
 import { fmtFechaChile } from '../utils/fecha';
 
 /**
  * Pestaña "Pago recurrente" del padrón (Admin → Alumnos).
  *
- * Qué muestra: los alumnos con **cobro automático activo** en Mercado Pago, es decir
- * una suscripción `estado='activo'` CON `mp_preapproval_id`. El listado sale de
- * `GET /suscripciones?estado=activo` (el mismo que alimenta "Plan Activo" del padrón)
- * y los nombres de `GET /usuarios` (una sola consulta, sólo mientras la pestaña está
- * abierta).
+ * Qué muestra: los alumnos **con cobro automático** de Mercado Pago, es decir una
+ * suscripción CON `mp_preapproval_id`, sin importar su `estado`: `pendiente` (MP
+ * todavía no autorizó), `activo` o `vencido` (se le pasó el periodo) son cobros
+ * automáticos iguales y el admin tiene que poder cancelarlos. El listado llega ya
+ * filtrado por el SERVIDOR —`GET /suscripciones?recurrente=true` (hallazgo #9)— y
+ * los nombres se cruzan con `GET /usuarios` (una sola consulta, sólo mientras la
+ * pestaña está abierta).
+ *
+ * En el cliente queda UNA sola exclusión: `mp_estado` `cancelled`/`paused` (el alumno
+ * ya cortó el débito en MP). El servidor no filtra por `mp_estado` y la caché puede
+ * ser anterior a un webhook, así que se vuelve a mirar acá.
  *
  * Qué hace el botón: `POST /suscripciones/{id}/cancelar-recurrente`, que sólo le pide a
  * MP que deje de cobrar el mes siguiente. **No da de baja al alumno ni le quita el
@@ -30,7 +36,7 @@ const AVISO_ACCESO = 'El alumno conserva su acceso hasta que termine el periodo 
 const MP_SIN_COBRO_AUTOMATICO = new Set(['cancelled', 'paused']);
 
 const PagoRecurrentePanel = ({ habilitado = true }) => {
-    const { data: suscripcionesData, isPending: cargando } = useSuscripcionesActivas();
+    const { data: suscripcionesData, isPending: cargando } = useSuscripcionesRecurrentes();
     const { data: alumnosData } = useAlumnosParaRecurrente(habilitado);
     const { data: planesData } = usePlanesActivos();
     const cancelarRecurrente = useCancelarPagoRecurrente();
@@ -48,13 +54,15 @@ const PagoRecurrentePanel = ({ habilitado = true }) => {
         return mapa;
     }, [alumnosData]);
 
-    // "Cobro automático activo" = suscripción ACTIVA, con `mp_preapproval_id` y SIN
-    // cancelación/pausa en MP (`mp_estado`). El endpoint ya filtra por estado en el
-    // servidor; se vuelve a mirar acá porque la caché puede ser anterior a un webhook.
+    // "Cobro automático" = suscripción CON `mp_preapproval_id` (eso ya lo filtró el
+    // servidor con `?recurrente=true`) y SIN cancelación/pausa en MP (`mp_estado`).
+    // NO se mira `estado`: `pendiente` (MP todavía no autorizó) y `vencido` (se le
+    // pasó el periodo) también son cobros automáticos y antes quedaban afuera porque
+    // se filtraba `estado === 'activo'`. El `mp_estado` se vuelve a mirar acá porque
+    // la caché puede ser anterior a un webhook.
     const filas = useMemo(
         () => (suscripcionesData ?? SIN_DATOS)
-            .filter((s) => s.estado === 'activo'
-                && Boolean(s.mp_preapproval_id)
+            .filter((s) => Boolean(s.mp_preapproval_id)
                 && !MP_SIN_COBRO_AUTOMATICO.has(
                     String(s.mp_estado || '').trim().toLowerCase()))
             .map((s) => {
@@ -106,7 +114,7 @@ const PagoRecurrentePanel = ({ habilitado = true }) => {
             <div className="px-6 py-4 border-b border-zinc-800">
                 <h2 className="text-lg font-bold text-zinc-100">Pago recurrente</h2>
                 <p className="text-sm text-zinc-400 mt-1">
-                    Alumnos con cobro automático activo en Mercado Pago. Cancelarlo corta
+                    Alumnos con cobro automático en Mercado Pago. Cancelarlo corta
                     el próximo cobro: {AVISO_ACCESO.toLowerCase()}.
                 </p>
                 <input
@@ -140,7 +148,7 @@ const PagoRecurrentePanel = ({ habilitado = true }) => {
                     data-testid="sin-pago-recurrente"
                 >
                     {filas.length === 0
-                        ? 'Todavía no hay alumnos con cobro automático activo.'
+                        ? 'Todavía no hay alumnos con cobro automático.'
                         : 'Ningún alumno coincide con la búsqueda.'}
                 </p>
             ) : (
