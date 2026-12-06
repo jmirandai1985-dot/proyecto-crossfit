@@ -219,6 +219,19 @@ JOBS: tuple[Job, ...] = (
                      "canceló o pausó."),
         needs_app=True,
     ),
+    # 16) Cobros automáticos APROBADOS en MP sin fila en `pagos` (punto A de la
+    #     auditoría): webhook perdido. SÓLO DETECTA Y REPORTA (no escribe nada).
+    #     REGISTRADO SIN `schedule` A PROPÓSITO: el Cron Job lo crea Jebbus en el
+    #     dashboard. Cuando exista en `render.yaml` hay que copiar acá el MISMO
+    #     horario (si no, `test_jobs_registry` falla).
+    Job(
+        name="box-crossfit-conciliar-cobros-mp-prod",
+        module="maintenance.conciliar_cobros_mp",
+        schedule=None,
+        description=("Detecta cobros aprobados en MP que la base no registró "
+                     "(webhook perdido)."),
+        needs_app=True,
+    ),
 )
 
 

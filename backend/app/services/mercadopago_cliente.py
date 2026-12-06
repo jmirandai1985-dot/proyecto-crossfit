@@ -615,3 +615,49 @@ def buscar_pagos(external_reference: str) -> list:
         raise ErrorMercadoPago("Mercado Pago no devolvió la búsqueda de pagos")
     return datos.get("results") or []
 
+
+def buscar_cobros_autorizados(preapproval_id, *, desde=None, hasta=None,
+                              limite: int = 50) -> list:
+    """Cobros (`authorized_payments`) de un `preapproval` en MP (SÓLO lectura).
+
+    `GET /authorized_payments/search?preapproval_id=...`. El SDK **no** tiene un
+    recurso `authorized_payment`: el que envuelve esos endpoints es `sdk.invoice()`
+    (`mercadopago/resources/invoice.py`: `search()` → `/authorized_payments/search`,
+    `get()` → `/authorized_payments/{id}`).
+
+    Se usa para la conciliación de los cobros que MP aprobó y nuestra base NO
+    registró (`maintenance/conciliar_cobros_mp.py`). Devuelve los resultados tal
+    cual los da MP (puede venir vacío). `desde`/`hasta` (datetime) acotan por
+    `date_created` cuando MP lo respeta; el llamador igual filtra por fecha.
+    """
+    config = configuracion()
+    sdk = _sdk(config["access_token"])
+    filtros = {
+        "preapproval_id": str(preapproval_id),
+        "sort": "date_created",
+        "criteria": "desc",
+        "limit": int(limite),
+    }
+    if desde is not None and hasta is not None:
+        # MP documenta el rango de la búsqueda como `range` + `begin_date`/`end_date`
+        # (ISO-8601). Si una versión lo ignora, el llamador filtra igual en memoria.
+        filtros.update({
+            "range": "date_created",
+            "begin_date": desde.isoformat(),
+            "end_date": hasta.isoformat(),
+        })
+    try:
+        respuesta = sdk.invoice().search(filtros,
+                                         request_options=_opciones_request())
+    except Exception as error:  # el SDK puede levantar sus propias excepciones
+        logger.warning("MP: fallo al buscar los cobros de %s: %s",
+                       preapproval_id, type(error).__name__)
+        raise ErrorMercadoPago(
+            "No se pudieron buscar los cobros en Mercado Pago") from error
+
+    estado_http = respuesta.get("status") if isinstance(respuesta, dict) else None
+    datos = (respuesta or {}).get("response") or {}
+    if estado_http != 200:
+        raise ErrorMercadoPago("Mercado Pago no devolvió la búsqueda de cobros")
+    return datos.get("results") or []
+
