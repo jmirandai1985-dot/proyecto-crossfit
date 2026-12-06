@@ -18,9 +18,15 @@ Además:
   * el snapshot NO cambia si el admin apaga o cambia el monto DESPUÉS;
   * al activar el plan se crean DOS transacciones: membresía + matrícula
     (`categoria='matricula'`, referencia a la suscripción) y el KPI
-    `/kpis/financiero.matricula` las cuenta;
-  * el flujo RECURRENTE no suma la matrícula al cobro mensual (no hay "primer
-    pago" en un preapproval) y la rama de cola queda con snapshot NULL.
+    `/kpis/financiero.matricula` las cuenta (ese endpoint es BI-exclusivo: el box de
+    prueba siembra su 1ª activación 7 meses atrás para que la ventana de 6 meses
+    esté cumplida; la regla del 423 no se toca);
+  * el flujo RECURRENTE está **APAGADO por defecto**
+    (`MP_SUSCRIPCION_RECURRENTE_HABILITADA=false`, decisión 2026-11-26): el test fija
+    que con la bandera apagada NO nace la suscripción recurrente. La matrícula no se
+    cobra en ese flujo (no hay "primer pago" en un preapproval: cobra
+    `transaction_amount` todos los meses) y la rama que sí corre hoy —la COLA— queda
+    con snapshot NULL (test propio más abajo).
 
 Ningún test llama a Mercado Pago: `configuracion`/`crear_preferencia`/
 `crear_preapproval` se monkeypatchean. Cada test crea un BOX TEMPORAL y lo borra.
@@ -45,6 +51,7 @@ if str(BACKEND) not in sys.path:
 import app.models  # noqa: E402,F401
 from app.core.config import is_test_db_url, settings  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
+from app.models.configuracion import ConfiguracionNegocio  # noqa: E402
 from app.models.pago import Pago  # noqa: E402
 from app.models.plan import Plan  # noqa: E402
 from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
@@ -158,6 +165,30 @@ def _token(usuario_id: int, tenant_id: int, rol: str) -> dict:
     return {"Authorization": "Bearer " + token}
 
 
+def _desbloquear_bi(db, tenant_id: int, *, meses: int = 7) -> None:
+    """Abre la ventana del BI para el box temporal sembrando su 1ª activación.
+
+    `/api/v1/kpis/financiero` es un endpoint **BI-exclusivo**: responde **423**
+    mientras el box no tenga 6 meses de datos desde la primera activación de un
+    alumno (`services/bloqueo_bi` + `require_bi_desbloqueada`). Un box recién creado
+    no tiene esa fecha (`bi_primera_activacion_en IS NULL`) ⇒ 423.
+
+    La regla NO se toca: es correcta y sigue vigente. Lo que faltaba era el DATO de
+    prueba: se escribe la MISMA fecha que guarda la activación real
+    (`marcar_primera_activacion`), sólo que `meses` atrás, para que la ventana esté
+    cumplida y el test pueda mirar el bloque `matricula` del KPI.
+    """
+    momento = datetime.now(timezone.utc) - timedelta(days=meses * 30)
+    fila = (db.query(ConfiguracionNegocio)
+            .filter(ConfiguracionNegocio.tenant_id == tenant_id).first())
+    if fila is None:
+        db.add(ConfiguracionNegocio(tenant_id=tenant_id,
+                                    bi_primera_activacion_en=momento))
+    else:
+        fila.bi_primera_activacion_en = momento
+    db.commit()
+
+
 def _limpiar(db, tenant_id: int) -> None:
     """Borra el box temporal en el orden que exigen las FKs sin CASCADE.
 
@@ -240,6 +271,9 @@ def test_manual_alumno_nuevo_con_matricula_activa_congela_y_cobra(cliente, db):
                 == por_categoria["membresia"].referencia_id), \
             "las dos transacciones apuntan a la MISMA suscripción"
 
+        # El KPI financiero es BI-exclusivo (423 sin 6 meses desde la 1ª activación):
+        # este box de prueba no tenía esa fecha, así que se siembra 7 meses atrás.
+        _desbloquear_bi(db, box["tenant_id"])
         kpi = cliente.get("/api/v1/kpis/financiero", headers=admin)
         assert kpi.status_code == 200, kpi.text
         bloque = kpi.json()["matricula"]
@@ -404,13 +438,27 @@ def test_mp_checkout_alumno_no_nuevo_con_matricula_activa_no_cobra(db, monkeypat
 
 
 # ── 3) Suscripción recurrente de Mercado Pago (preapproval) ─────────────────
-def test_recurrente_no_suma_matricula_al_cobro_mensual(db, monkeypatch):
-    """El preapproval cobra `transaction_amount` TODOS los meses.
+def test_recurrente_con_la_bandera_apagada_no_crea_suscripcion(db, monkeypatch):
+    """Con `MP_SUSCRIPCION_RECURRENTE_HABILITADA=false` el alta recurrente NO nace.
 
-    Sumarle la matrícula la cobraría en cada renovación, así que este flujo NO la
-    incluye (decisión documentada en `suscripciones_mp.crear_suscripcion_mp`). Hoy
-    además no tiene pantalla: el alumno paga con Checkout Pro o transferencia.
+    Comportamiento ACTUAL (decisión de negocio 2026-11-26): el cobro automático está
+    apagado por defecto y `crear_suscripcion_mp` corta con **503** ANTES de tocar la
+    base o Mercado Pago. Este test fija eso: no se crea `Suscripcion`, ni
+    `SolicitudPlan`, ni `Pago`, y no se llama al SDK.
+
+    (El flujo recurrente tampoco suma la matrícula —el `preapproval` cobra
+    `transaction_amount` todos los meses y no existe un "primer pago" donde
+    congelarla: ver `suscripciones_mp.crear_suscripcion_mp`—; esa rama hoy no se
+    puede ejercitar con la bandera apagada, y la parte que sí corre sin ella es la
+    de COLA, que tiene su propio test más abajo.)
+
+    La bandera NO se cambia en el test: se verifica que esté apagada, que es la
+    configuración con la que corre este entorno.
     """
+    assert suscripciones_mp.suscripcion_recurrente_habilitada() is False, (
+        "este test documenta la bandera APAGADA: "
+        "MP_SUSCRIPCION_RECURRENTE_HABILITADA tiene que ser false")
+
     box = _crear_box(db)
     try:
         alumno = _crear_usuario(db, box["tenant_id"], "alumno",
@@ -418,29 +466,34 @@ def test_recurrente_no_suma_matricula_al_cobro_mensual(db, monkeypatch):
         plan = _crear_plan(db, box["tenant_id"], f"Mensual rec {box['sufijo']}")
         db.commit()
 
+        # Si el servicio llegara a MP, el test lo vería: el SDK está espiado.
+        llamadas = []
         from app.services import mercadopago_cliente as mp_cliente
         monkeypatch.setattr(mp_cliente, "configuracion", lambda: {})
         monkeypatch.setattr(
             mp_cliente, "crear_preapproval",
-            lambda **kwargs: (f"preapproval-{uuid.uuid4().hex[:8]}",
-                              "https://mp.test/suscripcion"))
+            lambda **kwargs: llamadas.append(kwargs))
 
-        resultado = suscripciones_mp.crear_suscripcion_mp(
-            db,
-            current_user={"tenant_id": box["tenant_id"],
-                          "usuario_id": alumno.id},
-            plan_id=plan.id,
-        )
-        assert resultado["monto_clp"] == PRECIO, \
-            "el cobro recurrente es el precio del PLAN (sin matrícula)"
-        assert resultado["init_point"] == "https://mp.test/suscripcion"
+        with pytest.raises(suscripciones_mp.ErrorSuscripcion) as error:
+            suscripciones_mp.crear_suscripcion_mp(
+                db,
+                current_user={"tenant_id": box["tenant_id"],
+                              "usuario_id": alumno.id},
+                plan_id=plan.id,
+            )
+
+        assert error.value.status_code == 503
+        assert error.value.detalle == suscripciones_mp.MENSAJE_RECURRENTE_APAGADA
+        assert llamadas == [], "con la bandera apagada no se llama a Mercado Pago"
 
         db.rollback()
-        assert db.query(SolicitudPlan).filter(
-            SolicitudPlan.tenant_id == box["tenant_id"]).count() == 0, \
-            "este flujo no crea SolicitudPlan en el camino normal"
         assert db.query(Suscripcion).filter(
-            Suscripcion.tenant_id == box["tenant_id"]).count() == 1
+            Suscripcion.tenant_id == box["tenant_id"]).count() == 0, \
+            "no nace una suscripción recurrente con la bandera apagada"
+        assert db.query(SolicitudPlan).filter(
+            SolicitudPlan.tenant_id == box["tenant_id"]).count() == 0
+        assert db.query(Pago).filter(
+            Pago.tenant_id == box["tenant_id"]).count() == 0
     finally:
         _limpiar(db, box["tenant_id"])
 
