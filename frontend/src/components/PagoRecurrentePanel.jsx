@@ -3,7 +3,7 @@ import {
     SIN_DATOS, useAlumnosParaRecurrente, useCancelarPagoRecurrente,
     usePlanesActivos, useSuscripcionesRecurrentes,
 } from '../hooks/queries';
-import { fmtFechaChile } from '../utils/fecha';
+import { fechaSolaAInstante, fmtFechaChile, toChileFechaStr } from '../utils/fecha';
 
 /**
  * Pestaña "Pago recurrente" del padrón (Admin → Alumnos).
@@ -25,6 +25,11 @@ import { fmtFechaChile } from '../utils/fecha';
  * acceso**: conserva el periodo que ya pagó. El `estado` de la suscripción lo escribe
  * el webhook de MP (`procesar_preapproval`), no esta pantalla.
  *
+ * El banner de éxito dice hasta cuándo conserva el acceso el alumno —la
+ * `fecha_expiracion` de su fila, o sea su último día pagado— y que no habrá cobros
+ * posteriores (hallazgo #19). La respuesta del endpoint NO trae la fecha del próximo
+ * cobro ni el vencimiento, por eso se usa la que ya está en pantalla.
+ *
  * El mensaje de confirmación del navegador lo dice con todas las letras porque el
  * admin tiene que entender que NO está dando de baja a nadie.
  */
@@ -34,6 +39,42 @@ const AVISO_ACCESO = 'El alumno conserva su acceso hasta que termine el periodo 
 // Desde que una cancelación NO pasa la fila a `inactiva` (conserva el periodo
 // pagado), `mp_estado` es lo que dice si el cobro automático sigue vivo.
 const MP_SIN_COBRO_AUTOMATICO = new Set(['cancelled', 'paused']);
+
+/**
+ * Fecha de acceso en `dd/mm/yyyy` del día CHILENO de `fecha` ('' si no hay fecha).
+ *
+ * `fmtFechaChile` (el resto de la pestaña) usa `Intl` con `es-CL`, que devuelve
+ * `dd-mm-aaaa`; acá el mensaje se lee con barras, así que se toma el día chileno
+ * (`toChileFechaStr`, 'YYYY-MM-DD' en America/Santiago) y se reordena. Las fechas
+ * "solas" se anclan a mediodía UTC antes de convertir, igual que `fmtFechaChile`:
+ * sin eso la conversión a Chile las corre un día.
+ */
+const fechaAccesoChile = (fecha) => {
+    if (!fecha) return '';
+    const instante = fechaSolaAInstante(fecha);
+    if (Number.isNaN(instante.getTime())) return '';
+    const chile = toChileFechaStr(instante);
+    if (!chile) return '';
+    const [anio, mes, dia] = chile.split('-');
+    return `${dia}/${mes}/${anio}`;
+};
+
+/**
+ * Banner de éxito al cancelar el cobro automático (hallazgo #19).
+ *
+ * `POST /suscripciones/{id}/cancelar-recurrente` devuelve
+ * `{ok, mensaje, suscripcion_id, mp_preapproval_id, mp_estado}`: **no** trae la fecha
+ * del próximo cobro ni el vencimiento, así que la fecha de acceso sale de la fila que
+ * ya está en pantalla —`fecha_expiracion`, el último día pagado del alumno—. El texto
+ * dice hasta cuándo conserva el acceso y que no habrá cobros posteriores; sin fecha,
+ * el mensaje va solo, sin inventar ninguna.
+ */
+const mensajeCancelado = (fila) => {
+    const vence = fechaAccesoChile(fila?.fecha_expiracion);
+    if (!vence) return 'Cobro automático cancelado';
+    return `Cobro automático cancelado. ${fila.nombre} conserva su acceso hasta el `
+        + `${vence}. No habrá cobros posteriores.`;
+};
 
 const PagoRecurrentePanel = ({ habilitado = true }) => {
     const { data: suscripcionesData, isPending: cargando } = useSuscripcionesRecurrentes();
@@ -90,11 +131,11 @@ const PagoRecurrentePanel = ({ habilitado = true }) => {
         setMensaje(null);
         setCancelandoId(fila.id);
         try {
-            const data = await cancelarRecurrente.mutateAsync(fila.id);
-            setMensaje({
-                tipo: 'ok',
-                texto: data?.mensaje || 'Cobro automático cancelado en Mercado Pago',
-            });
+            await cancelarRecurrente.mutateAsync(fila.id);
+            // El banner dice hasta cuándo conserva el acceso el alumno y que no habrá
+            // cobros posteriores. La fecha sale de la FILA (`fecha_expiracion`), no de
+            // la respuesta: el endpoint no devuelve el próximo cobro ni el vencimiento.
+            setMensaje({ tipo: 'ok', texto: mensajeCancelado(fila) });
         } catch (error) {
             console.error('Error al cancelar el cobro automático:', error);
             // El backend explica qué pasó (409 sin cobro automático, 502 si MP no
