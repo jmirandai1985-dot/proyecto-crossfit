@@ -232,6 +232,18 @@ JOBS: tuple[Job, ...] = (
                      "(webhook perdido)."),
         needs_app=True,
     ),
+    # 17) Cobros automáticos que quedaron `en_proceso` (MP avisó `processed` sin el
+    #     objeto de pago): tras 24 h se re-consulta MP y se resuelve (el aprobado
+    #     entra por `procesar_cobro`). REGISTRADO SIN `schedule` A PROPÓSITO: el Cron
+    #     Job lo crea Jebbus en el dashboard. Cuando exista en `render.yaml` hay que
+    #     copiar acá el MISMO horario (si no, `test_jobs_registry` falla).
+    Job(
+        name="box-crossfit-resolver-cobros-en-proceso-prod",
+        module="maintenance.resolver_cobros_en_proceso",
+        schedule=None,
+        description=("Resuelve los cobros 'en_proceso' re-consultando MP a las 24 h."),
+        needs_app=True,
+    ),
 )
 
 

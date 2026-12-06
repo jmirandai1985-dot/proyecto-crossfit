@@ -661,3 +661,36 @@ def buscar_cobros_autorizados(preapproval_id, *, desde=None, hasta=None,
         raise ErrorMercadoPago("Mercado Pago no devolvió la búsqueda de cobros")
     return datos.get("results") or []
 
+
+def leer_cobro_autorizado(cobro_id) -> dict:
+    """Un `authorized_payment` puntual: `GET /authorized_payments/{id}` (SÓLO lectura).
+
+    Se usa para resolver los cobros que quedaron `en_proceso` porque MP avisó
+    `processed` sin el objeto `payment` (`maintenance/resolver_cobros_en_proceso.py`):
+    acá se vuelve a preguntar el estado REAL antes de decidir algo.
+
+    Igual que el resto del cliente: el SDK no tiene un recurso
+    `authorized_payment`, lo envuelve `sdk.invoice()` (`mercadopago/resources/
+    invoice.py`: `get()` → `/authorized_payments/{id}`). Cualquier falla se traduce
+    a `ErrorMercadoPago`.
+    """
+    config = configuracion()
+    sdk = _sdk(config["access_token"])
+    try:
+        respuesta = sdk.invoice().get(str(cobro_id),
+                                      request_options=_opciones_request())
+    except Exception as error:  # el SDK puede levantar sus propias excepciones
+        logger.warning("MP: fallo al leer el cobro autorizado %s: %s",
+                       cobro_id, type(error).__name__)
+        raise ErrorMercadoPago(
+            "No se pudo leer el cobro en Mercado Pago") from error
+
+    estado_http = respuesta.get("status") if isinstance(respuesta, dict) else None
+    datos = (respuesta or {}).get("response") or {}
+    if estado_http != 200 or not datos:
+        logger.warning(
+            "MP: respuesta inesperada al leer el cobro autorizado %s (status=%s)",
+            cobro_id, estado_http)
+        raise ErrorMercadoPago("Mercado Pago no devolvió el cobro")
+    return datos
+
