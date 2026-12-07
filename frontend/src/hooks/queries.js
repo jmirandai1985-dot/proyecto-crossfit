@@ -27,6 +27,10 @@ export const claves = {
     // si muestra el botón.
     pagoDisponible: ['pagos', 'disponible'],
     pago: (pagoId) => ['pagos', 'detalle', pagoId],
+    // El cobro AUTOMÁTICO del propio alumno (`GET /pagos/mi-cobro-automatico`):
+    // alimenta el bloque "Pago automático" de Solicitar plan. Cuelga de `['pagos']`
+    // como el resto, así cancelar invalida una sola familia.
+    miCobroAutomatico: ['pagos', 'mi-cobro-automatico'],
     // Cobros de planes del DÍA (tarjeta y pantalla "Pagos del día" del admin).
     // `dia` vacío = hoy en Chile: lo resuelve el backend.
     pagosDelDia: (dia) => ['admin', 'pagos-del-dia', dia || 'hoy'],
@@ -1282,6 +1286,49 @@ export function useCrearSuscripcionMp() {
         mutationFn: (payload) =>
             api.post('/api/v1/pagos/suscripcion', payload).then((r) => r.data),
         onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: claves.accesoAlumno });
+        },
+    });
+}
+
+/**
+ * El cobro AUTOMÁTICO del propio alumno (`GET /pagos/mi-cobro-automatico`).
+ *
+ * Devuelve `{suscripcion_id, estado, plan_nombre, monto_clp, fecha_expiracion,
+ * puede_cancelar}` o `null` si el alumno no tiene un cobro automático vivo. El
+ * backend sólo deja entrar al rol `alumno` (403 al staff). `staleTime: 0`: el
+ * estado lo mueve Mercado Pago por webhook, así que cada visita pregunta.
+ */
+export function useMiCobroAutomatico() {
+    return useQuery({
+        queryKey: claves.miCobroAutomatico,
+        queryFn: async () => (await api.get('/api/v1/pagos/mi-cobro-automatico')).data,
+        staleTime: 0,
+    });
+}
+
+/**
+ * Cancela el PROPIO cobro automático (`POST /pagos/mi-cobro-automatico/cancelar`).
+ *
+ * Sin `suscripcion_id` el backend cancela el cobro automático vivo del token; acá
+ * se manda igual el id de lo que el alumno está viendo, para que un cambio de
+ * estado entre la carga y el clic no cancele otra cosa. NO da de baja al alumno:
+ * conserva el acceso hasta el fin del periodo pagado (lo escribe el webhook).
+ * Invalida `['pagos']`, `['suscripciones']` (el plan del alumno) y `['membresia']`
+ * (créditos/acceso), igual que la cancelación del panel del admin.
+ */
+export function useCancelarMiCobroAutomatico() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (suscripcionId) => api.post(
+            '/api/v1/pagos/mi-cobro-automatico/cancelar',
+            null,
+            { params: { suscripcion_id: suscripcionId } },
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: claves.miCobroAutomatico });
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
             qc.invalidateQueries({ queryKey: claves.accesoAlumno });

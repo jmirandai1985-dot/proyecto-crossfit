@@ -6,7 +6,8 @@ import { useAuth } from '../../context/AuthContext';
 // documentos salen de la caché compartida (`hooks/queries.js`), no de un `useEffect` que
 // repetía las mismas peticiones en cada montaje.
 import {
-    useConfiguracionBancaria, useCrearPagoMembresia, useMiMatricula, useMiPerfil,
+    useCancelarMiCobroAutomatico, useConfiguracionBancaria, useCrearPagoMembresia,
+    useCrearSuscripcionMp, useMiCobroAutomatico, useMiMatricula, useMiPerfil,
     useMisBeneficios, usePagoDisponible, usePlanesActivos, useSolicitarPlan,
     useSubirArchivoPrivado,
 } from '../../hooks/queries';
@@ -83,6 +84,32 @@ const SolicitarPlan = () => {
     // "Yendo a pagar": se queda en true al redirigir (evita el doble clic).
     const [yendoAPagar, setYendoAPagar] = useState(false);
 
+    // ─── Cobro AUTOMÁTICO del alumno (verlo y cancelarlo) ──────────────────
+    // El backend devuelve `null` si el alumno no tiene un cobro automático vivo, así
+    // que el bloque se muestra SOLO cuando existe: el front no adivina nada. Es la
+    // única puerta para cancelar el débito sin pasar por el admin.
+    const miCobroQ = useMiCobroAutomatico();
+    const miCobro = miCobroQ.data || null;
+    const cancelarMiCobro = useCancelarMiCobroAutomatico();
+    const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
+    const [mensajeCobro, setMensajeCobro] = useState('');
+
+    const handleCancelarMiCobro = async () => {
+        if (!miCobro) return;
+        setMensajeCobro('');
+        try {
+            await cancelarMiCobro.mutateAsync(miCobro.suscripcion_id);
+            setConfirmandoCancelar(false);
+            setMensajeCobro(
+                'Listo: no habrá más cobros automáticos. Conservas tu acceso hasta el último día pagado.');
+        } catch (err) {
+            console.error('Error al cancelar el cobro automático:', err);
+            setMensajeCobro(
+                err.response?.data?.detail
+                || 'No se pudo cancelar el cobro automático. Intenta nuevamente.');
+        }
+    };
+
     // ─── Jerarquía de la pantalla (rediseño) ───────────────────────────────
     // Mercado Pago es el camino principal: va primero y siempre abierto. La
     // transferencia se muestra como una fila que se expande (accordion), igual que
@@ -108,6 +135,27 @@ const SolicitarPlan = () => {
     // ─── Estado del flujo (1 = elegir plan, 2 = datos pago, 3 = confirmación) ───
     const [paso, setPaso] = useState(1);
     const [planSeleccionado, setPlanSeleccionado] = useState(null);
+
+    // ─── Pago AUTOMÁTICO mensual (cobro recurrente de Mercado Pago) ─────────
+    // La casilla existe sólo si se cumplen TRES condiciones:
+    //   1. el box habilitó el cobro recurrente (`suscripcion_recurrente_habilitada`,
+    //      que publica `GET /pagos/disponibilidad`; hoy false en el entorno);
+    //   2. el plan dura exactamente 30 días (`DIAS_PLAN_MENSUAL` del backend): el
+    //      `preapproval` de MP cobra `frequency=1 months`, así que un trimestral,
+    //      semestral o anual cobraría UN mes y daría tres/seis/doce;
+    //   3. el plan no pide certificado de estudiante (`POST /pagos/suscripcion` no
+    //      recibe ese documento; quedarse sin subirlo sería una vía de escape).
+    // Desmarcada por defecto: sin marcar, el flujo es EXACTAMENTE el de siempre.
+    const crearSuscripcionRecurrente = useCrearSuscripcionMp();
+    const recurrenteHabilitada =
+        pagoDisponibleQ.data?.suscripcion_recurrente_habilitada === true;
+    const [pagarAutomatico, setPagarAutomatico] = useState(false);
+    const esPlanMensual = Number(planSeleccionado?.duracion_dias) === 30;
+    const puedePagarAutomatico = Boolean(planSeleccionado) && esPlanMensual
+        && recurrenteHabilitada && !planSeleccionado?.requiere_certificado_estudiante;
+    // El valor EFECTIVO: si la casilla no se muestra (o el plan no califica), manda
+    // el flujo de siempre aunque el estado haya quedado en true de un plan anterior.
+    const pagaAutomatico = puedePagarAutomatico && pagarAutomatico;
     const [archivoVoucher, setArchivoVoucher] = useState(null);
     const [archivoCertificado, setArchivoCertificado] = useState(null);
     const [mensajeExito, setMensajeExito] = useState('');
@@ -241,6 +289,17 @@ const SolicitarPlan = () => {
         setMensajeError('');
         setYendoAPagar(true);
         try {
+            // ── Cobro AUTOMÁTICO: casilla marcada + plan mensual habilitado ──
+            // `POST /pagos/suscripcion` crea el `preapproval` de MP y devuelve su
+            // `init_point`: el alumno autoriza la tarjeta allá. La fila del box nace
+            // `pendiente` y la activa el webhook, igual que el pago único.
+            if (pagaAutomatico) {
+                const suscripcion = await crearSuscripcionRecurrente.mutateAsync({
+                    plan_id: planSeleccionado.id,
+                });
+                window.location.href = suscripcion.init_point;
+                return;
+            }
             let certificadoUrl = null;
             if (planSeleccionado?.requiere_certificado_estudiante && archivoCertificado) {
                 certificadoUrl = await subirArchivo.mutateAsync(archivoCertificado);
@@ -596,6 +655,79 @@ const SolicitarPlan = () => {
                             </p>
                         </div>
 
+                        {/* ─── 0. TU COBRO AUTOMÁTICO (sólo si ya lo tienes) ───
+                            Existe únicamente cuando el backend devuelve un cobro
+                            automático VIVO del alumno: si no hay, no se muestra nada.
+                            Cancelar NO da de baja el plan: se conserva el acceso hasta
+                            el último día pagado (el estado lo escribe el webhook). */}
+                        {miCobro && (
+                            <div className="rounded-xl border-2 border-[#2A2927] bg-[#1C1B1A] p-5 shadow-sm"
+                                data-testid="bloque-mi-cobro-automatico">
+                                <div className="flex items-start gap-3">
+                                    <span className="text-2xl">🔁</span>
+                                    <div className="flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <h4 className="text-base font-bold text-[#F5F4F1]">Pago automático</h4>
+                                            <span className="rounded-full bg-[#6FCF6F22] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[#6FCF6F]"
+                                                data-testid="estado-mi-cobro-automatico">
+                                                {miCobro.estado === 'pendiente' ? 'Pendiente de autorizar' : 'Activo'}
+                                            </span>
+                                        </div>
+                                        <p className="mt-1 text-xs text-[#A8A6A1]">
+                                            {miCobro.plan_nombre || 'Tu plan'}
+                                            {miCobro.monto_clp
+                                                ? ` · ${formatearPrecio(miCobro.monto_clp)} cada mes`
+                                                : ''}
+                                            {miCobro.fecha_expiracion
+                                                ? ` · pagado hasta el ${fmtFechaChile(miCobro.fecha_expiracion)}`
+                                                : ''}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {miCobro.puede_cancelar && !confirmandoCancelar && (
+                                    <button type="button"
+                                        data-testid="cancelar-mi-cobro-automatico"
+                                        onClick={() => { setMensajeCobro(''); setConfirmandoCancelar(true); }}
+                                        className="mt-4 w-full px-6 py-3 rounded-xl border border-[#2A2927] bg-[#141413] text-sm font-bold text-[#F5F4F1] hover:bg-[#242322] transition-colors">
+                                        Cancelar cobro automático
+                                    </button>
+                                )}
+
+                                {miCobro.puede_cancelar && confirmandoCancelar && (
+                                    <div className="mt-4 rounded-lg border border-[#2A2927] bg-[#141413] p-4"
+                                        data-testid="confirmar-cancelar-mi-cobro-automatico">
+                                        <p className="text-sm font-semibold text-[#F5F4F1]">
+                                            ¿Seguro? Dejarás de recibir cobros automáticos.
+                                        </p>
+                                        <div className="mt-3 flex flex-wrap gap-2">
+                                            <button type="button"
+                                                data-testid="si-cancelar-mi-cobro-automatico"
+                                                onClick={handleCancelarMiCobro}
+                                                disabled={cancelarMiCobro.isPending}
+                                                className="px-4 py-2 rounded-lg bg-[#B4453B] text-sm font-bold text-white hover:bg-[#C9524A] transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                                                {cancelarMiCobro.isPending ? 'Cancelando...' : 'Sí, cancelar'}
+                                            </button>
+                                            <button type="button"
+                                                data-testid="no-cancelar-mi-cobro-automatico"
+                                                onClick={() => setConfirmandoCancelar(false)}
+                                                disabled={cancelarMiCobro.isPending}
+                                                className="px-4 py-2 rounded-lg border border-[#2A2927] bg-[#1C1B1A] text-sm font-bold text-[#A8A6A1] hover:bg-[#242322] transition-colors disabled:opacity-50">
+                                                No
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {mensajeCobro && (
+                                    <p className="mt-3 text-xs font-semibold text-[#A8A6A1]"
+                                        data-testid="mensaje-mi-cobro-automatico">
+                                        {mensajeCobro}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
                         {/* ─── 1. MERCADO PAGO (camino principal) ───
                             Primero y con más peso visual: no exige comprobante ni revisión
                             manual (el webhook activa el plan). El bloque sólo existe si el
@@ -627,6 +759,30 @@ const SolicitarPlan = () => {
                                     Tu plan se activa automáticamente cuando Mercado Pago confirma el pago:
                                     no necesitas subir comprobante ni esperar aprobación.
                                 </p>
+                                {puedePagarAutomatico && (
+                                    <div className="mt-4 rounded-xl border border-[#3B5BDB44] bg-[#141413] p-4"
+                                        data-testid="bloque-pagar-automatico">
+                                        <label className="flex cursor-pointer items-start gap-3">
+                                            <input type="checkbox"
+                                                data-testid="checkbox-pagar-automatico"
+                                                checked={pagarAutomatico}
+                                                onChange={(e) => setPagarAutomatico(e.target.checked)}
+                                                disabled={yendoAPagar || subiendo}
+                                                className="mt-0.5 h-4 w-4 shrink-0 accent-[#3B5BDB]" />
+                                            <span>
+                                                <span className="block text-sm font-bold text-[#F5F4F1]">
+                                                    Pagar automáticamente cada mes
+                                                </span>
+                                                <span className="mt-1 block text-xs text-[#A8A6A1]">
+                                                    Si lo marcas, Mercado Pago cobra tu plan cada mes con la tarjeta que autorices. Puedes cancelarlo cuando quieras desde esta pantalla.
+                                                </span>
+                                                <span className="mt-1 block text-xs text-[#78766F]">
+                                                    Si no lo marcas, pagas como siempre, sin cobros automáticos.
+                                                </span>
+                                            </span>
+                                        </label>
+                                    </div>
+                                )}
                                 <button type="button"
                                     data-testid="pagar-mercadopago-plan"
                                     onClick={handlePagarOnline}
@@ -634,9 +790,11 @@ const SolicitarPlan = () => {
                                     className="mt-4 w-full px-6 py-3.5 bg-[#3B5BDB] text-white rounded-xl hover:bg-[#4F6BE3] font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                                     {yendoAPagar
                                         ? 'Redirigiendo a Mercado Pago...'
-                                        : (precioAPagar(planSeleccionado)
-                                            ? `💳 Pagar ${formatearPrecio(totalAPagar(planSeleccionado))} con Mercado Pago`
-                                            : '💳 Pagar con Mercado Pago')}
+                                        : (pagaAutomatico
+                                            ? '🔁 Suscribirme y autorizar el cobro mensual'
+                                            : (precioAPagar(planSeleccionado)
+                                                ? `💳 Pagar ${formatearPrecio(totalAPagar(planSeleccionado))} con Mercado Pago`
+                                                : '💳 Pagar con Mercado Pago'))}
                                 </button>
                                 {planSeleccionado.requiere_certificado_estudiante && !archivoCertificado && (
                                     <p className="mt-2 text-center text-xs font-semibold text-amber-700">
