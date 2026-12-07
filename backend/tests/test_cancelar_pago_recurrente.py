@@ -373,8 +373,16 @@ class _PreapprovalSDKFalso:
         self.error = error
         self.llamadas = []
 
-    def update(self, preapproval_id, datos):
+    def update(self, preapproval_id, datos, request_options=None):
+        """`PUT /preapproval/{id}` del SDK real.
+
+        Acepta `request_options`: `mp.cancelar_preapproval` se lo manda
+        (`request_options=_opciones_request()` — timeout y reintentos), así que el
+        doble tiene que aceptarlo aunque no lo use. Antes el doble sólo tomaba
+        `(preapproval_id, datos)` y el test reventaba con `TypeError` en el kwarg.
+        """
         self.llamadas.append((preapproval_id, datos))
+        self.opciones = request_options
         if self.error is not None:
             raise self.error
         return self.respuesta
