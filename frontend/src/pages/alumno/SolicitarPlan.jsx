@@ -7,9 +7,9 @@ import { useAuth } from '../../context/AuthContext';
 // repetía las mismas peticiones en cada montaje.
 import {
     useCancelarMiCobroAutomatico, useConfiguracionBancaria, useCrearPagoMembresia,
-    useCrearSuscripcionMp, useMiCobroAutomatico, useMiMatricula, useMiPerfil,
-    useMisBeneficios, usePagoDisponible, usePlanesActivos, useSolicitarPlan,
-    useSubirArchivoPrivado,
+    useCrearSuscripcionMp, useMiCobroAutomatico, useMiCertificado, useMiMatricula,
+    useMiPerfil, useMisBeneficios, usePagoDisponible, usePlanesActivos,
+    useSolicitarPlan, useSubirArchivoPrivado,
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
 // Los planes UNISEX (larga duración) tienen su propia sección: la regla de qué es
@@ -151,8 +151,20 @@ const SolicitarPlan = () => {
         pagoDisponibleQ.data?.suscripcion_recurrente_habilitada === true;
     const [pagarAutomatico, setPagarAutomatico] = useState(false);
     const esPlanMensual = Number(planSeleccionado?.duracion_dias) === 30;
+
+    // ─── Certificado de estudiante (reglas D y C en el backend) ────────────
+    // `GET /pagos/mi-certificado` devuelve el estado del ÚLTIMO certificado y si la
+    // compra de un plan de estudiante está bloqueada. El backend igual responde 403
+    // al comprar: acá sólo se evita el viaje y se muestra el mensaje que manda él.
+    const miCertificadoQ = useMiCertificado();
+    const miCertificado = miCertificadoQ.data || null;
+    const esPlanEstudiante = Boolean(planSeleccionado?.requiere_certificado_estudiante);
+    const bloqueadoPorCertificado = esPlanEstudiante
+        && Boolean(miCertificado?.bloqueada);
+
     const puedePagarAutomatico = Boolean(planSeleccionado) && esPlanMensual
-        && recurrenteHabilitada && !planSeleccionado?.requiere_certificado_estudiante;
+        && recurrenteHabilitada
+        && (!esPlanEstudiante || miCertificado?.puede_cobro_automatico === true);
     // El valor EFECTIVO: si la casilla no se muestra (o el plan no califica), manda
     // el flujo de siempre aunque el estado haya quedado en true de un plan anterior.
     const pagaAutomatico = puedePagarAutomatico && pagarAutomatico;
@@ -786,7 +798,7 @@ const SolicitarPlan = () => {
                                 <button type="button"
                                     data-testid="pagar-mercadopago-plan"
                                     onClick={handlePagarOnline}
-                                    disabled={yendoAPagar || subiendo || (planSeleccionado.requiere_certificado_estudiante && !archivoCertificado)}
+                                    disabled={yendoAPagar || subiendo || bloqueadoPorCertificado || (planSeleccionado.requiere_certificado_estudiante && !archivoCertificado)}
                                     className="mt-4 w-full px-6 py-3.5 bg-[#3B5BDB] text-white rounded-xl hover:bg-[#4F6BE3] font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                                     {yendoAPagar
                                         ? 'Redirigiendo a Mercado Pago...'
@@ -799,6 +811,24 @@ const SolicitarPlan = () => {
                                 {planSeleccionado.requiere_certificado_estudiante && !archivoCertificado && (
                                     <p className="mt-2 text-center text-xs font-semibold text-amber-700">
                                         Sube tu certificado de estudiante (arriba) para habilitar el pago.
+                                    </p>
+                                )}
+                                {/* Regla D: compra BLOQUEADA por el certificado. El mensaje
+                                    lo manda el backend (tuteo); acá sólo se pinta y el
+                                    botón queda deshabilitado. */}
+                                {bloqueadoPorCertificado && (
+                                    <p className="mt-2 rounded-lg bg-[#2A2927] px-3 py-2 text-xs font-semibold text-[#F5B961]"
+                                        data-testid="aviso-certificado-bloqueado">
+                                        {miCertificado?.mensaje}
+                                    </p>
+                                )}
+                                {/* Pendiente dentro de las 48 h: se puede comprar, pero
+                                    conviene avisar que la revisión sigue en curso. */}
+                                {esPlanEstudiante && !bloqueadoPorCertificado
+                                    && miCertificado?.estado === 'pendiente' && (
+                                    <p className="mt-2 rounded-lg bg-[#2A2927] px-3 py-2 text-xs font-semibold text-[#A8A6A1]"
+                                        data-testid="aviso-certificado-pendiente">
+                                        Tu certificado de estudiante está en revisión. Te avisaremos cuando se apruebe.
                                     </p>
                                 )}
                             </div>

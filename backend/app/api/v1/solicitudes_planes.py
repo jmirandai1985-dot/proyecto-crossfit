@@ -5,7 +5,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_admin, get_current_user
@@ -320,7 +320,13 @@ def listar_solicitudes_pendientes(
     # Mercado Pago): no son un comprobante que el admin deba revisar. Mismo criterio
     # que `GET /pedidos?solo_con_voucher=true` (Parte I de Pedidos).
     if solo_con_voucher:
-        query = query.filter(SolicitudPlan.voucher_url.isnot(None))
+        # El certificado de estudiante PENDIENTE también entra a la cola aunque la
+        # solicitud no tenga voucher: los pagos ONLINE nacen sin comprobante, y si
+        # no entraran acá el admin no tendría dónde aprobar/rechazar el certificado.
+        query = query.filter(or_(
+            SolicitudPlan.voucher_url.isnot(None),
+            SolicitudPlan.certificado_estado == certificado_estudiante.PENDIENTE,
+        ))
 
     filas = query.order_by(SolicitudPlan.created_at.desc()).all()
 
@@ -348,6 +354,19 @@ def listar_solicitudes_pendientes(
             "matricula_clp": s.matricula_clp_snapshot,
             "voucher_url": s.voucher_url,
             "certificado_estudiante_url": s.certificado_estudiante_url,
+            # ── Revisión del certificado (migración 099) ──
+            # `certificado_estado_visible` incluye el "vencido" DERIVADO (pendiente de
+            # más de 48 h): no se guarda, se calcula con la misma regla pura que
+            # decide la compra. Los botones de aprobar/rechazar sólo se ofrecen con
+            # un certificado en `pendiente`.
+            "certificado_estado": s.certificado_estado,
+            "certificado_estado_visible": certificado_estudiante.estado_visible(s),
+            "certificado_subido_en": s.certificado_subido_en,
+            "certificado_revisado_en": s.certificado_revisado_en,
+            "puede_revisar_certificado": (
+                bool(s.certificado_estudiante_url)
+                and (s.certificado_estado or "").strip().lower()
+                == certificado_estudiante.PENDIENTE),
             # ── Pago online (migración 067) ──
             # `origen_pago='mercadopago'` ⇒ NO hay comprobante. El panel decide el
             # badge según `pago_estado` (la confirmación REAL del webhook, no la

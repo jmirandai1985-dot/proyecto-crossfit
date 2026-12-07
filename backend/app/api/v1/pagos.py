@@ -408,6 +408,33 @@ def cancelar_cobro_automatico_del_alumno(db: Session, current_user: dict,
     }
 
 
+@router.get("/mi-certificado")
+def mi_certificado(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Estado del certificado de estudiante del alumno del token.
+
+    Lo usa la pantalla de Solicitar plan para mostrar el mensaje y deshabilitar el
+    pago de los planes de estudiante ANTES de intentarlo; el backend igual responde
+    403 al comprar, porque la regla vive acá. Sólo rol `alumno`.
+    """
+    usuario_id = _exigir_alumno(current_user)
+    ultimo = certificado_estudiante.ultimo_certificado_de_alumno(
+        db, tenant_id=current_user["tenant_id"], alumno_id=usuario_id)
+    resultado = certificado_estudiante.estado_compra_plan_estudiante(
+        ultimo, ahora_santiago())
+    return {
+        "estado": certificado_estudiante.estado_visible(ultimo),
+        "compra_plan_estudiante": resultado,
+        "bloqueada": certificado_estudiante.esta_bloqueada(resultado),
+        "mensaje": certificado_estudiante.mensaje_bloqueo(resultado),
+        "puede_cobro_automatico":
+            certificado_estudiante.puede_cobro_automatico_estudiante(ultimo),
+        "subido_en": certificado_estudiante.subido_en(ultimo),
+    }
+
+
 @router.get("/mi-cobro-automatico")
 def mi_cobro_automatico(
     db: Session = Depends(get_db),

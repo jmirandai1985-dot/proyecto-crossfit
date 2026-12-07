@@ -43,13 +43,30 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // lo que una pantalla ya trajo, la otra lo pinta sin volver a pedirlo).
 import { mensajeError } from '../../services/queryClient';
 import {
-    useAprobarSolicitud, useAlumnosNuevosMes, useClasesAsistenciaHoy, useClasesHoy,
-    useCountPendientesActivacion, useRechazarSolicitud, useResumenPendientes,
+    useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
+    useClasesAsistenciaHoy, useClasesHoy, useCountPendientesActivacion,
+    useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
 } from '../../hooks/queries';
 // Contadores de la pantalla unificada "Pendientes" (Tanda 4): la tarjeta del
 // Dashboard, el badge del menú, la campana y la pantalla leen el MISMO resumen.
 import { normalizarResumen, rutaPendientes } from '../../utils/pendientes';
+
+// Cómo se ve el estado del CERTIFICADO de estudiante en la cola (migración 099).
+// `vencido` NO está guardado: es un `pendiente` de más de 48 h que el backend
+// deriva (`services/certificado_estudiante.estado_visible`).
+const TEXTO_CERTIFICADO = {
+    pendiente: 'Pendiente',
+    vencido: 'Vencido',
+    aprobado: 'Aprobado',
+    rechazado: 'Rechazado',
+};
+const COLOR_CERTIFICADO = {
+    pendiente: 'bg-amber-900/60 text-amber-200',
+    vencido: 'bg-red-900/60 text-red-200',
+    aprobado: 'bg-emerald-900/60 text-emerald-200',
+    rechazado: 'bg-red-900/60 text-red-200',
+};
 
 // Estilo de una clase del día (ocupación, color de barra, cupo ampliado y badge de estado).
 // Lo comparten la tarjeta y la sección "Clases de hoy": misma lectura para todas las filas.
@@ -118,6 +135,39 @@ const AdminDashboard = () => {
     const clasesHoyQ = useClasesHoy();
     const aprobarSolicitud = useAprobarSolicitud();
     const rechazarSolicitud = useRechazarSolicitud();
+    // Revisión del CERTIFICADO de estudiante (migración 099): el admin lo aprueba o
+    // lo rechaza desde la MISMA fila de la cola. Rechazar puede cancelar el cobro
+    // automático del alumno en Mercado Pago (lo hace el backend, MP primero).
+    const aprobarCertificado = useAprobarCertificado();
+    const rechazarCertificado = useRechazarCertificado();
+    // `{id, accion}` de la fila que está pidiendo confirmación; `null` = ninguna.
+    const [certificadoConfirm, setCertificadoConfirm] = useState(null);
+    const [certificadoMensaje, setCertificadoMensaje] = useState('');
+    const [revisandoCertificado, setRevisandoCertificado] = useState(false);
+
+    /** Aprueba o rechaza el certificado de la solicitud (con confirmación previa). */
+    const handleRevisarCertificado = async (solicitud) => {
+        const accion = certificadoConfirm?.accion;
+        if (!accion) return;
+        setRevisandoCertificado(true);
+        setCertificadoMensaje('');
+        try {
+            const mutacion = accion === 'aprobar'
+                ? aprobarCertificado : rechazarCertificado;
+            await mutacion.mutateAsync(solicitud.id);
+            setCertificadoConfirm(null);
+            setCertificadoMensaje(
+                accion === 'aprobar'
+                    ? 'Certificado aprobado: el alumno ya puede comprar planes de estudiante.'
+                    : 'Certificado rechazado. Si tenía cobro automático de estudiante, se canceló.');
+        } catch (err) {
+            setCertificadoMensaje(
+                err.response?.data?.detail
+                || 'No se pudo revisar el certificado. Intenta nuevamente.');
+        } finally {
+            setRevisandoCertificado(false);
+        }
+    };
     // ── Pendientes: DOS colas distintas, cada una con su propio error ──────────
     // `countPendientes` = REGISTROS de alumnos nuevos (pendientes-activacion/count)
     // `solicitudes`     = SOLICITUDES DE PLAN con comprobante (/solicitudes/pendientes)
@@ -921,6 +971,12 @@ const AdminDashboard = () => {
                         </div>
                     ) : (
                         <div className="overflow-x-auto">
+                            {certificadoMensaje && (
+                                <p className="px-6 py-2 text-xs font-semibold text-amber-200"
+                                    data-testid="mensaje-certificado">
+                                    {certificadoMensaje}
+                                </p>
+                            )}
                             <table className="w-full">
                                 <thead className="bg-amber-800 text-white">
                                     <tr>
@@ -967,10 +1023,56 @@ const AdminDashboard = () => {
                                             </td>
                                             <td className="px-6 py-4">
                                                 {s.certificado_estudiante_url ? (
-                                                    <button onClick={() => setVoucherModal({ open: true, solicitud_id: s.id, tipo: 'certificado' })}
-                                                        className="text-amber-600 underline text-xs hover:text-amber-800">
-                                                        🎓 Ver Certificado
-                                                    </button>
+                                                    <div className="space-y-1">
+                                                        <button onClick={() => setVoucherModal({ open: true, solicitud_id: s.id, tipo: 'certificado' })}
+                                                            className="text-amber-600 underline text-xs hover:text-amber-800">
+                                                            🎓 Ver Certificado
+                                                        </button>
+                                                        <span data-testid={`certificado-estado-${s.id}`}
+                                                            className={`block w-fit rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${COLOR_CERTIFICADO[s.certificado_estado_visible] || 'bg-zinc-800 text-zinc-300'}`}>
+                                                            {TEXTO_CERTIFICADO[s.certificado_estado_visible] || 'Sin revisar'}
+                                                        </span>
+                                                        {s.puede_revisar_certificado && (
+                                                            certificadoConfirm?.id === s.id ? (
+                                                                <div className="mt-1 space-y-1" data-testid={`confirmar-certificado-${s.id}`}>
+                                                                    <p className="text-[11px] font-semibold text-zinc-300">
+                                                                        ¿Seguro? {certificadoConfirm.accion === 'aprobar'
+                                                                            ? 'Habilitarás comprar planes de estudiante.'
+                                                                            : 'Se cancelará su cobro automático de estudiante si lo tiene.'}
+                                                                    </p>
+                                                                    <div className="flex gap-1">
+                                                                        <button onClick={() => handleRevisarCertificado(s)}
+                                                                            disabled={revisandoCertificado}
+                                                                            data-testid={`si-revisar-certificado-${s.id}`}
+                                                                            className="px-2 py-1 rounded bg-zinc-100 text-[10px] font-bold text-zinc-900 hover:bg-white disabled:opacity-50">
+                                                                            {revisandoCertificado
+                                                                                ? '...'
+                                                                                : (certificadoConfirm.accion === 'aprobar' ? 'Sí, aprobar' : 'Sí, rechazar')}
+                                                                        </button>
+                                                                        <button onClick={() => setCertificadoConfirm(null)}
+                                                                            disabled={revisandoCertificado}
+                                                                            data-testid={`no-revisar-certificado-${s.id}`}
+                                                                            className="px-2 py-1 rounded border border-zinc-700 text-[10px] font-bold text-zinc-300 hover:bg-zinc-800">
+                                                                            No
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="flex flex-wrap gap-1">
+                                                                    <button onClick={() => { setCertificadoMensaje(''); setCertificadoConfirm({ id: s.id, accion: 'aprobar' }); }}
+                                                                        data-testid={`aprobar-certificado-${s.id}`}
+                                                                        className="px-2 py-1 bg-emerald-600 text-white rounded text-[10px] font-bold hover:bg-emerald-700">
+                                                                        Aprobar certificado
+                                                                    </button>
+                                                                    <button onClick={() => { setCertificadoMensaje(''); setCertificadoConfirm({ id: s.id, accion: 'rechazar' }); }}
+                                                                        data-testid={`rechazar-certificado-${s.id}`}
+                                                                        className="px-2 py-1 bg-red-600 text-white rounded text-[10px] font-bold hover:bg-red-700">
+                                                                        Rechazar certificado
+                                                                    </button>
+                                                                </div>
+                                                            )
+                                                        )}
+                                                    </div>
                                                 ) : (
                                                     <span className="text-zinc-500 text-xs">—</span>
                                                 )}

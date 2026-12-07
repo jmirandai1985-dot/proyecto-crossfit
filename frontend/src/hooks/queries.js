@@ -31,6 +31,10 @@ export const claves = {
     // alimenta el bloque "Pago automático" de Solicitar plan. Cuelga de `['pagos']`
     // como el resto, así cancelar invalida una sola familia.
     miCobroAutomatico: ['pagos', 'mi-cobro-automatico'],
+    // Estado del CERTIFICADO de estudiante del propio alumno
+    // (`GET /pagos/mi-certificado`): decide si la pantalla de planes bloquea la
+    // compra de planes de estudiante.
+    miCertificado: ['pagos', 'mi-certificado'],
     // Cobros de planes del DÍA (tarjeta y pantalla "Pagos del día" del admin).
     // `dia` vacío = hoy en Chile: lo resuelve el backend.
     pagosDelDia: (dia) => ['admin', 'pagos-del-dia', dia || 'hoy'],
@@ -1332,6 +1336,52 @@ export function useCancelarMiCobroAutomatico() {
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
             qc.invalidateQueries({ queryKey: claves.accesoAlumno });
+        },
+    });
+}
+
+/** Estado del certificado de estudiante del propio alumno (`GET /pagos/mi-certificado`). */
+export function useMiCertificado() {
+    return useQuery({
+        queryKey: claves.miCertificado,
+        queryFn: async () => (await api.get('/api/v1/pagos/mi-certificado')).data,
+        // El estado cambia cuando el admin revisa: se pregunta al abrir la pantalla.
+        staleTime: 0,
+    });
+}
+
+/**
+ * El ADMIN aprueba el certificado de estudiante de una solicitud
+ * (`PUT /solicitudes/{id}/certificado/aprobar`). Habilita comprar planes de
+ * estudiante y, con la bandera encendida, el cobro automático.
+ */
+export function useAprobarCertificado() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (solicitudId) => api.put(
+            `/api/v1/solicitudes/${solicitudId}/certificado/aprobar`).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['solicitudes'] }),
+    });
+}
+
+/**
+ * El ADMIN rechaza el certificado (`PUT /solicitudes/{id}/certificado/rechazar`).
+ *
+ * Además de marcar el certificado, el backend CANCELA en Mercado Pago el cobro
+ * automático de estudiante del alumno (si lo tiene): por eso se invalidan también
+ * `['suscripciones']` y `['usuarios']` (el padrón muestra el cobro recurrente).
+ * Un fallo de MP (502) deja el certificado como estaba y el motivo llega en
+ * `error.response.data.detail`.
+ */
+export function useRechazarCertificado() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (solicitudId) => api.put(
+            `/api/v1/solicitudes/${solicitudId}/certificado/rechazar`).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['solicitudes'] });
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
         },
     });
 }
