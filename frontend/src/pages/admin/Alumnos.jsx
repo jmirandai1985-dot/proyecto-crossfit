@@ -48,12 +48,12 @@ const MSG_EDICION_OK = 'Suscripción actualizada.';
 const MSG_BAJA_OK = 'Alumno dado de baja';
 const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
 
-// Pestañas superiores de la pantalla. "Dar de baja alumno" queda PENDIENTE (así está
-// en el mockup aprobado): es una pestaña vacía con el aviso, NO un flujo a medio hacer.
+// Pestañas superiores de la pantalla. La baja de un alumno NO tiene pestaña propia:
+// se hace desde "Alumnos" → Eliminar. (La pestaña "Dar de baja alumno" era un
+// placeholder vacío y se retiró.)
 const PESTANAS = [
     { id: 'alumnos', texto: 'Alumnos' },
     { id: 'recurrente', texto: 'Pago recurrente' },
-    { id: 'baja', texto: 'Dar de baja alumno' },
 ];
 
 const Alumnos = () => {
@@ -495,8 +495,8 @@ const Alumnos = () => {
                 <div>
                     <h1 className="text-3xl font-bold text-zinc-100">Gestión de Alumnos</h1>
                     <p className="text-zinc-400 mt-1">Administra los miembros de tu box</p>
-                    {/* Pestañas superiores (mockup aprobado): el padrón de siempre,
-                        "Pago recurrente" y "Dar de baja alumno" (pendiente). */}
+                    {/* Pestañas superiores (mockup aprobado): el padrón de siempre y
+                        "Pago recurrente". */}
                     <div
                         role="tablist"
                         aria-label="Secciones de Gestión de Alumnos"
@@ -818,20 +818,6 @@ const Alumnos = () => {
 
                 {/* ══ Pestaña "Pago recurrente": cobro automático de Mercado Pago ══ */}
                 {pestana === 'recurrente' && <PagoRecurrentePanel habilitado />}
-
-                {/* ══ Pestaña "Dar de baja alumno": PENDIENTE (mockup aprobado) ══ */}
-                {pestana === 'baja' && (
-                    <div
-                        className="bg-zinc-900 rounded-lg shadow px-6 py-12 text-center"
-                        data-testid="pestana-baja-pendiente"
-                    >
-                        <p className="text-lg font-bold text-zinc-100">Pendiente</p>
-                        <p className="text-sm text-zinc-400 mt-1">
-                            Esta sección todavía no está implementada. Mientras tanto, la baja
-                            de un alumno se hace desde la pestaña Alumnos → Eliminar.
-                        </p>
-                    </div>
-                )}
 
                 {showModal && (
                     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
