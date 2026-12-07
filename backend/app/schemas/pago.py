@@ -83,5 +83,18 @@ class PagoEstadoResponse(BaseModel):
 
 
 class PagoDisponibleResponse(BaseModel):
-    """`GET /pagos/disponibilidad`: ¿se muestra el botón "Pagar con Mercado Pago"?"""
+    """`GET /pagos/disponibilidad`: qué se puede ofrecer en esta instalación.
+
+    DOS interruptores, los dos booleanos y los dos públicos:
+
+      * `habilitado`: la pasarela (`MERCADOPAGO_HABILITADO`) → botón "Pagar con
+        Mercado Pago" del pago único;
+      * `suscripcion_recurrente_habilitada` (`MP_SUSCRIPCION_RECURRENTE_HABILITADA`)
+        → casilla "Pagar automáticamente cada mes" del plan mensual.
+
+    Ni el modo (test/producción) ni las credenciales salen de acá. Si esta clase no
+    declara el campo, FastAPI lo FILTRA de la respuesta (`response_model`), aunque
+    el endpoint lo devuelva.
+    """
     habilitado: bool
+    suscripcion_recurrente_habilitada: bool = False

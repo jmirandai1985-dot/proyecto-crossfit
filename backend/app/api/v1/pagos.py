@@ -99,10 +99,20 @@ def _error_pago(error: pagos.ErrorPago) -> HTTPException:
 def disponibilidad_pago():
     """¿Se puede ofrecer "Pagar con Mercado Pago" en esta instalación?
 
-    Lo consulta el front en Solicitar plan y en el Bazar. No expone credenciales
-    ni el modo (test/producción): sólo el booleano del interruptor maestro.
+    Lo consulta el front en Solicitar plan y en el Bazar. Es PÚBLICO a propósito (no
+    lleva `Depends`): la pantalla de planes se mira antes de tener cuenta. No expone
+    credenciales ni el modo (test/producción): sólo dos booleanos.
+
+    `suscripcion_recurrente_habilitada` es la MISMA bandera que valida
+    `suscripciones_mp.crear_suscripcion_mp` antes de crear el `preapproval`: con la
+    bandera en false la casilla "Pagar automáticamente cada mes" no se muestra y el
+    backend rechaza el alta recurrente. Hoy está apagada por default.
     """
-    return {"habilitado": mp.habilitado()}
+    return {
+        "habilitado": mp.habilitado(),
+        "suscripcion_recurrente_habilitada":
+            suscripciones_mp.suscripcion_recurrente_habilitada(),
+    }
 
 
 @router.post("/membresia", response_model=PagoCreacionResponse)
