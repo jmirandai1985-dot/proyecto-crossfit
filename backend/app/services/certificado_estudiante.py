@@ -118,6 +118,26 @@ def ultimo_certificado_de_alumno(db, *, tenant_id: int, alumno_id: int):
     )
 
 
+def resultado_compra_plan(db, *, tenant_id: int, alumno_id: int, plan,
+                          ahora: Optional[datetime] = None) -> str:
+    """La regla D aplicada a UN plan concreto, lista para la API ('' = no aplica).
+
+    Atajo de una sola consulta para las puertas de compra: si el plan no pide
+    certificado devuelve `""` y no se consulta nada; si lo pide, devuelve el
+    resultado de `estado_compra_plan_estudiante` con el ÚLTIMO certificado del
+    alumno. La usan `/solicitudes/solicitar` (transferencia) y es la MISMA regla que
+    aplican `/pagos/membresia` y `/pagos/suscripcion` (esos dos, además, miran el
+    cobro automático con el mismo `ultimo_certificado_de_alumno`).
+
+    Cada API traduce el resultado a su respuesta (403 con `mensaje_bloqueo()`).
+    """
+    if plan is None or not getattr(plan, "requiere_certificado_estudiante", False):
+        return ""
+    ultimo = ultimo_certificado_de_alumno(
+        db, tenant_id=tenant_id, alumno_id=alumno_id)
+    return estado_compra_plan_estudiante(ultimo, ahora or ahora_santiago())
+
+
 def _estado(certificado) -> Optional[str]:
     """`certificado_estado` normalizado (`None` si la fila no lo trae)."""
     if certificado is None:

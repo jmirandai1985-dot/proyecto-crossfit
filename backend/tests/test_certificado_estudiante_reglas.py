@@ -153,3 +153,56 @@ def test_el_modulo_no_habla_con_mp_ni_con_http():
     codigo = inspect.getsource(reglas)
     for prohibido in ("mercadopago", "httpx", "requests", "SessionLocal", "urllib"):
         assert prohibido not in codigo, f"el módulo de reglas no puede usar {prohibido}"
+
+
+# ── Atajo de UNA consulta que usa la compra (también la transferencia) ─────
+class _SesionCertificados:
+    """Sesión de mentira: `query(...).filter(...).order_by(...).first()`."""
+
+    def __init__(self, certificado=None):
+        self.certificado = certificado
+
+    def query(self, *args, **kwargs):
+        return self
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        return self.certificado
+
+
+class _PlanFalso:
+    def __init__(self, requiere):
+        self.requiere_certificado_estudiante = requiere
+
+
+def test_resultado_compra_plan_normal_no_aplica_la_regla():
+    """Regla E: un plan que no pide certificado devuelve '' y no bloquea."""
+    resultado = reglas.resultado_compra_plan(
+        _SesionCertificados(), tenant_id=1, alumno_id=5, plan=_PlanFalso(False))
+    assert resultado == ""
+    assert reglas.esta_bloqueada(resultado) is False
+
+
+def test_resultado_compra_plan_sin_certificado_es_primera_vez():
+    resultado = reglas.resultado_compra_plan(
+        _SesionCertificados(None), tenant_id=1, alumno_id=5, plan=_PlanFalso(True))
+    assert resultado == reglas.PERMITIDA_PRIMERA_VEZ
+
+
+@pytest.mark.parametrize("estado, horas, esperado", [
+    (reglas.APROBADO, 500, reglas.PERMITIDA),
+    (reglas.PENDIENTE, 10, reglas.PERMITIDA),
+    (reglas.PENDIENTE, 72, reglas.BLOQUEADA_PENDIENTE_VENCIDA),
+    (reglas.RECHAZADO, 1, reglas.BLOQUEADA_RECHAZADA),
+])
+def test_resultado_compra_plan_con_certificado(estado, horas, esperado):
+    certificado = _Certificado(estado, horas=horas)
+    resultado = reglas.resultado_compra_plan(
+        _SesionCertificados(certificado), tenant_id=1, alumno_id=5,
+        plan=_PlanFalso(True), ahora=AHORA)
+    assert resultado == esperado

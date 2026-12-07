@@ -139,6 +139,20 @@ def solicitar_plan(
     if not plan:
         raise HTTPException(status_code=404, detail="Plan no encontrado")
 
+    # ── Reglas D/E del CERTIFICADO de estudiante también en TRANSFERENCIA ──
+    # La MISMA regla que `/pagos/membresia` y `/pagos/suscripcion`: un plan de
+    # estudiante con el certificado vencido (pendiente de más de 48 h) o rechazado
+    # no se puede comprar NI por transferencia. Los planes normales no cambian.
+    resultado_certificado = certificado_estudiante.resultado_compra_plan(
+        db, tenant_id=data.tenant_id, alumno_id=data.alumno_id, plan=plan)
+    if certificado_estudiante.esta_bloqueada(resultado_certificado):
+        logger.info(
+            "Solicitud de plan de estudiante BLOQUEADA (%s) para el alumno %s",
+            resultado_certificado, data.alumno_id)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=certificado_estudiante.mensaje_bloqueo(resultado_certificado))
+
     # Verificar que no tenga una solicitud/pago EN CURSO. Además de la
     # `pending` histórica, cuenta un checkout online `iniciado` de menos de 30
     # min: si no, el alumno podría abrir una transferencia mientras tiene la
