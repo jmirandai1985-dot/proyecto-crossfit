@@ -922,10 +922,19 @@ const SolicitarPlan = () => {
                                     <button type="button"
                                         data-testid="enviar-solicitud"
                                         onClick={handleEnviarSolicitud}
-                                        disabled={subiendo || yendoAPagar || !archivoVoucher || !configBancaria || (planSeleccionado.requiere_certificado_estudiante && !archivoCertificado)}
+                                        disabled={subiendo || yendoAPagar || bloqueadoPorCertificado || !archivoVoucher || !configBancaria || (planSeleccionado.requiere_certificado_estudiante && !archivoCertificado)}
                                         className="w-full px-6 py-3.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 font-bold text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                                         {subiendo ? 'Enviando solicitud...' : '📎 Subir comprobante de transferencia'}
                                     </button>
+                                    {/* Regla D también en TRANSFERENCIA: el backend rechaza el
+                                        plan de estudiante con certificado vencido/rechazado, así
+                                        que el botón se deshabilita y se muestra SU mensaje. */}
+                                    {bloqueadoPorCertificado && (
+                                        <p className="rounded-lg bg-[#2A2927] px-3 py-2 text-xs font-semibold text-[#F5B961]"
+                                            data-testid="aviso-certificado-bloqueado-transferencia">
+                                            {miCertificado?.mensaje}
+                                        </p>
+                                    )}
                                     <p className="text-center text-xs text-[#78766F]">
                                         Tu solicitud queda pendiente hasta que el box confirme la transferencia.
                                     </p>
