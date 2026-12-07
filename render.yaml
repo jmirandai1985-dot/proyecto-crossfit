@@ -9,7 +9,9 @@
 #      + los 3 de RETENCIÓN de PROD (B8) en modo ENSAYO (`DRY_RUN=1`)
 #      + la baja programada diaria (migración 097, 01:10 CLT) y la reconciliación
 #        diaria de renovaciones de Mercado Pago (01:20 CLT)
-#      + el marcado DIARIO de planes vencidos (hallazgo #14, 00:05 CLT) = 16 `type: cron`.
+#      + el marcado DIARIO de planes vencidos (hallazgo #14, 00:05 CLT)
+#      + el aviso DIARIO de suscripciones atascadas (punto B2, 06:30 CLT)
+#        = 17 `type: cron`.
 # Todos los crons corren la MISMA imagen (`backend/Dockerfile.jobs`), que copia
 # `app/`, `shared/` y `maintenance/` completos y valida en el build que cada módulo
 # del registro `backend/maintenance/jobs.py` importe y exponga `main()`.
@@ -526,6 +528,42 @@ services:
     dockerfilePath: backend/Dockerfile.jobs
     dockerContext: backend
     dockerCommand: python -m maintenance.marcar_plan_vencido
+    envVars:
+      # Sin ENVIRONMENT=production, app/core/config.py cae al fail-safe de TEST
+      # (intenta cargar .env.test, que no existe en la imagen). No es un secreto.
+      - key: ENVIRONMENT
+        value: production
+      # Se pega en el dashboard de Render (Environment → Secret Files/Vars).
+      - key: DATABASE_URL
+        sync: false
+
+  # ─────────────────────────────────────────────────────────────
+  # 15) SUSCRIPCIONES ATASCADAS (auditoría 2026-12, punto B2)
+  # ─────────────────────────────────────────────────────────────
+  # Una suscripción `pendiente` que MP nunca cerró se queda así para siempre: el
+  # alumno no tiene acceso, el box no cobra y la fila bloquea el alta (índice único
+  # parcial 082 → 409 "en proceso"). `box-crossfit-cerrar-pendientes-prod` sólo
+  # cierra las que MP confirma `cancelled`/`paused`; este job cubre el resto y SÓLO
+  # AVISA al admin del box (campana del panel, `tipo='susc_atascada'`, una vez por
+  # suscripción, con la marca `[sus:<id>]` en el propio aviso).
+  #
+  # No cambia estados, no toca `pagos` y NO habla con Mercado Pago: por eso NO lleva
+  # variables `MERCADOPAGO_*` (ningún otro cron las declara: viven en los env groups
+  # del web service) y `MP_SUSCRIPCION_RECURRENTE_HABILITADA` sigue apagada. Importa
+  # `app/` (SQLAlchemy + modelos) ⇒ imagen ÚNICA `backend/Dockerfile.jobs`.
+  #
+  # Horario: 09:30 UTC (06:30 CLT), antes de que abra el box, para que el admin vea
+  # el aviso al empezar el día. Escribe en PROD con el rol de escritura de la APP
+  # (`DATABASE_URL` como secreto del servicio), igual que `activar-planes-prod`.
+  - type: cron
+    name: box-crossfit-avisar-suscripciones-atascadas-prod
+    runtime: docker
+    plan: starter
+    region: oregon
+    schedule: "30 9 * * *"                      # 06:30 CLT (UTC-3) — diario
+    dockerfilePath: backend/Dockerfile.jobs
+    dockerContext: backend
+    dockerCommand: python -m maintenance.avisar_suscripciones_atascadas
     envVars:
       # Sin ENVIRONMENT=production, app/core/config.py cae al fail-safe de TEST
       # (intenta cargar .env.test, que no existe en la imagen). No es un secreto.

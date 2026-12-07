@@ -69,8 +69,8 @@ class Job:
 
 # ── El registro ──────────────────────────────────────────────────────────────
 # ORDEN: el mismo de `render.yaml` (los 5 de la auditoría B4, los horarios, la
-# activación de planes, la retención de TEST 6-8, la de PROD 9-11, los dos nuevos
-# y el marcado diario de vencidos).
+# activación de planes, la retención de TEST 6-8, la de PROD 9-11, los dos nuevos,
+# el marcado diario de vencidos y el aviso diario de suscripciones atascadas).
 # Al agregar un job: una entrada acá, su `main()` en el módulo y su bloque cron en
 # `render.yaml`. `tests/test_jobs_registry.py` falla si falta cualquiera de los tres.
 JOBS: tuple[Job, ...] = (
@@ -242,6 +242,19 @@ JOBS: tuple[Job, ...] = (
         module="maintenance.resolver_cobros_en_proceso",
         schedule=None,
         description=("Resuelve los cobros 'en_proceso' re-consultando MP a las 24 h."),
+        needs_app=True,
+    ),
+    # 18) Suscripciones `pendiente` ATASCADAS (punto B2 de la auditoría): las que MP
+    #     nunca cerró no las toca `cerrar_pendientes_por_silencio` y nadie las mira:
+    #     el alumno no tiene acceso, el box no cobra y la fila bloquea el alta (índice
+    #     único 082). SÓLO AVISA al admin del box (campana del panel, una vez por
+    #     suscripción): no cambia estados y no habla con Mercado Pago.
+    Job(
+        name="box-crossfit-avisar-suscripciones-atascadas-prod",
+        module="maintenance.avisar_suscripciones_atascadas",
+        schedule="30 9 * * *",                   # 06:30 CLT (UTC-3) — diario
+        description=("Avisa al admin de las suscripciones 'pendiente' de más de 7 días "
+                     "que MP no cerró."),
         needs_app=True,
     ),
 )
