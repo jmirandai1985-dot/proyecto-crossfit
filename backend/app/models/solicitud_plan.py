@@ -25,6 +25,19 @@ class SolicitudPlan(Base):
     estado = Column(String(20), default="pending", nullable=False)
     voucher_url = Column(Text, nullable=True)
     certificado_estudiante_url = Column(Text, nullable=True)
+    # ── Revisión del certificado de estudiante (migración 099) ──
+    # `certificado_estado`: "pendiente" | "aprobado" | "rechazado"; NULL cuando esta
+    # solicitud no trae certificado (o es histórica de antes del backfill).
+    # `certificado_subido_en`: cuándo lo subió el alumno — es el reloj de las 48 h de
+    # gracia (`services/certificado_estudiante.py`): un pendiente de más de 48 h
+    # bloquea la compra de planes de estudiante y el admin lo ve "Vencido".
+    # `certificado_revisado_en` / `certificado_revisado_por`: quién y cuándo lo
+    # aprobó/rechazó (auditoría de la revisión; el admin sale del token).
+    certificado_estado = Column(String(20), nullable=True)
+    certificado_subido_en = Column(DateTime(timezone=True), nullable=True)
+    certificado_revisado_en = Column(DateTime(timezone=True), nullable=True)
+    certificado_revisado_por = Column(Integer, ForeignKey(
+        "usuarios.id", ondelete="SET NULL"), nullable=True)
     # ── P0-4 (S-01): precio del plan AL MOMENTO DE SOLICITAR ──
     # Snapshot para que la aprobación/ingreso no dependa del precio vigente al
     # aprobar (migración 035). NULL en solicitudes históricas.
