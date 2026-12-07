@@ -43,10 +43,20 @@ AHORA = datetime(2026, 1, 10, 12, 0, 0)
 
 
 def _pago(concepto="membresia", estado="pendiente", creado=AHORA,
-          referencia_id=10, tenant_id=1, pago_id=1):
+          referencia_id=10, tenant_id=1, pago_id=1,
+          referencia_tipo="solicitud_plan", external_reference="uuid-de-prueba"):
+    """Pago de mentira con los campos que `expirar_pendientes` mira hoy.
+
+    `referencia_tipo='solicitud_plan'` es el valor REAL de un cobro de plan
+    (`services/pagos.crear_pago_membresia`): el cierre de la solicitud exige ese
+    filtro (el `referencia_id` es polimórfico). `external_reference` fuera de `ap:`
+    es un pago de Checkout Pro (los automáticos NO vencen por tiempo).
+    """
     return SimpleNamespace(id=pago_id, concepto=concepto, estado=estado,
                            created_at=creado, referencia_id=referencia_id,
-                           tenant_id=tenant_id, monto_clp=50000)
+                           tenant_id=tenant_id, monto_clp=50000,
+                           referencia_tipo=referencia_tipo,
+                           external_reference=external_reference)
 
 
 def _solicitud(estado="pending", solicitud_id=10, alumno_id=None,
