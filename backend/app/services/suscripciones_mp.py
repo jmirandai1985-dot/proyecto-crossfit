@@ -140,6 +140,7 @@ import re
 from datetime import datetime
 from typing import Optional, Tuple
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -565,6 +566,54 @@ def referencia_de_cobro(cobro: dict) -> Optional[str]:
     if not cobro_id or not _ID_COBRO.fullmatch(cobro_id):
         return None
     return f"{PREFIJO_COBRO_AUTORIZADO}{cobro_id}"
+
+
+def payer_de_cobro(cobro: dict) -> Optional[str]:
+    """Id del PAGADOR en MP, de donde venga (recortado a 64; `None` si no hay).
+
+    Hallazgo #26: `suscripciones.mp_payer_id` existe desde la migración 098 y NADIE
+    la escribía. Sirve para cruzar un aviso con la persona sin depender del correo
+    (que cambia) ni del `preapproval` (que es del plan, no de la persona).
+
+    El `authorized_payment` no trae el pagador siempre en el mismo lugar según la
+    versión de la API, así que se prueba en orden y se toma el PRIMER valor no
+    vacío: `payer_id`, `payer.id`, `payment.payer_id`, `payment.payer.id`.
+    `None` = el cobro no trae pagador (nunca se escribe vacío en la suscripción).
+    """
+    candidatos = [cobro.get("payer_id")]
+    pagador = cobro.get("payer")
+    if isinstance(pagador, dict):
+        candidatos.append(pagador.get("id"))
+    pago_mp = cobro.get("payment")
+    if isinstance(pago_mp, dict):
+        candidatos.append(pago_mp.get("payer_id"))
+        pagador_del_pago = pago_mp.get("payer")
+        if isinstance(pagador_del_pago, dict):
+            candidatos.append(pagador_del_pago.get("id"))
+    for valor in candidatos:
+        limpio = str(valor).strip() if valor is not None else ""
+        if limpio and limpio.lower() not in ("none", "null"):
+            return limpio[:64]
+    return None
+
+
+def _guardar_payer(suscripcion: Suscripcion, cobro: dict) -> Optional[str]:
+    """Escribe `suscripciones.mp_payer_id` desde un cobro APROBADO.
+
+    Reglas (migración 098):
+      * NUNCA se sobrescribe con vacío: un cobro sin pagador deja la columna como está;
+      * si el valor es el mismo no se toca (no ensucia `updated_at` ni el UPDATE);
+      * gana el pagador del ÚLTIMO cobro aprobado (si MP cambió de tarjeta o de
+        persona, la suscripción refleja el cobro más reciente).
+
+    Devuelve el id guardado o `None` si no había nada que escribir. NO commitea: la
+    transacción es la del cobro (`procesar_cobro`).
+    """
+    pagador = payer_de_cobro(cobro)
+    if not pagador or suscripcion.mp_payer_id == pagador:
+        return None
+    suscripcion.mp_payer_id = pagador
+    return pagador
 
 
 def _fecha(valor) -> Optional[datetime]:
@@ -1151,6 +1200,10 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
             # Sin esto, el segundo proceso borraría la marca y el ingreso volvería a
             # quedar como "sin registrar".
             _marcar_caja_registrada(existente)
+        # Hallazgo #26: el pagador de MP se guarda con el cobro APROBADO, en la MISMA
+        # transacción del cobro (nunca con vacío ni pisando el que ya estaba).
+        if estado == "aprobado":
+            _guardar_payer(suscripcion, cobro)
         # 1a) El estado del COBRO se guarda en su transacción, ANTES de renovar.
         db.commit()
         logger.info("MP suscripciones: cobro %s actualizado a %s",
@@ -1189,6 +1242,9 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
     _completar_pago(pago, cobro, estado)
     incluido_en_apertura = False
     if estado == "aprobado":
+        # Hallazgo #26: pagador del cobro aprobado -> `suscripciones.mp_payer_id`.
+        # Va ANTES del INSERT/commit de abajo: viaja en la misma transacción.
+        _guardar_payer(suscripcion, cobro)
         # D1 (hallazgo #1): el PRIMER cobro del preapproval paga el mes que ya abrió
         # la autorización, así que se marca APLICADO con motivo y NO extiende nada.
         # Los cobros siguientes nacen PENDIENTES y renuevan como siempre.
@@ -1484,6 +1540,25 @@ class RenovacionSinPlan(Exception):
     """La suscripción no tiene plan legible: no hay periodo que renovar."""
 
 
+def _reservar_version(db: Session, suscripcion: Suscripcion, *,
+                      version_leida: int) -> bool:
+    """Control de concurrencia OPTIMISTA sobre `suscripciones.version` (098).
+
+    UPDATE condicional: sólo avanza la fila el proceso que sigue viendo la versión
+    que leyó (`WHERE id = :id AND version = :v`), y la deja en `v + 1`. Si otra
+    transacción ya la cambió, `rowcount` es 0 y este proceso NO aplica su escritura.
+
+    No usa el ORM a propósito: la sesión es `autoflush=False`, así que un `UPDATE`
+    por ORM podría no emitirse antes de la comprobación (misma trampa que duplicaba
+    la caja, hallazgo de concurrencia). NO commitea.
+    """
+    filas = db.execute(
+        text("UPDATE suscripciones SET version = version + 1 "
+             "WHERE id = :id AND version = :v"),
+        {"id": suscripcion.id, "v": int(version_leida)}).rowcount
+    return filas == 1
+
+
 def renovar_cobro_aprobado(db: Session, pago: Pago,
                            suscripcion: Suscripcion) -> Optional[dict]:
     """Renueva el periodo de un cobro APROBADO y deja la marca en el pago.
@@ -1518,6 +1593,10 @@ def renovar_cobro_aprobado(db: Session, pago: Pago,
         db.rollback()          # suelta el bloqueo sin escribir nada
         return {"ya_aplicada": True}
 
+    # Versión de la suscripción que ESTE aviso leyó: la renovación sólo se aplica si
+    # sigue siendo ésa (control optimista; ver `_reservar_version`).
+    version_leida = int(getattr(suscripcion, "version", 0) or 0)
+
     # D4 (hallazgo #16): un cobro cuyo monto NO es el del plan no renueva NUNCA,
     # ni siquiera desde la conciliación diaria (que también entra por acá).
     if not _monto_coincide_con_el_plan(db, suscripcion, pago.monto_clp):
@@ -1538,6 +1617,18 @@ def renovar_cobro_aprobado(db: Session, pago: Pago,
             referencia, type(error).__name__)
         _marcar_fallo_renovacion(db, pago, type(error).__name__)
         return None
+
+    # Control de concurrencia OPTIMISTA (`suscripciones.version`, migración 098):
+    # sólo aplica la renovación el proceso que sigue viendo la versión que leyó. Si
+    # otro aviso ya la cambió, se descarta lo aplicado acá y se responde lo mismo que
+    # cuando el pago ya estaba renovado (no es un error: la otra transacción lo hizo).
+    if not _reservar_version(db, suscripcion, version_leida=version_leida):
+        db.rollback()
+        logger.info(
+            "MP suscripciones: la suscripción #%s cambió de versión mientras se "
+            "renovaba el cobro %s (otro proceso se adelantó); no se aplica la "
+            "renovación de este aviso", suscripcion.id, referencia)
+        return {"ya_aplicada": True}
 
     _marcar_renovacion(pago, aplicada=True)
     db.commit()
