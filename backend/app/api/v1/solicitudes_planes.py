@@ -23,6 +23,7 @@ from app.models.notificacion import Notificacion
 from app.models.pago import Pago
 from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
+from app.models.suscripcion import Suscripcion
 from app.models.usuario import Usuario
 from app.schemas.solicitud import SolicitudPlanCreate
 
@@ -31,6 +32,7 @@ from app.schemas.solicitud import SolicitudPlanCreate
 # `services/aprobacion_planes.py`.
 from app.services import aprobacion_planes
 from app.services import certificado_estudiante
+from app.services import mercadopago_cliente as mp
 
 # F2: el descuento vigente del alumno se aplica al SOLICITAR un plan. La aritmética (`desglose`)
 # y el ciclo de vida del beneficio (`vigente`/`usar`) viven en su servicio, no acá.
@@ -506,7 +508,203 @@ def descargar_certificado(
         solicitud.certificado_estudiante_url, "certificado", inline)
 
 
+# ── Revisión del CERTIFICADO de estudiante (migración 099) ──────────────────
+# Sólo el admin del box, y sólo mientras el certificado siga `pendiente`. El rechazo
+# puede tocar DINERO (regla F): si el alumno tiene un cobro automático de un plan de
+# estudiante, se cancela en Mercado Pago PRIMERO y, si MP falla, no se cambia nada.
+_ESTADOS_CON_COBRO_AUTOMATICO = ("activo", "vencido", "pendiente")
+
+
+def _solicitud_para_revisar(db: Session, solicitud_id: int, tenant_id: int):
+    """Solicitud lista para revisar: 404 / 403 (otro box) / 409 (sin pendiente).
+
+    El 403 es a propósito para otro box (así lo pide la regla del certificado); el
+    resto de los documentos del módulo responde 404 para no revelar el id.
+    """
+    solicitud = db.query(SolicitudPlan).filter(
+        SolicitudPlan.id == solicitud_id).first()
+    if solicitud is None:
+        raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+    if solicitud.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Esa solicitud es de otro box: no puedes revisar su certificado.")
+    if not solicitud.certificado_estudiante_url:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Esta solicitud no tiene un certificado de estudiante para "
+                    "revisar."))
+    estado = str(getattr(solicitud.certificado_estado, "value",
+                         solicitud.certificado_estado) or "").strip().lower()
+    if estado != certificado_estudiante.PENDIENTE:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Ese certificado ya fue revisado"
+                    + (f" ({estado})" if estado else "")
+                    + ": sólo se puede revisar un certificado pendiente."))
+    return solicitud
+
+
+def _preapprovals_de_planes_estudiante(db: Session, *, tenant_id: int,
+                                       alumno_id: int) -> list:
+    """`mp_preapproval_id` VIVOS del alumno en planes que PIDEN certificado.
+
+    Regla F: son los únicos que se cancelan al rechazar un certificado. Un cobro
+    automático de un plan normal no se toca.
+    """
+    filas = (
+        db.query(Suscripcion.mp_preapproval_id)
+        .join(Plan, Plan.id == Suscripcion.plan_id)
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == alumno_id,
+            Suscripcion.mp_preapproval_id.isnot(None),
+            Suscripcion.estado.in_(_ESTADOS_CON_COBRO_AUTOMATICO),
+            Plan.requiere_certificado_estudiante.is_(True),
+        )
+        .order_by(Suscripcion.id.desc())
+        .all()
+    )
+    ids: list = []
+    for (preapproval_id,) in filas:
+        limpio = (preapproval_id or "").strip()
+        if limpio and limpio not in ids:
+            ids.append(limpio)
+    return ids
+
+
+@router.put("/{solicitud_id}/certificado/aprobar")
+@limiter.limit(LIMIT_CRITICO)
+def aprobar_certificado(
+    request: Request,
+    solicitud_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """El admin APRUEBA el certificado: habilita comprar (y el cobro automático).
+
+    No toca el estado de la solicitud ni el plan: el plan lo activa la aprobación
+    de la solicitud (`/aprobar`) o el webhook del pago.
+    """
+    solicitud = _solicitud_para_revisar(
+        db, solicitud_id, current_user["tenant_id"])
+
+    solicitud.certificado_estado = certificado_estudiante.APROBADO
+    solicitud.certificado_revisado_en = ahora_santiago()
+    solicitud.certificado_revisado_por = current_user["usuario_id"]
+    db.commit()
+    db.refresh(solicitud)
+
+    registrar_auditoria(
+        db,
+        tenant_id=current_user["tenant_id"],
+        usuario_id=current_user["usuario_id"],
+        accion="UPDATE",
+        entidad="solicitud_plan",
+        entidad_id=solicitud.id,
+        detalle={
+            "accion": "certificado_aprobado",
+            "alumno_id": solicitud.alumno_id,
+            "plan_id": solicitud.plan_id,
+        },
+    )
+
+    return {
+        "status": "aprobado",
+        "solicitud_id": solicitud.id,
+        "certificado_estado": certificado_estudiante.APROBADO,
+        "message": "Certificado aprobado",
+    }
+
+
+@router.put("/{solicitud_id}/certificado/rechazar")
+@limiter.limit(LIMIT_CRITICO)
+def rechazar_certificado(
+    request: Request,
+    solicitud_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """El admin RECHAZA el certificado y, si hay, corta el cobro automático (F).
+
+    Orden (la plata primero, igual que el `cancelar-recurrente` del admin):
+
+      1. se buscan los cobros automáticos VIVOS del alumno en planes de ESTUDIANTE;
+      2. se cancelan en Mercado Pago — si MP falla (502/503) el certificado queda
+         como estaba: el admin reintenta;
+      3. recién con el OK de MP el certificado pasa a `rechazado`.
+
+    El mes ya pagado NO se devuelve ni se toca el acceso: la suscripción conserva su
+    `fecha_expiracion` (ese mes se cobró y se usó).
+    """
+    solicitud = _solicitud_para_revisar(
+        db, solicitud_id, current_user["tenant_id"])
+    tenant_id = current_user["tenant_id"]
+
+    preapprovals = _preapprovals_de_planes_estudiante(
+        db, tenant_id=tenant_id, alumno_id=solicitud.alumno_id)
+    cancelados: list = []
+    for preapproval_id in preapprovals:
+        try:
+            datos_mp = mp.cancelar_preapproval(preapproval_id)
+        except mp.PagoOnlineNoDisponible:
+            logger.warning(
+                "Certificado: MP no disponible al cancelar el cobro automático %s "
+                "(solicitud %s)", preapproval_id, solicitud.id)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=("Mercado Pago no está disponible ahora: el cobro "
+                        "automático NO se canceló y el certificado quedó como "
+                        "estaba. Reintenta en unos minutos."),
+            )
+        except mp.ErrorMercadoPago as error:
+            logger.warning(
+                "Certificado: MP no confirmó la cancelación del cobro automático "
+                "%s (solicitud %s): %s", preapproval_id, solicitud.id, error)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=("Mercado Pago no confirmó la cancelación del cobro "
+                        "automático: el certificado quedó como estaba. Reintenta "
+                        "en unos minutos."),
+            )
+        cancelados.append({
+            "mp_preapproval_id": preapproval_id,
+            "mp_estado": (datos_mp or {}).get("status"),
+        })
+
+    solicitud.certificado_estado = certificado_estudiante.RECHAZADO
+    solicitud.certificado_revisado_en = ahora_santiago()
+    solicitud.certificado_revisado_por = current_user["usuario_id"]
+    db.commit()
+    db.refresh(solicitud)
+
+    registrar_auditoria(
+        db,
+        tenant_id=tenant_id,
+        usuario_id=current_user["usuario_id"],
+        accion="UPDATE",
+        entidad="solicitud_plan",
+        entidad_id=solicitud.id,
+        detalle={
+            "accion": "certificado_rechazado",
+            "alumno_id": solicitud.alumno_id,
+            "plan_id": solicitud.plan_id,
+            "cobros_automaticos_cancelados": cancelados,
+        },
+    )
+
+    return {
+        "status": "rechazado",
+        "solicitud_id": solicitud.id,
+        "certificado_estado": certificado_estudiante.RECHAZADO,
+        "cobros_cancelados": cancelados,
+        "message": ("Certificado rechazado; el cobro automático de estudiante se "
+                    "canceló" if cancelados else "Certificado rechazado"),
+    }
+
+
 @router.put("/{solicitud_id}/aprobar")
+
 @limiter.limit(LIMIT_CRITICO)
 def aprobar_solicitud(
     request: Request,
