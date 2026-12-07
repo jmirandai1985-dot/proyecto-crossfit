@@ -43,6 +43,7 @@ from app.schemas.pago import (
     SuscripcionMpResponse,
 )
 from app.services import mercadopago_cliente as mp
+from app.services import certificado_estudiante
 from app.services import pagos
 from app.services import suscripciones_mp
 from app.utils.santiago import ahora_santiago
@@ -95,6 +96,43 @@ def _error_pago(error: pagos.ErrorPago) -> HTTPException:
     return HTTPException(status_code=error.status_code, detail=error.detalle)
 
 
+def _verificar_certificado_estudiante(db: Session, current_user: dict, plan,
+                                      *, cobro_automatico: bool = False) -> None:
+    """Reglas del certificado al comprar un plan de ESTUDIANTE (403 si bloquea).
+
+    Sólo se consulta cuando el plan pide certificado (`requiere_certificado_
+    estudiante`): los planes NORMALES no cambian (regla E). La decisión es la MISMA
+    función pura que prueban los tests (`services/certificado_estudiante`); acá sólo
+    se traduce a un 403 con el mensaje en tuteo. La regla vive en el backend, no en
+    la pantalla.
+
+    `cobro_automatico=True` (POST /pagos/suscripcion) exige ADEMÁS el certificado
+    APROBADO (regla C): antes de eso no se le pide ninguna autorización a MP.
+    """
+    if plan is None or not getattr(plan, "requiere_certificado_estudiante", False):
+        return
+    ultimo = certificado_estudiante.ultimo_certificado_de_alumno(
+        db, tenant_id=current_user["tenant_id"],
+        alumno_id=current_user["usuario_id"])
+    resultado = certificado_estudiante.estado_compra_plan_estudiante(
+        ultimo, ahora_santiago())
+    if certificado_estudiante.esta_bloqueada(resultado):
+        logger.info(
+            "Compra de plan de estudiante BLOQUEADA (%s) para el usuario %s",
+            resultado, current_user.get("usuario_id"))
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=certificado_estudiante.mensaje_bloqueo(resultado))
+    if cobro_automatico and not \
+            certificado_estudiante.puede_cobro_automatico_estudiante(ultimo):
+        logger.info(
+            "Cobro automático de plan de estudiante rechazado: certificado no "
+            "aprobado (usuario %s)", current_user.get("usuario_id"))
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=certificado_estudiante.MENSAJE_COBRO_AUTOMATICO)
+
+
 @router.get("/disponibilidad", response_model=PagoDisponibleResponse)
 def disponibilidad_pago():
     """¿Se puede ofrecer "Pagar con Mercado Pago" en esta instalación?
@@ -128,6 +166,11 @@ def pagar_membresia(
     `require_full_access` bloquea a los alumnos en plan de prueba, igual que el
     resto de las secciones de pago.
     """
+    # Reglas D/E: si el plan es de ESTUDIANTE, el certificado tiene que estar en
+    # regla (primera vez, aprobado o pendiente de ≤48 h). Los planes normales no
+    # pasan por acá.
+    _verificar_certificado_estudiante(
+        db, current_user, db.query(Plan).filter(Plan.id == datos.plan_id).first())
     try:
         return pagos.crear_pago_membresia(
             db,
@@ -169,6 +212,13 @@ def suscribirse_con_mercadopago(
             current_user.get("usuario_id"), _rol_de(current_user))
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail=MENSAJE_SOLO_ALUMNOS)
+
+    # Regla C: el cobro automático de un plan de ESTUDIANTE sólo se crea con el
+    # certificado APROBADO por el admin. Antes de eso NO se llama a Mercado Pago:
+    # ninguna autorización queda abierta.
+    _verificar_certificado_estudiante(
+        db, current_user, db.query(Plan).filter(Plan.id == datos.plan_id).first(),
+        cobro_automatico=True)
 
     try:
         return suscripciones_mp.crear_suscripcion_mp(

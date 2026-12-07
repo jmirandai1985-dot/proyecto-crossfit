@@ -30,6 +30,7 @@ from app.schemas.solicitud import SolicitudPlanCreate
 # el webhook de Mercado Pago llama a la MISMA función con `actor_id=None`. Ver
 # `services/aprobacion_planes.py`.
 from app.services import aprobacion_planes
+from app.services import certificado_estudiante
 
 # F2: el descuento vigente del alumno se aplica al SOLICITAR un plan. La aritmética (`desglose`)
 # y el ciclo de vida del beneficio (`vigente`/`usar`) viven en su servicio, no acá.
@@ -53,6 +54,7 @@ from app.services.notificaciones_panel import notificar_admins_del_tenant
 # mira la solicitud `pending` y también un checkout online `iniciado` que
 # todavía no generó ningún webhook (ver `services/pagos.py`).
 from app.services.pagos import MENSAJE_PAGO_EN_CURSO, bloqueo_solicitud_en_curso
+from app.utils.santiago import ahora_santiago
 
 router = APIRouter()
 
@@ -190,6 +192,12 @@ def solicitar_plan(
         estado="pending",
         voucher_url=data.voucher_url,
         certificado_estudiante_url=data.certificado_estudiante_url,
+        # Regla A/B: si la solicitud trae certificado, nace PENDIENTE DE REVISIÓN y
+        # arranca el reloj de las 48 h. Las 4 columnas son de la migración 099.
+        certificado_estado=(certificado_estudiante.PENDIENTE
+                            if data.certificado_estudiante_url else None),
+        certificado_subido_en=(ahora_santiago()
+                               if data.certificado_estudiante_url else None),
         # ── P0-4 (S-01): snapshot del precio vigente AL SOLICITAR ──
         # La aprobación/ingreso NO debe depender de cambios de precio posteriores.
         precio_clp_snapshot=plan.precio_clp,
@@ -233,6 +241,21 @@ def solicitar_plan(
         db, data.tenant_id, "plan_solicitado",
         f"💳 Nueva solicitud de plan de {nombre_alumno}: "
         f"{plan.nombre} (solicitud #{solicitud.id})")
+
+    # ── Regla B: el CERTIFICADO también llega al admin, como pendiente ──
+    # Va en su propio aviso (`certificado_revisar`) para que el admin vea de un
+    # golpe que hay un documento esperando revisión, sin depender de si la compra
+    # se paga por transferencia o por Mercado Pago.
+    # `commit=False`: la transacción la cierra este endpoint (mismo patrón que el
+    # aviso de cobro sin resultado), por eso el commit explícito de abajo.
+    if data.certificado_estudiante_url:
+        notificar_admins_del_tenant(
+            db, data.tenant_id, certificado_estudiante.TIPO_AVISO_CERTIFICADO,
+            certificado_estudiante.mensaje_aviso_admin(
+                alumno=nombre_alumno, plan=plan.nombre,
+                solicitud_id=solicitud.id),
+            commit=False)
+        db.commit()
 
     return {
         "status": "pending",

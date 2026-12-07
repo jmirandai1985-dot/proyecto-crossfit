@@ -70,6 +70,53 @@ MENSAJE_COBRO_AUTOMATICO = (
     "Solo puedes activar el cobro automático cuando el admin apruebe tu certificado "
     "de estudiante.")
 
+# Tipo del aviso al admin en la campana del panel. `notificaciones.tipo` es
+# VARCHAR(20): el nombre pedido ("certificado_por_revisar") son 22 caracteres y no
+# entra, así que va en la forma corta (19).
+TIPO_AVISO_CERTIFICADO = "certificado_revisar"
+
+
+def mensaje_aviso_admin(*, alumno: str, plan: str, solicitud_id: int) -> str:
+    """Aviso de la campana del admin: quién subió el certificado y dónde revisarlo."""
+    return (f"🎓 {alumno} subió su certificado de estudiante para {plan} "
+            f"(solicitud #{solicitud_id}): revísalo en Pendientes → Solicitudes.")
+
+
+def marcar_pendiente(solicitud, ahora: Optional[datetime] = None):
+    """Deja la solicitud con el certificado PENDIENTE de revisión (reglas A y B).
+
+    Escribe `certificado_estado` y arranca el reloj de las 48 h
+    (`certificado_subido_en`). No commitea y no avisa: eso lo hace el llamador.
+    """
+    solicitud.certificado_estado = PENDIENTE
+    solicitud.certificado_subido_en = _momento(ahora) or ahora_santiago()
+    return solicitud
+
+
+def ultimo_certificado_de_alumno(db, *, tenant_id: int, alumno_id: int):
+    """La solicitud MÁS RECIENTE del alumno que trae certificado (o `None`).
+
+    Es la ÚNICA función de este módulo que toca la base; las reglas de arriba son
+    puras y se prueban sin sesión. El import del modelo va acá dentro para que el
+    módulo se pueda importar (y testear) sin la app de base de datos.
+    """
+    from app.models.solicitud_plan import SolicitudPlan
+
+    return (
+        db.query(SolicitudPlan)
+        .filter(
+            SolicitudPlan.tenant_id == tenant_id,
+            SolicitudPlan.alumno_id == alumno_id,
+            SolicitudPlan.certificado_estudiante_url.isnot(None),
+        )
+        .order_by(
+            SolicitudPlan.certificado_subido_en.desc().nullslast(),
+            SolicitudPlan.created_at.desc().nullslast(),
+            SolicitudPlan.id.desc(),
+        )
+        .first()
+    )
+
 
 def _estado(certificado) -> Optional[str]:
     """`certificado_estado` normalizado (`None` si la fila no lo trae)."""

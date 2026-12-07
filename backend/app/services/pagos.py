@@ -39,10 +39,12 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.usuario import Usuario
 from app.services import aprobacion_planes, pedidos_estado
 from app.services import beneficios_service as beneficios
+from app.services import certificado_estudiante
 from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
 from app.services import referidos_service as referidos
 from app.services import suscripciones_mp
+from app.services.notificaciones_panel import notificar_admins_del_tenant
 from app.services.notificaciones_panel import (notificar_admins_del_tenant,
                                                notificar_alumno)
 from app.utils.santiago import ahora_santiago
@@ -595,6 +597,23 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
     )
     db.add(solicitud)
     db.flush()
+
+    # ── Regla A/B: el CERTIFICADO de estudiante nace PENDIENTE DE REVISIÓN ──
+    # Arranca el reloj de las 48 h y el admin recibe el aviso en su campana. Va
+    # ANTES del commit y con `commit=False`: se confirma con la misma transacción
+    # de la solicitud (si MP no responde, `_crear_preferencia` deshace la solicitud
+    # y el aviso se va con ella, igual que el resto de la fila).
+    if certificado_estudiante_url:
+        certificado_estudiante.marcar_pendiente(solicitud)
+        alumno_certificado = db.query(Usuario).filter(
+            Usuario.id == alumno_id).first()
+        notificar_admins_del_tenant(
+            db, tenant_id, certificado_estudiante.TIPO_AVISO_CERTIFICADO,
+            certificado_estudiante.mensaje_aviso_admin(
+                alumno=(alumno_certificado.nombre if alumno_certificado
+                        else f"Alumno #{alumno_id}"),
+                plan=plan.nombre, solicitud_id=solicitud.id),
+            commit=False)
 
     pago = Pago(
         tenant_id=tenant_id,
