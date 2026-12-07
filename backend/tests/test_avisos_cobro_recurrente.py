@@ -30,9 +30,10 @@ es exactamente lo que dejó este archivo en rojo.
 
 PRIMER COBRO (hallazgo #1, decisión D1): el primer cobro del preapproval no
 extiende un periodo que la autorización ya abrió. Acá eso NO cambia ninguna
-aserción: el escenario fija `fecha_inicio = ahora` y el cobro mockeado tiene
-`date_created = 2026-10-31`, o sea que el cobro queda FUERA de los ±2 días de la
-apertura y se trata como el mes siguiente (extiende), igual que antes.
+aserción: el escenario fija `fecha_inicio = ahora` y el cobro mockeado se fecha
+3 días atrás (`_date_created`), o sea que queda FUERA de los ±2 días de la
+apertura y se trata como el mes siguiente (extiende), igual que antes. La fecha es
+RELATIVA a propósito: el literal `2026-10-31` que había acá ya venció (date bomb).
 
 `EMAIL_MODO=noop`: `email_service` NO abre SMTP y registra el intento como
 `simulado` en `notificaciones_enviadas`; esa fila es la que cuenta como "correo".
@@ -234,6 +235,21 @@ def crear_escenario(db):
 
 
 # ── Avisos de MP (mockeados) y lectura de lo que quedó en la base ────────────
+def _date_created(*, dias_atras: int = 3, hora: int = 10) -> str:
+    """`date_created` del cobro RELATIVO a hoy (antes: el literal `2026-10-31`).
+
+    DATE BOMB: el escenario necesita que el cobro quede FUERA de la ventana de ±2
+    días (`suscripciones_mp.DIAS_TOLERANCIA_PRIMER_COBRO`) alrededor de la apertura,
+    para que cuente como el mes SIGUIENTE y extienda el periodo. Con una fecha fija
+    eso dependía del calendario: al vencer el literal, el cobro quedaba a meses de
+    la apertura y las aserciones de "extiende" dejaban de describir el caso real.
+    Tres días atrás está SIEMPRE fuera de la ventana y siempre cerca de la apertura.
+    """
+    momento = datetime.now(timezone.utc) - timedelta(days=dias_atras)
+    return momento.replace(hour=hora, minute=0, second=0,
+                           microsecond=0).isoformat()
+
+
 def _preapproval(escenario, status):
     return {
         "id": escenario["preapproval_id"],
@@ -242,7 +258,7 @@ def _preapproval(escenario, status):
         "external_reference": None,
         "auto_recurring": {"transaction_amount": 44000, "currency_id": "CLP",
                            "frequency": 1, "frequency_type": "months"},
-        "date_created": "2026-10-31T09:00:00.000-04:00",
+        "date_created": _date_created(hora=9),
     }
 
 
@@ -253,7 +269,7 @@ def _cobro(escenario, **extra):
         "status": "processed",
         "transaction_amount": 44000,
         "currency_id": "CLP",
-        "date_created": "2026-10-31T10:00:00.000-04:00",
+        "date_created": _date_created(),
         "payment": {"id": f"pago-{escenario['cobro_id']}", "status": "approved",
                     "status_detail": "accredited",
                     "payment_method_id": "visa",
