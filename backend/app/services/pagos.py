@@ -52,6 +52,12 @@ logger = logging.getLogger(__name__)
 CONCEPTO_MEMBRESIA = "membresia"
 CONCEPTO_BAZAR = "bazar"
 
+# `pagos.referencia_tipo` de un cobro de PLAN (Checkout Pro): `referencia_id` apunta a
+# `solicitudes_planes`. Es el ÚNICO tipo que puede cerrar una solicitud al expirar
+# (ver `expirar_pendientes`): el id es polimórfico y sin este filtro se cerraba la
+# solicitud cuyo id coincidiera con el de una suscripción/pedido.
+REFERENCIA_SOLICITUD_PLAN = "solicitud_plan"
+
 # ── Cobros AUTOMÁTICOS de Mercado Pago (`external_reference = 'ap:<id>'`) ────
 # Un cobro recurrente NO se expira por tiempo: MP puede avisar `processed` sin el
 # objeto de pago y el estado REAL se consulta después, a las 24 h
@@ -1455,6 +1461,15 @@ def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
             else:
                 db.commit()
         else:
+            # OJO: `pago.referencia_id` es POLIMÓRFICO (solicitud, suscripción,
+            # pedido). Sólo se cierra la solicitud cuando el pago apunta a una
+            # SOLICITUD DE PLAN; antes se cerraba la solicitud cuyo id coincidiera
+            # numéricamente con el de una suscripción (dos secuencias distintas) ⇒ se
+            # mataba la solicitud de OTRO alumno. Mismo criterio que el SQL de
+            # `maintenance/expirar_pendientes.py`.
+            if pago.referencia_tipo != REFERENCIA_SOLICITUD_PLAN:
+                db.commit()
+                continue
             comentario = (COMENTARIO_EXPIRADA_INTENTO
                           if estado_anterior == "iniciado"
                           else COMENTARIO_EXPIRADA)

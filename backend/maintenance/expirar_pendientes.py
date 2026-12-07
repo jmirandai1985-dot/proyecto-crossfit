@@ -58,6 +58,13 @@ MINUTOS_BAZAR = 30
 # `app/services/pagos.py` (`es_cobro_automatico`): este módulo habla con la base por
 # `psql` y NO importa `app/` a propósito.
 PREFIJO_COBRO_AUTORIZADO = "ap:"
+
+# `pagos.referencia_tipo` de un cobro de PLAN (Checkout Pro). El cierre de solicitudes
+# (más abajo) sólo aplica a esos pagos: `referencia_id` es POLIMÓRFICO (solicitud,
+# suscripción, pedido) y sin este filtro se cerraba la solicitud cuyo id coincidiera
+# numéricamente con el de una suscripción ⇒ se mataba la solicitud de OTRO alumno.
+# Espejo de `app/services/pagos.py` (`REFERENCIA_SOLICITUD_PLAN`).
+REFERENCIA_SOLICITUD_PLAN = "solicitud_plan"
 COMENTARIO_EXPIRADA = f"Expirada: pago online no completado en {MINUTOS_MEMBRESIA} min"
 COMENTARIO_EXPIRADA_INTENTO = (
     "Expirada: intento de pago no completado en "
@@ -66,7 +73,7 @@ COMENTARIO_EXPIRADA_INTENTO = (
 
 SQL_EXPIRAR = f"""
 WITH vencidos AS (
-    SELECT id, concepto, referencia_id, estado
+    SELECT id, concepto, referencia_tipo, referencia_id, estado
     FROM pagos
     WHERE external_reference NOT LIKE '{PREFIJO_COBRO_AUTORIZADO}%'
       AND (
@@ -84,7 +91,8 @@ cerrados AS (
     SET estado = 'expirado'
     FROM vencidos v
     WHERE p.id = v.id
-    RETURNING p.id, v.concepto, v.referencia_id, v.estado AS estado_anterior
+    RETURNING p.id, v.concepto, v.referencia_tipo, v.referencia_id,
+              v.estado AS estado_anterior
 ),
 solicitudes_cerradas AS (
     UPDATE solicitudes_planes s
@@ -95,6 +103,7 @@ solicitudes_cerradas AS (
         END
     FROM cerrados c
     WHERE c.concepto = 'membresia'
+      AND c.referencia_tipo = '{REFERENCIA_SOLICITUD_PLAN}'
       AND s.id = c.referencia_id
       AND s.estado IN ('iniciado', 'pending')
     RETURNING s.id
@@ -130,12 +139,13 @@ SELECT
              OR (concepto = 'bazar' AND created_at <= now() - interval '{MINUTOS_BAZAR} minutes'))))) AS pagos,
   (SELECT count(*) FROM solicitudes_planes s
    JOIN pagos p ON p.referencia_id = s.id AND p.concepto = 'membresia'
-   WHERE (p.estado = 'iniciado'
-          AND p.created_at <= now() - interval '{MINUTOS_GUARD_MEMBRESIA} minutes'
-          AND s.estado = 'iniciado')
-      OR (p.estado IN ('pendiente', 'en_proceso')
-          AND p.created_at <= now() - interval '{MINUTOS_MEMBRESIA} minutes'
-          AND s.estado = 'pending')) AS solicitudes,
+   WHERE p.referencia_tipo = '{REFERENCIA_SOLICITUD_PLAN}'
+     AND ((p.estado = 'iniciado'
+           AND p.created_at <= now() - interval '{MINUTOS_GUARD_MEMBRESIA} minutes'
+           AND s.estado = 'iniciado')
+       OR (p.estado IN ('pendiente', 'en_proceso')
+           AND p.created_at <= now() - interval '{MINUTOS_MEMBRESIA} minutes'
+           AND s.estado = 'pending'))) AS solicitudes,
   (SELECT count(*) FROM pedidos pe
    JOIN pagos p ON p.referencia_id = pe.id AND p.concepto = 'bazar'
    WHERE p.estado IN ('pendiente', 'en_proceso')
