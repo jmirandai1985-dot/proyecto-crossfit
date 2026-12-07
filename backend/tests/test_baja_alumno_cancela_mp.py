@@ -29,8 +29,11 @@ Cómo se mockea MP:
     cd backend; $env:ENVIRONMENT='test'
     py -3.12 -m pytest tests/test_baja_alumno_cancela_mp.py -q
 """
+import hashlib
+import hmac
 import json
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +47,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.api.v1 import mp_webhook as api_mp                        # noqa: E402
+from app.core.config import settings                              # noqa: E402
 from app.core.security import create_access_token                 # noqa: E402
 from app.utils.santiago import fin_del_dia_chile, hoy_santiago    # noqa: E402
 
@@ -53,6 +57,27 @@ RUTA_REGISTRO = "/api/v1/alumnos/registro/alumno-nuevo"
 
 # Respuestas del cliente httpx del WEBHOOK (por path). El test las reescribe.
 RESPUESTAS = {}
+
+
+def _firmar_aviso(data_id: str) -> dict:
+    """Headers `x-signature` + `x-request-id` con la firma REAL (como MP).
+
+    Mismo helper (y mismo manifest) que `tests/test_cobro_monto_distinto_integracion.py`
+    y `tests/test_mp_webhook_suscripciones_integracion.py`:
+
+        id:<data.id>;request-id:<x-request-id>;ts:<ts>;
+
+    firmado con HMAC-SHA256 y `MERCADOPAGO_WEBHOOK_SECRET` del entorno (NUNCA
+    literal en el test). El validador del backend NO se parchea: sin firma válida
+    el webhook responde 401.
+    """
+    secreto = (settings.MERCADOPAGO_WEBHOOK_SECRET or "").strip()
+    assert secreto, "MERCADOPAGO_WEBHOOK_SECRET vacío: no se puede firmar el aviso"
+    ts = int(time.time())
+    request_id = f"req-{uuid.uuid4().hex[:16]}"
+    manifest = f"id:{data_id};request-id:{request_id};ts:{ts};"
+    firma = hmac.new(secreto.encode(), manifest.encode(), hashlib.sha256).hexdigest()
+    return {"x-signature": f"ts={ts},v1={firma}", "x-request-id": request_id}
 
 
 @pytest.fixture(scope="module")
@@ -403,7 +428,8 @@ def test_el_webhook_cancelled_despues_de_la_baja_no_reactiva(
     respuesta = cliente.post(
         f"/api/v1/mp/webhook?type=subscription_preapproval&data.id={preapproval_id}",
         json={"id": f"notif-{preapproval_id}", "type": "subscription_preapproval",
-              "data": {"id": preapproval_id}})
+              "data": {"id": preapproval_id}},
+        headers=_firmar_aviso(preapproval_id))
 
     assert respuesta.status_code == 200, respuesta.text
     fila = _usuario(db, escenario["alumno"])

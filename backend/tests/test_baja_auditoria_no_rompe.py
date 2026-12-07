@@ -256,6 +256,10 @@ class _UsuarioFalso:
         self.rol = rol
         self.estado = "activo"
         self.activo = True
+        # Baja DIFERIDA (migración 097): `eliminar_usuario` la consulta para no
+        # repetir una baja ya programada. `None` = no hay baja programada, así que
+        # el endpoint sigue y aplica la baja inmediata (lo que este test mide).
+        self.baja_programada_en = None
 
 
 class _SesionBaja(SesionFalsa):
@@ -284,6 +288,14 @@ class _SesionBaja(SesionFalsa):
 
     def first(self):
         return self.usuario
+
+    def scalar(self):
+        """`_fin_de_acceso_vigente` pide `MAX(fecha_expiracion)`.
+
+        `None` = el alumno no tiene un plan que dé acceso hoy ⇒ baja inmediata,
+        que es exactamente lo que mide este archivo.
+        """
+        return None
 
     def add(self, obj):
         self.auditorias.append(obj)
