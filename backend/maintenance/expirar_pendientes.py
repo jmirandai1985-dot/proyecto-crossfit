@@ -48,6 +48,16 @@ import sys
 MINUTOS_GUARD_MEMBRESIA = 5
 MINUTOS_MEMBRESIA = 30
 MINUTOS_BAZAR = 30
+
+# Cobros AUTOMÁTICOS de Mercado Pago (`pagos.external_reference = 'ap:<id>'`): NO se
+# expiran por tiempo. Su estado real se consulta a las 24 h en
+# `maintenance/resolver_cobros_en_proceso`; expirarlos acá los sacaba de
+# `en_proceso` ANTES de que ese job los pudiera ver (y el cobro se resolvía recién
+# cuando MP confirmaba). Espejo exacto de
+# `app/services/suscripciones_mp.PREFIJO_COBRO_AUTORIZADO` y del criterio de
+# `app/services/pagos.py` (`es_cobro_automatico`): este módulo habla con la base por
+# `psql` y NO importa `app/` a propósito.
+PREFIJO_COBRO_AUTORIZADO = "ap:"
 COMENTARIO_EXPIRADA = f"Expirada: pago online no completado en {MINUTOS_MEMBRESIA} min"
 COMENTARIO_EXPIRADA_INTENTO = (
     "Expirada: intento de pago no completado en "
@@ -58,7 +68,8 @@ SQL_EXPIRAR = f"""
 WITH vencidos AS (
     SELECT id, concepto, referencia_id, estado
     FROM pagos
-    WHERE (
+    WHERE external_reference NOT LIKE '{PREFIJO_COBRO_AUTORIZADO}%'
+      AND (
         (estado = 'iniciado' AND concepto = 'membresia'
          AND created_at <= now() - interval '{MINUTOS_GUARD_MEMBRESIA} minutes')
         OR (estado IN ('pendiente', 'en_proceso')
@@ -111,11 +122,12 @@ WHERE pr.id = s.producto_id;
 SQL_CONTEO = f"""
 SELECT
   (SELECT count(*) FROM pagos
-   WHERE (estado = 'iniciado' AND concepto = 'membresia'
-          AND created_at <= now() - interval '{MINUTOS_GUARD_MEMBRESIA} minutes')
-      OR (estado IN ('pendiente', 'en_proceso')
-          AND ((concepto = 'membresia' AND created_at <= now() - interval '{MINUTOS_MEMBRESIA} minutes')
-            OR (concepto = 'bazar' AND created_at <= now() - interval '{MINUTOS_BAZAR} minutes')))) AS pagos,
+   WHERE external_reference NOT LIKE '{PREFIJO_COBRO_AUTORIZADO}%'
+     AND ((estado = 'iniciado' AND concepto = 'membresia'
+           AND created_at <= now() - interval '{MINUTOS_GUARD_MEMBRESIA} minutes')
+       OR (estado IN ('pendiente', 'en_proceso')
+           AND ((concepto = 'membresia' AND created_at <= now() - interval '{MINUTOS_MEMBRESIA} minutes')
+             OR (concepto = 'bazar' AND created_at <= now() - interval '{MINUTOS_BAZAR} minutes'))))) AS pagos,
   (SELECT count(*) FROM solicitudes_planes s
    JOIN pagos p ON p.referencia_id = s.id AND p.concepto = 'membresia'
    WHERE (p.estado = 'iniciado'

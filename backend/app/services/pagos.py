@@ -42,6 +42,7 @@ from app.services import beneficios_service as beneficios
 from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
 from app.services import referidos_service as referidos
+from app.services import suscripciones_mp
 from app.services.notificaciones_panel import (notificar_admins_del_tenant,
                                                notificar_alumno)
 from app.utils.santiago import ahora_santiago
@@ -50,6 +51,25 @@ logger = logging.getLogger(__name__)
 
 CONCEPTO_MEMBRESIA = "membresia"
 CONCEPTO_BAZAR = "bazar"
+
+# ── Cobros AUTOMÁTICOS de Mercado Pago (`external_reference = 'ap:<id>'`) ────
+# Un cobro recurrente NO se expira por tiempo: MP puede avisar `processed` sin el
+# objeto de pago y el estado REAL se consulta después, a las 24 h
+# (`maintenance/resolver_cobros_en_proceso`). Expirarlo a los 30 min lo dejaba en
+# `expirado` antes de que ese job lo pudiera ver (y su renovación/caja se aplican
+# recién cuando MP confirma). El prefijo es el MISMO que usa
+# `services/suscripciones_mp.referencia_de_cobro`: no se duplica.
+PREFIJO_COBRO_AUTORIZADO = suscripciones_mp.PREFIJO_COBRO_AUTORIZADO
+
+
+def es_cobro_automatico(pago) -> bool:
+    """¿Es un cobro automático de MP? (`pagos.external_reference = 'ap:<id>'`).
+
+    Puro (sin DB): sirve tanto para `pago_vencido` como para el CAS de
+    `expirar_pendientes`. Los cobros automáticos NO vencen por tiempo.
+    """
+    return str(getattr(pago, "external_reference", "") or "").startswith(
+        PREFIJO_COBRO_AUTORIZADO)
 
 # ── Cuándo se cierra un cobro ABANDONADO ─────────────────────────────────────
 # Hay dos abandonos distintos y este módulo los trata distinto a propósito:
@@ -1346,6 +1366,12 @@ def pago_vencido(pago, *, ahora, minutos_bazar: int = MINUTOS_BAZAR,
     """
     if pago.created_at is None:
         return False
+    if es_cobro_automatico(pago):
+        # Un cobro recurrente de MP no vence por tiempo: lo resuelve
+        # `maintenance/resolver_cobros_en_proceso` a las 24 h consultando el estado
+        # real (y, si MP nunca confirma, queda `en_proceso` y el job lo reporta como
+        # `sin_resultado`). Expirarlo acá le cortaba el pago al job.
+        return False
     if pago.concepto == CONCEPTO_BAZAR:
         return pago.created_at <= ahora - timedelta(minutes=minutos_bazar)
     if pago.concepto == CONCEPTO_MEMBRESIA:
@@ -1398,10 +1424,14 @@ def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
 
         estado_anterior = pago.estado
         # CAS: si el webhook lo aprobó mientras recorríamos la lista, no se toca.
+        # Y los cobros AUTOMÁTICOS (`ap:%`) quedan afuera otra vez: el listado pudo
+        # traerlos antes del chequeo de `pago_vencido` (defensa en profundidad con
+        # el SQL de `maintenance/expirar_pendientes.py`).
         cerrado = db.execute(
             update(Pago)
             .where(Pago.id == pago.id)
             .where(Pago.estado.in_(("iniciado", "pendiente", "en_proceso")))
+            .where(~Pago.external_reference.like(f"{PREFIJO_COBRO_AUTORIZADO}%"))
             .values(estado="expirado")
         )
         if cerrado.rowcount == 0:
