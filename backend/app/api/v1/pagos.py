@@ -6,6 +6,9 @@ Endpoints de pago online (Mercado Pago Checkout Pro).
 | GET | `/pagos/disponibilidad` | autenticado | ¿se muestra el botón? (`MERCADOPAGO_HABILITADO` + credenciales) |
 | POST | `/pagos/membresia` | alumno con acceso completo | solicitud + pago + `init_point` |
 | POST | `/pagos/bazar` | alumno con acceso completo | pedido (reserva stock) + pago + `init_point` |
+| GET | `/pagos/mi-cobro-automatico` | alumno dueño | estado de SU cobro automático (`null` si no tiene) |
+| POST | `/pagos/mi-cobro-automatico/cancelar` | alumno dueño | cancela SU cobro automático en MP (no toca el acceso) |
+
 | GET | `/pagos/{id}` | dueño o staff del box | estado del cobro + si ya se aplicó (polling del retorno) |
 | POST | `/pagos/{id}/cancelar` | dueño del pago o admin | cierra el checkout ABANDONADO (`pendiente`/`en_proceso`) |
 | POST | `/pagos/webhook/mercadopago` | NADIE (público, firmado) | el estado real del pago |
@@ -31,6 +34,9 @@ from app.core.rate_limit import LIMIT_CRITICO, LIMIT_WEBHOOK_MP, limiter
 from app.db.database import get_db
 from app.models.pago import Pago
 from app.models.pago import PagoEvento  # noqa: F401  (tipo del evento del webhook)
+from app.models.plan import Plan
+from app.models.suscripcion import Suscripcion
+from app.services.auditoria_service import registrar_auditoria
 from app.schemas.pago import (
     PagoBazarRequest, PagoCreacionResponse, PagoDisponibleResponse,
     PagoEstadoResponse, PagoMembresiaRequest, SuscripcionMpRequest,
@@ -169,6 +175,208 @@ def suscribirse_con_mercadopago(
             detail=("Mercado Pago no respondió al crear la suscripción. "
                     "Vuelve a intentarlo en unos minutos."),
         )
+
+
+# ── Cobro automático del ALUMNO: verlo y cancelarlo ─────────────────────────
+# Estados con cobro automático VIVO: `activo` (cobra el mes siguiente), `vencido`
+# (MP todavía puede reintentar/renovar) y `pendiente` (el `preapproval` YA existe en
+# Mercado Pago: es un débito autorizado que todavía no cobró). Mismo criterio que
+# `api/v1/usuarios.ESTADOS_CON_COBRO_AUTOMATICO`.
+ESTADOS_CON_COBRO_AUTOMATICO = ("activo", "vencido", "pendiente")
+
+
+def _exigir_alumno(current_user: dict) -> int:
+    """`usuario_id` del token si el rol es `alumno`; 403 con el motivo si no.
+
+    El cobro automático es del ALUMNO (hallazgo #29): el staff activa planes por el
+    panel y no tiene un `preapproval` propio que mirar ni cancelar.
+    """
+    if _rol_de(current_user) != "alumno":
+        logger.info(
+            "Cobro automático del alumno: rechazado el usuario %s con rol %r",
+            current_user.get("usuario_id"), _rol_de(current_user))
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=MENSAJE_SOLO_ALUMNOS)
+    return current_user["usuario_id"]
+
+
+def _suscripcion_recurrente_viva(db: Session, tenant_id: int, usuario_id: int):
+    """La suscripción con cobro automático VIVO del alumno (la más nueva) o `None`."""
+    return (
+        db.query(Suscripcion)
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == usuario_id,
+            Suscripcion.mp_preapproval_id.isnot(None),
+            Suscripcion.estado.in_(ESTADOS_CON_COBRO_AUTOMATICO),
+        )
+        .order_by(Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc())
+        .first()
+    )
+
+
+def _cobro_automatico_publico(db: Session, suscripcion) -> dict:
+    """Lo que ve el alumno de su cobro automático (sin credenciales ni modo de MP)."""
+    plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
+    mp_estado = str(suscripcion.mp_estado or "").strip().lower()
+    preapproval_id = (suscripcion.mp_preapproval_id or "").strip()
+    return {
+        "suscripcion_id": suscripcion.id,
+        "estado": str(getattr(suscripcion.estado, "value", suscripcion.estado)),
+        "plan_id": suscripcion.plan_id,
+        "plan_nombre": plan.nombre if plan is not None else None,
+        "monto_clp": plan.precio_clp if plan is not None else None,
+        "fecha_expiracion": suscripcion.fecha_expiracion,
+        "mp_estado": suscripcion.mp_estado,
+        # MP ya lo canceló/pausó (o no hay `preapproval`): no hay botón que ofrecer.
+        "puede_cancelar": (bool(preapproval_id)
+                           and mp_estado not in suscripciones_mp.MP_ESTADOS_INACTIVA),
+    }
+
+
+def mi_cobro_automatico_del_alumno(db: Session, current_user: dict):
+    """El cobro automático del alumno del token (`None` si no tiene)."""
+    usuario_id = _exigir_alumno(current_user)
+    suscripcion = _suscripcion_recurrente_viva(
+        db, current_user["tenant_id"], usuario_id)
+    if suscripcion is None:
+        return None
+    return _cobro_automatico_publico(db, suscripcion)
+
+
+def cancelar_cobro_automatico_del_alumno(db: Session, current_user: dict,
+                                         suscripcion_id: Optional[int] = None) -> dict:
+    """Cancela en Mercado Pago el cobro automático del ALUMNO dueño (no del staff).
+
+    `suscripcion_id` es opcional: sin él se cancela el cobro automático VIVO del
+    token. Con él se valida la PROPIEDAD: una suscripción de OTRO alumno del box
+    responde **403**, y una de otro box (o inexistente) **404** — así no se filtra
+    la existencia de filas de otros tenants.
+
+    Misma lógica que el endpoint del admin (`POST /suscripciones/{id}/cancelar-recurrente`):
+    **Mercado Pago PRIMERO** y, si no confirma, la base queda SIN CAMBIOS. No toca
+    `suscripciones.estado` (lo escribe el webhook `cancelled`) ni el acceso: el
+    alumno conserva el periodo que ya pagó.
+    """
+    usuario_id = _exigir_alumno(current_user)
+    tenant_id = current_user["tenant_id"]
+
+    if suscripcion_id is None:
+        suscripcion = _suscripcion_recurrente_viva(db, tenant_id, usuario_id)
+        if suscripcion is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No tienes un cobro automático activo.")
+    else:
+        suscripcion = (
+            db.query(Suscripcion)
+            .filter(Suscripcion.id == suscripcion_id,
+                    Suscripcion.tenant_id == tenant_id)
+            .first()
+        )
+        if suscripcion is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Suscripción no encontrada")
+        if suscripcion.usuario_id != usuario_id:
+            logger.info(
+                "Cobro automático: el alumno %s intentó cancelar la suscripción %s "
+                "de otro alumno (%s)", usuario_id, suscripcion.id,
+                suscripcion.usuario_id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esa suscripción es de otro alumno: no puedes cancelarla.")
+
+    preapproval_id = (suscripcion.mp_preapproval_id or "").strip()
+    if not preapproval_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Esta suscripción no tiene cobro automático de Mercado Pago: "
+                    "no hay nada que cancelar."))
+
+    try:
+        datos_mp = mp.cancelar_preapproval(preapproval_id)
+    except mp.PagoOnlineNoDisponible:
+        logger.warning(
+            "MP no disponible al cancelar el cobro automático de la suscripción %s "
+            "(alumno %s)", suscripcion.id, usuario_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=("Mercado Pago no está disponible ahora. El cobro automático NO "
+                    "se canceló y no se te descontó nada."),
+        )
+    except mp.ErrorMercadoPago as error:
+        logger.warning(
+            "MP: no se pudo cancelar el cobro automático de la suscripción %s "
+            "(alumno %s): %s", suscripcion.id, usuario_id, error)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=("Mercado Pago no confirmó la cancelación. El cobro automático "
+                    "NO se canceló y no se te descontó nada."),
+        )
+
+    # Auditoría best-effort: NUNCA rompe la respuesta (ni deshace lo de MP).
+    try:
+        registrar_auditoria(
+            db,
+            tenant_id=tenant_id,
+            usuario_id=usuario_id,
+            accion="UPDATE",
+            entidad="suscripcion",
+            entidad_id=suscripcion.id,
+            detalle={
+                "accion": "cancelar_recurrente",
+                "origen": "alumno",
+                "usuario_id": suscripcion.usuario_id,
+                "mp_preapproval_id": preapproval_id,
+                "mp_estado": (datos_mp or {}).get("status"),
+                "nota": ("el propio alumno canceló el cobro automático; conserva su "
+                         "acceso hasta el fin del periodo pagado"),
+            },
+        )
+    except Exception as error:  # noqa: BLE001 — best-effort
+        logger.warning(
+            "No se pudo auditar la cancelación del cobro automático de la "
+            "suscripción %s (alumno %s): %s", suscripcion.id, usuario_id, error)
+
+    return {
+        "ok": True,
+        "mensaje": "Cobro automático cancelado en Mercado Pago",
+        "suscripcion_id": suscripcion.id,
+        "mp_preapproval_id": preapproval_id,
+        "mp_estado": (datos_mp or {}).get("status"),
+    }
+
+
+@router.get("/mi-cobro-automatico")
+def mi_cobro_automatico(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """El cobro automático del alumno del token. `null` si no tiene.
+
+    Lo usa la pantalla de Solicitar plan para mostrar "Activo" y el botón de
+    cancelar. `GET /pagos/{pago_id}` NO sirve para esto: acá es una SUSCRIPCIÓN, no
+    un pago. Va declarada ANTES de `/{pago_id}` por el orden de rutas de FastAPI
+    (si no, "mi-cobro-automatico" se leería como un `pago_id`).
+    """
+    return mi_cobro_automatico_del_alumno(db, current_user)
+
+
+@router.post("/mi-cobro-automatico/cancelar")
+@limiter.limit(LIMIT_CRITICO)
+def cancelar_mi_cobro_automatico(
+    request: Request,
+    suscripcion_id: Optional[int] = Query(
+        None,
+        description=("Suscripción a cancelar. Sin él, la del cobro automático vivo "
+                     "del alumno del token.")),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Cancela el cobro automático del alumno DUEÑO de la suscripción (si no, 403)."""
+    return cancelar_cobro_automatico_del_alumno(
+        db, current_user, suscripcion_id=suscripcion_id)
 
 
 @router.post("/bazar", response_model=PagoCreacionResponse)
