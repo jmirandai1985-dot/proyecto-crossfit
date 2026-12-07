@@ -255,7 +255,13 @@ def resolver_cobros_en_proceso(db: Session, *, ahora: Optional[datetime] = None,
     avisos_marcados = 0
     for pago_id in avisos:
         pago = db.query(Pago).filter(Pago.id == pago_id).first()
-        if pago is None:
+        # Mismo control que la sección 3: entre la consulta a MP y este aviso, el
+        # webhook pudo APROBAR el cobro. Avisar "NO se acreditó nada" sería falso y
+        # la marca quedaría puesta (el pago ya no está `en_proceso`).
+        if pago is None or pago.estado != "en_proceso":
+            logger.info(
+                "Resolución en_proceso: el pago #%s ya no está en_proceso (%r); no se "
+                "avisa", pago_id, None if pago is None else pago.estado)
             continue
         try:
             creados = notificaciones_panel.notificar_admins_del_tenant(
