@@ -1381,6 +1381,10 @@ RESULTADO_MONTO_NO_COINCIDE = "monto_no_coincide"
 # `tipo` del aviso en la campana del admin. `notificaciones.tipo` es VARCHAR(20):
 # `monto_no_coincide` (17) entra; `pago_monto_no_coincide` (21) NO entraría.
 TIPO_AVISO_ADMIN_MONTO_NO_COINCIDE = "monto_no_coincide"
+# `tipo` del aviso de ADMIN cuando un cobro recurrente es RECHAZADO por MP. Antes
+# sólo se avisaba al ALUMNO, así que el box no se enteraba de un débito rebotando.
+# `notificaciones.tipo` es VARCHAR(20): `cobro_rech_admin` (16) entra.
+TIPO_AVISO_ADMIN_COBRO_RECHAZADO = "cobro_rech_admin"
 
 # ── Interruptor del COBRO AUTOMÁTICO (decisión de negocio 2026-11-26) ─────────
 # `POST /pagos/suscripcion` crea un `preapproval` de Mercado Pago: el alumno
@@ -1845,6 +1849,34 @@ def _avisar_cobro_rechazado(db: Session, pago: Pago,
                    "revisa tu medio de pago en la app.")
         _avisar_alumno(db, usuario=usuario, tipo=TIPO_AVISO_COBRO_RECHAZADO,
                        mensaje=mensaje, nombre_plan=nombre_plan)
+
+        # ── Aviso a los ADMINS del box ──────────────────────────────────────
+        # Mismo mecanismo que `_avisar_admin_monto_no_coincide`: un cobro
+        # recurrente que rebota NO se veía en ningún lado del panel y el admin se
+        # enteraba recién cuando el alumno perdía el acceso. Best-effort: un aviso
+        # NUNCA puede tumbar el cobro.
+        try:
+            nombre_alumno = (getattr(usuario, "nombre", None) or "Un alumno")
+            monto_txt = _monto_texto(getattr(pago, "monto_clp", None))
+            fecha_txt = (_fecha_texto(getattr(pago, "created_at", None))
+                         or _fecha_texto(ahora_santiago()) or "?")
+            mensaje_admin = (
+                f"⚠️ Cobro recurrente RECHAZADO: {nombre_alumno} no pudo pagar el "
+                f"plan {nombre_plan} ({monto_txt}) el {fecha_txt}. Mercado Pago "
+                "reintentará solo; revisa el medio de pago del alumno si se repite.")
+            creados = notificar_admins_del_tenant(
+                db, suscripcion.tenant_id, TIPO_AVISO_ADMIN_COBRO_RECHAZADO,
+                mensaje_admin)
+            logger.info(
+                "MP suscripciones: cobro rechazado del pago %s avisado a %s "
+                "admin(es) del box %s",
+                getattr(pago, "external_reference", "?"), creados,
+                suscripcion.tenant_id)
+        except Exception as error:  # pragma: no cover - best-effort
+            logger.warning(
+                "MP suscripciones: no se pudo avisar a los admin(es) del cobro "
+                "rechazado %s: %s",
+                getattr(pago, "external_reference", "?"), error)
     except Exception as error:  # pragma: no cover - best-effort
         logger.warning("MP suscripciones: aviso del cobro %s omitido: %s",
                        getattr(pago, "external_reference", "?"), error)
