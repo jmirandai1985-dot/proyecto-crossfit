@@ -410,16 +410,20 @@ def crear_preapproval(*, suscripcion_id: int, motivo: str, email: str,
         respuesta = sdk.preapproval().create(preapproval,
                                              request_options=_opciones_request())
     except Exception as error:  # el SDK puede levantar sus propias excepciones
-        logger.warning("MP: fallo al crear el preapproval de la suscripción %s: %s",
-                       suscripcion_id, type(error).__name__)
+        logger.warning(
+            "MP: fallo al crear el preapproval de la suscripción %s: %s — %s",
+            suscripcion_id, type(error).__name__, str(error)
+        )
         raise ErrorMercadoPago("No se pudo crear la suscripción en Mercado Pago") from error
 
     estado_http = respuesta.get("status") if isinstance(respuesta, dict) else None
     datos = (respuesta or {}).get("response") or {}
     if estado_http not in (200, 201) or not datos.get("id"):
-        logger.warning("MP: respuesta inesperada al crear el preapproval de la "
-                       "suscripción %s (status=%s): %s", suscripcion_id,
-                       estado_http, _motivo_mp(datos))
+        logger.warning(
+            "MP: respuesta inesperada al crear el preapproval de la suscripción %s "
+            "(status=%s): %s | body_completo=%r",
+            suscripcion_id, estado_http, _motivo_mp(datos), datos
+        )
         raise ErrorMercadoPago("Mercado Pago rechazó la creación de la suscripción")
 
     preapproval_id = str(datos["id"])
