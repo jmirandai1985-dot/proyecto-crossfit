@@ -763,7 +763,6 @@ const SolicitarPlan = () => {
                                     </div>
                                 </div>
                                 <div className="mt-3 flex flex-wrap gap-2">
-                                    <span className="rounded-full border border-[#2A2927] bg-[#141413] px-2.5 py-1 text-[11px] font-semibold text-[#A8A6A1]"><span className="text-[#6FCF6F]">✓</span> Sin comprobante</span>
                                     <span className="rounded-full border border-[#2A2927] bg-[#141413] px-2.5 py-1 text-[11px] font-semibold text-[#A8A6A1]"><span className="text-[#6FCF6F]">✓</span> Débito, crédito o saldo</span>
                                     <span className="rounded-full border border-[#2A2927] bg-[#141413] px-2.5 py-1 text-[11px] font-semibold text-[#A8A6A1]"><span className="text-[#6FCF6F]">✓</span> Activación automática</span>
                                 </div>
@@ -793,6 +792,28 @@ const SolicitarPlan = () => {
                                                 </span>
                                             </span>
                                         </label>
+                                        {pagarAutomatico && (
+                                            <div
+                                                className="mt-3 rounded-lg border border-[#E0B83C33] bg-[#1C1B1A] px-3 py-2.5 text-xs text-[#E0B83C]"
+                                                data-testid="aviso-email-preapproval"
+                                            >
+                                                <p className="mb-2 font-semibold">🔁 Cómo activar el cobro automático</p>
+                                                <ol className="list-decimal list-inside space-y-1 text-[#C8C5BF]">
+                                                    <li>Haz clic en "Suscribirme" aquí abajo.</li>
+                                                    <li>Inicia sesión en Mercado Pago con tu cuenta. Si no tienes, créala gratis en{' '}
+                                                        <a href="https://www.mercadopago.cl" target="_blank" rel="noopener noreferrer"
+                                                            className="underline text-[#E0B83C]">mercadopago.cl</a>.
+                                                    </li>
+                                                    <li>Elige tu tarjeta o saldo disponible y autoriza el cobro mensual.</li>
+                                                    <li>Podrás cancelarlo aquí mismo cuando quieras.</li>
+                                                </ol>
+                                                <p className="mt-2.5 rounded border border-[#E0B83C55] bg-[#1A1500] px-2.5 py-2 text-[#E0B83C]">
+                                                    <span className="font-bold">⚠ Requisito:</span>{' '}
+                                                    el correo de tu cuenta MP debe ser{' '}
+                                                    <span className="font-semibold">{perfil?.correo}</span>.
+                                                </p>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
                                 <button type="button"
