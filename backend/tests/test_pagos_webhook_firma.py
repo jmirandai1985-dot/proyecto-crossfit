@@ -36,6 +36,7 @@ from app.core.config import settings                            # noqa: E402
 from app.core.dependencies import require_full_access           # noqa: E402
 from app.core.rate_limit import limiter                          # noqa: E402
 from app.db.database import get_db                               # noqa: E402
+from app.services import suscripciones_mp                        # noqa: E402
 
 SECRETO = "secreto-de-prueba"
 
@@ -46,6 +47,25 @@ class _Nested:
 
     def __exit__(self, *_):
         return False
+
+
+class _ConsultaFalsa:
+    """Encadenable de mentira para `db.query(X).filter(...).first()` → None."""
+
+    def filter(self, *_a, **_k):
+        return self
+
+    def join(self, *_a, **_k):
+        return self
+
+    def order_by(self, *_a, **_k):
+        return self
+
+    def first(self):
+        return None
+
+    def all(self):
+        return []
 
 
 class _SesionFalsa:
@@ -71,6 +91,12 @@ class _SesionFalsa:
 
     def rollback(self):
         pass
+
+    def query(self, *_args, **_kwargs):
+        """`pagar_membresia` busca el plan para el chequeo de certificado:
+        `query(Plan).filter(...).first()`. Sin plan (None) el chequeo es no-op y
+        el endpoint llega al fail-fast de la pasarela (503)."""
+        return _ConsultaFalsa()
 
 
 def _app(sesion):
@@ -129,7 +155,14 @@ def test_habilitado_sin_access_token_tambien_es_503(monkeypatch):
 def test_disponibilidad_refleja_el_interruptor(apagado):
     respuesta = _app(_SesionFalsa()).get("/api/v1/pagos/disponibilidad")
     assert respuesta.status_code == 200
-    assert respuesta.json() == {"habilitado": False}
+    # El endpoint publica DOS flags: si se puede pagar y si el cobro recurrente
+    # está habilitado (la pantalla lo usa para mostrar/ocultar la casilla). Con
+    # la pasarela apagada ambos reflejan el estado real (fail-closed => False).
+    assert respuesta.json() == {
+        "habilitado": False,
+        "suscripcion_recurrente_habilitada":
+            suscripciones_mp.suscripcion_recurrente_habilitada(),
+    }
 
 
 

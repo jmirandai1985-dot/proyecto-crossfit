@@ -189,7 +189,9 @@ class _Pagos:
         self.respuesta = respuesta
         self.pedidos = []
 
-    def get(self, payment_id):
+    def get(self, payment_id, request_options=None):
+        # `leer_pago` llama `payment().get(id, request_options=...)` igual que el SDK
+        # real; el doble tiene que aceptar el kwarg o revienta con TypeError.
         self.pedidos.append(payment_id)
         return self.respuesta
 
