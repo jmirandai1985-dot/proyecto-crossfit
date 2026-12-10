@@ -66,8 +66,8 @@ class _SMTPFalso:
         cls.cortes, cls.error = cortes, error
         cls.abiertas, cls.enviados = 0, []
 
-    def __init__(self, host, port):
-        self.host, self.port = host, port
+    def __init__(self, host, port, timeout=None):
+        self.host, self.port, self.timeout = host, port, timeout
         type(self).abiertas += 1
         self.numero = type(self).abiertas
 
@@ -328,3 +328,24 @@ def test_la_campana_de_fidelizacion_espacia_por_alumno(entorno_real, registro, m
     assert enviados == ["a@example.com", "b@example.com"]
     assert resumen["omitidos_sin_historial"] == ["c@example.com"]
     assert registro.dormido == [email_service.PAUSA_RAFAGA_S] * 2
+
+
+# ── 4) Timeout de conexión: falla rápido, sin propagar, y la tanda sigue ─────
+def test_timeout_en_la_conexion_smtp_no_propaga_y_queda_fallido(
+        entorno_real, registro, monkeypatch):
+    """Si `SMTP_SSL` lanza `TimeoutError` (Gmail no responde), `_enviar` devuelve
+    `False`, registra el intento como `fallido` y NO propaga la excepción: la
+    tanda sigue con el siguiente destinatario en vez de colgarse o tumbar el envío.
+    """
+    class _SMTPTimeoutEnConexion:
+        def __init__(self, host, port, timeout=None):
+            raise TimeoutError("timed out conectando a smtp.gmail.com")
+
+    monkeypatch.setattr(email_service.smtplib, "SMTP_SSL", _SMTPTimeoutEnConexion)
+
+    ok = email_service._enviar("alumno@example.com", "Asunto", "<p>hola</p>",
+                               alumno_id=7, tipo="inactividad")
+
+    assert ok is False, "un timeout se trata como correo fallido, no se propaga"
+    assert registro.estados() == ["fallido"]
+    assert "timed out" in registro.filas[0][3]

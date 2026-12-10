@@ -92,6 +92,11 @@ DETALLE_SIMULADO = "EMAIL_MODO=noop: el correo NO se envió (modo prueba)"
 PAUSA_RAFAGA_S = 0.4
 PAUSA_REINTENTO_S = 1.0
 REINTENTOS_CORTE_SMTP = 1
+# Timeout (s) de la conexión SMTP (handshake TLS + login + envío). Sin esto,
+# `smtplib.SMTP_SSL(...)` puede colgarse SIN LÍMITE si Gmail no responde y trabar
+# la petición (o la tanda de activación en segundo plano). Mismo criterio que
+# `maintenance/alertas.py` y `scripts/campana_inactividad_real.py`.
+TIMEOUT_SMTP_S = 20
 
 # ── Tandas del correo de ACTIVACIÓN (FIX 2026-12) ──────────────────────────
 # El padrón de BoxMagic tiene cientos de candidatos (129 en el box de Maipú):
@@ -537,7 +542,8 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
         intentos = max(1, int(REINTENTOS_CORTE_SMTP) + 1)
         for intento in range(1, intentos + 1):
             try:
-                with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+                with smtplib.SMTP_SSL("smtp.gmail.com", 465,
+                                      timeout=TIMEOUT_SMTP_S) as server:
                     server.login(usuario_smtp, clave_smtp)
                     server.send_message(msg)
                 break

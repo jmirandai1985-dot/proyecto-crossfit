@@ -28,8 +28,8 @@ class _SMTPFalso:
 
     ultimo = None
 
-    def __init__(self, host, port):
-        self.host, self.port = host, port
+    def __init__(self, host, port, timeout=None):
+        self.host, self.port, self.timeout = host, port, timeout
         self.enviados = []
 
     def __enter__(self):
