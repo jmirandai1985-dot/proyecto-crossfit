@@ -21,9 +21,10 @@ en el panel ANTES de tener cuenta en el SaaS. Cada candidato se cruza POR CORREO
 
   * si YA hay un `Usuario` con ese correo, la etapa se deduce de SUS columnas (la misma
     lógica de siempre, ver abajo);
-  * si todavía NO hay cuenta, la etapa es `sin_invitar` SIEMPRE: no hay nada que haya
-    pasado con él en el sistema (crear la cuenta es un paso POSTERIOR y aparte, el día
-    de la migración real).
+  * si todavía NO hay cuenta, la etapa es `sin_invitar` (crear la cuenta es un paso
+    POSTERIOR y aparte, el día de la migración real), SALVO que ya se le haya enviado
+    el correo de activación (`correo_migracion_enviado_en` no nulo), en cuyo caso es
+    `correo_enviado`.
 
 Todo se DEDUCE de columnas que ya existen (no hay tabla de etapas que se pueda
 desincronizar del dato real):
@@ -388,8 +389,16 @@ def get_activacion(
     for candidato in candidatos:
         alumno = usuarios.get(candidato.correo)
         if alumno is None:
-            # Todavía no existe la cuenta real: no pasó NADA con él en el sistema.
-            etapa, plan_nombre, hito = "sin_invitar", None, None
+            # Sin cuenta real: si ya se le mandó el correo de activación, la etapa es
+            # `correo_enviado`; si no, `sin_invitar`. El `hito` queda en None a
+            # propósito: un correo recién enviado NO cuenta como "activado hoy"
+            # (la cuenta todavía no se creó). `getattr` tolera fakes de tests viejos
+            # sin la columna.
+            if _como_utc(getattr(candidato, "correo_migracion_enviado_en", None)) is not None:
+                etapa = "correo_enviado"
+            else:
+                etapa = "sin_invitar"
+            plan_nombre, hito = None, None
         else:
             plan_nombre, fecha_plan = planes.get(alumno.id, (None, None))
             etapa = _etapa(alumno, plan_nombre)

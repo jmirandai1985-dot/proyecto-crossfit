@@ -6,7 +6,8 @@ Cubre, SIN BD y SIN red (app mínima con el router REAL de `migracion_boxmagic.p
   * la lista sale del PADRÓN (`candidatos_boxmagic`, grupo 'activacion'), no de
     `usuarios`: los alumnos de prueba del SaaS ya no aparecen si no están en el padrón;
   * el cruce por CORREO con las cuentas reales: un candidato CON cuenta se clasifica
-    con sus datos, uno SIN cuenta queda SIEMPRE en `sin_invitar`;
+    con sus datos; uno SIN cuenta queda en `sin_invitar`, salvo que ya tenga el correo
+    de activación enviado, en cuyo caso es `correo_enviado`;
   * clasificación de las CINCO etapas del embudo y su orden de prioridad;
   * `activado_hoy` con ventana móvil de 24 h (y que "sin hitos" nunca sea True);
   * el resumen agregado (total / por_etapa / activados_hoy) cuadra con las filas;
@@ -49,13 +50,16 @@ class _FilaCandidato:
     """Una fila del PADRÓN (`candidatos_boxmagic`): lo único que arranca la lista."""
 
     def __init__(self, id_, nombre, correo, *, grupo="activacion",
-                 estado_boxmagic="Activo", tenant_id=TENANT):
+                 estado_boxmagic="Activo", tenant_id=TENANT,
+                 correo_migracion_enviado_en=None):
         self.id = id_
         self.tenant_id = tenant_id
         self.nombre = nombre
         self.correo = correo.lower()
         self.estado_boxmagic = estado_boxmagic
         self.grupo = grupo
+        # Marca del correo de activación ya enviado (columna real del padrón).
+        self.correo_migracion_enviado_en = correo_migracion_enviado_en
 
 
 class _FilaUsuario:
@@ -476,4 +480,93 @@ def test_usuario_no_admin_recibe_403(rol):
 
     assert r.status_code == 403, r.text
     assert "administrador" in r.json()["detail"].lower()
+
+
+# ── Correo ya enviado a candidatos SIN cuenta real ───────────────────────────
+def test_sin_cuenta_sin_correo_enviado_es_sin_invitar():
+    """Sin cuenta y SIN correo enviado: sigue `sin_invitar` (1 en el embudo)."""
+    candidatos = [_FilaCandidato(101, "Nuevo", "nuevo@test.com")]
+    cliente = _cliente_con(_SesionFalsa(candidatos=candidatos, usuarios=[]))
+
+    body = cliente.get(RUTA).json()
+    fila = _por_candidato(body)[101]
+
+    assert fila["etapa"] == "sin_invitar"
+    assert body["resumen"]["por_etapa"]["sin_invitar"] == 1
+    assert fila["correo_ya_enviado"] is False
+    assert fila["cuenta_activada"] is False
+
+
+def test_sin_cuenta_con_correo_enviado_es_correo_enviado():
+    """Sin cuenta pero CON correo enviado: la etapa es `correo_enviado` (cuenta en el embudo)."""
+    candidatos = [_FilaCandidato(101, "Invitado", "inv@test.com",
+                                 correo_migracion_enviado_en=RECIEN)]
+    cliente = _cliente_con(_SesionFalsa(candidatos=candidatos, usuarios=[]))
+
+    body = cliente.get(RUTA).json()
+    fila = _por_candidato(body)[101]
+
+    assert fila["etapa"] == "correo_enviado"
+    assert body["resumen"]["por_etapa"]["correo_enviado"] == 1
+    assert body["resumen"]["por_etapa"]["sin_invitar"] == 0
+    assert fila["correo_ya_enviado"] is True
+    assert fila["cuenta_activada"] is False
+
+
+def test_correo_enviado_sin_cuenta_no_cuenta_como_activado_hoy():
+    """El correo recién enviado NO es un hito: `activado_hoy` queda False.
+
+    El envío es de hace 1 h (dentro de la ventana de 24 h): si el `hito` se tomara
+    de `correo_migracion_enviado_en`, esto contaría como "activado hoy". NO debe.
+    """
+    candidatos = [_FilaCandidato(101, "Invitado", "inv@test.com",
+                                 correo_migracion_enviado_en=RECIEN)]
+    cliente = _cliente_con(_SesionFalsa(candidatos=candidatos, usuarios=[]))
+
+    body = cliente.get(RUTA).json()
+
+    assert _por_candidato(body)[101]["activado_hoy"] is False
+    assert body["resumen"]["activados_hoy"] == 0
+
+
+def test_con_cuenta_la_etapa_sale_de_las_columnas_del_usuario():
+    """Con cuenta real la etapa sigue viniendo del `Usuario` (no de la fila del padrón)."""
+    # El CANDIDATO no tiene la marca; la CUENTA sí tiene plan → plan_comprado.
+    candidatos = [_FilaCandidato(101, "Con Cuenta", "cc@test.com")]
+    usuarios = [_FilaUsuario(5, "Con Cuenta", "cc@test.com",
+                             correo_migracion_enviado_en=HACE_DIAS,
+                             cambiar_password_al_login=False,
+                             acepta_tyc_en=HACE_DIAS, acepta_salud_en=HACE_DIAS)]
+    planes = [(_FilaSuscripcion(usuario_id=5, fecha_inicio=HACE_DIAS),
+               _FilaPlan("Mensual"))]
+    cliente = _cliente_con(_SesionFalsa(
+        candidatos=candidatos, usuarios=usuarios, planes=planes))
+
+    fila = _por_candidato(cliente.get(RUTA).json())[101]
+
+    assert fila["etapa"] == "plan_comprado"
+    assert fila["id"] == 5
+    assert fila["cuenta_activada"] is True
+
+
+def test_mezcla_por_etapa_suma_tres_y_trae_las_cinco_claves():
+    """2 sin enviar + 1 enviado (sin cuenta): `por_etapa` suma 3 y trae las CINCO claves."""
+    candidatos = [
+        _FilaCandidato(101, "A", "a@test.com"),
+        _FilaCandidato(102, "B", "b@test.com"),
+        _FilaCandidato(103, "C", "c@test.com",
+                       correo_migracion_enviado_en=RECIEN),
+    ]
+    cliente = _cliente_con(_SesionFalsa(candidatos=candidatos, usuarios=[]))
+
+    resumen = cliente.get(RUTA).json()["resumen"]
+    por_etapa = resumen["por_etapa"]
+
+    assert set(por_etapa.keys()) == set(migracion_boxmagic.ETAPAS)
+    assert sum(por_etapa.values()) == 3
+    assert por_etapa["sin_invitar"] == 2
+    assert por_etapa["correo_enviado"] == 1
+    assert por_etapa["password_cambiada"] == 0
+    assert por_etapa["registro_completo"] == 0
+    assert por_etapa["plan_comprado"] == 0
 
