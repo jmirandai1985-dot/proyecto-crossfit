@@ -164,3 +164,36 @@ def test_ultimo_credito_escapa_el_nombre_del_alumno(monkeypatch):
     html = capturado["html"]
     assert "¡Hola, Ana &lt;b&gt;X&lt;/b&gt; &amp; Co!" in html
     assert "<b>X</b>" not in html
+
+
+# ── Nota para usuarios de iPhone: sale en el HTML y en el texto plano, ────────
+#    sin tocar asunto/título/párrafo/botón ni el link.
+NOTA_IPHONE = (
+    "Si usas iPhone: abre este correo en Safari para activar tu cuenta. "
+    "Despues de entrar, toca Compartir y luego Agregar a pantalla de inicio "
+    "para instalar la app."
+)
+
+
+def test_nota_iphone_en_html_y_texto_plano_sin_tocar_el_resto():
+    asunto, html = email_service.render_email_migracion_boxmagic("Ana", LINK)
+
+    # (a) el HTML trae la nota, con "Si usas iPhone:" en negrita.
+    assert "Si usas iPhone" in html
+    assert "Safari" in html
+    assert "Agregar a pantalla de inicio" in html
+    assert "<strong>Si usas iPhone:</strong>" in html
+
+    # (b) la MISMA nota sale en el texto plano, ANTES del link de activación.
+    texto = email_service._html_a_texto(html)
+    assert NOTA_IPHONE in texto
+    assert texto.index("Si usas iPhone") < texto.index(LINK)
+
+    # (c) el botón/enlace siguen presentes y el link NO cambia.
+    assert ">Activar mi cuenta</a>" in html
+    assert f'href="{LINK}"' in html
+
+    # (d) asunto, título y párrafo originales intactos.
+    assert asunto == ASUNTO
+    assert "Tu cuenta ahora es digital" in html
+    assert CUERPO in html

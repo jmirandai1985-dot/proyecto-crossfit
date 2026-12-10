@@ -362,7 +362,8 @@ def _tenant_de_alumno(alumno_id):
         return None
 
 
-def _template(titulo: str, saludo: str, cuerpo: str, boton_texto: str, boton_url: str) -> str:
+def _template(titulo: str, saludo: str, cuerpo: str, boton_texto: str, boton_url: str,
+             bloque_extra: str = "") -> str:
     """Template visual comun: encabezado de marca, cuerpo motivacional, boton CTA y contacto.
 
     El encabezado NO se arma acá: sale de `encabezado_marca()` (una sola definición).
@@ -379,6 +380,7 @@ def _template(titulo: str, saludo: str, cuerpo: str, boton_texto: str, boton_url
     <h1 style="color:#09090b;font-size:26px;margin:0 0 16px;">{titulo}</h1>
     <p style="color:#3f3f46;font-size:16px;line-height:1.6;">{saludo}</p>
     <p style="color:#3f3f46;font-size:16px;line-height:1.6;">{cuerpo}</p>
+    {bloque_extra}
     <div style="text-align:center;margin:28px 0 8px;">
       <a href="{boton_url}" style="display:inline-block;background-color:#f97316;color:#ffffff;text-decoration:none;padding:14px 32px;border-radius:8px;font-weight:bold;font-size:16px;">{boton_texto}</a>
     </div>
@@ -2234,7 +2236,19 @@ def render_email_migracion_boxmagic(nombre: str, link: str) -> tuple:
         "mantienen sin cambios hasta que se agoten. Despues de activar tu cuenta y "
         "entrar por primera vez te va a aparecer un aviso para instalar la app en "
         "la pantalla principal de tu telefono.")
-    return asunto, _template(titulo, saludo, cuerpo, "Activar mi cuenta", link)
+    # Nota para usuarios de iPhone: va DESPUÉS del párrafo y ANTES del botón, como
+    # caja destacada. Copy aprobado (sin tildes); sin emojis ni íconos. Se pasa a
+    # `_template` por el slot `bloque_extra` para no duplicar la estructura.
+    nota_iphone = (
+        '<div style="background-color:#fff7ed;border:1px solid #fdba74;'
+        'border-radius:8px;padding:12px 14px;color:#7c2d12;font-size:14px;'
+        'line-height:1.55;margin-top:14px;">'
+        '<strong>Si usas iPhone:</strong> abre este correo en Safari para activar '
+        'tu cuenta. Despues de entrar, toca Compartir y luego Agregar a pantalla '
+        'de inicio para instalar la app.'
+        '</div>')
+    return asunto, _template(titulo, saludo, cuerpo, "Activar mi cuenta", link,
+                             bloque_extra=nota_iphone)
 
 
 def enviar_email_migracion_boxmagic(candidato: dict, link: str) -> bool:
