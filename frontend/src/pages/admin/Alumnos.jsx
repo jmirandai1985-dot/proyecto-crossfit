@@ -31,6 +31,8 @@ import {
     paginaValida, rangoMostrado, solicitudConComprobante, suscripcionDeAlumno,
     suscripcionVigente,
 } from '../../utils/alumnos';
+// Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
+import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
 
 
 // `?estado=` que acepta `GET /usuarios/`. La tarjeta "Alumnos Activos" del
@@ -51,10 +53,15 @@ const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
 // Pestañas superiores de la pantalla. La baja de un alumno NO tiene pestaña propia:
 // se hace desde "Alumnos" → Eliminar. (La pestaña "Dar de baja alumno" era un
 // placeholder vacío y se retiró.)
-const PESTANAS = [
+const PESTANAS_TODAS = [
     { id: 'alumnos', texto: 'Alumnos' },
     { id: 'recurrente', texto: 'Pago recurrente' },
 ];
+// Con el cobro recurrente en standby (COBRO_RECURRENTE_ACTIVO=false) la pestaña
+// "Pago recurrente" no se muestra; al reactivarlo vuelve sola.
+const PESTANAS = PESTANAS_TODAS.filter(
+    (p) => COBRO_RECURRENTE_ACTIVO || p.id !== 'recurrente',
+);
 
 const Alumnos = () => {
     const { tenant_id } = useAuth();
@@ -128,6 +135,9 @@ const Alumnos = () => {
         setSearchParams(params, { replace: true });
         setPagina(1);
     };
+    // NOTA (cobro recurrente en standby): `pestana` nace en 'alumnos' y sólo cambia
+    // al hacer clic en una pestaña; como la pestaña 'recurrente' ya no se pinta
+    // (ver PESTANAS), es imposible que quede seleccionada por URL ni por localStorage.
 
     // ── Datos (React Query) ─────────────────────────────────────────────────────
     // El padrón paginado: la página, el tamaño y el término de búsqueda van en la CLAVE
@@ -816,8 +826,11 @@ const Alumnos = () => {
                 </>
                 )}
 
-                {/* ══ Pestaña "Pago recurrente": cobro automático de Mercado Pago ══ */}
-                {pestana === 'recurrente' && <PagoRecurrentePanel habilitado />}
+                {/* ══ Pestaña "Pago recurrente": cobro automático de Mercado Pago ══
+                    En standby (COBRO_RECURRENTE_ACTIVO=false) no se monta. */}
+                {COBRO_RECURRENTE_ACTIVO && pestana === 'recurrente' && (
+                    <PagoRecurrentePanel habilitado />
+                )}
 
                 {showModal && (
                     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
