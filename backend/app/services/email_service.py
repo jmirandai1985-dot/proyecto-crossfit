@@ -1,5 +1,6 @@
 """Servicio de envio de correos via Gmail SMTP (25 funciones)."""
 import os
+import re
 from app.core.urls import url_frontend, en_produccion  # B.2: URLs de correo saneadas
 import logging
 import smtplib
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 # correo (`bloque_contacto`) y en el preview del panel — hay que escaparlo. Se importa con
 # alias porque en este módulo `html` es el nombre de las variables con el cuerpo del correo.
 from html import escape as _escape_html
+from html.parser import HTMLParser
 
 from app.core.config import settings
 
@@ -465,6 +467,119 @@ def _log_seguro(mensaje: str, nivel: str = "error") -> None:
             pass
 
 
+# ── Versión en TEXTO PLANO real de cada correo ───────────────────────────────
+# Antes la parte text/plain de TODOS los correos era un relleno sin contenido ni
+# link: los filtros de spam lo penalizan y quien lee en texto plano no ve el link
+# de activación. Acá se deriva un texto legible del MISMO html de la plantilla, con
+# la librería estándar (sin dependencias nuevas).
+class _HtmlATexto(HTMLParser):
+    """Convierte HTML a texto plano legible (links, saltos; sin style/script/head)."""
+
+    _IGNORAR = {"style", "script", "head"}
+    _BLOQUE = {"br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._partes = []
+        self._saltar = 0
+        self._href = None
+        self._texto_enlace = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self._IGNORAR:
+            self._saltar += 1
+            return
+        if self._saltar:
+            return
+        if tag == "a":
+            self._href = ""
+            for nombre, valor in attrs:
+                if nombre.lower() == "href" and valor:
+                    self._href = valor
+                    break
+            self._texto_enlace = []
+            return
+        if tag == "li":
+            self._partes.append("\n- ")
+            return
+        if tag in self._BLOQUE:
+            self._partes.append("\n")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in self._IGNORAR:
+            if self._saltar:
+                self._saltar -= 1
+            return
+        if self._saltar:
+            return
+        if tag == "a":
+            self._cerrar_enlace()
+            return
+        if tag in self._BLOQUE:
+            self._partes.append("\n")
+
+    def handle_data(self, data):
+        if self._saltar:
+            return
+        if self._href is not None:
+            self._texto_enlace.append(data)
+            return
+        self._partes.append(data)
+
+    def _cerrar_enlace(self):
+        texto = "".join(self._texto_enlace).strip()
+        href = (self._href or "").strip()
+        self._href = None
+        self._texto_enlace = []
+        navegable = href.lower().startswith(("http://", "https://", "mailto:"))
+        if not navegable:
+            # `href` ausente o no navegable (p. ej. javascript:): sólo el texto.
+            if texto:
+                self._partes.append(texto)
+            return
+        if not texto or texto == href:
+            self._partes.append(href)
+        else:
+            self._partes.append(f"{texto}: {href}")
+
+    def texto(self):
+        return "".join(self._partes)
+
+
+def _normalizar_texto_plano(crudo: str) -> str:
+    """Colapsa espacios, deja máximo una línea en blanco seguida y recorta extremos."""
+    texto = crudo.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+    lineas = [re.sub(r"[ \t\f\v]+", " ", linea).strip()
+              for linea in texto.split("\n")]
+    salida = []
+    en_blanco = False
+    for linea in lineas:
+        if linea == "":
+            if en_blanco:
+                continue
+            en_blanco = True
+            salida.append("")
+        else:
+            en_blanco = False
+            salida.append(linea)
+    return "\n".join(salida).strip()
+
+
+def _html_a_texto(html: str) -> str:
+    """Texto plano legible a partir del html del correo. Nunca lanza ("" si falla)."""
+    try:
+        if not html:
+            return ""
+        parser = _HtmlATexto()
+        parser.feed(str(html))
+        parser.close()
+        return _normalizar_texto_plano(parser.texto())
+    except Exception:  # noqa: BLE001 - un correo NUNCA cae por la versión de texto
+        return ""
+
+
 def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, tipo: str = "",
             mes_referencia=None, destinatario_nombre: str = None,
             destinatario_rol: str = None, tenant_id: int = None,
@@ -528,7 +643,8 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
         msg["From"] = f"Urban Training Box <{remitente}>"
         msg["To"] = destinatario
         msg["Subject"] = asunto
-        msg.set_content("Este correo requiere un cliente que soporte HTML.")
+        texto = _html_a_texto(html) or "Este correo requiere un cliente que soporte HTML."
+        msg.set_content(texto)
         msg.add_alternative(html, subtype="html")
 
         # ── Corte del servidor en medio de una ráfaga (FIX 2026-10-27) ──
