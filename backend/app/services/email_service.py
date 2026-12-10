@@ -2274,3 +2274,54 @@ def enviar_email_migracion_boxmagic(candidato: dict, link: str) -> bool:
     logger.info(
         f"[migracion_activacion] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
     return ok
+
+
+# ── "Cargar plan existente" (traspaso desde BoxMagic) ─────────────────────────
+# El alumno ya tenia un plan en el sistema antiguo y el admin se lo carga a mano
+# en la ficha (la plata ya se cobro alla). Este correo es OPCIONAL (por defecto el
+# envio esta APAGADO desde el panel) y el texto es PROVISIONAL (sin tildes, como el
+# correo de activacion): el box lo tiene que aprobar antes de encenderlo.
+def render_email_plan_cargado(nombre: str, plan: str, clases, fecha) -> tuple:
+    """Renderiza (asunto, html) del correo "Tu plan ya esta cargado".
+
+    Fuente UNICA del copy: la usan el envio real (`enviar_email_plan_cargado`) y los
+    tests, asi el alumno recibe exactamente el texto aprobado. Pasa por `_template()`
+    como todos los correos del sistema (encabezado de marca, boton naranja y pie con
+    el contacto del box); no arma su propio HTML.
+
+    `clases=None` = plan ILIMITADO: el cuerpo omite el "te quedan N clases".
+    El nombre y el plan vienen del padron (texto libre): se ESCAPAN antes de
+    insertarlos en el HTML (mismo criterio que `render_email_migracion_boxmagic`).
+    """
+    asunto = "Tu plan ya esta cargado en Urban Training Box"
+    titulo = "Tu plan ya esta cargado"
+    saludo = f"Hola {_escape_html(nombre or '')},"
+    fecha_txt = formatear_fecha_es(fecha)
+    plan_seguro = _escape_html(plan or "")
+    if clases is None:
+        cuerpo = (f"Cargamos tu plan {plan_seguro} en la nueva app. "
+                  f"Vence el {fecha_txt}. Ya puedes reservar tus clases desde la app.")
+    else:
+        cuerpo = (f"Cargamos tu plan {plan_seguro} en la nueva app. "
+                  f"Te quedan {int(clases)} clases y vence el {fecha_txt}. "
+                  f"Ya puedes reservar tus clases desde la app.")
+    url = url_frontend("/login")
+    return asunto, _template(titulo, saludo, cuerpo, "Ir a la app", url)
+
+
+def enviar_email_plan_cargado(nombre: str, correo: str, plan: str, clases, fecha,
+                              alumno_id: int = None, tenant_id: int = None) -> bool:
+    """Manda el correo "Tu plan ya esta cargado" a UN alumno (tipo propio).
+
+    Best-effort: devuelve `True/False` (lo que devuelve `_enviar`) para que el endpoint
+    de "cargar plan existente" informe `correo_enviado` sin que un fallo de correo
+    rompa la carga del plan. Sin correo no se intenta nada (`False`).
+    """
+    if not (correo or "").strip():
+        return False
+    asunto, html = render_email_plan_cargado(nombre, plan, clases, fecha)
+    ok = _enviar(correo, asunto, html, alumno_id=alumno_id, tipo="plan_cargado",
+                 destinatario_nombre=nombre, tenant_id=tenant_id)
+    logger.info(f"[plan_cargado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+

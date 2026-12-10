@@ -1,17 +1,19 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Query
 from sqlalchemy.orm import Session
 from typing import Optional
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.db.database import get_db
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
-from app.models.usuario import Usuario
+from app.models.usuario import RolUsuario, Usuario
 from app.core.dependencies import get_current_admin
+from app.core.estados import da_acceso_hoy
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services import churn_service
+from app.services import email_service
 from app.services import referidos_service
 from app.services import mercadopago_cliente as mp
 from app.services.auditoria_service import registrar_auditoria
@@ -297,6 +299,203 @@ def crear_suscripcion(
 
     return db_sus
 
+
+class CargarPlanExistenteIn(BaseModel):
+    """"Cargar plan existente": alta manual de un plan que el alumno YA tenia en
+    BoxMagic (la plata ya se cobro alla). NO registra ningun cobro ni ingreso.
+
+    `nota` es texto libre corto (max 200, validado en el borde -> 422). `clases_restantes`
+    es obligatorio SOLO en los planes con creditos (el endpoint lo valida contra
+    `plan.creditos`, porque depende del plan). `fecha_vencimiento` viaja como
+    'YYYY-MM-DD' (el dia chileno de vencimiento).
+    """
+    usuario_id: int
+    plan_id: int
+    clases_restantes: Optional[int] = None
+    fecha_vencimiento: str
+    nota: Optional[str] = Field(default=None, max_length=200)
+    avisar_por_correo: bool = False
+
+
+@router.post("/suscripciones/cargar-existente", status_code=201)
+@limiter.limit(LIMIT_CRITICO)
+def cargar_plan_existente(
+    request: Request,
+    data: CargarPlanExistenteIn,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Carga a mano el plan que el alumno ya tenia en el sistema antiguo (BoxMagic).
+
+    Activa la suscripcion SIN registrar NINGUN cobro: no crea `TransaccionFinanciera`,
+    ni `Pago`, ni solicitud de plan, ni toca Mercado Pago. El dinero ya se cobro en el
+    sistema viejo; aca solo se le devuelve el acceso al alumno en la app nueva.
+
+    Reutiliza la MISMA nocion de "plan vigente" que `POST /reservas` / `GET /me/acceso`
+    (`da_acceso_hoy`) y el MISMO guard de cobro recurrente vivo que `crear_suscripcion`.
+    La doble carga (doble clic / carrera) se corta con un `FOR UPDATE` sobre la fila del
+    alumno + la consulta de "ya tiene plan vigente": la segunda llamada ve la
+    suscripcion que la primera acaba de commitear y responde 409 sin crear otra.
+
+    Respuesta: id de la suscripcion, plan, creditos_totales, creditos_disponibles,
+    fecha_expiracion y si se envio el correo (best-effort).
+    """
+    # 🔒 SEGURIDAD: tenant y actor SIEMPRE del JWT (el body no los manda).
+    tenant_id = current_user["tenant_id"]
+    actor_id = current_user["usuario_id"]
+
+    # ── Plan: del box del token y ACTIVO (404 si no; sin revelar que existe en otro box) ──
+    plan = db.query(Plan).filter(
+        Plan.id == data.plan_id,
+        Plan.tenant_id == tenant_id,
+        Plan.activo.is_(True),
+    ).first()
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan no encontrado")
+
+    # ── Alumno: del box del token y con rol alumno (404 si no) ──
+    alumno = db.query(Usuario).filter(
+        Usuario.id == data.usuario_id,
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == RolUsuario.alumno,
+    ).first()
+    if alumno is None:
+        raise HTTPException(status_code=404, detail="Alumno no encontrado")
+
+    # ── Fecha de vencimiento: 'YYYY-MM-DD', FUTURA en el dia de Chile ──
+    try:
+        venc = date.fromisoformat(str(data.fecha_vencimiento))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=422,
+            detail="La fecha de vencimiento debe tener el formato AAAA-MM-DD.")
+    if venc <= hoy_santiago():
+        raise HTTPException(
+            status_code=422,
+            detail="La fecha de vencimiento debe ser posterior a hoy.")
+
+    # ── Créditos: dependen del plan (con créditos vs ilimitado) ──
+    if plan.es_ilimitado or plan.creditos is None:
+        creditos_totales = None
+        creditos_disponibles = None
+    else:
+        total = int(plan.creditos)
+        if data.clases_restantes is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Debes indicar cuántas clases le quedan al alumno.")
+        try:
+            clases = int(data.clases_restantes)
+        except (ValueError, TypeError):
+            raise HTTPException(
+                status_code=422,
+                detail="Las clases restantes deben ser un número entero.")
+        if clases < 1 or clases > total:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Las clases restantes deben estar entre 1 y {total}.")
+        creditos_totales = total
+        creditos_disponibles = clases
+
+    # ── Doble carga (ACID): se serializa por la fila del ALUMNO ──
+    # El segundo request espera el commit del primero y, al entrar, ve la
+    # suscripción recién creada en las consultas de abajo (=> 409, sin duplicar).
+    db.query(Usuario).filter(
+        Usuario.id == data.usuario_id,
+        Usuario.tenant_id == tenant_id,
+    ).with_for_update().first()
+
+    # ── Cobro recurrente de MP VIVO: mismo guard que `crear_suscripcion` ──
+    recurrente = _cobro_recurrente_vivo(db, tenant_id, data.usuario_id)
+    if recurrente is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=MENSAJE_RECURRENTE_VIVO.format(
+                suscripcion_id=recurrente.id,
+                estado=getattr(recurrente.estado, "value", recurrente.estado)),
+        )
+
+    # ── El alumno NO debe tener ya un plan VIGENTE (misma regla que reservas/acceso) ──
+    vigente = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == data.usuario_id,
+        da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+    ).first()
+    if vigente is not None:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Este alumno ya tiene un plan vigente (suscripción #{vigente.id}). "
+                    "Edítalo desde la ficha en lugar de cargar uno nuevo."),
+        )
+    # ── Alta: suscripción ACTIVA, SIN cobro. Vence a las 23:59:59 del día chileno. ──
+    db_sus = Suscripcion(
+        tenant_id=tenant_id,
+        usuario_id=data.usuario_id,
+        plan_id=plan.id,
+        estado=EstadoSuscripcion.activo,
+        creditos_totales=creditos_totales,
+        creditos_disponibles=creditos_disponibles,
+        fecha_inicio=datetime.now(timezone.utc),
+        fecha_expiracion=fin_del_dia_chile(venc),
+    )
+    db.add(db_sus)
+    db.flush()
+    db.commit()
+    db.refresh(db_sus)
+
+    # ── Auditoría: ÚNICA trazabilidad del origen (no hay columna nueva) ──
+    registrar_auditoria(
+        db,
+        tenant_id=tenant_id,
+        usuario_id=actor_id,
+        accion="CREATE",
+        entidad="suscripcion",
+        entidad_id=db_sus.id,
+        detalle={
+            "accion": "cargar_plan_existente",
+            "origen": "traspaso_boxmagic",
+            "usuario_id": data.usuario_id,
+            "plan_id": plan.id,
+            "plan_nombre": plan.nombre,
+            "creditos_totales": creditos_totales,
+            "creditos_disponibles": creditos_disponibles,
+            "fecha_expiracion": (db_sus.fecha_expiracion.isoformat()
+                                 if db_sus.fecha_expiracion else None),
+            "nota": data.nota,
+        },
+    )
+
+    # ── Correo OPCIONAL (best-effort: un fallo NO rompe la carga) ──
+    correo_enviado = False
+    if data.avisar_por_correo and (alumno.correo or "").strip():
+        clases_email = None if creditos_totales is None else creditos_disponibles
+        try:
+            correo_enviado = bool(email_service.enviar_email_plan_cargado(
+                nombre=alumno.nombre,
+                correo=alumno.correo,
+                plan=plan.nombre,
+                clases=clases_email,
+                fecha=db_sus.fecha_expiracion,
+                alumno_id=alumno.id,
+                tenant_id=tenant_id,
+            ))
+        except Exception as error:  # noqa: BLE001 — el correo nunca tumba la carga
+            logger.warning(
+                "No se pudo enviar el correo de plan cargado (suscripción %s): %s",
+                db_sus.id, error)
+            correo_enviado = False
+
+    return {
+        "id": db_sus.id,
+        "plan_id": plan.id,
+        "plan": plan.nombre,
+        "creditos_totales": creditos_totales,
+        "creditos_disponibles": creditos_disponibles,
+        "fecha_expiracion": (db_sus.fecha_expiracion.isoformat()
+                             if db_sus.fecha_expiracion else None),
+        "correo_enviado": correo_enviado,
+    }
 
 @router.put("/suscripciones/{suscripcion_id}")
 @limiter.limit(LIMIT_CRITICO)
