@@ -12,8 +12,9 @@ import { readFileSync } from 'node:fs';
 import {
     BLOQUE_ALUMNOS, ETAPAS_ACTIVACION, ETAPA_DESCONOCIDA, ETAPA_PLAN_COMPRADO,
     activadosHoy, badgeEtapa, candidatosParaMigrar, candidatosSinCorreo,
-    coincideBusqueda, conteoPorEtapa, etapaDe, filtrarAlumnos, hayFiltro,
-    paginaAlumnos, pendientesPorActivar, porcentajeComprado, totalAlumnos,
+    coincideBusqueda, conteoAcumuladoPorEtapa, conteoPorEtapa, etapaDe, filtrarAlumnos,
+    hayFiltro, paginaAlumnos, pendientesPorActivar, porcentajeComprado, rangoEtapa,
+    totalAlumnos,
 } from '../src/utils/migracionActivacion.js';
 
 let fallos = 0;
@@ -87,6 +88,36 @@ eq(porcentajeComprado({ total: 3, por_etapa: { plan_comprado: 3 } }), 100, '100%
 eq(activadosHoy(resumen), 4, 'los activados de las últimas 24 h salen del resumen');
 eq(activadosHoy({}), 0, 'sin resumen, 0');
 
+// ── 3b. Conteo ACUMULADO del embudo (tarjetas) ──────────────────────────────
+// Las TARJETAS muestran "cuántos llegaron a esa etapa o más". `sin_invitar` sigue
+// EXCLUSIVO; las otras cuatro suman su `por_etapa` + el de todas las etapas
+// posteriores. El backend NO cambia: su `por_etapa` sigue siendo exclusivo.
+console.log('== 3b. Conteo ACUMULADO del embudo ==');
+const ejemplo = {
+    total: 129,
+    por_etapa: {
+        sin_invitar: 127, correo_enviado: 1, password_cambiada: 0,
+        registro_completo: 1, plan_comprado: 0,
+    },
+};
+const acum = conteoAcumuladoPorEtapa(ejemplo);
+eq(acum.sin_invitar, 127, '(a) sin_invitar se mantiene EXCLUSIVO (127)');
+eq(acum.correo_enviado, 2, '(a) correo_enviado acumulado = 1+0+1+0 = 2');
+eq(acum.password_cambiada, 1, '(a) password_cambiada acumulado = 0+1+0 = 1');
+eq(acum.registro_completo, 1, '(a) registro_completo acumulado = 1+0 = 1');
+eq(acum.plan_comprado, 0, '(a) plan_comprado acumulado = 0');
+eq(Object.keys(conteoAcumuladoPorEtapa({})).length, 5, '(b) sin claves igual trae las 5');
+ok(Object.values(conteoAcumuladoPorEtapa({})).every((n) => n === 0),
+    '(b) sin claves da 0 en todo');
+eq(pendientesPorActivar(ejemplo), 129, '(c) pendientes = total - plan_comprado (129)');
+eq(porcentajeComprado(ejemplo), 0, '(c) avance sigue en 0% (usa el exclusivo)');
+eq(acum.plan_comprado, conteoPorEtapa(ejemplo).plan_comprado,
+    '(c) plan_comprado acumulado == exclusivo (última etapa)');
+eq(Object.values(conteoPorEtapa(ejemplo)).reduce((a, b) => a + b, 0), ejemplo.total,
+    'el exclusivo por etapa suma el total del backend');
+eq(rangoEtapa('sin_invitar'), 0, 'rango sin_invitar = 0 (primera etapa)');
+eq(rangoEtapa('plan_comprado'), 4, 'rango plan_comprado = 4 (última etapa)');
+
 // ── 4. Filtros de la tabla ──────────────────────────────────────────────────
 console.log('== 4. Filtros de la tabla ==');
 const lista = [
@@ -98,11 +129,20 @@ const lista = [
 ];
 const ids = (filas) => filas.map((f) => f.id).join(',');
 eq(ids(filtrarAlumnos(lista)), '1,2,3,4,5', 'sin filtros, la tabla completa');
-eq(ids(filtrarAlumnos(lista, { etapa: 'plan_comprado' })), '5', 'filtra por etapa');
+eq(ids(filtrarAlumnos(lista, { etapa: 'plan_comprado' })), '5',
+    'filtra por etapa (plan_comprado = última etapa, sólo esa)');
+eq(ids(filtrarAlumnos(lista, { etapa: 'correo_enviado' })), '2,3,4,5',
+    'tarjeta correo_enviado: esa etapa o POSTERIOR (acumulado)');
+eq(ids(filtrarAlumnos(lista, { etapa: 'password_cambiada' })), '3,4,5',
+    'tarjeta password_cambiada: esa etapa o posterior');
+eq(ids(filtrarAlumnos(lista, { etapa: 'registro_completo' })), '4,5',
+    'tarjeta registro_completo: esa etapa o posterior');
+eq(ids(filtrarAlumnos(lista, { etapa: 'sin_invitar' })), '1',
+    'tarjeta sin_invitar: EXCLUSIVA (sólo esa etapa)');
 eq(ids(filtrarAlumnos(lista, { soloActivadosHoy: true })), '2,4,5',
     'filtra por los que se activaron hoy (sin importar la etapa)');
-eq(ids(filtrarAlumnos(lista, { etapa: 'registro_completo', soloActivadosHoy: true })), '4',
-    'los dos filtros se combinan');
+eq(ids(filtrarAlumnos(lista, { etapa: 'registro_completo', soloActivadosHoy: true })), '4,5',
+    'los dos filtros se combinan (registro_completo o posterior, activados hoy)');
 eq(ids(filtrarAlumnos(lista, { etapa: 'sin_invitar', soloActivadosHoy: true })), '',
     'una combinación imposible no devuelve todo');
 eq(ids(filtrarAlumnos(null, { etapa: 'sin_invitar' })), '', 'sin datos no rompe');
@@ -250,7 +290,7 @@ ok(PANTALLA.includes('editar-candidato-movil-${clave}')
 ok(PANTALLA.includes('setAlumnoEditar(alumno)'), 'el botón abre ese candidato en el modal');
 ok(PANTALLA.includes('whitespace-normal break-all'),
     'el correo del padrón se ve completo en mobile (no se recorta)');
-ok(/<th[^>]*>Acción<\/th>/.test(PANTALLA) && PANTALLA.includes('colSpan={5}'),
+ok(/<th[^>]*>Acción<\/th>/.test(PANTALLA) && PANTALLA.includes('colSpan={6}'),
     'la tabla de escritorio suma la columna Acción');
 ok(HOOKS.includes('useEditarCandidatoBoxmagic')
     && HOOKS.includes('/api/v1/migracion-boxmagic/candidatos/${candidatoId}'),
@@ -270,10 +310,14 @@ ok(PANTALLA.includes('faltan-correos-lista') && PANTALLA.includes('correo-candid
     'cada fila sin correo tiene input y botón Guardar');
 ok(PANTALLA.includes('avisos-faltan-correos') || PANTALLA.includes('aviso-faltan-correos'),
     'hay aviso de que los sin correo se omitirán (no bloquea el botón)');
-ok(PANTALLA.includes('comenzar-migracion') && PANTALLA.includes('Comenzar migración ('),
-    'el botón "Comenzar migración (N)" existe');
-ok(PANTALLA.includes('disabled={enviarActivacion.isPending || activosTotales === 0}'),
-    'el botón sólo se desactiva mientras envía o si no hay Activos (no por faltar correos)');
+ok(PANTALLA.includes('marcar-todos') && PANTALLA.includes('desmarcar-todos'),
+    'la tabla tiene "Marcar todos" / "Desmarcar todos"');
+ok(PANTALLA.includes('barra-enviar-seleccionados') && PANTALLA.includes('enviar-seleccionados'),
+    'con 1 o más marcados aparece la barra "Enviar correo a N seleccionados"');
+ok(PANTALLA.includes('confirmar-envio-activacion') && PANTALLA.includes('confirmar-envio-si'),
+    'el envío pide confirmación en un modal propio');
+ok(!/window\.(alert|confirm)\s*\(/.test(PANTALLA),
+    'no usa alert/confirm del navegador');
 ok(PANTALLA.includes('resultado-envio-migracion') && PANTALLA.includes('resultadoEnvio.enviados'),
     'el panel muestra enviados/fallidos/omitidos al terminar');
 ok(HOOKS.includes('useEnviarActivacionMasiva')
@@ -285,6 +329,14 @@ ok(HOOKS.includes('useGuardarCorreoCandidato')
 // Regla fija del proyecto: nada de emojis (color, negrita y badges en su lugar).
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u;
 ok(!EMOJI.test(PANTALLA), 'la pantalla no tiene emojis ni flechas-icono');
+
+// Tarjetas del embudo: número ACUMULADO + subtítulo (texto chico, sin emojis).
+ok(PANTALLA.includes('conteoAcumuladoPorEtapa'),
+    'las tarjetas usan el conteo ACUMULADO (no el exclusivo por etapa)');
+ok(PANTALLA.includes('llegaron a esta etapa o más'),
+    'subtítulo "llegaron a esta etapa o más" en las tarjetas acumulativas');
+ok(PANTALLA.includes('sin correo enviado'),
+    'subtítulo "sin correo enviado" en la tarjeta Sin invitar');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

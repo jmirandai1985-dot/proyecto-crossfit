@@ -9,7 +9,7 @@ import {
 } from '../../hooks/queries';
 import {
     BLOQUE_ALUMNOS, ETAPAS_ACTIVACION, activadosHoy, badgeEtapa,
-    candidatosParaMigrar, candidatosSinCorreo, conteoPorEtapa, esCandidatoActivo,
+    candidatosParaMigrar, candidatosSinCorreo, conteoAcumuladoPorEtapa, esCandidatoActivo,
     filtrarAlumnos, hayFiltro, paginaAlumnos, pendientesPorActivar,
     porcentajeComprado, totalAlumnos,
 } from '../../utils/migracionActivacion';
@@ -90,7 +90,8 @@ const MigracionActivacion = () => {
     // Derivaciones baratas (el backend ya mandó el resumen hecho y son cientos de filas):
     // se calculan en el render, sin `useMemo` — memoizar objetos que se arman con `||`
     // sólo agrega una dependencia que cambia en cada render.
-    const conteo = conteoPorEtapa(resumen);
+    // Tarjetas del embudo con conteo ACUMULADO (cuántos llegaron a esa etapa o más).
+    const conteo = conteoAcumuladoPorEtapa(resumen);
     const total = totalAlumnos(resumen);
     const pendientes = pendientesPorActivar(resumen);
     const comprados = conteo.plan_comprado;
@@ -510,6 +511,9 @@ const MigracionActivacion = () => {
                                     label={etapa.label}
                                     value={conteo[etapa.key]}
                                     color={etapa.color}
+                                    hint={etapa.key === 'sin_invitar'
+                                        ? 'sin correo enviado'
+                                        : 'llegaron a esta etapa o más'}
                                 />
                             </button>
                         );
@@ -881,7 +885,7 @@ const MigracionActivacion = () => {
 };
 
 /**
- * Modal "+ Agregar alumno": nombre + correo → `POST /migracion-boxmagic/activacion`.
+ * Modal "+ Agregar alumno": nombre + correo -> `POST /migracion-boxmagic/activacion`.
  *
  * El backend es el que valida (nombre no vacío, formato, correo duplicado en el
  * padrón o ya usado por una cuenta real) y su `detail` se muestra TAL CUAL acá.

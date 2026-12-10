@@ -79,6 +79,37 @@ export function conteoPorEtapa(resumen) {
     return salida;
 }
 
+// Índice de la etapa en el embudo (0 = sin_invitar ... último = plan_comprado). -1 si
+// la etapa no se conoce. Lo usa el filtro acumulado de las tarjetas.
+export function rangoEtapa(key) {
+    return ETAPAS_ACTIVACION.findIndex((e) => e.key === key);
+}
+
+// Conteo ACUMULADO para las TARJETAS del embudo: cuántos candidatos llegaron a esa
+// etapa O MÁS. `sin_invitar` se mantiene EXCLUSIVO (sólo los que no alcanzaron ninguna
+// etapa mayor); las otras cuatro suman su `por_etapa` + el de todas las etapas
+// posteriores. Toleran claves ausentes (cuenta 0). El backend sigue mandando el conteo
+// EXCLUSIVO por etapa: esto NO lo cambia, vive sólo en el front.
+export function conteoAcumuladoPorEtapa(resumen) {
+    const exclusivo = conteoPorEtapa(resumen);
+    const acumulado = {};
+    let suma = 0;
+    for (let i = ETAPAS_ACTIVACION.length - 1; i >= 0; i--) {
+        const key = ETAPAS_ACTIVACION[i].key;
+        if (key === 'sin_invitar') {
+            acumulado[key] = exclusivo[key];   // EXCLUSIVO
+        } else {
+            suma += exclusivo[key];
+            acumulado[key] = suma;
+        }
+    }
+    const salida = {};
+    for (const etapa of ETAPAS_ACTIVACION) {
+        salida[etapa.key] = acumulado[etapa.key];
+    }
+    return salida;
+}
+
 // Total del padrón migrado. Se prefiere el `total` del backend; si faltara, se suma.
 export function totalAlumnos(resumen) {
     const declarado = Number(resumen && resumen.total);
@@ -141,8 +172,19 @@ export function filtrarAlumnos(
     alumnos, { etapa = null, soloActivadosHoy = false, busqueda = '' } = {},
 ) {
     const lista = Array.isArray(alumnos) ? alumnos : [];
+    const rangoTarjeta = etapa ? rangoEtapa(etapa) : -1;
     return lista.filter((alumno) => {
-        if (etapa && alumno.etapa !== etapa) return false;
+        if (etapa) {
+            // Filtro ACUMULADO por tarjeta: "sin_invitar" es EXCLUSIVO (sólo esa
+            // etapa); las otras cuatro muestran las filas con esa etapa O POSTERIOR
+            // (coherente con el número acumulado de la tarjeta). La columna "Etapa"
+            // de cada fila NO cambia: sigue mostrando la etapa actual.
+            if (etapa === 'sin_invitar') {
+                if (alumno.etapa !== 'sin_invitar') return false;
+            } else if (rangoEtapa(alumno.etapa) < rangoTarjeta) {
+                return false;
+            }
+        }
         if (soloActivadosHoy && alumno.activado_hoy !== true) return false;
         if (!coincideBusqueda(alumno, busqueda)) return false;
         return true;
