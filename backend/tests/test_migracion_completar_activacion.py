@@ -21,6 +21,9 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -91,6 +94,41 @@ class _SesionFalsa:
 
     def rollback(self):
         self.rollbacks += 1
+
+
+class _SesionRutDuplicado(_SesionFalsa):
+    """El `flush()` del usuario revienta como un RUT duplicado (uq_rut_por_tenant)."""
+
+    def flush(self):
+        self.flushes += 1
+        raise IntegrityError(
+            "INSERT INTO usuarios ...", {},
+            Exception('duplicate key value violates unique constraint '
+                      '"uq_rut_por_tenant"'))
+
+
+_LLAMADAS_ASIGNAR = []
+
+
+def _spy_asignar(db, usuario):
+    """Espía: registra a quién se llamó y en qué punto (flushes/commits al momento)."""
+    _LLAMADAS_ASIGNAR.append({
+        "usuario": usuario,
+        "flushes": getattr(db, "flushes", 0),
+        "commits": getattr(db, "commits", 0),
+    })
+    return None
+
+
+@pytest.fixture(autouse=True)
+def _asignar_codigo_espia(monkeypatch):
+    """El `asignar_codigo_referido` real necesita más dobles del ORM; se reemplaza
+    por un espía para TODOS los tests (los que no lo prueban siguen igual: no escribe
+    nada, así `agregados` queda sólo con el Usuario)."""
+    _LLAMADAS_ASIGNAR.clear()
+    monkeypatch.setattr(
+        migracion_boxmagic, "asignar_codigo_referido", _spy_asignar)
+    return _LLAMADAS_ASIGNAR
 
 
 def _cliente(sesion):
@@ -201,9 +239,12 @@ def test_happy_path_crea_la_cuenta_consume_el_token_y_cierra_el_padron():
 
     # Una sola transacción: un commit, sin rollback.
     assert sesion.commits == 1 and sesion.rollbacks == 0
-    assert len(sesion.agregados) == 1
+    # El alta agrega el Usuario (+ la fila de ConfiguraciónNegocio que crea
+    # `marcar_primera_activacion`): se verifica que haya EXACTAMENTE UN alumno nuevo.
+    usuarios_creados = [o for o in sesion.agregados if isinstance(o, Usuario)]
+    assert len(usuarios_creados) == 1
 
-    usuario = sesion.agregados[0]
+    usuario = usuarios_creados[0]
     assert isinstance(usuario, Usuario)
     assert usuario.tenant_id == TENANT            # el box del padrón, no otro
     assert usuario.rol == RolUsuario.alumno
@@ -318,4 +359,55 @@ def test_sin_rut_la_cuenta_se_crea_igual():
 
     assert r.status_code == 200, r.text
     assert sesion.agregados[0].rut is None
+
+
+# ── Código de referido (Fase 2): se asigna en la MISMA transacción del alta ──
+def test_a_asigna_codigo_despues_del_flush_y_antes_del_commit(_asignar_codigo_espia):
+    sesion = _SesionFalsa(tokens=[_fila_token()], candidatos=[_candidato()])
+
+    r = _cliente(sesion).post(RUTA, json=_payload())
+
+    assert r.status_code == 200, r.text
+    assert len(_asignar_codigo_espia) == 1
+    llamada = _asignar_codigo_espia[0]
+    usuario_creado = sesion.agregados[0]
+    assert isinstance(usuario_creado, Usuario)
+    # Se llama con el usuario recién creado.
+    assert llamada["usuario"] is usuario_creado
+    # Después del flush (ya hubo al menos uno) y ANTES del commit.
+    assert llamada["flushes"] >= 1
+    assert llamada["commits"] == 0
+    # El commit del alta ocurre DESPUÉS de la asignación.
+    assert sesion.commits == 1
+
+
+def test_b_si_falla_el_codigo_500_no_consume_token_ni_cierra_padron(monkeypatch):
+    def _boom(db, usuario):
+        raise RuntimeError("falló la generación del código")
+
+    monkeypatch.setattr(migracion_boxmagic, "asignar_codigo_referido", _boom)
+    token = _fila_token()
+    candidato = _candidato()
+    sesion = _SesionFalsa(tokens=[token], candidatos=[candidato])
+
+    r = _cliente(sesion).post(RUTA, json=_payload())
+
+    assert r.status_code == 500, r.text
+    assert r.json()["detail"] == "No pudimos activar tu cuenta. Contacta al box."
+    assert sesion.rollbacks >= 1        # deshizo el alta
+    assert sesion.commits == 0          # no commiteó
+    # El link queda SIN USAR y el padrón sin cambiar (el alumno puede reintentar).
+    assert token.used_at is None
+    assert candidato.estado_boxmagic == "Activo"
+
+
+def test_c_integrityerror_de_rut_sigue_siendo_409():
+    """El manejo existente de IntegrityError por RUT (o correo) NO se rompe."""
+    sesion = _SesionRutDuplicado(tokens=[_fila_token()], candidatos=[_candidato()])
+
+    r = _cliente(sesion).post(RUTA, json=_payload())
+
+    assert r.status_code == 409, r.text
+    assert "RUT" in r.json()["detail"]
+    assert sesion.commits == 0
 

@@ -124,6 +124,10 @@ from app.models.suscripcion import Suscripcion
 from app.models.token_migracion_boxmagic import TokenMigracionBoxmagic
 from app.models.usuario import RolUsuario, Usuario
 from app.services import beneficios_service, email_service
+# Código de referido del alumno nuevo (Fase 2). Mismo helper que el auto-registro
+# (`alumnos.py`) y el alta del admin (`usuarios.py`): sólo alumnos, en la misma
+# transacción del alta (no commitea; el endpoint commitea).
+from app.services.referidos_service import asignar_codigo_referido
 # Hito del box para el bloqueo de Inteligencia de Negocio (6 meses desde la 1ª
 # activación real del padrón). Idempotente y dentro de la misma transacción.
 from app.services.bloqueo_bi import marcar_primera_activacion
@@ -1095,6 +1099,24 @@ def completar_activacion(
     try:
         db.add(usuario)
         db.flush()
+        # ── Sistema de Referidos (Fase 2): código SOLO para alumnos ──
+        # Mismo patrón que el auto-registro (`alumnos.py`) y el alta del admin
+        # (`usuarios.py`): se asigna en la MISMA transacción, DESPUÉS del flush (el
+        # usuario ya tiene id) y ANTES de consumir el token y commitear. Su propio
+        # try/except: un fallo del código NO se confunde con el manejo de
+        # IntegrityError por correo/rut, que es del `flush()` de arriba. Si falla,
+        # el `rollback()` deja el link SIN USAR y el candidato sin cambiar.
+        try:
+            asignar_codigo_referido(db, usuario)
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "[migracion_activacion] alta revertida: falló la generación del "
+                "código de referido (candidato=%s)", candidato.id)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="No pudimos activar tu cuenta. Contacta al box.",
+            )
         # Primera activación REAL del box (link del padrón): se guarda una sola
         # vez y arranca la ventana de 6 meses del bloqueo de Inteligencia de
         # Negocio. Va en esta misma transacción: si el alta falla, no queda hito.
