@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import api from '../services/api';
 // Vigente/Finalizado de la pestaña Planes (regla pura, testeada en `test:ficha-alumno`).
 import { esSuscripcionVigente } from '../utils/fichaAlumno';
-import { fmtFechaChile } from '../utils/fecha';
+import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
+import { suscripcionVigente } from '../utils/alumnos';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
-import { usePanelHistorial } from '../hooks/queries';
+import { useCargarPlanExistente, usePanelHistorial } from '../hooks/queries';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
 // como pestañas de esta ficha unificada. Se importan por separado para no montar el
 // `<PanelHistorial>` completo, que maneja su propia pestaña por URL.
@@ -63,6 +64,214 @@ const SeccionPanel = ({ cargando, error, onReintentar, children }) => {
     return children;
 };
 
+// ── "Cargar plan" (traspaso BoxMagic) ──────────────────────────────────────────
+// Formulario para dar de alta el plan que el alumno YA tenia en BoxMagic (la plata
+// ya se cobro alla). Es la alternativa a "Aprobar Pago" cuando NO hay un cobro
+// nuevo que registrar. Vive en la ficha solo si el alumno no tiene plan vigente.
+// Validacion EN LINEA (sin alert/confirm del navegador) + confirmacion propia.
+const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancelar }) => {
+    const [planId, setPlanId] = useState('');
+    const [clases, setClases] = useState('');
+    const [fecha, setFecha] = useState('');
+    const [nota, setNota] = useState('');
+    const [avisar, setAvisar] = useState(false);
+    const [errores, setErrores] = useState({});
+    const [confirmando, setConfirmando] = useState(false);
+    const cargar = useCargarPlanExistente();
+
+    const planesActivos = useMemo(
+        () => (planes || []).filter((p) => p.activo !== false),
+        [planes],
+    );
+    const planElegido = planesActivos.find((p) => String(p.id) === String(planId)) || null;
+    const esIlimitado = Boolean(planElegido && (planElegido.es_ilimitado || planElegido.creditos == null));
+    const maxClases = planElegido && !esIlimitado ? Number(planElegido.creditos) : null;
+
+    // La fecha minima es MAÑANA (dia de Chile), en 'YYYY-MM-DD'. Se arma con
+    // aritmetica en UTC para no depender de la zona del navegador.
+    const minFecha = useMemo(() => {
+        const [y, m, d] = (hoyChileStr() || '').split('-').map(Number);
+        return new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + 1)).toISOString().slice(0, 10);
+    }, []);
+
+    const nombreCorto = String(alumnoNombre || 'El alumno').trim().split(/\s+/)[0];
+    const fechaTxt = fecha ? fecha.split('-').reverse().join('/') : '';
+    const clasesTxt = (!esIlimitado && clases) ? `${clases} ${Number(clases) === 1 ? 'clase' : 'clases'}, ` : '';
+    const resumen = (planElegido && fecha)
+        ? `${nombreCorto} tendrá ${planElegido.nombre}, ${clasesTxt}hasta el ${fechaTxt}.`
+        : '';
+
+    const validar = () => {
+        const e = {};
+        if (!planId) e.plan = 'Elige un plan.';
+        if (planElegido && !esIlimitado) {
+            const n = Number(clases);
+            if (clases === '' || clases === null) e.clases = 'Indica cuántas clases le quedan.';
+            else if (!Number.isFinite(n) || n < 1 || n > maxClases) e.clases = `Entre 1 y ${maxClases}.`;
+        }
+        if (!fecha) e.fecha = 'Elige la fecha de vencimiento.';
+        else if (fecha < minFecha) e.fecha = 'La fecha debe ser futura.';
+        setErrores(e);
+        return Object.keys(e).length === 0;
+    };
+
+    const confirmar = async () => {
+        setErrores({});
+        try {
+            const data = await cargar.mutateAsync({
+                usuario_id: alumnoId,
+                plan_id: Number(planId),
+                clases_restantes: esIlimitado ? null : Number(clases),
+                fecha_vencimiento: fecha,
+                nota: nota.trim() ? nota.trim() : null,
+                avisar_por_correo: avisar,
+            });
+            onExito(data, avisar);
+        } catch (error) {
+            const detalle = error?.response?.data?.detail
+                || 'No se pudo cargar el plan. Intenta nuevamente.';
+            setErrores({ general: detalle });
+            setConfirmando(false);
+        }
+    };
+
+    return (
+        <div className="space-y-4" data-testid="form-cargar-plan">
+            <p className="text-sm text-zinc-400">
+                Para alumnos que ya tenían un plan en BoxMagic. No registra ningún cobro.
+            </p>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
+                <select
+                    value={planId}
+                    disabled={confirmando}
+                    onChange={(e) => setPlanId(e.target.value)}
+                    data-testid="cargar-plan-select"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="">-- Elige un plan --</option>
+                    {planesActivos.map((p) => (
+                        <option key={p.id} value={p.id}>
+                            {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
+                        </option>
+                    ))}
+                </select>
+                {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
+            </div>
+
+            {!esIlimitado && (
+                <div>
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Clases que le quedan</label>
+                    <input
+                        type="number"
+                        min="1"
+                        max={maxClases || undefined}
+                        value={clases}
+                        disabled={confirmando}
+                        onChange={(e) => setClases(e.target.value)}
+                        data-testid="cargar-plan-clases"
+                        className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                    {maxClases != null && <p className="text-xs text-zinc-500 mt-1">Máximo {maxClases}, el total del plan.</p>}
+                    {errores.clases && <p className="text-xs text-red-400 mt-1">{errores.clases}</p>}
+                </div>
+            )}
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Vence el</label>
+                <input
+                    type="date"
+                    value={fecha}
+                    min={minFecha}
+                    disabled={confirmando}
+                    onChange={(e) => setFecha(e.target.value)}
+                    data-testid="cargar-plan-fecha"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+                {errores.fecha && <p className="text-xs text-red-400 mt-1">{errores.fecha}</p>}
+            </div>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Nota (opcional)</label>
+                <input
+                    type="text"
+                    maxLength={200}
+                    value={nota}
+                    disabled={confirmando}
+                    onChange={(e) => setNota(e.target.value)}
+                    data-testid="cargar-plan-nota"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+            </div>
+
+            {resumen && (
+                <p className="text-sm text-zinc-300 bg-zinc-800/60 rounded-lg px-3 py-2" data-testid="cargar-plan-resumen">
+                    {resumen}
+                </p>
+            )}
+
+            <label className="flex items-center gap-2 cursor-pointer text-sm text-zinc-300">
+                <input
+                    type="checkbox"
+                    checked={avisar}
+                    disabled={confirmando}
+                    onChange={(e) => setAvisar(e.target.checked)}
+                    data-testid="cargar-plan-avisar"
+                />
+                Avisar al alumno por correo
+            </label>
+
+            {errores.general && <p className="text-sm text-red-400">{errores.general}</p>}
+
+            {confirmando ? (
+                <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-4 text-sm text-amber-200"
+                    data-testid="cargar-plan-confirmar">
+                    <p>¿Confirmas la carga de este plan?</p>
+                    <p className="mt-1 text-amber-100">{resumen}</p>
+                    <div className="flex gap-3 pt-3">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmando(false)}
+                            disabled={cargar.isPending}
+                            className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                        >
+                            Volver
+                        </button>
+                        <button
+                            type="button"
+                            onClick={confirmar}
+                            disabled={cargar.isPending}
+                            data-testid="cargar-plan-confirmar-si"
+                            className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {cargar.isPending ? 'Cargando...' : 'Confirmar carga'}
+                        </button>
+                    </div>
+                </div>
+            ) : (
+                <div className="flex gap-3 pt-2">
+                    <button
+                        type="button"
+                        onClick={onCancelar}
+                        className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => { if (validar()) setConfirmando(true); }}
+                        data-testid="cargar-plan-enviar"
+                        className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
+                    >
+                        Cargar plan
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+};
+
 /**
  * Ficha unificada del alumno (vista admin) con 11 pestañas. Es el ÚNICO punto de entrada
  * a la ficha desde el padrón de Alumnos: fusiona la antigua "consulta rápida" (Datos/
@@ -90,6 +299,7 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
     const [suscripciones, setSuscripciones] = useState([]);
     const [referidosUsados, setReferidosUsados] = useState([]);
     const [suspensionesPropias, setSuspensionesPropias] = useState([]);
+    const [mensajeCarga, setMensajeCarga] = useState(null);
     const [loading, setLoading] = useState(true);
     const [errores, setErrores] = useState({});
 
@@ -162,7 +372,8 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
     }, [alumnoId]);
 
     // Al cambiar de alumno se vuelve a la pestaña Resumen.
-    useEffect(() => { setTab('resumen'); }, [alumnoId]);
+    // Al cambiar de alumno se vuelve a Resumen y se limpia el aviso de carga.
+    useEffect(() => { setTab('resumen'); setMensajeCarga(null); }, [alumnoId]);
 
     const planActivo = planes.find((p) => p.id === suscripcion?.plan_id);
     const suscripcionesOrdenadas = useMemo(
@@ -171,6 +382,35 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
     );
 
     const fmtFecha = (v) => (v ? (fmtFechaChile(v) || '—') : '—');
+
+    // ¿Tiene un plan VIGENTE hoy? MISMA detección que el padrón de Alumnos
+    // (`suscripcionVigente`): si ya tiene uno, la pestaña "Cargar plan" no aparece
+    // (se usa la edición/renovación que ya existe).
+    const planVigente = useMemo(() => suscripcionVigente(suscripciones), [suscripciones]);
+    const tabsVisibles = useMemo(
+        () => ((loading || planVigente)
+            ? TABS
+            : [...TABS, { key: 'cargar', label: 'Cargar plan' }]),
+        [loading, planVigente],
+    );
+
+    // Al cargar el plan: se agrega a la lista local para que la ficha muestre el plan
+    // y la pestaña desaparezca; se deja un aviso de éxito arriba.
+    const onCargarExito = (data, avisar) => {
+        const nueva = {
+            id: data.id, plan_id: data.plan_id, estado: 'activo',
+            creditos_totales: data.creditos_totales,
+            creditos_disponibles: data.creditos_disponibles,
+            fecha_inicio: new Date().toISOString(),
+            fecha_expiracion: data.fecha_expiracion,
+        };
+        setSuscripciones((prev) => [...prev, nueva]);
+        setSuscripcion(nueva);
+        setMensajeCarga(avisar && !data.correo_enviado
+            ? 'Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.'
+            : 'Plan cargado. El alumno ya puede reservar.');
+        setTab('resumen');
+    };
 
     const etiquetaEstado = (d) => {
         const est = String(d?.estado || '').toLowerCase();
@@ -198,8 +438,15 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                 </div>
             </div>
 
+            {mensajeCarga && (
+                <div className="mx-3 mt-3 rounded-lg border-l-4 border-emerald-500 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300"
+                    data-testid="aviso-plan-cargado">
+                    {mensajeCarga}
+                </div>
+            )}
+
             <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 max-md:flex max-md:flex-nowrap max-md:gap-1 max-md:overflow-x-auto max-md:snap-x" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
-                {TABS.map((t) => (
+                {tabsVisibles.map((t) => (
                     <button
                         key={t.key}
                         type="button"
@@ -351,6 +598,14 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                             )}
                         </div>
                     </div>
+                ) : tab === 'cargar' ? (
+                    <CargarPlanForm
+                        alumnoId={alumnoId}
+                        alumnoNombre={data?.nombre}
+                        planes={planes}
+                        onExito={onCargarExito}
+                        onCancelar={() => setTab('resumen')}
+                    />
                 ) : (
                     <div className="space-y-4">
                         {/* Resumen de solo lectura: suspensiones propias (origen='alumno') */}

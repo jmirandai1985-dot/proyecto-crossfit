@@ -2670,6 +2670,30 @@ export function useCrearSuscripcion() {
     });
 }
 
+// "Cargar plan existente": da de alta un plan que el alumno YA tenia en BoxMagic
+// (la plata ya se cobro alla). NO registra ningun cobro ni ingreso. Solo funciona
+// si el alumno NO tiene un plan vigente (el backend responde 409 si lo tiene).
+// Invalida TODO lo que muestra el plan del alumno para que la ficha, el padron y
+// el panel de Activacion (['migracion-boxmagic']) se actualicen de una vez:
+// `['suscripciones']` (ficha + "Plan Activo"), `['usuarios']` (padron),
+// `['membresia']` (creditos del alumno), `['reportes']` (el plan mueve tarjetas del
+// Dashboard) y `['migracion-boxmagic']` (el alumno activado sale del embudo).
+export function useCargarPlanExistente() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.post(
+            '/api/v1/suscripciones/cargar-existente', payload,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: ['reportes'] });
+            qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+        },
+    });
+}
+
 // Edición manual de una suscripción EXISTENTE (plan / vencimiento / créditos).
 // `PUT /suscripciones/{id}`: el backend saca el tenant del token y sólo toca los
 // campos que vengan. `id` va fuera del payload para que la pantalla pueda mandar
