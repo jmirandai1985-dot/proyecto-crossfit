@@ -60,12 +60,46 @@ class _ConsultaConfig:
         return self._config
 
 
+class _ConsultaTokens:
+    """`db.query(TokenMigracionBoxmagic).filter(...).update(...)` de mentira.
+
+    Simula la tabla de tokens: el `update` anula (`used_at`) los tokens sin usar del
+    candidato que pide el filtro, y devuelve cuántos tocó (como el real).
+    """
+
+    def __init__(self, sesion):
+        self._sesion = sesion
+        self._candidato_id = None
+
+    def filter(self, *criterios):
+        for criterio in criterios:
+            valor = getattr(getattr(criterio, "right", None), "value", None)
+            if isinstance(valor, int):
+                self._candidato_id = valor
+        return self
+
+    def update(self, valores, **_kw):
+        ahora = next(iter(valores.values()), None)
+        tocados = 0
+        for token in self._sesion.tokens:
+            if token.used_at is None and (
+                    self._candidato_id is None
+                    or token.candidato_id == self._candidato_id):
+                token.used_at = ahora
+                tocados += 1
+        return tocados
+
+    def all(self):
+        return list(self._sesion.tokens)
+
+
 class _SesionFalsa:
     """Sólo lo que tocan el endpoint y el trabajo en segundo plano."""
 
     def __init__(self, config=None):
         self.config = config
         self.added = []
+        self.tokens = []
         self.commits = 0
         self.rollbacks = 0
         self.cerrada = False
@@ -73,10 +107,14 @@ class _SesionFalsa:
     def query(self, modelo):
         if modelo is ConfiguracionNegocio:
             return _ConsultaConfig(self.config)
+        if modelo is TokenMigracionBoxmagic:
+            return _ConsultaTokens(self)
         return _ConsultaConfig(None)
 
     def add(self, obj):
         self.added.append(obj)
+        if isinstance(obj, TokenMigracionBoxmagic):
+            self.tokens.append(obj)
 
     def commit(self):
         self.commits += 1
@@ -126,10 +164,14 @@ def _sin_espera(monkeypatch):
 
 
 def _preparar(monkeypatch, candidatos, con_token=None, enviar_ok=None,
-              config=None, sesion=None):
+              config=None, sesion=None, activados=None):
     sesion = sesion or _SesionFalsa(config=config)
-    monkeypatch.setattr(migracion_boxmagic, "_candidatos_activos",
-                        lambda db, tenant: candidatos)
+    monkeypatch.setattr(
+        migracion_boxmagic, "_candidatos_activos",
+        lambda db, tenant, ids=None: [
+            c for c in candidatos if ids is None or c.id in ids])
+    monkeypatch.setattr(migracion_boxmagic, "_ids_activados",
+                        lambda db, tenant, cands: set(activados or ()))
     monkeypatch.setattr(migracion_boxmagic, "_ids_con_token_vigente",
                         lambda db, ahora: set(con_token or ()))
     monkeypatch.setattr(migracion_boxmagic, "url_frontend",
@@ -347,4 +389,159 @@ def test_lock_se_libera_al_terminar(monkeypatch):
 
     assert resumen["enviados"] == 0
     assert migracion_boxmagic._lock_corrida.locked() is False
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Parte A — elegir a QUIÉNES se envía (candidato_ids) y REENVIAR (reenviar)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def test_candidatos_activos_con_ids_conserva_las_guardas_del_query():
+    """El filtro por ids NO se come tenant/grupo/estado: un id ajeno o de un
+    candidato no Activo no entra (las CUATRO condiciones viajan al WHERE)."""
+    capturado = {"criterios": []}
+
+    class _Q:
+        def filter(self, *criterios):
+            capturado["criterios"].extend(criterios)
+            return self
+
+        def order_by(self, *a, **k):
+            return self
+
+        def all(self):
+            return ["ok"]
+
+    class _S:
+        def query(self, modelo):
+            return _Q()
+
+    resultado = migracion_boxmagic._candidatos_activos(_S(), TENANT, ids=[3, 5])
+    assert resultado == ["ok"]
+    columnas = set()
+    for criterio in capturado["criterios"]:
+        nombre = getattr(getattr(criterio, "left", None), "name", None)
+        if nombre:
+            columnas.add(nombre)
+    assert {"tenant_id", "grupo", "estado_boxmagic", "id"} <= columnas
+
+
+def test_candidatos_activos_sin_ids_no_filtra_por_id():
+    capturado = {"criterios": []}
+
+    class _Q:
+        def filter(self, *criterios):
+            capturado["criterios"].extend(criterios)
+            return self
+
+        def order_by(self, *a, **k):
+            return self
+
+        def all(self):
+            return []
+
+    class _S:
+        def query(self, modelo):
+            return _Q()
+
+    migracion_boxmagic._candidatos_activos(_S(), TENANT)
+    columnas = {getattr(getattr(c, "left", None), "name", None)
+                for c in capturado["criterios"]}
+    assert "id" not in columnas
+
+
+def test_con_candidato_ids_invita_solo_a_los_marcados(monkeypatch):
+    candidatos = [
+        _candidato(1, "Ana", "ana@test.com"),
+        _candidato(2, "Beto", "beto@test.com"),
+        _candidato(3, "Caro", "caro@test.com"),
+    ]
+    sesion, enviados, _ = _preparar(monkeypatch, candidatos)
+
+    r = _cliente(sesion).post(RUTA, json={"candidato_ids": [1, 3]})
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert datos["programados"] == 2
+    assert datos["total"] == 2
+    assert set(enviados) == {"ana@test.com", "caro@test.com"}
+    assert "beto@test.com" not in enviados
+
+
+def test_lista_de_ids_vacia_es_422(monkeypatch):
+    sesion, enviados, _ = _preparar(
+        monkeypatch, [_candidato(1, "Ana", "ana@test.com")])
+
+    r = _cliente(sesion).post(RUTA, json={"candidato_ids": []})
+
+    assert r.status_code == 422, r.text
+    assert enviados == {}
+
+
+def test_ya_enviado_sin_reenviar_es_omitido(monkeypatch):
+    c = _candidato(10, "Ya", "ya@test.com")
+    c.correo_migracion_enviado_en = datetime.now(timezone.utc) - timedelta(hours=2)
+    sesion, enviados, _ = _preparar(monkeypatch, [c])
+
+    r = _cliente(sesion).post(RUTA, json={"candidato_ids": [10], "reenviar": False})
+
+    datos = r.json()
+    assert datos["programados"] == 0
+    assert datos["omitidos"] == 1
+    assert enviados == {}
+
+
+def test_reenviar_anula_el_token_viejo_y_manda_un_solo_correo(monkeypatch):
+    c = _candidato(20, "Reen", "reen@test.com")
+    c.correo_migracion_enviado_en = datetime.now(timezone.utc) - timedelta(hours=2)
+    token_viejo = TokenMigracionBoxmagic(
+        candidato_id=20, token_hash="a" * 64,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=3))
+    token_viejo.used_at = None
+
+    sesion, enviados, _ = _preparar(monkeypatch, [c], con_token=[20])
+    sesion.tokens.append(token_viejo)
+
+    r = _cliente(sesion).post(
+        RUTA, json={"candidato_ids": [20], "reenviar": True})
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert datos["programados"] == 1
+    assert datos["reenvios"] == 1
+    assert set(enviados) == {"reen@test.com"}
+    # El token anterior deja de servir y se generó UNO nuevo sin usar.
+    assert token_viejo.used_at is not None
+    nuevos = [t for t in sesion.added if isinstance(t, TokenMigracionBoxmagic)]
+    assert len(nuevos) == 1
+    assert nuevos[0] is not token_viejo
+    assert nuevos[0].used_at is None
+
+
+def test_ya_activo_con_reenviar_igual_queda_omitido(monkeypatch):
+    c = _candidato(30, "Act", "act@test.com")
+    c.correo_migracion_enviado_en = datetime.now(timezone.utc) - timedelta(days=1)
+    sesion, enviados, _ = _preparar(monkeypatch, [c], activados={30})
+
+    r = _cliente(sesion).post(
+        RUTA, json={"candidato_ids": [30], "reenviar": True})
+
+    datos = r.json()
+    assert datos["programados"] == 0
+    assert datos["omitidos"] == 1
+    assert enviados == {}
+
+
+def test_sin_body_sigue_invitando_a_todos_los_pendientes(monkeypatch):
+    candidatos = [
+        _candidato(1, "Ana", "ana@test.com"),
+        _candidato(2, "Beto", "beto@test.com"),
+    ]
+    sesion, enviados, _ = _preparar(monkeypatch, candidatos)
+
+    r = _cliente(sesion).post(RUTA)  # SIN body
+
+    assert r.status_code == 200, r.text
+    datos = r.json()
+    assert datos["programados"] == 2
+    assert set(enviados) == {"ana@test.com", "beto@test.com"}
 

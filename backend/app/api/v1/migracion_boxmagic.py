@@ -225,21 +225,27 @@ def _candidatos(db: Session, tenant_id: int, grupo: str) -> list:
     )
 
 
-def _candidatos_activos(db: Session, tenant_id: int) -> list:
+def _candidatos_activos(db: Session, tenant_id: int, ids=None) -> list:
     """Padrón que el envío masivo TIENE que invitar: grupo activación + estado Activo.
 
     `Nuevo`, `Prueba` y `Congelado` quedan fuera a propósito: esta corrida es sólo
     para los Activos de BoxMagic (los otros bloques son otra sesión). El filtro por
     `estado_boxmagic` es el que manda, no la etapa del embudo: un Activo que ya se
     registró igual entra acá y el guard de token vigente evita duplicarle el correo.
+
+    `ids` acota a esos candidatos (los marcados a mano en el panel). Los filtros de
+    tenant, grupo y estado se aplican SIEMPRE, encima del de ids: un id de otro box
+    o de un candidato que no está Activo NO entra.
     """
+    consulta = db.query(CandidatoBoxmagic).filter(
+        CandidatoBoxmagic.tenant_id == tenant_id,
+        CandidatoBoxmagic.grupo == GRUPO_ACTIVACION,
+        CandidatoBoxmagic.estado_boxmagic == ESTADO_BOXMAGIC_ACTIVO,
+    )
+    if ids is not None:
+        consulta = consulta.filter(CandidatoBoxmagic.id.in_(ids))
     return (
-        db.query(CandidatoBoxmagic)
-        .filter(
-            CandidatoBoxmagic.tenant_id == tenant_id,
-            CandidatoBoxmagic.grupo == GRUPO_ACTIVACION,
-            CandidatoBoxmagic.estado_boxmagic == ESTADO_BOXMAGIC_ACTIVO,
-        )
+        consulta
         .order_by(CandidatoBoxmagic.nombre.asc(), CandidatoBoxmagic.id.asc())
         .all()
     )
@@ -262,6 +268,20 @@ def _ids_con_token_vigente(db: Session, ahora: datetime) -> set:
         .all()
     )
     return {fila[0] for fila in filas}
+
+
+def _ids_activados(db: Session, tenant_id: int, candidatos) -> set:
+    """IDs de candidatos que YA tienen cuenta real (activaron su cuenta).
+
+    Cruce por correo contra `usuarios` (mismo criterio que el panel): si existe un
+    `Usuario` del box con ese correo, la persona ya entró al sistema y NUNCA se le
+    reenvía el correo de activación.
+    """
+    correos = [c.correo for c in candidatos if normalizar_correo(c.correo)]
+    if not correos:
+        return set()
+    usuarios = _usuarios_por_correo(db, tenant_id, correos)
+    return {c.id for c in candidatos if usuarios.get(c.correo) is not None}
 
 
 def _marcar_migracion_completada(db: Session, tenant_id: int, cuando: datetime):
@@ -395,6 +415,12 @@ def get_activacion(
             "etapa": etapa,
             "plan_comprado": plan_nombre,
             "activado_hoy": activado_hoy,
+            # Para las CASILLAS del envío de activación (elegir a quién mandar):
+            #   * `correo_ya_enviado`: ya se le mandó el correo al menos una vez.
+            #   * `cuenta_activada`: ya tiene cuenta real (nunca se le reenvía).
+            "correo_ya_enviado":
+                _como_utc(candidato.correo_migracion_enviado_en) is not None,
+            "cuenta_activada": alumno is not None,
         })
 
     return {
@@ -557,32 +583,70 @@ def _esperar_entre_tandas() -> None:
     time.sleep(email_service.PAUSA_ENTRE_TANDAS_S)
 
 
-def _pendientes_de_envio(candidatos, con_token_vigente, ahora):
-    """Separa (a enviar, omitidos) con los guards de idempotencia.
+def _pendientes_de_envio(candidatos, con_token_vigente, ahora,
+                         reenviar: bool = False, activados=None):
+    """Separa (a enviar, omitidos, reenvíos) con los guards de idempotencia.
 
-    Se OMITE un candidato si:
-      * ya tiene un token sin usar y vigente (mismo criterio de siempre), o
-      * recibió el correo hace menos de `VIGENCIA_TOKEN_MIGRACION` — la marca
-        `correo_migracion_enviado_en` es la que permite reanudar una corrida
-        cortada sin repetirle el correo a nadie, o
-      * no tiene correo en el padrón (el Excel trae filas sin email).
+    Con `reenviar=False` (el contrato de siempre) se OMITE un candidato si:
+      * ya tiene un token sin usar y vigente, o
+      * recibió el correo hace menos de `VIGENCIA_TOKEN_MIGRACION`, o
+      * no tiene correo en el padrón.
+
+    Con `reenviar=True` (reenviar a quien lo perdió) esos dos primeros guards NO
+    omiten: el candidato entra como REENVÍO y, antes de mandarle, sus tokens sin
+    usar se anulan (ver `enviar_activaciones_en_tandas`), así nunca hay dos links
+    vigentes a la vez. Siguen omitiéndose los que no tienen correo y los que YA
+    activaron su cuenta (`activados`): a esos NUNCA se les reenvía.
+
+    Devuelve `(pendientes, omitidos, reenvios)`.
     """
     pendientes = []
     omitidos = 0
+    reenvios = 0
+    activados = activados or set()
     for candidato in candidatos:
-        if candidato.id in con_token_vigente:
+        vigente = candidato.id in con_token_vigente
+        enviado_en = _como_utc(candidato.correo_migracion_enviado_en)
+        reciente = (enviado_en is not None
+                    and (ahora - enviado_en) < VIGENCIA_TOKEN_MIGRACION)
+
+        if reenviar:
+            if not normalizar_correo(candidato.correo):
+                omitidos += 1
+                continue
+            if candidato.id in activados:
+                omitidos += 1
+                continue
+            if vigente or reciente:
+                reenvios += 1
+            pendientes.append(candidato)
+            continue
+
+        # reenviar=False: contrato de siempre, en el mismo orden de guards.
+        if vigente:
             omitidos += 1
             continue
-        enviado_en = _como_utc(candidato.correo_migracion_enviado_en)
-        if (enviado_en is not None
-                and (ahora - enviado_en) < VIGENCIA_TOKEN_MIGRACION):
+        if reciente:
             omitidos += 1
             continue
         if not normalizar_correo(candidato.correo):
             omitidos += 1
             continue
         pendientes.append(candidato)
-    return pendientes, omitidos
+    return pendientes, omitidos, reenvios
+
+
+def _anular_tokens_sin_usar(db: Session, candidato_id: int, ahora: datetime) -> None:
+    """Marca como usados los tokens VIGENTES del candidato (reenvío limpio).
+
+    Se llama ANTES de generar el token nuevo de un reenvío: así el link anterior
+    deja de funcionar en el momento y nunca hay dos links vigentes a la vez.
+    """
+    db.query(TokenMigracionBoxmagic).filter(
+        TokenMigracionBoxmagic.candidato_id == candidato_id,
+        TokenMigracionBoxmagic.used_at.is_(None),
+    ).update({TokenMigracionBoxmagic.used_at: ahora},
+             synchronize_session=False)
 
 
 def _enviar_activacion_a_candidato(db: Session, candidato, tenant_id: int) -> str:
@@ -635,7 +699,8 @@ def _enviar_activacion_a_candidato(db: Session, candidato, tenant_id: int) -> st
     return "fallido"
 
 
-def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
+def enviar_activaciones_en_tandas(tenant_id: int, candidato_ids=None,
+                                  reenviar: bool = False) -> dict:
     """Trabajo en segundo plano: manda las activaciones en tandas. No propaga.
 
     Recorre los 'Activo' del padrón que todavía no recibieron el correo (ver
@@ -647,7 +712,7 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
     Devuelve el resumen de la corrida (lo usan los tests y el log).
     """
     resumen = {"enviados": 0, "fallidos": 0, "omitidos": 0, "tandas": 0,
-               "total": 0}
+               "total": 0, "reenvios": 0}
     if not _lock_corrida.acquire(blocking=False):
         # Ya hay una corrida en curso (doble clic, u otro worker del mismo
         # proceso): esta no calcula pendientes ni manda nada.
@@ -659,11 +724,14 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
     try:
         db = _nueva_sesion()
         ahora = datetime.now(timezone.utc)
-        candidatos = _candidatos_activos(db, tenant_id)
-        pendientes, omitidos = _pendientes_de_envio(
-            candidatos, _ids_con_token_vigente(db, ahora), ahora)
+        candidatos = _candidatos_activos(db, tenant_id, ids=candidato_ids)
+        activados = _ids_activados(db, tenant_id, candidatos) if reenviar else set()
+        pendientes, omitidos, reenvios = _pendientes_de_envio(
+            candidatos, _ids_con_token_vigente(db, ahora), ahora,
+            reenviar=reenviar, activados=activados)
         resumen["total"] = len(candidatos)
         resumen["omitidos"] = omitidos
+        resumen["reenvios"] = reenvios
 
         tamano = email_service.TAMANO_TANDA_ACTIVACION
         for inicio in range(0, len(pendientes), tamano):
@@ -671,6 +739,11 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
                 _esperar_entre_tandas()
             resumen["tandas"] += 1
             for candidato in pendientes[inicio:inicio + tamano]:
+                if reenviar:
+                    # Reenvío: se anulan los tokens sin usar ANTES de generar el
+                    # nuevo, así nunca quedan dos links vigentes a la vez.
+                    _anular_tokens_sin_usar(db, candidato.id,
+                                            datetime.now(timezone.utc))
                 resultado = _enviar_activacion_a_candidato(
                     db, candidato, tenant_id)
                 if resultado == "enviado":
@@ -709,9 +782,31 @@ def enviar_activaciones_en_tandas(tenant_id: int) -> dict:
         _lock_corrida.release()
 
 
+class EnviarActivacionIn(BaseModel):
+    """Body OPCIONAL del envío de activación.
+
+    - `candidato_ids`: se invita SÓLO a esos candidatos (1 a 1000). Omitido / sin
+      body = todos los Activos pendientes (comportamiento de siempre). Lista vacía
+      es 422 (no se puede "invitar a ninguno").
+    - `reenviar`: reenvía a quienes YA recibieron el correo, anulando el link viejo
+      (nunca quedan dos links vigentes). A los que ya activaron su cuenta NO se les
+      reenvía aunque venga en `true`.
+    """
+
+    candidato_ids: list[int] | None = Field(
+        default=None, min_length=1, max_length=1000,
+        description="Ids del padrón a invitar (1..1000). Omitido = todos los Activos.")
+    reenviar: bool = Field(
+        default=False,
+        description="Reenvía a quienes ya recibieron el correo (anula el link anterior).")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 @router.post("/activacion/enviar")
 def enviar_activacion_masiva(
     background_tasks: BackgroundTasks,
+    payload: EnviarActivacionIn | None = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
@@ -728,11 +823,15 @@ def enviar_activacion_masiva(
     segundo plano cuando hay envíos REALES, no esta respuesta.
     """
     tenant_id = current_user["tenant_id"]
+    candidato_ids = payload.candidato_ids if payload is not None else None
+    reenviar = bool(payload.reenviar) if payload is not None else False
     ahora = datetime.now(timezone.utc)
-    candidatos = _candidatos_activos(db, tenant_id)
+    candidatos = _candidatos_activos(db, tenant_id, ids=candidato_ids)
+    activados = _ids_activados(db, tenant_id, candidatos) if reenviar else set()
     con_token_vigente = _ids_con_token_vigente(db, ahora)
-    pendientes, omitidos = _pendientes_de_envio(
-        candidatos, con_token_vigente, ahora)
+    pendientes, omitidos, reenvios = _pendientes_de_envio(
+        candidatos, con_token_vigente, ahora,
+        reenviar=reenviar, activados=activados)
     tamano = email_service.TAMANO_TANDA_ACTIVACION
 
     # Doble clic / segundo disparo mientras corre una tanda: NO se agenda otro
@@ -744,7 +843,8 @@ def enviar_activacion_masiva(
     else:
         tandas = -(-len(pendientes) // tamano)
         if pendientes:
-            background_tasks.add_task(enviar_activaciones_en_tandas, tenant_id)
+            background_tasks.add_task(
+                enviar_activaciones_en_tandas, tenant_id, candidato_ids, reenviar)
 
     pausas = max(tandas - 1, 0) * email_service.PAUSA_ENTRE_TANDAS_S
     if en_curso:
@@ -762,6 +862,9 @@ def enviar_activacion_masiva(
 
     return {
         "programado": bool(pendientes) and not en_curso,
+        # Cuántos se programan y cuántos son REENVÍOS (ya habían recibido el correo).
+        "programados": 0 if en_curso else len(pendientes),
+        "reenvios": 0 if en_curso else reenvios,
         # `enviados`/`fallidos` quedan en 0 porque el envío ya NO ocurre dentro
         # de esta petición: el avance real se ve en el padrón (etapa
         # `correo_enviado`) y en el log del servidor.

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Mail, Pencil, Plus, Send } from 'lucide-react';
+import { ChevronDown, ChevronUp, Mail, Pencil, Plus } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import EditarCandidatoBoxmagic from '../../components/EditarCandidatoBoxmagic';
@@ -9,8 +9,9 @@ import {
 } from '../../hooks/queries';
 import {
     BLOQUE_ALUMNOS, ETAPAS_ACTIVACION, activadosHoy, badgeEtapa,
-    candidatosParaMigrar, candidatosSinCorreo, conteoPorEtapa, filtrarAlumnos,
-    hayFiltro, paginaAlumnos, pendientesPorActivar, porcentajeComprado, totalAlumnos,
+    candidatosParaMigrar, candidatosSinCorreo, conteoPorEtapa, esCandidatoActivo,
+    filtrarAlumnos, hayFiltro, paginaAlumnos, pendientesPorActivar,
+    porcentajeComprado, totalAlumnos,
 } from '../../utils/migracionActivacion';
 
 /**
@@ -62,9 +63,11 @@ const MigracionActivacion = () => {
     const [guardandoCorreoId, setGuardandoCorreoId] = useState(null);
     const [resultadoEnvio, setResultadoEnvio] = useState(null);
     const [errorEnvio, setErrorEnvio] = useState('');
-    // Toggle de seguridad: el botón "Comenzar migración" queda bloqueado hasta que
-    // el admin lo arme explícitamente. Se resetea al recargar la página (intencional).
-    const [armado, setArmado] = useState(false);
+    // ── Selección de a QUIÉN se le manda el correo de activación ──
+    // `seleccion` guarda los `candidato_id` marcados (id del PADRÓN). La barra de
+    // abajo y el modal de confirmación se derivan de acá.
+    const [seleccion, setSeleccion] = useState(() => new Set());
+    const [confirmarEnvio, setConfirmarEnvio] = useState(false);
     // Cuántos resultados se pintan. Arranca en el primer bloque y "Cargar 25 más" lo
     // agranda (AGREGA filas, no reemplaza las que ya se están mirando). El reset a 25 NO
     // va en un efecto (dispararía un render de más): el estado guarda, junto al límite, la
@@ -82,10 +85,8 @@ const MigracionActivacion = () => {
     // la advertencia de "faltan correos" no mientan.
     const activosConCorreo = candidatosParaMigrar(alumnos);
     const activosSinCorreo = candidatosSinCorreo(alumnos);
-    // El botón cuenta a TODOS los Activos (con y sin correo): el backend omite a los
-    // que no tienen email y lo informa en `omitidos`. Los dos números cuadran con
-    // `total` de la respuesta.
-    const activosTotales = activosConCorreo.length + activosSinCorreo.length;
+    // `activosConCorreo`/`activosSinCorreo` (de `utils/migracionActivacion`) cuentan
+    // a quién se puede / a quién le falta correo; el ENVÍO ahora es por selección.
     // Derivaciones baratas (el backend ya mandó el resumen hecho y son cientos de filas):
     // se calculan en el render, sin `useMemo` — memoizar objetos que se arman con `||`
     // sólo agrega una dependencia que cambia en cada render.
@@ -105,6 +106,47 @@ const MigracionActivacion = () => {
     // El bloque que se pinta (25) + los números del footer ("faltan Z"). Sólo se calcula
     // en memoria: el backend ya mandó el padrón completo.
     const bloque = paginaAlumnos(visibles, limite);
+
+    // ── Selección para el envío (checkboxes) ──
+    // Clave de fila = `candidato_id` (el padrón): eso viaja como `candidato_ids`.
+    // `id` es la cuenta REAL (null mientras no exista).
+    const claveDe = (alumno) => alumno.candidato_id ?? alumno.id;
+    // ¿Se puede marcar? Activo + con correo + sin cuenta real (nunca a quien ya
+    // activó su cuenta). Las filas "correo ya enviado" SÍ se marcan (eso es el
+    // reenvío), pero sólo a mano.
+    const seleccionable = (alumno) => esCandidatoActivo(alumno)
+        && String(alumno.correo ?? '').trim() !== ''
+        && alumno.cuenta_activada !== true;
+    const motivoNoSeleccionable = (alumno) => {
+        if (!esCandidatoActivo(alumno)) return 'Sólo se puede invitar a candidatos Activos.';
+        if (String(alumno.correo ?? '').trim() === '') return 'El candidato no tiene correo en el padrón.';
+        if (alumno.cuenta_activada === true) return 'Ya activó su cuenta: no se le puede reenviar el correo.';
+        return '';
+    };
+    const toggleSeleccion = (clave) => setSeleccion((previo) => {
+        const nueva = new Set(previo);
+        if (nueva.has(clave)) nueva.delete(clave); else nueva.add(clave);
+        return nueva;
+    });
+    // "Marcar todos": SÓLO las filas VISIBLES (respeta buscador + filtros) que NUNCA
+    // recibieron el correo; las de "Correo ya enviado" se marcan a mano.
+    const marcarTodos = () => setSeleccion((previo) => {
+        const nueva = new Set(previo);
+        for (const alumno of visibles) {
+            if (seleccionable(alumno) && alumno.correo_ya_enviado !== true) {
+                nueva.add(claveDe(alumno));
+            }
+        }
+        return nueva;
+    });
+    const desmarcarTodos = () => setSeleccion(new Set());
+
+    const seleccionadosInfo = [...seleccion]
+        .map((clave) => alumnos.find((alumno) => claveDe(alumno) === clave))
+        .filter(Boolean);
+    const nSeleccionados = seleccionadosInfo.length;
+    const nReenvios = seleccionadosInfo
+        .filter((alumno) => alumno.correo_ya_enviado === true).length;
 
     const alternarEtapa = (clave) => setEtapaFiltro((previa) => (previa === clave ? null : clave));
     const quitarFiltros = () => { setEtapaFiltro(null); setSoloHoy(false); setBusqueda(''); };
@@ -151,17 +193,23 @@ const MigracionActivacion = () => {
         }
     };
 
-    // ── "Comenzar migración": dispara el envío masivo ──
-    const comenzarMigracion = async () => {
+    // ── Enviar a los SELECCIONADOS (reenviar=true si alguno ya lo recibió) ──
+    const enviarSeleccionados = async () => {
+        setConfirmarEnvio(false);
         setErrorEnvio('');
         setResultadoEnvio(null);
+        const ids = seleccionadosInfo.map((alumno) => claveDe(alumno));
         try {
-            const dataEnvio = await enviarActivacion.mutateAsync();
+            const dataEnvio = await enviarActivacion.mutateAsync({
+                candidato_ids: ids,
+                reenviar: nReenvios > 0,
+            });
             setResultadoEnvio(dataEnvio);
+            setSeleccion(new Set());
         } catch (err) {
             const detalle = err?.response?.data?.detail;
             const texto = Array.isArray(detalle) ? detalle[0]?.msg : detalle;
-            setErrorEnvio(texto || 'No se pudo comenzar la migración.');
+            setErrorEnvio(texto || 'No se pudo enviar el correo de activación.');
         }
     };
 
@@ -339,42 +387,12 @@ const MigracionActivacion = () => {
                         </p>
                     )}
 
-                    {/* Toggle de seguridad: debe armarse antes de enviar */}
-                    <div className="mt-4 flex items-center gap-3">
-                        <button
-                            type="button"
-                            role="switch"
-                            aria-checked={armado}
-                            onClick={() => setArmado((prev) => !prev)}
-                            data-testid="toggle-armado"
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 focus:ring-offset-zinc-900 ${armado ? 'border-orange-500 bg-orange-500' : 'border-zinc-600 bg-zinc-700'}`}
-                        >
-                            <span
-                                aria-hidden="true"
-                                className={`pointer-events-none inline-block h-4 w-4 translate-y-[1px] rounded-full bg-white shadow transition-transform ${armado ? 'translate-x-5' : 'translate-x-0.5'}`}
-                            />
-                        </button>
-                        <span className={`text-[13px] font-semibold ${armado ? 'text-orange-400' : 'text-zinc-500'}`}>
-                            {armado ? 'Listo para enviar' : 'Desarmado — activa para habilitar el envío'}
-                        </span>
-                    </div>
-
-                    <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-                        <button
-                            type="button"
-                            onClick={comenzarMigracion}
-                            disabled={enviarActivacion.isPending || activosTotales === 0 || !armado}
-                            aria-busy={enviarActivacion.isPending}
-                            data-testid="comenzar-migracion"
-                            className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-orange-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                            <Send className="h-4 w-4" aria-hidden="true" />
-                            {enviarActivacion.isPending ? 'Enviando...' : `Comenzar migración (${activosTotales})`}
-                        </button>
-                        {activosTotales === 0 && (
-                            <p className="text-[12px] text-zinc-500">No hay candidatos Activos para invitar.</p>
-                        )}
-                    </div>
+                    {/* El envío ahora es POR SELECCIÓN: se marcan las filas en la
+                        tabla de abajo y aparece la barra "Enviar correo a N". */}
+                    <p className="mt-3 text-[13px] text-zinc-400" data-testid="ayuda-envio-seleccion">
+                        Marca abajo a quién invitar y usa el botón
+                        &quot;Enviar correo a N seleccionados&quot;.
+                    </p>
 
                     {errorEnvio && (
                         <p
@@ -553,6 +571,29 @@ const MigracionActivacion = () => {
                 {/* ── Vista MÓVIL (<768px): una tarjeta por alumno con los datos apilados
                     (Nombre / Correo / Etapa / Plan). Reemplaza a la tabla en el teléfono;
                     en >=768px no se muestra (regla de oro: el escritorio no cambia). */}
+                {/* Marcar / Desmarcar sobre la tabla (respeta buscador y filtros). */}
+                <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="controles-seleccion">
+                    <button
+                        type="button"
+                        onClick={marcarTodos}
+                        data-testid="marcar-todos"
+                        className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-orange-500 hover:text-orange-400 active:scale-[0.98]"
+                    >
+                        Marcar todos
+                    </button>
+                    <button
+                        type="button"
+                        onClick={desmarcarTodos}
+                        data-testid="desmarcar-todos"
+                        className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-bold text-zinc-200 transition hover:border-orange-500 hover:text-orange-400 active:scale-[0.98]"
+                    >
+                        Desmarcar todos
+                    </button>
+                    <span className="text-[12px] text-zinc-500" data-testid="seleccionados-contador">
+                        {nSeleccionados} seleccionado(s)
+                    </span>
+                </div>
+
                 <ul data-testid="padron-activacion-movil" className="md:hidden space-y-2">
                     {bloque.mostrados.length > 0 ? bloque.mostrados.map((alumno) => {
                         const badge = badgeEtapa(alumno.etapa);
@@ -567,7 +608,19 @@ const MigracionActivacion = () => {
                                 className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3"
                             >
                                 <div className="flex items-start justify-between gap-2">
-                                    <p className="text-sm font-bold text-zinc-100 break-words">{alumno.nombre}</p>
+                                    <div className="flex min-w-0 items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={seleccion.has(clave)}
+                                            onChange={() => toggleSeleccion(clave)}
+                                            disabled={!seleccionable(alumno)}
+                                            title={seleccionable(alumno) ? 'Incluir en el envío' : motivoNoSeleccionable(alumno)}
+                                            aria-label={`Seleccionar a ${alumno.nombre} para el correo de activación`}
+                                            data-testid={`seleccionar-movil-${clave}`}
+                                            className="mt-0.5 h-4 w-4 shrink-0 rounded accent-orange-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                        />
+                                        <p className="text-sm font-bold text-zinc-100 break-words">{alumno.nombre}</p>
+                                    </div>
                                     <button
                                         type="button"
                                         onClick={() => setAlumnoEditar(alumno)}
@@ -581,7 +634,14 @@ const MigracionActivacion = () => {
                                 </div>
                                 {/* El correo se ve COMPLETO (break-all): en mobile no se
                                     recorta ni se trunca, para detectar errores del padrón. */}
-                                <p className="mt-0.5 whitespace-normal break-all text-[12.5px] text-zinc-400">{alumno.correo}</p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                                    <p className="whitespace-normal break-all text-[12.5px] text-zinc-400">{alumno.correo}</p>
+                                    {alumno.correo_ya_enviado && (
+                                        <span className="rounded-full border border-orange-500/30 bg-orange-500/15 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-orange-300">
+                                            Correo ya enviado
+                                        </span>
+                                    )}
+                                </div>
                                 <dl className="mt-3 space-y-1.5">
                                     <div className="flex items-center justify-between gap-2">
                                         <dt className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Etapa</dt>
@@ -621,6 +681,9 @@ const MigracionActivacion = () => {
                     <table className="w-full">
                         <thead className="bg-zinc-800/60">
                             <tr>
+                                <th className="px-3 py-3 text-left text-sm font-medium text-zinc-300">
+                                    <span className="sr-only">Enviar</span>
+                                </th>
                                 <th className="px-6 py-3 text-left text-sm font-medium text-zinc-300">Nombre</th>
                                 <th className="px-6 py-3 text-left text-sm font-medium text-zinc-300">Correo</th>
                                 <th className="px-6 py-3 text-left text-sm font-medium text-zinc-300">Etapa</th>
@@ -637,8 +700,27 @@ const MigracionActivacion = () => {
                                 const clave = alumno.candidato_id ?? alumno.id;
                                 return (
                                     <tr key={clave} data-alumno-id={clave} className="hover:bg-zinc-800/40">
+                                        <td className="px-3 py-3 text-sm">
+                                            <input
+                                                type="checkbox"
+                                                checked={seleccion.has(clave)}
+                                                onChange={() => toggleSeleccion(clave)}
+                                                disabled={!seleccionable(alumno)}
+                                                title={seleccionable(alumno) ? 'Incluir en el envío' : motivoNoSeleccionable(alumno)}
+                                                aria-label={`Seleccionar a ${alumno.nombre} para el correo de activación`}
+                                                data-testid={`seleccionar-${clave}`}
+                                                className="h-4 w-4 rounded accent-orange-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                            />
+                                        </td>
                                         <td className="px-6 py-3 text-sm font-medium text-zinc-100">{alumno.nombre}</td>
-                                        <td className="px-6 py-3 text-sm text-zinc-400">{alumno.correo}</td>
+                                        <td className="px-6 py-3 text-sm text-zinc-400">
+                                            {alumno.correo}
+                                            {alumno.correo_ya_enviado && (
+                                                <span className="ml-2 rounded-full border border-orange-500/30 bg-orange-500/15 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-orange-300">
+                                                    Correo ya enviado
+                                                </span>
+                                            )}
+                                        </td>
                                         <td className="px-6 py-3 text-sm">
                                             <span className={`px-3 py-1 rounded-full text-xs font-medium border ${badge.clase}`}>
                                                 {badge.texto}
@@ -673,7 +755,7 @@ const MigracionActivacion = () => {
                                 );
                             }) : (
                                 <tr>
-                                    <td colSpan={5} className="px-6 py-8 text-center text-sm text-zinc-400">
+                                    <td colSpan={6} className="px-6 py-8 text-center text-sm text-zinc-400">
                                         {alumnos.length === 0
                                             ? 'El padrón de BoxMagic no tiene alumnos de activación cargados todavía.'
                                             : 'Ningún alumno coincide con el filtro.'}
@@ -706,6 +788,78 @@ const MigracionActivacion = () => {
                         </button>
                     )}
                 </div>
+
+                {/* Barra de envío: aparece SÓLO con al menos una fila marcada. */}
+                {nSeleccionados > 0 && (
+                    <div
+                        className="mt-4 flex flex-col gap-2 rounded-2xl border border-orange-500/50 bg-orange-500/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        data-testid="barra-enviar-seleccionados"
+                    >
+                        <p className="text-sm text-orange-100">
+                            <b className="text-zinc-100">{nSeleccionados}</b> seleccionado(s)
+                            {nReenvios > 0 && (
+                                <span className="text-orange-300"> · {nReenvios} reenvío(s)</span>
+                            )}
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => setConfirmarEnvio(true)}
+                            data-testid="enviar-seleccionados"
+                            className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-orange-700 active:scale-[0.98]"
+                        >
+                            Enviar correo a {nSeleccionados} seleccionados
+                        </button>
+                    </div>
+                )}
+
+                {/* Confirmación (modal inline del proyecto, NUNCA alert/confirm). */}
+                {confirmarEnvio && (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+                        data-testid="confirmar-envio-activacion"
+                    >
+                        <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 shadow-xl">
+                            <div className="border-b border-zinc-800 px-6 py-4">
+                                <h2 className="text-lg font-bold text-zinc-100">Confirmar envío de activación</h2>
+                            </div>
+                            <div className="space-y-3 px-6 py-5 text-sm text-zinc-300">
+                                <p>
+                                    Se enviará el correo de activación a{' '}
+                                    <b className="text-zinc-100">{nSeleccionados}</b>{' '}
+                                    {nSeleccionados === 1 ? 'alumno' : 'alumnos'}. Salen en tandas de 25 cada 3 minutos.
+                                </p>
+                                {nReenvios > 0 && (
+                                    <p
+                                        className="rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-2 text-orange-200"
+                                        data-testid="aviso-reenvio"
+                                    >
+                                        <b>{nReenvios}</b> de ellos ya recibieron el correo. Se les enviará
+                                        uno nuevo y el link anterior dejará de funcionar.
+                                    </p>
+                                )}
+                            </div>
+                            <div className="flex justify-end gap-2 border-t border-zinc-800 px-6 py-4">
+                                <button
+                                    type="button"
+                                    onClick={() => setConfirmarEnvio(false)}
+                                    disabled={enviarActivacion.isPending}
+                                    className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-sm font-bold text-zinc-200 transition hover:border-orange-500 hover:text-orange-400 disabled:opacity-60 disabled:cursor-not-allowed"
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={enviarSeleccionados}
+                                    disabled={enviarActivacion.isPending}
+                                    data-testid="confirmar-envio-si"
+                                    className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-bold text-white transition hover:bg-orange-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                                >
+                                    {enviarActivacion.isPending ? 'Enviando...' : 'Enviar'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* Corrección del padrón: el modal sólo escribe nombre/correo del
                     candidato (nunca su cuenta real). */}

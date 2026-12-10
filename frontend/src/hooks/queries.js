@@ -3220,15 +3220,15 @@ export function useGuardarCorreoCandidato() {
     });
 }
 
-// Envío masivo del correo de activación a los candidatos 'Activo' del padrón.
-// Sin argumentos: el backend decide la lista (tenant del token + estado Activo) y
-// devuelve `{enviados, fallidos, omitidos, total}`. No manda nada real si el
-// entorno está en `EMAIL_MODO=noop`.
+// Envío del correo de activación a los candidatos SELECCIONADOS (o a todos los
+// 'Activo' si no se manda body). `payload` = { candidato_ids: number[], reenviar }.
+// Sin argumentos: el backend invita a todos los Activos pendientes (compat).
 export function useEnviarActivacionMasiva() {
     const qc = useQueryClient();
     return useMutation({
-        mutationFn: () => api.post(
+        mutationFn: (payload = {}) => api.post(
             '/api/v1/migracion-boxmagic/activacion/enviar',
+            payload,
         ).then((r) => r.data),
         onSuccess: () => qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] }),
     });
