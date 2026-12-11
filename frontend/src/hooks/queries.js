@@ -2845,6 +2845,18 @@ export function useMiCodigoReferido({ enabled = true } = {}) {
     });
 }
 
+// Métricas del programa de referidos del box (Marketing → Referidos): aplicados /
+// pendientes / convertidos, alumnos que más traen y tabla por canal/campaña.
+// Aislado por tenant en el backend. Cuelga de `['referidos']` para refrescarse
+// junto con la configuración y la tarjeta.
+export function useMetricasReferidos() {
+    return useQuery({
+        queryKey: ['referidos', 'metricas'],
+        queryFn: async () => (await api.get('/api/v1/referidos/metricas')).data,
+        staleTime: 60_000,
+    });
+}
+
 // Configuración del box (sólo admin). Sin fila, el backend devuelve los
 // defaults con `configurada=false`; leerla NO crea nada en la BD.
 export function useConfiguracionReferidos() {

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import ModalAvisoMarketing from '../../components/ModalAvisoMarketing';
 import ConfiguracionReferidos from '../../components/ConfiguracionReferidos';
+import MetricasReferidosMarketing from '../../components/MetricasReferidosMarketing';
 import { TabBar } from '../../components/kpis/TabBar';
 import {
     useAvisosMarketing, useEliminarAviso, useGuardarAvisoMarketing, SIN_DATOS,
@@ -118,7 +119,10 @@ const Marketing = () => {
                 ]} />
 
                 {verReferidos ? (
-                    <ConfiguracionReferidos />
+                    <div className="space-y-6">
+                        <MetricasReferidosMarketing />
+                        <ConfiguracionReferidos />
+                    </div>
                 ) : (
                     <>
                         {/* ── Encabezado ── */}

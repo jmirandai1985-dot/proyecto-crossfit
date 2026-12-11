@@ -774,6 +774,18 @@ const AdminKpis = () => {
                                 onDetalle={verKpiDiario('diario:asistentes_totales', dia.asistentes_totales)} />
                         </div>
 
+                        {dia.alumnos_nuevos_por_origen && (
+                            <>
+                                <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos por origen</h3>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-origen-diario">
+                                    <KpiCard label="Invitación de alumno" value={dia.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500" />
+                                    <KpiCard label="Instagram" value={dia.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500" />
+                                    <KpiCard label="Facebook" value={dia.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500" />
+                                    <KpiCard label="Directo" value={dia.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500" />
+                                </div>
+                            </>
+                        )}
+
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Clases y ocupación</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Clases ejecutadas" value={dia.clases_ejecutadas} icon={CalendarDays} color="border-cyan-500"
@@ -917,6 +929,18 @@ const AdminKpis = () => {
                             <KpiCard label="Ocupación promedio" value={numOrNull(mes.ocupacion_promedio)} unit="%" icon={Target} color="border-amber-500"
                                 onDetalle={verKpiMensual('mensual:ocupacion_promedio', numOrNull(mes.ocupacion_promedio), '%')} />
                         </div>
+
+                        {mes.alumnos_nuevos_por_origen && (
+                            <>
+                                <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos por origen</h3>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-origen-mensual">
+                                    <KpiCard label="Invitación de alumno" value={mes.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500" />
+                                    <KpiCard label="Instagram" value={mes.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500" />
+                                    <KpiCard label="Facebook" value={mes.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500" />
+                                    <KpiCard label="Directo" value={mes.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500" />
+                                </div>
+                            </>
+                        )}
 
                         <ChartCard title={`Últimos ${serieMensual.length} meses con datos · Ingresos recurrentes e ingresos totales (CLP)`}>
                             <AreaChart data={serieMensual}>

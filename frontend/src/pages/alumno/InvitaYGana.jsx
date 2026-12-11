@@ -8,6 +8,7 @@ import InvitarPorCorreo from '../../components/InvitarPorCorreo';
 import CampoReferido from '../../components/CampoReferido';
 import { useMiCodigoReferido, useMiInvitacion, useMiProgresoReferidos } from '../../hooks/queries';
 import { copiarAlPortapapeles, textoCompartirReferido } from '../../utils/referidos';
+import { enlaceInvitacion } from '../../utils/origenAdquisicion';
 
 const fechaLarga = (valor) => {
     if (!valor) return '';
@@ -82,6 +83,19 @@ const InvitaYGana = () => {
             if (err?.name === 'AbortError') return;
             console.error('Error compartiendo el código de referido:', err);
             setAviso('❌ No pudimos abrir el menú de compartir. Copia el código y envíalo por tu cuenta.');
+        }
+    };
+
+    // Link directo de invitación: {origin}/landing?ref=<código>. Se copia tal cual
+    // para pegarlo donde sea (WhatsApp, redes, etc.).
+    const copiarLink = async () => {
+        if (!codigo || !activo) return;
+        try {
+            await copiarAlPortapapeles(enlaceInvitacion(codigo, window.location.origin));
+            setAviso('Link de invitación copiado.');
+        } catch (err) {
+            console.error('Error copiando el link de invitación:', err);
+            setAviso('No pudimos copiar el link. Intenta de nuevo.');
         }
     };
 
@@ -186,6 +200,15 @@ const InvitaYGana = () => {
                                 className="rounded-lg bg-white text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 text-sm font-bold transition-colors"
                             >
                                 📤 Compartir invitación
+                            </button>
+                            <button
+                                type="button"
+                                onClick={copiarLink}
+                                disabled={!activo}
+                                data-testid="btn-copiar-link"
+                                className="rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-50 disabled:cursor-not-allowed border border-white/30 px-4 py-2.5 text-sm font-bold transition-colors"
+                            >
+                                Copiar mi link
                             </button>
                         </div>
 

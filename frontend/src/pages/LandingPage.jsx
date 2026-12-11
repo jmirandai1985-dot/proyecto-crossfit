@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import axios from 'axios';
+import { extraerParametrosLanding, normalizarCodigo } from '../utils/origenAdquisicion';
 
 // Mismo lenguaje visual que Login/RegistroAlumnoNuevo: fondo oscuro con la portada,
 // tarjeta translúcida y el naranja de marca (#ff8c00). `login-input` ya vive en
@@ -39,15 +40,32 @@ const Campo = ({ id, label, hint = '', children }) => (
 
 export default function LandingPage() {
     const [searchParams] = useSearchParams();
-    // Link de invitación de un alumno (`/landing?inv=<token>`). El token NO
-    // autoriza nada: el backend lo usa sólo para ligar la invitación a la cuenta
-    // nueva y poder prellenar el código en la compra. Sin token (o con uno
-    // inválido) el alta funciona exactamente igual.
-    const tokenInvitacion = (searchParams.get('inv') || '').trim();
+    // Parámetros del link (inv/ref/origen/campana). Se leen de la URL y, si se
+    // pierden al recargar, se recuperan de sessionStorage. El token `inv` NO
+    // autoriza nada: sólo liga la invitación a la cuenta nueva. Un `ref` válido
+    // abre el campo de código prellenado; con `inv` el campo NO se muestra.
+    const [parametros] = useState(() => {
+        const deUrl = extraerParametrosLanding(searchParams);
+        let guardado = {};
+        try {
+            guardado = JSON.parse(sessionStorage.getItem('landing_params') || '{}') || {};
+        } catch { guardado = {}; }
+        const combinado = {
+            inv: deUrl.inv || guardado.inv || '',
+            ref: deUrl.ref || guardado.ref || '',
+            origen: deUrl.origen || guardado.origen || null,
+            campana: deUrl.campana || guardado.campana || null,
+        };
+        try { sessionStorage.setItem('landing_params', JSON.stringify(combinado)); } catch { /* noop */ }
+        return combinado;
+    });
+    const tokenInvitacion = parametros.inv;
     const [formData, setFormData] = useState(FORM_VACIO);
-    // Sólo presentación: { tipo: 'ok' | 'error' | 'aviso', texto, password? }.
-    // La lógica de envío y sus mensajes son los mismos de siempre.
+    // Sólo presentación: { tipo: 'ok' | 'error' | 'aviso', texto, password?, notaCodigo? }.
     const [resultado, setResultado] = useState(null);
+    // Campo de código de referido: se abre solo si vino `?ref=` y se puede plegar.
+    const [mostrarCodigo, setMostrarCodigo] = useState(Boolean(parametros.ref));
+    const [codigo, setCodigo] = useState(parametros.ref || '');
 
     const handleChange = (e) => {
         const { name, value } = e.target;
@@ -78,6 +96,11 @@ export default function LandingPage() {
             // Sólo se envía si vino en el link: el backend ignora un token inválido o
             // ya usado y NUNCA falla el registro por eso.
             if (tokenInvitacion) payload.token_invitacion = tokenInvitacion;
+            // Origen de adquisición (el backend lo vuelve a validar, no confía):
+            if (parametros.origen) payload.origen = parametros.origen;
+            if (parametros.campana) payload.campana = parametros.campana;
+            const codigoLimpio = normalizarCodigo(codigo);
+            if (codigoLimpio && !tokenInvitacion) payload.codigo_referido = codigoLimpio;
 
             const res = await axios.post('/api/v1/alumnos/registro/alumno-nuevo', payload);
 
@@ -85,20 +108,27 @@ export default function LandingPage() {
             // la devuelve en la respuesta. Hay que mostrarla: si no, el alumno no tiene
             // forma de ingresar y el "revisa tu correo" le mentiría.
             const d = res.data || {};
+            // `mensaje_codigo` es NEUTRO: el backend lo manda si el código de
+            // referido no se pudo aplicar (no bloquea el alta).
+            const notaCodigo = d.mensaje_codigo || undefined;
             if (d.email_enviado === false && d.password_provisional) {
                 setResultado({
                     tipo: 'aviso',
                     texto: 'Registro creado, pero no pudimos enviarte el correo. Tu contraseña temporal es:',
                     password: d.password_provisional,
                     nota: 'Ingresa con ella y cámbiala en Ajustes.',
+                    notaCodigo,
                 });
             } else {
                 setResultado({
                     tipo: 'ok',
                     texto: '¡Solicitud recibida! Revisa tu correo (incluyendo SPAM).',
+                    notaCodigo,
                 });
             }
             setFormData(FORM_VACIO);
+            setCodigo('');
+            setMostrarCodigo(false);
         } catch (error) {
             setResultado({
                 tipo: 'error',
@@ -270,6 +300,40 @@ export default function LandingPage() {
                         </Campo>
                     </div>
 
+                    {!tokenInvitacion && (
+                        <div>
+                            <button
+                                type="button"
+                                onClick={() => setMostrarCodigo((v) => !v)}
+                                data-testid="toggle-codigo-referido"
+                                className="text-sm font-semibold text-[#ff8c00] hover:underline"
+                            >
+                                {mostrarCodigo ? 'Ocultar código de referido' : '¿Tienes un código de referido?'}
+                            </button>
+                            {mostrarCodigo && (
+                                <div className="mt-2">
+                                    <Campo
+                                        id="codigo_referido"
+                                        label="Código de referido (opcional)"
+                                        hint="Si un amigo te invitó al box, escríbelo acá."
+                                    >
+                                        <input
+                                            id="codigo_referido"
+                                            name="codigo_referido"
+                                            type="text"
+                                            autoComplete="off"
+                                            placeholder="Ej: RREYES503"
+                                            value={codigo}
+                                            onChange={(e) => setCodigo(normalizarCodigo(e.target.value))}
+                                            data-testid="input-codigo-referido"
+                                            className={CLASE_INPUT}
+                                        />
+                                    </Campo>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     <button
                         type="submit"
                         className="w-full rounded-md bg-[#ff8c00] py-3 font-bold text-black shadow-[0_0_18px_rgba(255,140,0,0.45)] transition-all hover:bg-[#ff9e2e] hover:shadow-[0_0_26px_rgba(255,140,0,0.65)] active:scale-[0.99]"
@@ -301,6 +365,11 @@ export default function LandingPage() {
                         )}
                         {resultado.nota && (
                             <p className="mt-2 text-amber-200/80">{resultado.nota}</p>
+                        )}
+                        {resultado.notaCodigo && (
+                            <p className="mt-2 text-amber-200/80" data-testid="aviso-codigo-referido">
+                                {resultado.notaCodigo}
+                            </p>
                         )}
                     </div>
                 )}
