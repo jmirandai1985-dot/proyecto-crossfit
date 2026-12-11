@@ -72,7 +72,9 @@ from app.models.referidos import (CodigoReferido, ConfiguracionReferidos,
                                   PromocionReferidosDetectada,
                                   ReferidoAplicado, TarjetaReferidos,
                                   TramoReferido)
-from app.models.usuario import Usuario
+from app.models.usuario import RolUsuario, Usuario
+from app.models.plan import Plan
+from app.models.suscripcion import Suscripcion
 from app.schemas.aviso_marketing import AvisoMarketingOut
 from app.schemas.referidos import (ConfiguracionReferidosOut,
                                    ConfiguracionReferidosUpdate,
@@ -511,6 +513,95 @@ def _aviso_de_promocion(db: Session, tenant_id: int,
         AvisoMarketing.tenant_id == tenant_id,
         AvisoMarketing.promocion_id == promocion_id,
     ).first()
+
+
+@router.get("/metricas")
+def metricas_referidos(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Métricas del programa de referidos del box (Marketing → Referidos).
+
+    * `referidos`: aplicados / pendientes / convertidos (de todo el box);
+    * `top_invitadores`: los alumnos que MÁS traen (por referidos aplicados);
+    * `por_canal` y `por_campana`: alumnos NUEVOS (según el origen de la landing) y
+      cuántos compraron un plan PAGO, para comparar publicaciones.
+
+    🔒 Todo aislado por el `tenant_id` del token. `referidos_aplicados` no tiene
+    tenant propio: se filtra por el del invitador (join a `usuarios`).
+    """
+    tenant_id = current_user["tenant_id"]
+
+    base = db.query(ReferidoAplicado).join(
+        Usuario, Usuario.id == ReferidoAplicado.usuario_invitador_id
+    ).filter(Usuario.tenant_id == tenant_id)
+    aplicados = base.count()
+    pendientes = base.filter(
+        ReferidoAplicado.estado == EstadoReferido.pendiente).count()
+    convertidos = base.filter(
+        ReferidoAplicado.estado == EstadoReferido.convertido).count()
+
+    top = (
+        db.query(Usuario.id, Usuario.nombre, func.count(ReferidoAplicado.id))
+        .join(ReferidoAplicado, ReferidoAplicado.usuario_invitador_id == Usuario.id)
+        .filter(Usuario.tenant_id == tenant_id)
+        .group_by(Usuario.id, Usuario.nombre)
+        .order_by(func.count(ReferidoAplicado.id).desc())
+        .limit(5)
+        .all()
+    )
+    top_invitadores = [
+        {"usuario_id": uid, "nombre": nombre, "referidos": int(n)}
+        for uid, nombre, n in top
+    ]
+
+    # Alumnos NUEVOS (origen != 'migracion') por canal de entrada / campaña y
+    # cuántos de ellos compraron un plan pago (misma idea que los KPIs).
+    origenes_nuevo = ("referido", "instagram", "facebook", "directo")
+    alumnos = (
+        db.query(Usuario.id, Usuario.canal_entrada, Usuario.campana)
+        .filter(
+            Usuario.tenant_id == tenant_id,
+            Usuario.rol == RolUsuario.alumno,
+            Usuario.origen_adquisicion.in_(origenes_nuevo),
+        )
+        .all()
+    )
+    compradores = {
+        uid for (uid,) in db.query(Suscripcion.usuario_id)
+        .join(Plan, Plan.id == Suscripcion.plan_id)
+        .filter(Suscripcion.tenant_id == tenant_id, Plan.precio_clp > 0)
+        .distinct().all()
+    }
+
+    def _agrupar(indice):
+        acc = {}
+        for uid, canal, campana in alumnos:
+            clave = (canal, campana)[indice]
+            if not clave:
+                continue
+            fila = acc.setdefault(clave, {"alumnos": 0, "compraron": 0})
+            fila["alumnos"] += 1
+            if uid in compradores:
+                fila["compraron"] += 1
+        return acc
+
+    por_canal = [{"canal_entrada": k, **v}
+                 for k, v in sorted(_agrupar(0).items())]
+    por_campana = [{"campana": k, **v}
+                   for k, v in sorted(_agrupar(1).items(),
+                                      key=lambda kv: (-kv[1]["alumnos"], kv[0]))]
+
+    return {
+        "referidos": {
+            "aplicados": int(aplicados),
+            "pendientes": int(pendientes),
+            "convertidos": int(convertidos),
+        },
+        "top_invitadores": top_invitadores,
+        "por_canal": por_canal,
+        "por_campana": por_campana,
+    }
 
 
 @router.get("/promociones", response_model=list[PromocionReferidosOut])

@@ -1084,6 +1084,10 @@ def completar_activacion(
         rol=RolUsuario.alumno,
         activo=True,
         estado="activo",
+        # Alumno que viene del padrón de BoxMagic: su origen de adquisición es la
+        # MIGRACIÓN (no es un alumno "nuevo" para los KPIs). Si no se manda, se
+        # deja 'migracion' explícito para no depender del backfill.
+        origen_adquisicion="migracion",
         # El alumno ya eligió su contraseña: no hay temporal que cambiar al entrar.
         cambiar_password_al_login=False,
         peso_kg=datos.peso,

@@ -95,6 +95,17 @@ class Usuario(Base):
     # anonimizó (incluye a todo el que sigue activo). Es la marca de idempotencia
     # del job: sin ella cada corrida volvería a reescribir las mismas filas.
     anonimizado_en = Column(TIMESTAMP(timezone=True), nullable=True)
+    # ── ORIGEN DE ADQUISICIÓN del alumno nuevo (landing pública) ────────────────
+    # Datos CRUDOS e INMUTABLES: se escriben UNA vez al registrarse (alta pública
+    # y `completar_activacion`) y NO se editan después. NULL en staff.
+    #   origen_adquisicion: 'migracion' | 'instagram' | 'facebook' | 'referido' | 'directo'
+    #   canal_entrada:      'instagram' | 'facebook' | 'directo' (por dónde llegó el link)
+    #   campana:            texto corto opcional (ej. promo-diciembre)
+    # Las reglas (prioridad, lista blanca, regex de campaña) viven en
+    # `services/origen_adquisicion.py`; acá sólo se persisten.
+    origen_adquisicion = Column(String(20), nullable=True)
+    canal_entrada = Column(String(20), nullable=True)
+    campana = Column(String(60), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True),
                         nullable=False, server_default=func.now())
 
@@ -105,6 +116,10 @@ class Usuario(Base):
         # coincidan (el nombre es el mismo en los dos lados).
         Index("ix_usuarios_bajas_por_anonimizar", "fecha_baja",
               postgresql_where=text("anonimizado_en IS NULL")),
+        # Métricas "alumnos nuevos por origen" (Landing/KPIs/Marketing): filtrar
+        # por box y agrupar por origen en un solo índice.
+        Index("ix_usuarios_tenant_origen_adquisicion",
+              "tenant_id", "origen_adquisicion"),
     )
 
     # Relaciones

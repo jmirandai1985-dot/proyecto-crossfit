@@ -49,7 +49,14 @@ from app.services.referidos_service import (
     asignar_codigo_referido,
     invitacion_pendiente_por_token,
     marcar_invitacion_registrada,
+    motivo_codigo_invalido,
+    normalizar_codigo_ingresado,
 )
+# Modelos del programa de referidos que el alta necesita para APLICAR un código
+# (misma fila `pendiente` que crea `POST /referidos/validar-codigo`).
+from app.models.referidos import CodigoReferido, EstadoReferido, ReferidoAplicado
+# Reglas PURAS de origen de adquisición + límite por IP con código (anti adivinar).
+from app.services import origen_adquisicion as origen_adq
 from app.services.email_service import (
     enviar_email_solicitud_admin,
     send_solicitud_prueba_clase, send_bienvenida_activacion,
@@ -184,6 +191,14 @@ class RegistroAlumnoNuevo(BaseModel):
     # inválido/vencido/ya usado se ignora en silencio (el alta nunca falla por
     # eso, y la respuesta no revela si el token existía).
     token_invitacion: Optional[str] = Field(None, max_length=64)
+    # ── Origen de adquisición + código de referido (landing pública) ──
+    # Se VALIDAN y NORMALIZAN en el SERVIDOR (nunca se confía en el cliente):
+    # origen/campana se filtran por lista blanca/regex; el código se aplica con la
+    # MISMA regla de `POST /referidos/validar-codigo`. Un código inválido NO bloquea
+    # el alta (mensaje neutro en la respuesta).
+    codigo_referido: Optional[str] = Field(None, max_length=20)
+    origen: Optional[str] = Field(None, max_length=20)
+    campana: Optional[str] = Field(None, max_length=60)
 
     model_config = {"populate_by_name": True}
 
@@ -223,6 +238,18 @@ def registrar_alumno_nuevo(
     """Registro público (autoservicio): valida correo/RUT únicos, crea el
     usuario ACTIVO con contraseña temporal (cambio forzado en el 1er login) y
     una suscripción de prueba activa (plan "Prueba", 1 crédito, 7 días)."""
+    # ── Anti-fuerza-bruta por IP cuando llega un CÓDIGO de referido ──
+    # El `@limiter.limit(LIMIT_REGISTRO)` general ya cubre el endpoint; esto lo
+    # ENDURECE para los intentos de adivinar códigos (slowapi no ve el body, así
+    # que el límite extra se aplica acá, dentro del endpoint).
+    if datos.codigo_referido:
+        _ip = request.client.host if request.client else "desconocido"
+        if not origen_adq.LIMITADOR_REGISTRO_CON_CODIGO.permitir(_ip):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Demasiados intentos con código de referido. Intenta más tarde.",
+            )
+
     if db.query(Usuario).filter(
         Usuario.correo == datos.correo.lower(),
         Usuario.tenant_id == datos.tenant_id
@@ -275,6 +302,39 @@ def registrar_alumno_nuevo(
     invitacion = invitacion_pendiente_por_token(
         db, datos.token_invitacion, datos.tenant_id)
 
+    # ── Origen de adquisición + aplicación del código (reglas del SERVIDOR) ──
+    # Prioridad: invitación > código válido > ?origen (instagram/facebook) > directo.
+    origen_param = origen_adq.normalizar_origen_param(datos.origen)
+    campana_norm = origen_adq.normalizar_campana(datos.campana)
+    canal_entrada = origen_adq.resolver_canal_entrada(origen_param)
+
+    codigo_row = None
+    if datos.codigo_referido and invitacion is None:
+        codigo_norm = normalizar_codigo_ingresado(datos.codigo_referido)
+        codigo_row = db.query(CodigoReferido).join(
+            Usuario, Usuario.id == CodigoReferido.usuario_id
+        ).filter(
+            CodigoReferido.codigo == codigo_norm,
+            Usuario.tenant_id == datos.tenant_id,
+        ).first()
+        # MISMA regla que `POST /referidos/validar-codigo` (no se copia): el invitado
+        # todavía no existe -> `es_propio` y `ya_referido` son False por construcción.
+        motivo = motivo_codigo_invalido(
+            existe=codigo_row is not None,
+            activo=bool(codigo_row.activo) if codigo_row is not None else False,
+            es_propio=False,
+            ya_referido=False,
+        )
+        if motivo is not None:
+            codigo_row = None
+
+    aplico_codigo = codigo_row is not None
+    origen_final = origen_adq.resolver_origen(
+        hay_invitacion=invitacion is not None,
+        aplico_codigo=aplico_codigo,
+        origen_param=origen_param,
+    )
+
     plan_prueba = db.query(Plan).filter(
         Plan.tenant_id == datos.tenant_id,
         Plan.nombre == "Prueba"
@@ -302,6 +362,10 @@ def registrar_alumno_nuevo(
         rol=RolUsuario.alumno,
         activo=True,
         estado="activo",
+        # Origen de adquisición (inmutable): lo resuelve el SERVIDOR abajo.
+        origen_adquisicion=origen_final,
+        canal_entrada=canal_entrada,
+        campana=campana_norm,
         cambiar_password_al_login=True,
         peso_kg=datos.peso,
         estatura_cm=int(datos.estatura) if datos.estatura else None,
@@ -363,6 +427,36 @@ def registrar_alumno_nuevo(
             )
 
     db.commit()
+
+    # ── Aplicar el código de referido (best-effort, DESPUÉS del commit del alta) ──
+    # El registro del alumno YA quedó guardado: si la aplicación falla no se pierde
+    # ni queda la transacción a medias. Se crea la MISMA fila `pendiente` que
+    # `POST /referidos/validar-codigo`; el descuento se aplica al comprar el plan.
+    # El mensaje es NEUTRO e IDÉNTICO para cualquier rechazo (no revela si el código
+    # existe ni de qué box es).
+    mensaje_codigo = None
+    if aplico_codigo and codigo_row is not None:
+        try:
+            referido = ReferidoAplicado(
+                codigo_referido_id=codigo_row.id,
+                usuario_invitador_id=codigo_row.usuario_id,
+                usuario_invitado_id=usuario.id,
+                fecha_ingreso_codigo=datetime.now(timezone.utc),
+                estado=EstadoReferido.pendiente,
+            )
+            db.add(referido)
+            db.commit()
+            db.refresh(referido)
+        except Exception as e:
+            db.rollback()
+            sentry_sdk.capture_exception(e)
+            logger.warning(
+                "No se pudo aplicar el código de referido en el alta de %s",
+                usuario.correo)
+            mensaje_codigo = origen_adq.MENSAJE_CODIGO_NO_APLICADO
+    elif datos.codigo_referido and invitacion is None:
+        # Llegó un código pero no se aplicó (inválido / de otro box / inactivo).
+        mensaje_codigo = origen_adq.MENSAJE_CODIGO_NO_APLICADO
 
     # ── RECUPERACIÓN (migración BoxMagic): la oferta que se le mandó a este correo
     #    se hace efectiva AHORA que la cuenta existe ──
@@ -434,11 +528,13 @@ def registrar_alumno_nuevo(
             "password_provisional": password_tmp,
             "aviso": ("El envío del correo falló; si no puedes ingresar, contacta al box "
                       "para que te ayuden a restablecerla."),
+            "mensaje_codigo": mensaje_codigo,
         }
 
     return {
         "mensaje": "Registro exitoso. Revisa tu correo para obtener tu contraseña temporal.",
         "email_enviado": True,
+        "mensaje_codigo": mensaje_codigo,
     }
 
 

@@ -6,13 +6,14 @@ vive en tabla propia para que el full refresh de la data mart no la borre).
 
 Todos filtran por `tenant_id` del token JWT (nunca por query/body).
 """
+import calendar
 import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import or_, text as sql_text
+from sqlalchemy import func, or_, text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -26,7 +27,7 @@ from app.models.notificacion_enviada import NotificacionEnviada
 from app.models.predictions_churn import PredictionsChurn
 from app.models.predictions_forecast import PredictionsForecast
 from app.models.segmentacion_alumno import SegmentacionAlumno
-from app.models.usuario import Usuario
+from app.models.usuario import RolUsuario, Usuario
 from app.services import churn_service
 from app.services import plan_vencimiento
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
@@ -436,6 +437,37 @@ def get_estado_bi(
     return estado_bi_tenant(db, current_user["tenant_id"])
 
 
+# Orígenes que SÍ cuentan como "alumno nuevo" en los KPIs. 'migracion' NO cuenta.
+ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
+
+
+def _alumnos_nuevos_por_origen(db: Session, tenant_id: int,
+                               desde: date, hasta: date) -> dict:
+    """Alumnos NUEVOS por origen en [desde, hasta) (días de Chile), aislado por box.
+
+    'migracion' NO cuenta como alumno nuevo (son traspasos del sistema viejo). La
+    fecha es la de REGISTRO (`usuarios.created_at`) en día chileno. Devuelve
+    SIEMPRE las cuatro claves (0 si no hay) para que la tarjeta no invente defaults.
+    """
+    filas = (
+        db.query(Usuario.origen_adquisicion, func.count(Usuario.id))
+        .filter(
+            Usuario.tenant_id == tenant_id,
+            Usuario.rol == RolUsuario.alumno,
+            Usuario.origen_adquisicion.in_(ORIGENES_NUEVO_KPI),
+            dia_chile(Usuario.created_at) >= desde,
+            dia_chile(Usuario.created_at) < hasta,
+        )
+        .group_by(Usuario.origen_adquisicion)
+        .all()
+    )
+    conteo = {clave: 0 for clave in ORIGENES_NUEVO_KPI}
+    for origen, cantidad in filas:
+        if origen in conteo:
+            conteo[origen] = int(cantidad)
+    return conteo
+
+
 @router.get("/diario")
 def get_kpis_diario(
     fecha: date = Query(None, description="Fecha específica (YYYY-MM-DD); default: hoy"),
@@ -467,6 +499,9 @@ def get_kpis_diario(
         "ingresos_total": float(kpi.ingresos_total),
         "reservas_confirmadas": kpi.reservas_confirmadas,
         "cancellaciones": kpi.cancellaciones,
+        # Alumnos nuevos por origen del DÍA (dato crudo, aislado por box).
+        "alumnos_nuevos_por_origen": _alumnos_nuevos_por_origen(
+            db, tenant_id, fecha, fecha + timedelta(days=1)),
     }
 
 
@@ -515,6 +550,11 @@ def get_kpis_mensual(
         "asistencia_promedio": float(kpi.asistencia_promedio),
         "frecuencia_semanal": float(kpi.frecuencia_semanal),
         "ocupacion_promedio": float(kpi.ocupacion_promedio),
+        # Alumnos nuevos por origen del MES (dato crudo, aislado por box).
+        "alumnos_nuevos_por_origen": _alumnos_nuevos_por_origen(
+            db, tenant_id, date(year, month, 1),
+            date(year, month, 1) + timedelta(
+                days=calendar.monthrange(year, month)[1])),
     }
 
 
