@@ -13,7 +13,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func, or_, text as sql_text
+from sqlalchemy import or_, text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -27,9 +27,10 @@ from app.models.notificacion_enviada import NotificacionEnviada
 from app.models.predictions_churn import PredictionsChurn
 from app.models.predictions_forecast import PredictionsForecast
 from app.models.segmentacion_alumno import SegmentacionAlumno
-from app.models.usuario import RolUsuario, Usuario
+from app.models.usuario import Usuario
 from app.services import churn_service
 from app.services import plan_vencimiento
+from app.services import alumnos_nuevos as alumnos_svc
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos
@@ -443,34 +444,20 @@ def get_estado_bi(
 
 
 # Orígenes que SÍ cuentan como "alumno nuevo" en los KPIs. 'migracion' NO cuenta.
-ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
+# La definición ÚNICA vive en `services.alumnos_nuevos` (la comparten Diario,
+# Mensual, /mes-en-curso y el Dashboard).
+ORIGENES_NUEVO_KPI = alumnos_svc.ORIGENES_NUEVO_KPI
 
 
 def _alumnos_nuevos_por_origen(db: Session, tenant_id: int,
                                desde: date, hasta: date) -> dict:
     """Alumnos NUEVOS por origen en [desde, hasta) (días de Chile), aislado por box.
 
-    'migracion' NO cuenta como alumno nuevo (son traspasos del sistema viejo). La
-    fecha es la de REGISTRO (`usuarios.created_at`) en día chileno. Devuelve
-    SIEMPRE las cuatro claves (0 si no hay) para que la tarjeta no invente defaults.
+    Delega en `services.alumnos_nuevos.contar_por_origen` (una sola definición,
+    excluye cuentas `es_prueba`; 'migracion' NO cuenta). Devuelve SIEMPRE las
+    cuatro claves (0 si no hay) para que la tarjeta no invente defaults.
     """
-    filas = (
-        db.query(Usuario.origen_adquisicion, func.count(Usuario.id))
-        .filter(
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Usuario.origen_adquisicion.in_(ORIGENES_NUEVO_KPI),
-            dia_chile(Usuario.created_at) >= desde,
-            dia_chile(Usuario.created_at) < hasta,
-        )
-        .group_by(Usuario.origen_adquisicion)
-        .all()
-    )
-    conteo = {clave: 0 for clave in ORIGENES_NUEVO_KPI}
-    for origen, cantidad in filas:
-        if origen in conteo:
-            conteo[origen] = int(cantidad)
-    return conteo
+    return alumnos_svc.contar_por_origen(db, tenant_id, desde, hasta)
 
 
 @router.get("/diario")
@@ -555,6 +542,12 @@ def get_kpis_mensual(
         "asistencia_promedio": float(kpi.asistencia_promedio),
         "frecuencia_semanal": float(kpi.frecuencia_semanal),
         "ocupacion_promedio": float(kpi.ocupacion_promedio),
+        # Alumnos NUEVOS del mes, EN VIVO desde usuarios (misma función compartida
+        # que el Diario y el Dashboard). No sale de monthly_kpis (no hay columna).
+        "alumnos_nuevos": alumnos_svc.contar_alumnos_nuevos(
+            db, tenant_id, date(year, month, 1),
+            date(year, month, 1) + timedelta(
+                days=calendar.monthrange(year, month)[1])),
         # Alumnos nuevos por origen del MES (dato crudo, aislado por box).
         "alumnos_nuevos_por_origen": _alumnos_nuevos_por_origen(
             db, tenant_id, date(year, month, 1),
@@ -662,6 +655,11 @@ def get_kpis_mes_en_curso(
         "alumnos_clase_prueba_ejecutada": embudo["alumnos_clase_prueba_ejecutada"],
         "alumnos_plan_comprado": embudo["alumnos_plan_comprado"],
         "conversion_rate": embudo["conversion_rate"],
+        # Alumnos NUEVOS del mes EN CURSO, en vivo (misma definición compartida).
+        "alumnos_nuevos": alumnos_svc.contar_alumnos_nuevos(
+            db, tenant_id, inicio, hoy + timedelta(days=1)),
+        "alumnos_nuevos_por_origen": alumnos_svc.contar_por_origen(
+            db, tenant_id, inicio, hoy + timedelta(days=1)),
         "asistentes": asistencia["asistentes"],
         "reservas_confirmadas": asistencia["reservas"],
         "asistencia_promedio": asistencia["asistencia_promedio"],
@@ -1786,6 +1784,49 @@ def desglose_mrr(
         "total_cuadre": total,
         "mrr_helper": round(mrr_metrica(db, tenant_id, fin), 2),
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
+        "filas": page_filas,
+    }
+
+
+@router.get("/desglose/alumnos")
+def desglose_alumnos(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None, description="YYYY-MM-DD (para periodo=dia)"),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    origen: Optional[str] = Query(
+        None, description="referido|instagram|facebook|directo (opcional)"),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Desglose de ALUMNOS NUEVOS (Diario y Mensual) — SOLO LECTURA.
+
+    Filas = alumnos (nombre, fecha de registro, origen, canal, campaña) dados de
+    alta en el período. `total_cuadre` = número de filas = la cifra de la tarjeta
+    (§11.4). Sin `origen` lista TODOS (migración incluida); con `origen` filtra a
+    uno de los 4 del KPI. NO expone correo, teléfono ni RUT.
+    """
+    tenant_id = current_user["tenant_id"]
+    if periodo == "dia":
+        objetivo = fecha or hoy_santiago()
+        inicio = objetivo
+        fin = objetivo + timedelta(days=1)
+    else:
+        hoy = hoy_santiago()
+        anio = int(year or hoy.year)
+        mes = int(month or hoy.month)
+        inicio = date(anio, mes, 1)
+        fin = inicio + timedelta(days=calendar.monthrange(anio, mes)[1])
+    origen = origen if origen in alumnos_svc.ORIGENES_NUEVO_KPI else None
+    todas = alumnos_svc.listar_alumnos_nuevos(db, tenant_id, inicio, fin, origen)
+    total = len(todas)
+    pg, pp, page_filas = _paginar_desglose(todas, pagina, por_pagina)
+    return {
+        "periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+        "origen": origen, "total_cuadre": total,
+        "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
 

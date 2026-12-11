@@ -28,7 +28,7 @@ import {
 } from '../../components/dashboard/PanelesNegocio';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
 } from '../../components/kpis/columnasDesglose';
 // Resumen compacto de clases (sin caja con scroll) para la tarjeta de Hoy.
 import ResumenClasesHoy from '../../components/dashboard/ResumenClasesHoy';
@@ -45,6 +45,7 @@ import { mensajeError } from '../../services/queryClient';
 import {
     useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
     useClasesAsistenciaHoy, useClasesHoy, useCountPendientesActivacion,
+    useDesgloseAlumnos,
     useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
 } from '../../hooks/queries';
@@ -130,6 +131,12 @@ const AdminDashboard = () => {
     // pueden discrepar. Antes la tarjeta mostraba el KPI DIARIO del BI y el
     // detalle abría el acumulado del mes.
     const nuevosMesQ = useAlumnosNuevosMes();
+    // "Nuevos del mes" (tarjeta): MISMA definición compartida que Kpis
+    // (/kpis/desglose/alumnos). El listado de la sección sigue usando el endpoint
+    // operativo; la tarjeta y su desglose cuadran con la función compartida.
+    const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
+    const desgloseNuevosMesQ = useDesgloseAlumnos({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
+    const [desgloseNuevos, setDesgloseNuevos] = useState(false);
     // "Clases de hoy": se refresca sola cada 45 s y NO con la pestaña oculta (React
     // Query pausa el intervalo solo), igual que el setInterval + visibility de antes.
     const clasesHoyQ = useClasesHoy();
@@ -739,13 +746,24 @@ const AdminDashboard = () => {
                         />
                         <KpiCard
                             label="Nuevos del mes"
-                            value={nuevosMesQ.data ? totalNuevosMes : null}
+                            value={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                             icon={UserPlus}
                             color="border-green-500"
-                            hint="Mes en curso · alumnos creados este mes — Clic para ver el padrón filtrado"
-                            onDetalle={() => navigate('/admin/alumnos?alta=mes')}
+                            hint="Mes en curso · alumnos nuevos (misma definición que Kpis) — Clic para ver el desglose"
+                            onDetalle={() => setDesgloseNuevos(true)}
                             chevron
                         />
+                        {desgloseNuevos && (
+                            <KpiDesgloseModal
+                                titulo="Alumnos nuevos"
+                                subtitulo={resumenAdmin.periodoTexto || ''}
+                                nota="Alumnos dados de alta en el mes (todos los orígenes, incluida migración). Las tarjetas por origen NO cuentan migración ni cuentas de prueba."
+                                endpoint="/api/v1/kpis/desglose/alumnos"
+                                params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos }}
+                                columnas={COLS_ALUMNOS}
+                                onCerrar={() => setDesgloseNuevos(false)}
+                            />
+                        )}
                     </div>
                 </section>
 

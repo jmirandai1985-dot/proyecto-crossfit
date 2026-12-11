@@ -20,7 +20,7 @@ import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
 } from '../../components/kpis/columnasDesglose';
 import AvisoCarga from '../../components/AvisoCarga';
 
@@ -174,6 +174,9 @@ const AdminKpis = () => {
     const [detalleKpi, setDetalleKpi] = useState(null);
     // Desglose de PLATA (tabla + total de cuadre) abierto en `KpiDesgloseModal`.
     const [desglose, setDesglose] = useState(null);
+    // Números EN VIVO del MES EN CURSO (/kpis/mes-en-curso): se muestran (parciales)
+    // cuando el mes elegido todavía no tiene fila en `monthly_kpis`.
+    const [mesEnCurso, setMesEnCurso] = useState(null);
     // Estado del bloqueo de Inteligencia de Negocio (6 meses desde la 1ª
     // activación). `null` = todavía consultando `/kpis/estado-bi`.
     const [estadoBi, setEstadoBi] = useState(null);
@@ -243,13 +246,21 @@ const AdminKpis = () => {
                 : defaultEs;
             setMesSel(pedido);
 
-            // Mes en curso SIN fila: no se pide (daría 404). Se avisa por qué.
+            // Mes en curso SIN fila: no se pide `/mensual` (daría 404). Se traen los
+            // números EN VIVO (`/kpis/mes-en-curso`) para mostrarlos parciales.
             if (pedido && actualSinFila && esActual(pedido) && !enLista(pedido)) {
                 setSerieMensual([]); setErroresCarga([]); setMesSinFila(true);
+                try {
+                    const rCurso = await api.get('/api/v1/kpis/mes-en-curso');
+                    setMesEnCurso(rCurso.data || null);
+                } catch {
+                    setMesEnCurso(null);
+                }
                 setLoading(false);
                 return;
             }
             setMesSinFila(false);
+            setMesEnCurso(null);
 
             // Serie del gráfico: los últimos 6 meses CON datos hasta el elegido.
             const idx = pedido
@@ -395,6 +406,12 @@ const AdminKpis = () => {
     // "parcial" = el mes elegido es el mes EN CURSO (lo dice el backend, calendario
     // chileno): sus números son de un mes a medias.
     const mesParcial = !!(mes && mes.parcial);
+    // Nota de "foto guardada" para las tarjetas que vienen de `monthly_kpis`
+    // (alumnos_activos_inicio, churn_rate, conversion_rate): no se puede listar
+    // fila a fila desde un snapshot, así que se aclara cuándo se calculó.
+    const notaSnapshot = mes?.actualizado_en
+        ? ` · Foto guardada · Calculado el ${fmtFechaCompleta(String(mes.actualizado_en).slice(0, 10))}`
+        : '';
     const mesCerradoConDatos = periodos.filter((p) => !p.parcial).slice(-1)[0] || null;
     // Botón (no texto suelto) para volver al último mes cerrado: es el estado por
     // defecto de la pestaña, y desde otro mes se llega en un click.
@@ -541,6 +558,23 @@ const AdminKpis = () => {
     // consulta del KPI (regla de cuadre §11.4). Columnas por tipo de desglose.
     const abrirDesglose = (cfg) => setDesglose(cfg);
     // Columnas: importadas de `columnasDesglose.js` (compartidas con el Dashboard).
+    // Atajos para las tarjetas de ALUMNOS NUEVOS (Diario/Mensual y por origen).
+    const desgloseAlumnosNuevos = (params, subtitulo) => abrirDesglose({
+        titulo: 'Alumnos nuevos',
+        subtitulo,
+        nota: 'Alumnos dados de alta en el período (todos los orígenes, incluida migración). Las tarjetas por origen NO cuentan migración ni cuentas de prueba; el total de esta tarjeta SÍ incluye migración.',
+        endpoint: '/api/v1/kpis/desglose/alumnos',
+        params,
+        columnas: COLS_ALUMNOS,
+    });
+    const desgloseAlumnosPorOrigen = (origen, etiqueta, params, subtitulo) => abrirDesglose({
+        titulo: `Alumnos nuevos · ${etiqueta}`,
+        subtitulo,
+        nota: 'Alumnos nuevos de este origen (NO incluye migración ni cuentas de prueba). La migración sólo aparece en el desglose general de "Alumnos nuevos".',
+        endpoint: '/api/v1/kpis/desglose/alumnos',
+        params: { ...params, origen },
+        columnas: COLS_ALUMNOS,
+    });
 
     // Pico vs valle: ordenado por cantidad de clases (dato real de la oferta).
     const bloquesOrdenados = [...(bloques?.bloques || [])]
@@ -781,7 +815,7 @@ const AdminKpis = () => {
                             <KpiCard label="Alumnos activos" value={dia.alumnos_activos} icon={Users} color="border-blue-500"
                                 onDetalle={verKpiDiario('diario:alumnos_activos', dia.alumnos_activos)} />
                             <KpiCard label="Alumnos nuevos" value={dia.alumnos_nuevos} icon={UserPlus} color="border-green-500"
-                                onDetalle={verKpiDiario('diario:alumnos_nuevos', dia.alumnos_nuevos)} />
+                                onDetalle={() => desgloseAlumnosNuevos({ periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
                             <KpiCard label="Asistentes del día" value={dia.asistentes_totales} icon={Activity} color="border-purple-500"
                                 onDetalle={verKpiDiario('diario:asistentes_totales', dia.asistentes_totales)} />
                         </div>
@@ -790,10 +824,14 @@ const AdminKpis = () => {
                             <>
                                 <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos por origen</h3>
                                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-origen-diario">
-                                    <KpiCard label="Invitación de alumno" value={dia.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500" />
-                                    <KpiCard label="Instagram" value={dia.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500" />
-                                    <KpiCard label="Facebook" value={dia.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500" />
-                                    <KpiCard label="Directo" value={dia.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500" />
+                                    <KpiCard label="Invitación de alumno" value={dia.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('referido', 'Invitación de alumno', { periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
+                                    <KpiCard label="Instagram" value={dia.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('instagram', 'Instagram', { periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
+                                    <KpiCard label="Facebook" value={dia.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('facebook', 'Facebook', { periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
+                                    <KpiCard label="Directo" value={dia.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('directo', 'Directo', { periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
                                 </div>
                             </>
                         )}
@@ -862,6 +900,32 @@ const AdminKpis = () => {
                                 Ir al último mes cerrado ({MESES[volverAlCerrado.month - 1]} {volverAlCerrado.year})
                             </button>
                         )}
+                        {mesEnCurso && (
+                            <div className="space-y-3 pt-2">
+                                <p className="text-xs text-zinc-500">
+                                    Números EN VIVO de {fmtMesLargo(mesSel.year, mesSel.month)} a hoy (parciales).
+                                </p>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                                    <KpiCard label="Alumnos nuevos" value={mesEnCurso.alumnos_nuevos ?? 0} icon={UserPlus} color="border-green-500"
+                                        onDetalle={() => desgloseAlumnosNuevos({ periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                </div>
+                                {mesEnCurso.alumnos_nuevos_por_origen && (
+                                    <>
+                                        <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos por origen</h3>
+                                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-origen-mes-en-curso">
+                                            <KpiCard label="Invitación de alumno" value={mesEnCurso.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500"
+                                                onDetalle={() => desgloseAlumnosPorOrigen('referido', 'Invitación de alumno', { periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                            <KpiCard label="Instagram" value={mesEnCurso.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500"
+                                                onDetalle={() => desgloseAlumnosPorOrigen('instagram', 'Instagram', { periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                            <KpiCard label="Facebook" value={mesEnCurso.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500"
+                                                onDetalle={() => desgloseAlumnosPorOrigen('facebook', 'Facebook', { periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                            <KpiCard label="Directo" value={mesEnCurso.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500"
+                                                onDetalle={() => desgloseAlumnosPorOrigen('directo', 'Directo', { periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -918,7 +982,7 @@ const AdminKpis = () => {
                             <KpiCard label="MRR al cierre (precio de lista)" value={numOrNull(mes.mrr)} unit="CLP" icon={Banknote} color="border-emerald-500"
                                 onDetalle={() => abrirDesglose({ titulo: 'MRR al cierre (precio de lista)', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Un alumno con 2 planes cuenta 2.', endpoint: '/api/v1/kpis/desglose/mrr', params: { year: mes?.year, month: mes?.month }, columnas: COLS_MRR })} />
                             <KpiCard label="Ingreso neto del mes" value={numOrNull(mes.ingresos_total)} unit="CLP" icon={DollarSign} color="border-blue-500"
-                                onDetalle={() => abrirDesglose({ titulo: 'Ingreso neto del mes', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Ingresos menos egresos de transacciones_financieras del mes (caja NETA). El detalle lista ingresos y egresos por separado.', endpoint: '/api/v1/kpis/desglose/ingresos', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_INGRESOS_MES })} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Ingreso neto del mes', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Ingresos menos egresos registrados en Finanzas durante el mes (caja neta). El detalle lista ingresos y egresos por separado.', endpoint: '/api/v1/kpis/desglose/ingresos', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_INGRESOS_MES })} />
                             {/* Ventas del Bazar: tarjeta APARTE del MRR y del ingreso del mes. */}
                             <KpiCard label="Ventas Bazar" value={numOrNull(mes.ingresos_bazar)} unit="CLP" icon={ShoppingCart} color="border-teal-500"
                                 onDetalle={() => abrirDesglose({ titulo: 'Ventas Bazar', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Pedidos de Bazar cobrados (validado/entregado) del mes.', endpoint: '/api/v1/kpis/desglose/bazar', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_BAZAR })} />
@@ -928,16 +992,18 @@ const AdminKpis = () => {
                                 unit={conversionMes === null ? '' : '%'}
                                 icon={TrendingUp}
                                 color="border-green-500"
-                                hint={hintConversionMes}
+                                hint={hintConversionMes + notaSnapshot}
                                 onDetalle={verKpiMensual('mensual:conversion_rate', conversionMes, conversionMes === null ? '' : '%')}
                             />
                             <KpiCard label="Riesgo de abandono" value={numOrNull(mes.churn_rate)} unit={numOrNull(mes.churn_rate) === null ? '' : '%'} icon={TriangleAlert} color="border-red-500"
+                                hint={notaSnapshot || undefined}
                                 onDetalle={verKpiMensual('mensual:churn_rate', numOrNull(mes.churn_rate), '%')} />
                         </div>
 
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Actividad y ocupación</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Alumnos activos (inicio)" value={mes.alumnos_activos_inicio} icon={Users} color="border-sky-500"
+                                hint={notaSnapshot || undefined}
                                 onDetalle={verKpiMensual('mensual:alumnos_activos_inicio', mes.alumnos_activos_inicio)} />
                             <KpiCard label="Asistencia real" value={numOrNull(mes.asistencia_promedio)} unit="%" icon={Activity} color="border-purple-500"
                                 onDetalle={verKpiMensual('mensual:asistencia_promedio', numOrNull(mes.asistencia_promedio), '%')} />
@@ -947,14 +1013,23 @@ const AdminKpis = () => {
                                 onDetalle={verKpiMensual('mensual:ocupacion_promedio', numOrNull(mes.ocupacion_promedio), '%')} />
                         </div>
 
+                        <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos</h3>
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                            <KpiCard label="Alumnos nuevos" value={mes.alumnos_nuevos ?? 0} icon={UserPlus} color="border-green-500"
+                                onDetalle={() => desgloseAlumnosNuevos({ periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
+                        </div>
                         {mes.alumnos_nuevos_por_origen && (
                             <>
                                 <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos por origen</h3>
                                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-origen-mensual">
-                                    <KpiCard label="Invitación de alumno" value={mes.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500" />
-                                    <KpiCard label="Instagram" value={mes.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500" />
-                                    <KpiCard label="Facebook" value={mes.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500" />
-                                    <KpiCard label="Directo" value={mes.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500" />
+                                    <KpiCard label="Invitación de alumno" value={mes.alumnos_nuevos_por_origen.referido ?? 0} icon={UserPlus} color="border-emerald-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('referido', 'Invitación de alumno', { periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
+                                    <KpiCard label="Instagram" value={mes.alumnos_nuevos_por_origen.instagram ?? 0} icon={UserPlus} color="border-pink-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('instagram', 'Instagram', { periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
+                                    <KpiCard label="Facebook" value={mes.alumnos_nuevos_por_origen.facebook ?? 0} icon={UserPlus} color="border-blue-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('facebook', 'Facebook', { periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
+                                    <KpiCard label="Directo" value={mes.alumnos_nuevos_por_origen.directo ?? 0} icon={UserPlus} color="border-zinc-500"
+                                        onDetalle={() => desgloseAlumnosPorOrigen('directo', 'Directo', { periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
                                 </div>
                             </>
                         )}

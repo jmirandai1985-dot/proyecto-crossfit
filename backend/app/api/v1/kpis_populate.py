@@ -26,6 +26,7 @@ from app.db.database import get_db
 from app.services import metricas_service as metricas
 from app.services import plan_vencimiento
 from app.services import churn_service
+from app.services import alumnos_nuevos as alumnos_svc
 # Asistencia REAL (`reservas.asistio` sobre la fecha de la clase): UNA sola definición
 # (`services/asistencia_real.py`) para el churn, el embudo y los features del ML.
 from app.services.asistencia_real import (asistencias_entre_por_alumno,
@@ -169,12 +170,10 @@ def populate_daily_kpis(
         plan_comercial(Plan.es_comercial),
     ).scalar() or 0
 
-    alumnos_nuevos = db.query(func.count(Usuario.id)).filter(
-        Usuario.tenant_id == tenant_id,
-        Usuario.rol == RolUsuario.alumno,
-        Usuario.es_prueba.is_(False),
-        dia_chile(Usuario.created_at) == objetivo,
-    ).scalar() or 0
+    # Definición ÚNICA de "alumno nuevo" (services.alumnos_nuevos): mismo criterio
+    # que Diario/Mensual/Dashboard. `objetivo` es un día; el rango es [objetivo,+1).
+    alumnos_nuevos = alumnos_svc.contar_alumnos_nuevos(
+        db, tenant_id, objetivo, objetivo + timedelta(days=1))
 
     clases = db.query(Clase).filter(
         Clase.tenant_id == tenant_id,

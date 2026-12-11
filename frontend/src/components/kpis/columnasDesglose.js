@@ -39,3 +39,13 @@ export const COLS_MRR = [
     { key: 'monto', label: 'Precio de lista', tipo: 'clp' },
     { key: 'fecha_expiracion', label: 'Vence', tipo: 'fecha' },
 ];
+
+// Alumnos nuevos (Diario/Mensual y por origen). PRIVACIDAD: sólo nombre, fecha de
+// registro, origen, canal y campaña — nunca correo, teléfono ni RUT.
+export const COLS_ALUMNOS = [
+    { key: 'fecha', label: 'Fecha de registro', tipo: 'fecha' },
+    { key: 'nombre', label: 'Alumno', tipo: 'texto' },
+    { key: 'origen', label: 'Origen', tipo: 'texto' },
+    { key: 'canal', label: 'Canal', tipo: 'texto' },
+    { key: 'campana', label: 'Campaña', tipo: 'texto' },
+];

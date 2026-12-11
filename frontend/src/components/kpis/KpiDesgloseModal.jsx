@@ -32,11 +32,28 @@ const celda = (valor, tipo) => {
     return (valor === null || valor === undefined || valor === '') ? '—' : String(valor);
 };
 
+// Estado vacío por tipo de desglose (texto exacto de §11). Las cuentas de prueba
+// NO se cuentan en ningún desglose de movimiento.
+const textoVacioPara = (endpoint) => {
+    const ep = String(endpoint || '');
+    if (ep.includes('/desglose/mrr')) return 'Sin suscripciones vigentes al cierre del mes.';
+    if (ep.includes('/desglose/bazar')) {
+        return 'Sin ventas del Bazar para este período. Las cuentas de prueba no se cuentan.';
+    }
+    if (ep.includes('/desglose/alumnos')) {
+        return 'Sin alumnos nuevos para este período. Las cuentas de prueba no se cuentan.';
+    }
+    if (ep.includes('/desglose/ingresos')) {
+        return 'Sin movimientos para este período. Las cuentas de prueba no se cuentan.';
+    }
+    return 'Sin movimientos para este período.';
+};
+
 const POR_PAGINA = 25;
 
 export const KpiDesgloseModal = ({
     titulo, subtitulo, nota, endpoint, params = {}, columnas = [],
-    totalEtiqueta = 'Total que cuadra', onCerrar,
+    totalEtiqueta = 'Total que cuadra', textoVacio: textoVacioOverride, onCerrar,
 }) => {
     const [pagina, setPagina] = useState(1);
     const [cargando, setCargando] = useState(true);
@@ -44,6 +61,7 @@ export const KpiDesgloseModal = ({
     const [data, setData] = useState(null);
 
     const paramsClave = JSON.stringify(params);
+    const textoVacio = textoVacioOverride || textoVacioPara(endpoint);
 
     const cargar = useCallback(async () => {
         setCargando(true); setError(null);
@@ -107,7 +125,7 @@ export const KpiDesgloseModal = ({
                                 {filas.length === 0 ? (
                                     <tr>
                                         <td colSpan={columnas.length} className="px-3 py-6 text-center text-zinc-500">
-                                            Sin movimientos para este período.
+                                            {textoVacio}
                                         </td>
                                     </tr>
                                 ) : filas.map((f, i) => (

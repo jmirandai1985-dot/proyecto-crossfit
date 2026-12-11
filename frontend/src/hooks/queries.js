@@ -57,6 +57,7 @@ export const claves = {
     desgloseIngresos: (params) => ['kpis', 'desglose', 'ingresos', params],
     desgloseBazar: (params) => ['kpis', 'desglose', 'bazar', params],
     desgloseMrr: (params) => ['kpis', 'desglose', 'mrr', params],
+    desgloseAlumnos: (params) => ['kpis', 'desglose', 'alumnos', params],
     // Base de "Alumnos activos" (misma que usa el riesgo) y ocupación por clase
     // (misma fórmula que la tarjeta). Cuelgan de `['admin']` para refrescarse
     // con el resto del panel.
@@ -431,6 +432,17 @@ export function useDesgloseMrr(params, opciones = {}) {
         queryKey: claves.desgloseMrr(params),
         queryFn: async () => (await api.get(
             '/api/v1/kpis/desglose/mrr',
+            { params: { ...params, por_pagina: 1 } })).data,
+        staleTime: 60_000,
+        ...opciones,
+    });
+}
+
+export function useDesgloseAlumnos(params, opciones = {}) {
+    return useQuery({
+        queryKey: claves.desgloseAlumnos(params),
+        queryFn: async () => (await api.get(
+            '/api/v1/kpis/desglose/alumnos',
             { params: { ...params, por_pagina: 1 } })).data,
         staleTime: 60_000,
         ...opciones,
