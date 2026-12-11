@@ -192,6 +192,30 @@ def ingresos_netos(db: Session, tenant_id: int, inicio: date, fin: date) -> floa
     return float(ing) - float(egr)
 
 
+def ingresos_brutos(db: Session, tenant_id: int, inicio: date, fin: date) -> float:
+    """Ingresos de MEMBRESÍA y MATRÍCULA (sin restar egresos) en el rango.
+
+    Es la base del "Ingresos del día (bruto)" del KPI diario: el populate suma
+    `_sum_ingresos(membresia) + _sum_ingresos(matricula) + ventas_bazar(día)`. Acá
+    se unen las dos categorías de transacciones en una sola consulta con el MISMO
+    predicado `sql_transaccion_real` (excluye cuentas `es_prueba`); el Bazar se
+    suma aparte con `ventas_bazar` porque no vive en `transacciones_financieras`.
+
+    No descuenta egresos a propósito (es BRUTO). Para el neto del mes está
+    `ingresos_netos`.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+    valor = db.execute(text(f"""
+        SELECT COALESCE(SUM(monto), 0) FROM transacciones_financieras
+        WHERE tenant_id = :tid AND tipo = 'ingreso'
+          AND categoria IN ('membresia', 'matricula')
+          AND fecha >= :ini AND fecha <= :fin
+          AND {sql_transaccion_real("transacciones_financieras")}
+    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+    return float(valor)
+
+
+
 def _ultimo_mes_cerrado(hoy: date):
     """(year, month, inicio, fin) del último mes CERRADO (el mes anterior a `hoy`).
 

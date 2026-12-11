@@ -29,12 +29,15 @@ import { useAlumnosPrueba } from '../../hooks/useAlumnosPrueba';
 // Tarjeta "Pagos del día": el MISMO componente que el Dashboard de escritorio
 // (≥768px) y la pantalla /admin/pagos-del-dia. Acá se abre como accordion desde
 // el KPI "Ingresos de hoy" (no navega).
-import PagosDelDia from '../../components/pagos/PagosDelDia';
+import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
+import {
+    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+} from '../../components/kpis/columnasDesglose';
 // Paneles de las tarjetas de Negocio/Ocupación: los MISMOS componentes del
 // escritorio (ingreso por día, ranking de planes, MRR y ocupación por clase).
 import {
-    PanelAlumnosActivos, PanelAsistenciaHoy, PanelIngresoMes, PanelMembresiasMes,
-    PanelMrr, PanelOcupacionConDatos, PanelVentasBazar,
+    PanelAlumnosActivos, PanelAsistenciaHoy, PanelMembresiasMes,
+    PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { iniciales } from '../../utils/iniciales';
 // Pedidos listos para entrega (Bazar): qué fila se lista y qué dice cada una.
@@ -888,25 +891,24 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     <TarjetaMovilConPanel
                         abierto={mostrarPagos}
                         panel={(
-                            <section className="card" aria-labelledby="ub-pagos-dia">
-                                <div className="card-head">
-                                    <h2 id="ub-pagos-dia">Pagos del día</h2>
-                                    <button type="button" className="link"
-                                        onClick={() => setMostrarPagos(false)}>
-                                        Cerrar
-                                    </button>
-                                </div>
-                                <PagosDelDia maxFilas={6} mostrarEnlace />
-                            </section>
+                            <KpiDesgloseModal
+                                titulo="Ingresos del día (bruto)"
+                                subtitulo={`Día ${resumenAdmin.periodoTexto || ''}`}
+                                nota="Membresía + matrícula (transacciones) y pedidos de Bazar cobrados del día. Es BRUTO: no resta egresos. Misma fuente que Kpis."
+                                endpoint="/api/v1/kpis/desglose/ingresos"
+                                params={{ periodo: 'dia', fecha: hoyChileStr() }}
+                                columnas={COLS_INGRESOS_DIA}
+                                onCerrar={() => setMostrarPagos(false)}
+                            />
                         )}>
                         <Kpi
-                            clase="k-caja" icono="caja" label="Ingresos de hoy" dinero
+                            clase="k-caja" icono="caja" label="Ingresos del día (bruto)" dinero
                             valor={resumenAdmin.ingresosHoy ?? null}
                             error={resumenAdmin.errores.pagosDia}
                             cargando={resumenAdmin.cargando || resumenAdmin.pagosDiaCargando}
                             sub={resumenAdmin.cobrosHoy == null
-                                ? 'Hoy · cobros del día'
-                                : `Hoy · ${resumenAdmin.cobrosHoy} ${resumenAdmin.cobrosHoy === 1 ? 'cobro' : 'cobros'} · membresía y Bazar`}
+                                ? 'Hoy · desglose del día'
+                                : `Hoy · ${resumenAdmin.cobrosHoy} ${resumenAdmin.cobrosHoy === 1 ? 'movimiento' : 'movimientos'} (membresía + matrícula + Bazar)`}
                             chevron onClick={() => setMostrarPagos((v) => !v)}
                         />
                     </TarjetaMovilConPanel>
@@ -1002,19 +1004,22 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'ingreso'}
                             panel={(
-                                <PanelIngresoMes
-                                    resumen={resumenAdmin.ingresoMes}
-                                    cargando={resumenAdmin.ingresoMesCargando}
-                                    error={resumenAdmin.ingresoMesError}
+                                <KpiDesgloseModal
+                                    titulo="Ingreso neto del mes"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Ingresos menos egresos de transacciones_financieras del mes (caja NETA). Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/ingresos"
+                                    params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_INGRESOS_MES}
                                     onCerrar={() => setPanelNegocio(null)}
                                 />
                             )}>
                             <Kpi
-                                clase="k-caja" icono="caja" label="Ingreso del mes" dinero
+                                clase="k-caja" icono="caja" label="Ingreso neto del mes" dinero
                                 valor={resumenAdmin.ingresoMes?.total_clp ?? null}
                                 error={resumenAdmin.ingresoMesError}
                                 cargando={resumenAdmin.ingresoMesCargando}
-                                sub={`Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} cobros aprobados · Clic para ver el desglose`}
+                                sub={`Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} movimientos (ingresos − egresos) · Clic para ver el desglose`}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'ingreso' ? null : 'ingreso'))}
                             />
@@ -1022,19 +1027,22 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'mrr'}
                             panel={(
-                                <PanelMrr
-                                    mrr={resumenAdmin.mrr}
-                                    cargando={resumenAdmin.mrrCargando}
-                                    error={resumenAdmin.mrrError}
+                                <KpiDesgloseModal
+                                    titulo="MRR al cierre (precio de lista)"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/mrr"
+                                    params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_MRR}
                                     onCerrar={() => setPanelNegocio(null)}
                                 />
                             )}>
                             <Kpi
-                                clase="k-activos" icono="chart" label="MRR" dinero
+                                clase="k-activos" icono="chart" label="MRR al cierre (precio de lista)" dinero
                                 valor={resumenAdmin.mrr?.total_clp ?? null}
                                 error={resumenAdmin.mrrError}
                                 cargando={resumenAdmin.mrrCargando}
-                                sub={`MRR · corte de hoy (${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'}) · ${resumenAdmin.mrr?.alumnos ?? 0} alumnos con membresía de pago · Clic para ver el detalle`}
+                                sub={`MRR · cierre ${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'} · ${resumenAdmin.mrr?.alumnos ?? 0} planes · Clic para ver el detalle`}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'mrr' ? null : 'mrr'))}
                             />
@@ -1042,12 +1050,14 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'bazar'}
                             panel={(
-                                <PanelVentasBazar
-                                    pagos={resumenAdmin.ingresoMes?.pagos}
-                                    cargando={resumenAdmin.ventasBazarCargando}
-                                    error={resumenAdmin.ventasBazarError}
+                                <KpiDesgloseModal
+                                    titulo="Ventas Bazar"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Pedidos de Bazar cobrados (validado/entregado) del mes. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/bazar"
+                                    params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_BAZAR}
                                     onCerrar={() => setPanelNegocio(null)}
-                                    onVerTodo={() => navigate('/admin/pedidos')}
                                 />
                             )}>
                             <Kpi
@@ -1055,7 +1065,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.ventasBazar ?? null}
                                 error={resumenAdmin.ventasBazarError}
                                 cargando={resumenAdmin.ventasBazarCargando}
-                                sub={`Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados · Clic para ver el resumen`}
+                                sub={`Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados · Clic para ver el desglose`}
                                 chevron onClick={() => setPanelNegocio((v) => (v === 'bazar' ? null : 'bazar'))}
                             />
                         </TarjetaMovilConPanel>

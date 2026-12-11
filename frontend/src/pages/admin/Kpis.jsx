@@ -19,6 +19,9 @@ import { DataTable } from '../../components/kpis/DataTable';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
+import {
+    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+} from '../../components/kpis/columnasDesglose';
 import AvisoCarga from '../../components/AvisoCarga';
 
 // ── Bloqueo temporal de Inteligencia de Negocio (6 meses) ───────────────────
@@ -537,38 +540,7 @@ const AdminKpis = () => {
     // Reutiliza `KpiDesgloseModal`; el total lo calcula el backend con la MISMA
     // consulta del KPI (regla de cuadre §11.4). Columnas por tipo de desglose.
     const abrirDesglose = (cfg) => setDesglose(cfg);
-    const COLS_INGRESOS_DIA = [
-        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
-        { key: 'hora', label: 'Hora', tipo: 'hora' },
-        { key: 'origen', label: 'Origen', tipo: 'texto' },
-        { key: 'categoria', label: 'Categoría', tipo: 'texto' },
-        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-        { key: 'plan', label: 'Plan', tipo: 'texto' },
-        { key: 'monto', label: 'Monto', tipo: 'clp' },
-    ];
-    const COLS_INGRESOS_MES = [
-        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
-        { key: 'hora', label: 'Hora', tipo: 'hora' },
-        { key: 'tipo', label: 'Tipo', tipo: 'texto' },
-        { key: 'categoria', label: 'Categoría', tipo: 'texto' },
-        { key: 'origen', label: 'Origen', tipo: 'texto' },
-        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-        { key: 'plan', label: 'Plan', tipo: 'texto' },
-        { key: 'monto', label: 'Monto', tipo: 'clp' },
-    ];
-    const COLS_BAZAR = [
-        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
-        { key: 'hora', label: 'Hora', tipo: 'hora' },
-        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-        { key: 'estado', label: 'Estado', tipo: 'texto' },
-        { key: 'monto', label: 'Monto', tipo: 'clp' },
-    ];
-    const COLS_MRR = [
-        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-        { key: 'plan', label: 'Plan', tipo: 'texto' },
-        { key: 'monto', label: 'Precio de lista', tipo: 'clp' },
-        { key: 'fecha_expiracion', label: 'Vence', tipo: 'fecha' },
-    ];
+    // Columnas: importadas de `columnasDesglose.js` (compartidas con el Dashboard).
 
     // Pico vs valle: ordenado por cantidad de clases (dato real de la oferta).
     const bloquesOrdenados = [...(bloques?.bloques || [])]

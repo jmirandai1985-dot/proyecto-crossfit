@@ -33,7 +33,8 @@ from app.services import plan_vencimiento
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos
-from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_netos,
+from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_brutos,
+                                           ingresos_netos,
                                            mrr as mrr_metrica, ocupacion_promedio,
                                            sql_usuario_real, sql_transaccion_real,
                                            ventas_bazar)
@@ -1663,6 +1664,10 @@ def desglose_ingresos(
                                         if f["fuente"] == "bazar"), 2),
         }
         total = round(sum(f["monto"] for f in filas), 2)  # bruto
+        # Cross-check con el MISMO helper del KPI diario (membresía+matrícula+Bazar).
+        subs["ingresos_brutos_helper"] = round(
+            ingresos_brutos(db, tenant_id, inicio, fin)
+            + ventas_bazar(db, tenant_id, inicio, fin), 2)
         modo = "bruto"
     else:
         ing = sum(f["monto"] for f in filas if f["tipo"] == "ingreso")

@@ -18,18 +18,18 @@ import {
     FILTRO_PLAN_SIN_PRUEBA, FILTRO_PLAN_TODOS, filtrarMembresias, planesDe,
 } from '../../utils/membresiasMes';
 import AdminTarjetaAlumnosPrueba from '../../components/AdminTarjetaAlumnosPrueba';
-// Tarjeta "Pagos del día": los cobros de planes de hoy (misma fuente que la
-// pantalla /admin/pagos-del-dia y que la campana `plan_pagado_online`).
-import PagosDelDia from '../../components/pagos/PagosDelDia';
-// Gráfico de barras horizontales de las clases del día (una fila por clase: hora,
-// barra y "reservas / cupo"). MISMO componente que el Inicio móvil.
+// La tarjeta "Ingresos del día (bruto)" abre el desglose de /kpis/desglose/* (KpiDesgloseModal).
 import GraficoClasesHoy from '../../components/dashboard/GraficoClasesHoy';
 // Paneles de las tarjetas de NEGOCIO y de OCUPACIÓN: se abren anclados a su
 // tarjeta (TarjetaConPanel), no debajo de la fila. Los datos los trae `useResumenAdmin`.
 import {
-    PanelAlumnosActivos, PanelAsistenciaHoy, PanelDetalle, PanelIngresoMes,
-    PanelMembresiasMes, PanelMrr, PanelOcupacionConDatos, PanelVentasBazar,
+    PanelAlumnosActivos, PanelAsistenciaHoy, PanelDetalle,
+    PanelMembresiasMes, PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
+import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
+import {
+    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+} from '../../components/kpis/columnasDesglose';
 // Resumen compacto de clases (sin caja con scroll) para la tarjeta de Hoy.
 import ResumenClasesHoy from '../../components/dashboard/ResumenClasesHoy';
 // Aviso REUTILIZABLE (secciones + Reintentar) para las tarjetas que pueden fallar.
@@ -558,23 +558,25 @@ const AdminDashboard = () => {
                             abierto={panelActivo === 'pagos'}
                             align="right"
                             panel={(
-                                <PanelDetalle
-                                    id="dashboard-pagos-hoy"
-                                    titulo="Pagos del día"
-                                    subtitulo="Cobros de planes de hoy por Mercado Pago — el plan y si ya está activo."
-                                    onCerrar={cerrarPanel}>
-                                    <PagosDelDia maxFilas={6} mostrarEnlace />
-                                </PanelDetalle>
+                                <KpiDesgloseModal
+                                    titulo="Ingresos del día (bruto)"
+                                    subtitulo={`Día ${resumenAdmin.periodoTexto || ''}`}
+                                    nota="Membresía + matrícula (transacciones) y pedidos de Bazar cobrados del día. Es BRUTO: no resta egresos. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/ingresos"
+                                    params={{ periodo: 'dia', fecha: hoyChileStr() }}
+                                    columnas={COLS_INGRESOS_DIA}
+                                    onCerrar={cerrarPanel}
+                                />
                             )}>
                             <KpiCard
-                                label="Ingresos de hoy"
+                                label="Ingresos del día (bruto)"
                                 value={resumenAdmin.ingresosHoy ?? null}
                                 unit="CLP"
                                 icon={DollarSign}
                                 color="border-emerald-500"
                                 hint={resumenAdmin.cobrosHoy == null
-                                    ? 'Hoy · cobros del día — Clic para ver el desglose'
-                                    : `Hoy · ${resumenAdmin.cobrosHoy} ${resumenAdmin.cobrosHoy === 1 ? 'cobro' : 'cobros'} de membresía y Bazar — Clic para ver el desglose`}
+                                    ? 'Hoy · desglose del día — Clic para ver el detalle'
+                                    : `Hoy · ${resumenAdmin.cobrosHoy} ${resumenAdmin.cobrosHoy === 1 ? 'movimiento' : 'movimientos'} (membresía + matrícula + Bazar) — Clic para ver el desglose`}
                                 onDetalle={() => alternarPanel('pagos')}
                                 chevron
                             />
@@ -595,22 +597,25 @@ const AdminDashboard = () => {
                         <TarjetaConPanel
                             abierto={panelActivo === 'ingreso'}
                             panel={(
-                                <PanelIngresoMes
-                                    resumen={resumenAdmin.ingresoMes}
-                                    cargando={resumenAdmin.ingresoMesCargando}
-                                    error={resumenAdmin.ingresoMesError}
+                                <KpiDesgloseModal
+                                    titulo="Ingreso neto del mes"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Ingresos menos egresos de transacciones_financieras del mes (caja NETA). El detalle lista ingresos y egresos por separado. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/ingresos"
+                                    params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_INGRESOS_MES}
                                     onCerrar={cerrarPanel}
                                 />
                             )}>
                             <KpiCard
-                                label="Ingreso del mes"
+                                label="Ingreso neto del mes"
                                 value={resumenAdmin.ingresoMesCargando ? '…'
                                     : (resumenAdmin.ingresoMes?.total_clp ?? null)}
                                 unit={resumenAdmin.ingresoMesCargando ? '' : 'CLP'}
                                 icon={DollarSign}
                                 color="border-amber-500"
                                 hint={resumenAdmin.ingresoMesError
-                                    || `Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} cobros aprobados (membresías + Bazar) — Clic para ver el desglose por día`}
+                                    || `Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} movimientos (ingresos − egresos) — Clic para ver el desglose`}
                                 onDetalle={() => alternarPanel('ingreso')}
                                 chevron
                             />
@@ -618,22 +623,25 @@ const AdminDashboard = () => {
                         <TarjetaConPanel
                             abierto={panelActivo === 'mrr'}
                             panel={(
-                                <PanelMrr
-                                    mrr={resumenAdmin.mrr}
-                                    cargando={resumenAdmin.mrrCargando}
-                                    error={resumenAdmin.mrrError}
+                                <KpiDesgloseModal
+                                    titulo="MRR al cierre (precio de lista)"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Un alumno con 2 planes cuenta 2. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/mrr"
+                                    params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_MRR}
                                     onCerrar={cerrarPanel}
                                 />
                             )}>
                             <KpiCard
-                                label="MRR"
+                                label="MRR al cierre (precio de lista)"
                                 value={resumenAdmin.mrrCargando ? '…'
                                     : (resumenAdmin.mrr?.total_clp ?? null)}
                                 unit={resumenAdmin.mrrCargando ? '' : 'CLP'}
                                 icon={Banknote}
                                 color="border-emerald-500"
                                 hint={resumenAdmin.mrrError
-                                    || `MRR · corte de hoy (${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'}) · ${resumenAdmin.mrr?.alumnos ?? 0} alumnos con membresía de pago — Clic para ver el detalle por plan`}
+                                    || `MRR · cierre ${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'} · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes (precio de lista) — Clic para ver el detalle`}
                                 onDetalle={() => alternarPanel('mrr')}
                                 chevron
                             />
@@ -642,12 +650,14 @@ const AdminDashboard = () => {
                             abierto={panelActivo === 'bazar'}
                             align="right"
                             panel={(
-                                <PanelVentasBazar
-                                    pagos={resumenAdmin.ingresoMes?.pagos}
-                                    cargando={resumenAdmin.ventasBazarCargando}
-                                    error={resumenAdmin.ventasBazarError}
+                                <KpiDesgloseModal
+                                    titulo="Ventas Bazar"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Pedidos de Bazar cobrados (validado/entregado) del mes. Misma fuente que Kpis."
+                                    endpoint="/api/v1/kpis/desglose/bazar"
+                                    params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    columnas={COLS_BAZAR}
                                     onCerrar={cerrarPanel}
-                                    onVerTodo={() => navigate('/admin/pedidos')}
                                 />
                             )}>
                             <KpiCard
@@ -658,7 +668,7 @@ const AdminDashboard = () => {
                                 icon={ShoppingCart}
                                 color="border-teal-500"
                                 hint={resumenAdmin.ventasBazarError
-                                    || `Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados — Clic para ver el resumen`}
+                                    || `Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados — Clic para ver el desglose`}
                                 onDetalle={() => alternarPanel('bazar')}
                                 chevron
                             />
@@ -1129,11 +1139,11 @@ const AdminDashboard = () => {
                                 <p className="text-xs text-zinc-500 mt-1">Suscripciones iniciadas este mes (incluye pruebas) — Clic para ver detalle</p>
                             </button>
                             <div className="bg-zinc-900 rounded-lg shadow p-5 border-l-4 border-amber-600">
-                                <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Ingreso Mensual</p>
+                                <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Ingreso neto del mes</p>
                                 <p className="text-3xl font-bold text-amber-700 mt-1">
                                     ${(resumenAdmin.ingresoMes?.total_clp || 0).toLocaleString('es-CL')}
                                 </p>
-                                <p className="text-xs text-zinc-500 mt-1">Mes en curso · cobros aprobados (pagos)</p>
+                                <p className="text-xs text-zinc-500 mt-1">Mes en curso · ingresos − egresos (transacciones)</p>
                                 <p className="text-xs font-bold text-zinc-500 mt-1"
                                     title="El mes en curso no se compara contra un mes completo: no es el mismo tramo.">
                                     comparación: n/d
@@ -1152,7 +1162,7 @@ const AdminDashboard = () => {
                                     ${(resumenAdmin.ventasBazar || 0).toLocaleString('es-CL')}
                                 </p>
                                 <p className="text-xs text-zinc-500 mt-1">
-                                    {resumenAdmin.ventasBazarPedidos || 0} pedido{(resumenAdmin.ventasBazarPedidos || 0) === 1 ? '' : 's'} cobrado{(resumenAdmin.ventasBazarPedidos || 0) === 1 ? '' : 's'} del mes vía pagos
+                                    {resumenAdmin.ventasBazarPedidos || 0} pedido{(resumenAdmin.ventasBazarPedidos || 0) === 1 ? '' : 's'} cobrado{(resumenAdmin.ventasBazarPedidos || 0) === 1 ? '' : 's'} del mes
                                     {' · comparación: n/d (mes parcial)'}
                                 </p>
                             </button>

@@ -31,10 +31,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { hoyChileStr } from '../../utils/fecha';
-import { resumenPagosDelDia } from '../../utils/pagosDelDia';
 import {
-    useAlumnosActivosResumen, useIngresoMes, useMembresiasMes, useMrr,
-    usePagosDelDia,
+    useAlumnosActivosResumen, useDesgloseBazar, useDesgloseIngresos,
+    useDesgloseMrr, useMembresiasMes,
 } from '../../hooks/queries';
 
 const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -58,24 +57,19 @@ export function useResumenAdmin() {
     const [errores, setErrores] = useState({});
     const [cargando, setCargando] = useState(true);
 
-    // ── Tarjetas de NEGOCIO del mes: todo desde `pagos` ──────────────────────
-    // Ingreso del mes + Ventas Bazar, ranking de membresías y MRR comparten la
-    // MISMA fuente que "Pagos del día". Nada de `transacciones_financieras`.
-    const alumnosActivosQ = useAlumnosActivosResumen(10);
-    const ingresoMesQ = useIngresoMes();
-    const membresiasMesQ = useMembresiasMes();
-    const mrrQ = useMrr();
+    // Período "hoy" (calendario de Chile): fecha para el desglose del día y
+    // año/mes para los del mes. Se calcula ANTES de pedir los desgloses.
+    const hoy = hoyChileStr();
+    const [anioHoy, mesHoy] = String(hoy).split('-').map(Number);
 
-    // ── "Ingresos de hoy": los MISMOS cobros de "Pagos del día" ──────────────
-    // La tarjeta ya no lee la caja de `transacciones_financieras`
-    // (`/finanzas/resumen-hoy`): esa tabla se quedaba en $0 cuando el webhook no
-    // escribía la transacción. Ahora el valor es la suma de los cobros del día que
-    // pinta la lista (membresías + Bazar). `usePagosDelDia` es el hook que usa
-    // `PagosDelDia`: misma queryKey y misma caché, así que la tarjeta y el
-    // desglose no pueden discrepar.
-    const pagosDiaQ = usePagosDelDia();
-    const resumenPagosDia = resumenPagosDelDia(pagosDiaQ.data);
-    const hayPagosDia = pagosDiaQ.data != null;
+    // ── Tarjetas de PLATA: MISMA fuente que Kpis (/kpis/desglose/*) ──────────
+    // `transacciones_financieras` + `pedidos` vía `metricas_service`; YA NO `pagos`.
+    const alumnosActivosQ = useAlumnosActivosResumen(10);
+    const membresiasMesQ = useMembresiasMes();
+    const diaIngresosQ = useDesgloseIngresos({ periodo: 'dia', fecha: hoy });
+    const mesIngresosQ = useDesgloseIngresos({ periodo: 'mes', year: anioHoy, month: mesHoy });
+    const mesBazarQ = useDesgloseBazar({ periodo: 'mes', year: anioHoy, month: mesHoy });
+    const mrrDesgloseQ = useDesgloseMrr({ year: anioHoy, month: mesHoy });
 
     const cargar = useCallback(async () => {
         setCargando(true);
@@ -158,33 +152,39 @@ export function useResumenAdmin() {
     const ocupacionReal = numOrNull(datos.mesCurso?.ocupacion_promedio);
 
     // Período de las tarjetas: el MES EN CURSO en Chile (no el último mes cerrado).
-    const hoy = hoyChileStr();
-    const [anioHoy, mesHoy] = String(hoy).split('-').map(Number);
     const periodoTexto = Number.isFinite(mesHoy) && mesHoy >= 1 && mesHoy <= 12
         ? `${MESES_LARGOS[mesHoy - 1]} ${anioHoy}`
         : null;
 
-    const pagosDiaError = pagosDiaQ.error ? motivoError(pagosDiaQ.error) : '';
+    const pagosDiaError = diaIngresosQ.error ? motivoError(diaIngresosQ.error) : '';
 
-    // ── Negocio del mes (fuente: `pagos` aprobados + membresías activas) ─────
-    const ingresoMes = ingresoMesQ.data ?? null;
-    const membresiasMes = membresiasMesQ.data ?? null;
-    const mrrResumen = mrrQ.data ?? null;
-    const ventasBazar = ingresoMes ? numOrNull(ingresoMes.total_bazar_clp) : null;
-    // Pedidos del Bazar dentro de los cobros del mes: el panel/la tarjeta lo
-    // muestran junto al monto, sin pedir otra consulta.
-    const ventasBazarPedidos = Array.isArray(ingresoMes?.pagos)
-        ? ingresoMes.pagos.filter((p) => p?.origen === 'bazar').length
+    // ── Negocio del mes (fuente: /kpis/desglose/*, igual que Kpis) ───────────
+    const ingresoMes = mesIngresosQ.data
+        ? {
+            total_clp: numOrNull(mesIngresosQ.data.total_cuadre),
+            cantidad: numOrNull(mesIngresosQ.data.total_filas),
+            neto: true,
+        }
         : null;
+    const membresiasMes = membresiasMesQ.data ?? null;
+    const mrrResumen = mrrDesgloseQ.data
+        ? {
+            total_clp: numOrNull(mrrDesgloseQ.data.total_cuadre),
+            alumnos: numOrNull(mrrDesgloseQ.data.total_filas),
+            fecha: mrrDesgloseQ.data.corte,
+            actual: { fecha_corte: mrrDesgloseQ.data.corte },
+        }
+        : null;
+    const ventasBazar = mesBazarQ.data ? numOrNull(mesBazarQ.data.total_cuadre) : null;
+    const ventasBazarPedidos = mesBazarQ.data ? numOrNull(mesBazarQ.data.total_filas) : null;
 
-    const ingresoMesError = ingresoMesQ.error ? motivoError(ingresoMesQ.error) : '';
+    const ingresoMesError = mesIngresosQ.error ? motivoError(mesIngresosQ.error) : '';
     const membresiasMesError = membresiasMesQ.error
         ? motivoError(membresiasMesQ.error) : '';
-    const mrrError = mrrQ.error ? motivoError(mrrQ.error) : '';
+    const mrrError = mrrDesgloseQ.error ? motivoError(mrrDesgloseQ.error) : '';
+    const ventasBazarError = mesBazarQ.error ? motivoError(mesBazarQ.error) : '';
 
     const erroresFinales = { ...errores };
-    // `diario` se conserva como clave porque la vista móvil ya la lee para
-    // "Alumnos activos"; ahora el motivo viene de `/admin/alumnos-activos`.
     if (alumnosActivosError) erroresFinales.diario = alumnosActivosError;
     if (pagosDiaError) erroresFinales.pagosDia = pagosDiaError;
     if (ingresoMesError) erroresFinales.ingresoMes = ingresoMesError;
@@ -201,10 +201,11 @@ export function useResumenAdmin() {
         recargar: () => {
             cargar();
             alumnosActivosQ.refetch();
-            ingresoMesQ.refetch();
             membresiasMesQ.refetch();
-            mrrQ.refetch();
-            pagosDiaQ.refetch();
+            diaIngresosQ.refetch();
+            mesIngresosQ.refetch();
+            mesBazarQ.refetch();
+            mrrDesgloseQ.refetch();
         },
         alumnosActivos,
         alumnosActivosResumen: alumnosActivosQ.data ?? null,
@@ -225,26 +226,24 @@ export function useResumenAdmin() {
         periodoTexto,
         periodoAnio: anioHoy,
         periodoMes: mesHoy,
-        // ── Negocio del mes ──
+        // ── Negocio del mes (fuente /kpis/desglose/*) ──
         ingresoMes,
-        ingresoMesCargando: ingresoMesQ.isPending,
+        ingresoMesCargando: mesIngresosQ.isPending,
         ingresoMesError,
         membresiasMes,
         membresiasMesCargando: membresiasMesQ.isPending,
         membresiasMesError,
         mrr: mrrResumen,
-        mrrCargando: mrrQ.isPending,
+        mrrCargando: mrrDesgloseQ.isPending,
         mrrError,
         ventasBazar,
         ventasBazarPedidos,
-        ventasBazarCargando: ingresoMesQ.isPending,
-        ventasBazarError: ingresoMesError,
-        // "Ingresos de hoy" = total de los cobros que lista "Pagos del día".
-        // Mientras la consulta no tiene datos se devuelve null (la tarjeta pinta
-        // "n/d"), nunca un 0 que se lea como "no entró plata".
-        ingresosHoy: hayPagosDia ? resumenPagosDia.totalClp : null,
-        cobrosHoy: hayPagosDia ? resumenPagosDia.cantidad : null,
-        pagosDiaCargando: pagosDiaQ.isPending,
+        ventasBazarCargando: mesBazarQ.isPending,
+        ventasBazarError,
+        // "Ingresos del día (bruto)" = desglose del día (membresía + matrícula + Bazar).
+        ingresosHoy: diaIngresosQ.data ? numOrNull(diaIngresosQ.data.total_cuadre) : null,
+        cobrosHoy: diaIngresosQ.data ? numOrNull(diaIngresosQ.data.total_filas) : null,
+        pagosDiaCargando: diaIngresosQ.isPending,
     };
 }
 

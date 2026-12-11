@@ -50,6 +50,13 @@ export const claves = {
     ingresoMes: ['admin', 'ingreso-mes'],
     membresiasMes: ['admin', 'membresias-mes'],
     mrr: ['admin', 'mrr'],
+    // ── Desgloses de PLATA (Fase 1b): misma fuente que Kpis ────────────────
+    // Las tarjetas de plata del Dashboard (y sus modales) leen los MISMOS
+    // endpoints `/kpis/desglose/*` que la pestaña Kpis, así el número y su
+    // desglose salen de la MISMA consulta y no pueden discrepar (§11.4).
+    desgloseIngresos: (params) => ['kpis', 'desglose', 'ingresos', params],
+    desgloseBazar: (params) => ['kpis', 'desglose', 'bazar', params],
+    desgloseMrr: (params) => ['kpis', 'desglose', 'mrr', params],
     // Base de "Alumnos activos" (misma que usa el riesgo) y ocupación por clase
     // (misma fórmula que la tarjeta). Cuelgan de `['admin']` para refrescarse
     // con el resto del panel.
@@ -391,6 +398,42 @@ export function useMrr() {
         queryKey: claves.mrr,
         queryFn: async () => (await api.get('/api/v1/admin/mrr')).data,
         staleTime: 60_000,
+    });
+}
+
+// ── Desgloses de PLATA del Dashboard (Fase 1b) ──────────────────────────────
+// Mismos endpoints que Kpis; `por_pagina: 1` para traer sólo el TOTAL de
+// cuadre (la tabla completa la pide `KpiDesgloseModal` al abrirse).
+export function useDesgloseIngresos(params, opciones = {}) {
+    return useQuery({
+        queryKey: claves.desgloseIngresos(params),
+        queryFn: async () => (await api.get(
+            '/api/v1/kpis/desglose/ingresos',
+            { params: { ...params, por_pagina: 1 } })).data,
+        staleTime: 60_000,
+        ...opciones,
+    });
+}
+
+export function useDesgloseBazar(params, opciones = {}) {
+    return useQuery({
+        queryKey: claves.desgloseBazar(params),
+        queryFn: async () => (await api.get(
+            '/api/v1/kpis/desglose/bazar',
+            { params: { ...params, por_pagina: 1 } })).data,
+        staleTime: 60_000,
+        ...opciones,
+    });
+}
+
+export function useDesgloseMrr(params, opciones = {}) {
+    return useQuery({
+        queryKey: claves.desgloseMrr(params),
+        queryFn: async () => (await api.get(
+            '/api/v1/kpis/desglose/mrr',
+            { params: { ...params, por_pagina: 1 } })).data,
+        staleTime: 60_000,
+        ...opciones,
     });
 }
 
