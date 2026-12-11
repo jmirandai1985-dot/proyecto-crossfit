@@ -607,7 +607,7 @@ const AdminDashboard = () => {
                                 <KpiDesgloseModal
                                     titulo="Ingreso neto del mes"
                                     subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Ingresos menos egresos de transacciones_financieras del mes (caja NETA). El detalle lista ingresos y egresos por separado. Misma fuente que Kpis."
+                                    nota="Ingresos menos egresos registrados en Finanzas durante el mes (caja neta). El detalle lista ingresos y egresos por separado. Misma fuente que Kpis."
                                     endpoint="/api/v1/kpis/desglose/ingresos"
                                     params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_INGRESOS_MES}
@@ -648,7 +648,7 @@ const AdminDashboard = () => {
                                 icon={Banknote}
                                 color="border-emerald-500"
                                 hint={resumenAdmin.mrrError
-                                    || `MRR · cierre ${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'} · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes (precio de lista) — Clic para ver el detalle`}
+                                    || `MRR ${(resumenAdmin.periodoAnio === Number(hoyChileStr().slice(0, 4)) && resumenAdmin.periodoMes === Number(hoyChileStr().slice(5, 7))) ? 'a hoy' : 'al cierre'} (precio de lista) · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes — Clic para ver el desglose`}
                                 onDetalle={() => alternarPanel('mrr')}
                                 chevron
                             />

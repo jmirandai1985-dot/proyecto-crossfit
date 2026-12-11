@@ -306,7 +306,7 @@ export const DETALLES_KPI = {
         'Ingreso por matrículas',
         'Cuánto entró por la matrícula que el box cobra UNA vez al alumno nuevo '
         + '(sin membresía pagada previa).',
-        'Se suma `transacciones_financieras` con categoría "matricula" (tipo ingreso). '
+        'Se suma el cobro de matrícula (ingreso) registrado en Finanzas. '
         + 'Es un ingreso APARTE de la membresía: no infla el ticket de los planes. '
         + 'El monto se congela al crear la solicitud, así que un cambio de precio '
         + 'posterior no mueve lo ya vendido.',

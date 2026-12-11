@@ -215,6 +215,24 @@ def ingresos_brutos(db: Session, tenant_id: int, inicio: date, fin: date) -> flo
     return float(valor)
 
 
+def ingresos_categoria(db: Session, tenant_id: int, inicio: date, fin: date,
+                       categoria: str) -> float:
+    """Ingresos (suma) de `transacciones_financieras` de UNA categoría en el rango.
+
+    Misma fuente oficial que `ingresos_brutos`/`ingresos_netos`: excluye cuentas
+    `es_prueba` con `sql_transaccion_real`. Base del desglose/tarjeta "Ingresos por
+    membresía" (categoria='membresia'); el total de la tarjeta es esta función y el
+    desglose lista las MISMAS filas (cuadre §11.4)."""
+    valor = db.execute(text(f"""
+        SELECT COALESCE(SUM(monto), 0) FROM transacciones_financieras
+        WHERE tenant_id = :tid AND tipo = 'ingreso' AND categoria = :cat
+          AND fecha >= :ini AND fecha <= :fin
+          AND {sql_transaccion_real("transacciones_financieras")}
+    """), {"tid": tenant_id, "cat": categoria, "ini": inicio,
+          "fin": fin}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes
+    return float(valor)
+
+
 
 def _ultimo_mes_cerrado(hoy: date):
     """(year, month, inicio, fin) del último mes CERRADO (el mes anterior a `hoy`).

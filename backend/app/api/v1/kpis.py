@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.core.dependencies import get_current_admin, require_bi_desbloqueada
-from app.core.estados import dia_chile       # el DÍA de Chile (no el de la sesión de Postgres)
+from app.core.estados import dia_chile, ESTADOS_CANCELADA   # el DÍA de Chile (no el de la sesión de Postgres)
 from app.models.churn_gestion import ChurnGestion
 from app.models.daily_kpis import DailyKpi
 from app.models.monthly_kpis import MonthlyKpi
@@ -28,22 +28,25 @@ from app.models.predictions_churn import PredictionsChurn
 from app.models.predictions_forecast import PredictionsForecast
 from app.models.segmentacion_alumno import SegmentacionAlumno
 from app.models.usuario import Usuario
+from app.services.clases_service import sql_clase_realizada
 from app.services import churn_service
 from app.services import plan_vencimiento
 from app.services import alumnos_nuevos as alumnos_svc
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
-from app.services.dashboard_admin import ids_alumnos_activos
+from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_activos
 from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_brutos,
-                                           ingresos_netos,
+                                           ingresos_categoria, ingresos_netos,
                                            mrr as mrr_metrica, ocupacion_promedio,
                                            sql_usuario_real, sql_transaccion_real,
                                            ventas_bazar)
 # El embudo prueba→plan y la asistencia real del MES EN CURSO se calculan con las MISMAS
 # funciones que usa el job BI para publicar `monthly_kpis` (una sola definición de cada
 # métrica, sin duplicar SQL en el endpoint que lee el Dashboard).
-from app.api.v1.kpis_populate import (calcular_asistencia_mes,
-                                      calcular_embudo_conversion)
+from app.api.v1.kpis_populate import (calcular_actividad_mes,
+                                      calcular_asistencia_mes,
+                                      calcular_embudo_conversion,
+                                      listar_cohorte_prueba)
 from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql_pago_bazar,
                             sql_fecha_en_chile, sql_plan_comercial,
                             sql_suscripcion_vigente)
@@ -644,6 +647,8 @@ def get_kpis_mes_en_curso(
     embudo = calcular_embudo_conversion(db, tenant_id, inicio, hoy)
     asistencia = calcular_asistencia_mes(db, tenant_id, inicio, hoy)
     ocupacion = ocupacion_promedio(db, tenant_id, inicio, hoy)
+    actividad = calcular_actividad_mes(db, tenant_id, inicio, hoy)
+    ingresos_membresia = ingresos_categoria(db, tenant_id, inicio, hoy, "membresia")
 
     return {
         "year": hoy.year,
@@ -664,6 +669,10 @@ def get_kpis_mes_en_curso(
         "reservas_confirmadas": asistencia["reservas"],
         "asistencia_promedio": asistencia["asistencia_promedio"],
         "ocupacion_promedio": ocupacion,
+        # Actividad del mes EN VIVO (nuevas tarjetas; función compartida).
+        "clases_ejecutadas": actividad["clases_ejecutadas"],
+        "cancelaciones": actividad["cancelaciones"],
+        "ingresos_membresia": ingresos_membresia,
     }
 
 
@@ -1824,11 +1833,370 @@ def desglose_alumnos(
     total = len(todas)
     pg, pp, page_filas = _paginar_desglose(todas, pagina, por_pagina)
     return {
-        "periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+        "periodo": periodo, "desde": inicio.isoformat(),
+        "hasta": (fin - timedelta(days=1)).isoformat(),
         "origen": origen, "total_cuadre": total,
         "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
+
+
+# ── Desgloses de ACTIVIDAD (Fase 2b): filas reales de cada tarjeta ───────────
+# Read-only, admin, tenant del token. `periodo` dia|mes; bordes INCLUSIVOS.
+# Ventana por FECHA DE CLASE (mismo criterio que `calcular_actividad_mes`).
+def _desglose_actividad(db, tenant_id, periodo, fecha, year, month, pagina,
+                        por_pagina, sql_filas, params_extra=None):
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    params = {"tid": tenant_id, "ini": inicio, "fin": fin}
+    if params_extra:
+        params.update(params_extra)
+    filas = [dict(r._mapping) for r in db.execute(sql_text(sql_filas), params).fetchall()]  # nosec B608
+    for fila in filas:
+        for clave, valor in list(fila.items()):
+            if hasattr(valor, "isoformat") and not isinstance(valor, str):
+                fila[clave] = valor.isoformat()
+    total = len(filas)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(),
+            "hasta": fin.isoformat(), "total_cuadre": total, "total_filas": total,
+            "pagina": pg, "por_pagina": pp, "filas": page_filas}
+
+
+@router.get("/desglose/clases")
+def desglose_clases(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Clases EJECUTADAS del período (fila por clase). total_cuadre = nº clases."""
+    sql = f"""
+        SELECT c.fecha, to_char(c.hora_inicio, 'HH24:MI') AS hora,
+               d.nombre AS disciplina, uc.nombre AS coach
+        FROM clases c
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        LEFT JOIN usuarios uc ON uc.id = c.coach_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND {sql_clase_realizada('c')}
+        ORDER BY c.fecha DESC, c.hora_inicio DESC
+    """
+    return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
+                               year, month, pagina, por_pagina, sql)
+
+
+@router.get("/desglose/asistencias")
+def desglose_asistencias(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """ASISTENCIAS reales del período (reservas con asistencia marcada; sin
+    es_prueba). total_cuadre = nº asistencias."""
+    sql = f"""
+        SELECT c.fecha, ua.nombre AS alumno, d.nombre AS disciplina
+        FROM reservas r
+        JOIN clases c ON c.id = r.clase_id
+        JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND r.asistio IS TRUE AND ua.rol = 'alumno' AND NOT ua.es_prueba
+          AND {sql_clase_realizada('c')}
+        ORDER BY c.fecha DESC
+    """
+    return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
+                               year, month, pagina, por_pagina, sql)
+
+
+# __DESGLOSE_C1__
+@router.get("/desglose/reservas")
+def desglose_reservas(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """RESERVAS CONFIRMADAS del período (clase realizada; sin es_prueba)."""
+    sql = f"""
+        SELECT c.fecha, ua.nombre AS alumno, d.nombre AS disciplina
+        FROM reservas r
+        JOIN clases c ON c.id = r.clase_id
+        JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND r.estado = 'confirmada' AND ua.rol = 'alumno' AND NOT ua.es_prueba
+          AND {sql_clase_realizada('c')}
+        ORDER BY c.fecha DESC
+    """
+    return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
+                               year, month, pagina, por_pagina, sql)
+
+
+@router.get("/desglose/cancelaciones")
+def desglose_cancelaciones(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """CANCELACIONES del período (reservas canceladas de clases realizadas)."""
+    estados = ", ".join(f"'{e}'" for e in ESTADOS_CANCELADA)
+    sql = f"""
+        SELECT c.fecha, ua.nombre AS alumno, d.nombre AS disciplina
+        FROM reservas r
+        JOIN clases c ON c.id = r.clase_id
+        LEFT JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND r.estado IN ({estados})
+          AND {sql_clase_realizada('c')}
+        ORDER BY c.fecha DESC
+    """
+    return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
+                               year, month, pagina, por_pagina, sql)
+
+
+# __DESGLOSE_C2__
+@router.get("/desglose/ocupacion")
+def desglose_ocupacion(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """OCUPACIÓN por clase (asistentes reales / cupo). total_cuadre = % agregado
+    (misma fórmula que `metricas_service.ocupacion_promedio`)."""
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    sql = f"""
+        SELECT c.fecha, d.nombre AS disciplina, c.cupo_maximo,
+               COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND NOT ua.es_prueba)
+                   AS asistentes
+        FROM clases c
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        LEFT JOIN reservas r ON r.clase_id = c.id AND r.tenant_id = c.tenant_id
+        LEFT JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND c.cupo_maximo IS NOT NULL AND {sql_clase_realizada('c')}
+        GROUP BY c.id, c.fecha, d.nombre, c.cupo_maximo
+        ORDER BY c.fecha DESC
+    """
+    raw = db.execute(sql_text(sql), {"tid": tenant_id, "ini": inicio,
+                                     "fin": fin}).fetchall()  # nosec B608
+    filas = []
+    for r in raw:
+        cupo = int(r.cupo_maximo or 0)
+        asis = int(r.asistentes or 0)
+        filas.append({
+            "fecha": r.fecha.isoformat() if r.fecha else None,
+            "disciplina": r.disciplina, "asistentes": asis, "cupo": cupo,
+            "pct": round(asis / cupo * 100, 2) if cupo else None,
+        })
+    tot_asis = sum(f["asistentes"] for f in filas)
+    tot_cupo = sum(f["cupo"] for f in filas)
+    total = round(tot_asis / tot_cupo * 100, 2) if tot_cupo else None
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "por_pagina": pp, "filas": page_filas}
+
+
+@router.get("/desglose/asistencia")
+def desglose_asistencia(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """ASISTENCIA REAL por clase (asistencias / reservas confirmadas).
+    total_cuadre = % agregado (misma fórmula que `calcular_asistencia_mes`)."""
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    sql = f"""
+        SELECT c.fecha, d.nombre AS disciplina,
+               COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND ua.rol = 'alumno'
+                                   AND NOT ua.es_prueba) AS asistentes,
+               COUNT(r.id) FILTER (WHERE r.estado = 'confirmada' AND ua.rol = 'alumno'
+                                   AND NOT ua.es_prueba) AS confirmadas
+        FROM clases c
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        LEFT JOIN reservas r ON r.clase_id = c.id AND r.tenant_id = c.tenant_id
+        LEFT JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND {sql_clase_realizada('c')}
+        GROUP BY c.id, c.fecha, d.nombre
+        ORDER BY c.fecha DESC
+    """
+    raw = db.execute(sql_text(sql), {"tid": tenant_id, "ini": inicio,
+                                     "fin": fin}).fetchall()  # nosec B608
+    filas = []
+    for r in raw:
+        asis = int(r.asistentes or 0)
+        conf = int(r.confirmadas or 0)
+        filas.append({
+            "fecha": r.fecha.isoformat() if r.fecha else None,
+            "disciplina": r.disciplina, "asistentes": asis, "confirmadas": conf,
+            "pct": round(asis / conf * 100, 2) if conf else None,
+        })
+    tot_asis = sum(f["asistentes"] for f in filas)
+    tot_conf = sum(f["confirmadas"] for f in filas)
+    total = round(tot_asis / tot_conf * 100, 2) if tot_conf else None
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "por_pagina": pp, "filas": page_filas}
+
+
+# __DESGLOSE_C3__
+@router.get("/desglose/ingresos-membresia")
+def desglose_ingresos_membresia(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """INGRESOS por MEMBRESÍA del período (transacciones categoria='membresia',
+    sin es_prueba). total_cuadre = suma = `ingresos_categoria(membresia)` (§11.4)."""
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    real = sql_transaccion_real("t")
+    rows = db.execute(sql_text(f"""
+        SELECT t.fecha, t.created_at, t.monto,
+               {_origen_movimiento('t')} AS origen,
+               COALESCE(us.nombre, usp.nombre) AS alumno,
+               COALESCE(pl.nombre, plp.nombre) AS plan
+        FROM transacciones_financieras t
+        LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
+               AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
+        LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
+        LEFT JOIN planes pl ON pl.id = s.plan_id
+        LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'
+               AND sp.id = t.referencia_id AND sp.tenant_id = t.tenant_id
+        LEFT JOIN usuarios usp ON usp.id = sp.alumno_id AND usp.tenant_id = sp.tenant_id
+        LEFT JOIN planes plp ON plp.id = sp.plan_id
+        WHERE t.tenant_id = :tid AND t.fecha >= :ini AND t.fecha <= :fin
+          AND t.tipo = 'ingreso' AND t.categoria = 'membresia' AND {real}
+        ORDER BY t.fecha DESC, t.created_at DESC
+    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).fetchall()  # nosec B608
+    filas = [{
+        "fecha": r.fecha.isoformat() if r.fecha else None,
+        "hora": r.created_at.isoformat() if r.created_at else None,
+        "alumno": r.alumno, "plan": r.plan, "origen": r.origen,
+        "monto": float(r.monto or 0),
+    } for r in rows]
+    total = round(sum(f["monto"] for f in filas), 2)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "por_pagina": pp, "filas": page_filas}
+
+
+@router.get("/desglose/activos")
+def desglose_activos(
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """ALUMNOS ACTIVOS hoy (suscripción vigente; sin es_prueba). total_cuadre = nº
+    (misma base que `ids_alumnos_activos` / la tarjeta "Alumnos activos")."""
+    tenant_id = current_user["tenant_id"]
+    data = listar_alumnos_activos(db, tenant_id, limite=100000)
+    filas = [{
+        "nombre": a.get("nombre"),
+        "plan": a.get("plan_nombre"),
+        "fecha": a.get("fecha_expiracion"),
+    } for a in data["alumnos"]]
+    total = len(filas)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    hoy = hoy_santiago().isoformat()
+    return {"desde": hoy, "hasta": hoy, "total_cuadre": total,
+            "total_filas": total, "pagina": pg, "por_pagina": pp,
+            "filas": page_filas}
+
+
+# __DESGLOSE_C4__
+@router.get("/desglose/riesgo")
+def desglose_riesgo(
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """ALUMNOS EN RIESGO hoy (nivel CRITICO/ALTO de las predicciones, intersectado
+    con los activos). total_cuadre = nº (misma base que `criticos_activos +
+    altos_activos` de /kpis/churn)."""
+    tenant_id = current_user["tenant_id"]
+    ids_activos = ids_alumnos_activos(db, tenant_id)
+    rows = db.query(
+        PredictionsChurn.usuario_id, PredictionsChurn.riesgo_nivel, Usuario.nombre,
+    ).outerjoin(Usuario, Usuario.id == PredictionsChurn.usuario_id).filter(
+        PredictionsChurn.tenant_id == tenant_id,
+        PredictionsChurn.riesgo_nivel.in_(["CRITICO", "ALTO"]),
+    ).all()
+    filas = [{
+        "nombre": nombre, "nivel": nivel,
+        "fecha": None,
+    } for uid, nivel, nombre in rows if uid in ids_activos]
+    total = len(filas)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    hoy = hoy_santiago().isoformat()
+    return {"desde": hoy, "hasta": hoy, "total_cuadre": total,
+            "total_filas": total, "pagina": pg, "por_pagina": pp,
+            "filas": page_filas}
+
+
+@router.get("/desglose/conversion")
+def desglose_conversion(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """COHORTE de prueba→plan del período: un alumno por fila con su estado
+    ('Compró plan' / 'Hizo clase de prueba' / 'En prueba'). total_cuadre = nº de la
+    cohorte = `alumnos_prueba` de `calcular_embudo_conversion` (misma consulta)."""
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    data = listar_cohorte_prueba(db, tenant_id, inicio, fin)
+    filas = data["filas"]
+    total = data["total"]
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+            "total_cuadre": total, "total_filas": total, "pagina": pg,
+            "por_pagina": pp, "filas": page_filas}
 
 
 

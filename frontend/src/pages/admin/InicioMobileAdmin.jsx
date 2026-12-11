@@ -14,6 +14,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // Hora y fecha de CHILE (el navegador puede estar en otra zona) para el reloj, la franja
 // actual y el rótulo del día elegido en la rejilla semanal.
 import { fechaSolaAInstante, horaChileStr, hoyChileStr } from '../../utils/fecha';
+import { useDesgloseAlumnos } from '../../hooks/queries';
 // Cupo de créditos del alumno: la MISMA regla que el resto del panel (ilimitado -> ∞,
 // cupo sin cargar -> —, número -> el número).
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
@@ -731,6 +732,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // el propio `PagosDelDia` (misma queryKey que el escritorio), así que acá no
     // hace falta el hook.
     const [mostrarPagos, setMostrarPagos] = useState(false);
+    // "Nuevos del mes" (móvil): MISMA definición compartida que Kpis/Dashboard.
+    const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
+    const desgloseNuevosMesQ = useDesgloseAlumnos({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
 
     // ── Paneles de Negocio del mes y Ocupación (mismos del escritorio) ────────
     // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
@@ -1007,7 +1011,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 <KpiDesgloseModal
                                     titulo="Ingreso neto del mes"
                                     subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Ingresos menos egresos de transacciones_financieras del mes (caja NETA). Misma fuente que Kpis."
+                                    nota="Ingresos menos egresos registrados en Finanzas durante el mes (caja neta). Misma fuente que Kpis."
                                     endpoint="/api/v1/kpis/desglose/ingresos"
                                     params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_INGRESOS_MES}
@@ -1131,9 +1135,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         />
                         <Kpi
                             clase="k-prueba" icono="users" label="Nuevos del mes"
-                            valor={stats?.nuevosAlumnosMes ?? null}
-                            error={errores.activos} cargando={cargando}
-                            sub="Mes en curso · alumnos creados este mes · Clic para ver el padrón filtrado"
+                            valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
+                            error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
+                            sub="Mes en curso · alumnos nuevos (misma definición que Kpis) · Clic para ver el padrón"
                             chevron onClick={() => navigate('/admin/alumnos?alta=mes')}
                         />
                     </div>

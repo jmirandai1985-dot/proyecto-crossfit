@@ -20,7 +20,9 @@ import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ACTIVIDAD, COLS_ALUMNOS, COLS_ASISTENCIA, COLS_BAZAR, COLS_CLASES,
+    COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_OCUPACION,
 } from '../../components/kpis/columnasDesglose';
 import AvisoCarga from '../../components/AvisoCarga';
 
@@ -575,6 +577,17 @@ const AdminKpis = () => {
         params: { ...params, origen },
         columnas: COLS_ALUMNOS,
     });
+    // Desglose del MES EN CURSO (actividad / ingresos por membresía): usa el mes
+    // seleccionado (mesSel) y el patrón /kpis/desglose/* con periodo=mes.
+    const desgloseMes = (endpoint, columnas, titulo, nota, opts = {}) => abrirDesglose({
+        titulo,
+        subtitulo: mesSel ? `${MESES[mesSel.month - 1]} ${mesSel.year} (en curso)` : '',
+        nota,
+        endpoint,
+        params: { periodo: 'mes', year: mesSel?.year, month: mesSel?.month },
+        columnas,
+        ...opts,
+    });
 
     // Pico vs valle: ordenado por cantidad de clases (dato real de la oferta).
     const bloquesOrdenados = [...(bloques?.bloques || [])]
@@ -886,20 +899,10 @@ const AdminKpis = () => {
                     <div className="space-y-2" data-testid="mensual-mes-en-curso">
                         {selectorMes}
                         <p data-testid="nota-mes-en-curso-sin-kpis" className="text-sm text-gray-300">
-                            {MESES[mesSel.month - 1]} {mesSel.year} está en curso: sus KPIs se
-                            publican al cierre del mes, así que todavía no hay números que
-                            mostrar. El mes por defecto sigue siendo el último cerrado.
+                            {MESES[mesSel.month - 1]} {mesSel.year} está en curso: los números
+                            de abajo son EN VIVO y PARCIALES hasta hoy. El cierre oficial del
+                            mes se publica al terminar el mes.
                         </p>
-                        {volverAlCerrado && (
-                            <button
-                                type="button"
-                                data-testid="ir-ultimo-mes-cerrado"
-                                onClick={() => cargarMensual(volverAlCerrado)}
-                                className="text-xs text-orange-400 underline transition-colors hover:text-orange-300"
-                            >
-                                Ir al último mes cerrado ({MESES[volverAlCerrado.month - 1]} {volverAlCerrado.year})
-                            </button>
-                        )}
                         {mesEnCurso && (
                             <div className="space-y-3 pt-2">
                                 <p className="text-xs text-zinc-500">
@@ -908,6 +911,23 @@ const AdminKpis = () => {
                                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                                     <KpiCard label="Alumnos nuevos" value={mesEnCurso.alumnos_nuevos ?? 0} icon={UserPlus} color="border-green-500"
                                         onDetalle={() => desgloseAlumnosNuevos({ periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
+                                </div>
+                                <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Ingresos y actividad (en vivo)</h3>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="kpi-actividad-mes-en-curso">
+                                    <KpiCard label="Ingresos por membresía" value={mesEnCurso.ingresos_membresia ?? 0} unit="CLP" icon={Banknote} color="border-emerald-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ingresos-membresia', COLS_INGRESOS_MEMBRESIA, 'Ingresos por membresía', 'Membresías cobradas en el mes (caja de membresía, sin cuentas de prueba).')} />
+                                    <KpiCard label="Clases ejecutadas" value={mesEnCurso.clases_ejecutadas ?? 0} icon={CalendarDays} color="border-sky-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/clases', COLS_CLASES, 'Clases ejecutadas', 'Clases realizadas (no canceladas) del período.', { esDinero: false, unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                    <KpiCard label="Asistentes" value={mesEnCurso.asistentes ?? 0} icon={Activity} color="border-purple-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencias', COLS_ACTIVIDAD, 'Asistencias', 'Asistencias reales marcadas en clases realizadas (sin cuentas de prueba).', { esDinero: false, unidadFilas: { singular: 'asistencia', plural: 'asistencias' } })} />
+                                    <KpiCard label="Reservas confirmadas" value={mesEnCurso.reservas_confirmadas ?? 0} icon={Users} color="border-cyan-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/reservas', COLS_ACTIVIDAD, 'Reservas confirmadas', 'Reservas confirmadas de clases realizadas (sin cuentas de prueba).', { esDinero: false, unidadFilas: { singular: 'reserva', plural: 'reservas' } })} />
+                                    <KpiCard label="Cancelaciones" value={mesEnCurso.cancelaciones ?? 0} icon={TriangleAlert} color="border-red-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/cancelaciones', COLS_ACTIVIDAD, 'Cancelaciones', 'Reservas canceladas de clases realizadas del período.', { esDinero: false, unidadFilas: { singular: 'cancelación', plural: 'cancelaciones' } })} />
+                                    <KpiCard label="Ocupación promedio" value={numOrNull(mesEnCurso.ocupacion_promedio)} unit="%" icon={Target} color="border-amber-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistentes reales sobre el cupo de las clases realizadas. El total es el agregado del período (asistentes/cupo).', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                    <KpiCard label="Asistencia promedio" value={numOrNull(mesEnCurso.asistencia_promedio)} unit="%" icon={Activity} color="border-purple-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencia', COLS_ASISTENCIA, 'Asistencia promedio', 'Asistentes reales sobre las reservas confirmadas de las clases realizadas. El total es el agregado del período.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
                                 </div>
                                 {mesEnCurso.alumnos_nuevos_por_origen && (
                                     <>

@@ -49,3 +49,52 @@ export const COLS_ALUMNOS = [
     { key: 'canal', label: 'Canal', tipo: 'texto' },
     { key: 'campana', label: 'Campaña', tipo: 'texto' },
 ];
+
+// Fase 2b: columnas de actividad / activos / riesgo / conversión.
+export const COLS_INGRESOS_MEMBRESIA = [
+    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+    { key: 'hora', label: 'Hora', tipo: 'hora' },
+    { key: 'origen', label: 'Origen', tipo: 'texto' },
+    { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+    { key: 'plan', label: 'Plan', tipo: 'texto' },
+    { key: 'monto', label: 'Monto', tipo: 'clp' },
+];
+export const COLS_CLASES = [
+    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+    { key: 'hora', label: 'Hora', tipo: 'texto' },
+    { key: 'disciplina', label: 'Disciplina', tipo: 'texto' },
+    { key: 'coach', label: 'Coach', tipo: 'texto' },
+];
+export const COLS_ACTIVIDAD = [
+    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+    { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+    { key: 'disciplina', label: 'Disciplina', tipo: 'texto' },
+];
+export const COLS_OCUPACION = [
+    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+    { key: 'disciplina', label: 'Disciplina', tipo: 'texto' },
+    { key: 'asistentes', label: 'Asistentes', tipo: 'num' },
+    { key: 'cupo', label: 'Cupo', tipo: 'num' },
+    { key: 'pct', label: 'Ocupación', tipo: 'pct' },
+];
+export const COLS_ASISTENCIA = [
+    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+    { key: 'disciplina', label: 'Disciplina', tipo: 'texto' },
+    { key: 'asistentes', label: 'Asistentes', tipo: 'num' },
+    { key: 'confirmadas', label: 'Reservas', tipo: 'num' },
+    { key: 'pct', label: 'Asistencia', tipo: 'pct' },
+];
+export const COLS_ACTIVOS = [
+    { key: 'nombre', label: 'Alumno', tipo: 'texto' },
+    { key: 'plan', label: 'Plan', tipo: 'texto' },
+    { key: 'fecha', label: 'Vence', tipo: 'fecha' },
+];
+export const COLS_RIESGO = [
+    { key: 'nombre', label: 'Alumno', tipo: 'texto' },
+    { key: 'nivel', label: 'Nivel', tipo: 'texto' },
+];
+export const COLS_CONVERSION = [
+    { key: 'nombre', label: 'Alumno', tipo: 'texto' },
+    { key: 'fecha', label: 'Inicio prueba', tipo: 'fecha' },
+    { key: 'estado', label: 'Estado', tipo: 'texto' },
+];

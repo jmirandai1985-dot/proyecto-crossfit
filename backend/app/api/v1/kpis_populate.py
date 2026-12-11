@@ -427,6 +427,95 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
     }
 
 
+def calcular_actividad_mes(db, tenant_id, inicio, fin) -> dict:
+    """Actividad del MES (en vivo): clases ejecutadas, asistentes, reservas
+    confirmadas, cancelaciones, ocupación y asistencia promedio.
+
+    Ventana por FECHA DE CLASE (`clases.fecha`), que es el criterio del snapshot
+    mensual (`calcular_asistencia_mes` + `metricas_service.ocupacion_promedio`).
+    Una sola definición por KPI: la usan el `/kpis/mes-en-curso`, sus desgloses y
+    (a futuro) el populate; todos excluyen cuentas `es_prueba` donde corresponde.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo
+    clases_ejecutadas = db.query(func.count(Clase.id)).filter(
+        Clase.tenant_id == tenant_id,
+        Clase.fecha >= inicio, Clase.fecha <= fin,
+        text(sql_clase_realizada("clases")),
+    ).scalar() or 0
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo
+    cancelaciones = db.query(func.count(Reserva.id)).join(
+        Clase, Reserva.clase_id == Clase.id
+    ).filter(
+        Reserva.tenant_id == tenant_id,
+        Clase.fecha >= inicio, Clase.fecha <= fin,
+        Reserva.estado.in_(ESTADOS_CANCELADA),
+        text(sql_clase_realizada("clases")),
+    ).scalar() or 0
+    asis = calcular_asistencia_mes(db, tenant_id, inicio, fin)
+    return {
+        "clases_ejecutadas": int(clases_ejecutadas),
+        "asistentes": asis["asistentes"],
+        "reservas_confirmadas": asis["reservas"],
+        "cancelaciones": int(cancelaciones),
+        "ocupacion_promedio": metricas.ocupacion_promedio(db, tenant_id, inicio, fin),
+        "asistencia_promedio": asis["asistencia_promedio"],
+    }
+
+
+def listar_cohorte_prueba(db, tenant_id, inicio, fin) -> dict:
+    """Cohorte de prueba del período con su estado, fila a fila.
+
+    Devuelve `{filas, total, alumnos_prueba}`. Cada fila es un alumno DISTINTO con
+    una suscripción al plan "Prueba" que empieza en el período; `estado` = 'Compró
+    plan' (compró un plan pago en el período), 'Hizo clase de prueba' (>=1
+    asistencia real) o 'En prueba'. `total` (= len filas) == `alumnos_prueba` del
+    embudo: la tarjeta y el desglose salen de la MISMA consulta.
+    """
+    embudo = calcular_embudo_conversion(db, tenant_id, inicio, fin)
+    ids_mes = embudo["ids_prueba_mes"]
+    if not ids_mes:
+        return {"filas": [], "total": 0, "alumnos_prueba": embudo["alumnos_prueba"]}
+    fechas = db.query(
+        Suscripcion.usuario_id, func.min(Suscripcion.fecha_inicio),
+    ).join(Plan, Suscripcion.plan_id == Plan.id).join(
+        Usuario, Usuario.id == Suscripcion.usuario_id,
+    ).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Usuario.tenant_id == tenant_id,
+        Plan.nombre == PLAN_PRUEBA,
+        Suscripcion.usuario_id.in_(ids_mes),
+        dia_chile(Suscripcion.fecha_inicio) >= inicio,
+        dia_chile(Suscripcion.fecha_inicio) <= fin,
+    ).group_by(Suscripcion.usuario_id).all()
+    convertidos = {uid for (uid,) in db.query(Suscripcion.usuario_id).join(
+        Plan, Suscripcion.plan_id == Plan.id,
+    ).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Plan.precio_clp > 0,
+        Suscripcion.usuario_id.in_(ids_mes),
+        dia_chile(Suscripcion.fecha_inicio) >= inicio,
+        dia_chile(Suscripcion.fecha_inicio) <= fin,
+    ).distinct().all()}
+    con_clase = asistencias_entre_por_alumno(db, tenant_id, ids_mes, inicio, fin)
+    nombres = dict(db.query(Usuario.id, Usuario.nombre).filter(
+        Usuario.tenant_id == tenant_id, Usuario.id.in_(ids_mes)).all())
+    filas = []
+    for uid, fecha in fechas:
+        if uid in convertidos:
+            estado = "Compró plan"
+        elif con_clase.get(uid, 0) > 0:
+            estado = "Hizo clase de prueba"
+        else:
+            estado = "En prueba"
+        filas.append({
+            "nombre": nombres.get(uid),
+            "fecha": fecha.isoformat() if fecha else None,
+            "estado": estado,
+        })
+    return {"filas": filas, "total": len(filas),
+            "alumnos_prueba": embudo["alumnos_prueba"]}
+
+
 def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> dict:
     """Calcula y hace UPSERT (idempotente) de UN mes en `monthly_kpis`.
 

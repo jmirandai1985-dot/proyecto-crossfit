@@ -25,8 +25,15 @@ const fmtHora = (iso) => {
     if (Number.isNaN(fecha.getTime())) return '—';
     return fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
 };
+// Celdas de NÚMERO y PORCENTAJE para las columnas de conteo.
+const fmtNum = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
+    ? '—' : Number(n).toLocaleString('es-CL'));
 const celda = (valor, tipo) => {
     if (tipo === 'clp') return fmtCLP(valor);
+    if (tipo === 'num') return fmtNum(valor);
+    if (tipo === 'pct') {
+        return (valor === null || valor === undefined) ? '—' : `${fmtNum(valor)}%`;
+    }
     if (tipo === 'fecha') return fmtFecha(valor);
     if (tipo === 'hora') return fmtHora(valor);
     return (valor === null || valor === undefined || valor === '') ? '—' : String(valor);
@@ -53,7 +60,11 @@ const POR_PAGINA = 25;
 
 export const KpiDesgloseModal = ({
     titulo, subtitulo, nota, endpoint, params = {}, columnas = [],
-    totalEtiqueta = 'Total que cuadra', textoVacio: textoVacioOverride, onCerrar,
+    totalEtiqueta = 'Total que cuadra',
+    esDinero = true,
+    unidadFilas = { singular: 'movimiento', plural: 'movimientos' },
+    sufijoTotal = '',
+    textoVacio: textoVacioOverride, onCerrar,
 }) => {
     const [pagina, setPagina] = useState(1);
     const [cargando, setCargando] = useState(true);
@@ -91,11 +102,13 @@ export const KpiDesgloseModal = ({
                     {totalEtiqueta}
                 </p>
                 <p className="mt-1 text-2xl font-bold text-zinc-100" data-testid="desglose-total">
-                    {fmtCLP(data?.total_cuadre)}
+                    {esDinero
+                        ? fmtCLP(data?.total_cuadre)
+                        : `${fmtNum(data?.total_cuadre)}${data?.total_cuadre == null ? '' : sufijoTotal}`}
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
-                    {totalFilas} movimiento{totalFilas === 1 ? '' : 's'}
-                    {data?.desde ? ` · ${data.desde} a ${data.hasta}` : ''}
+                    {totalFilas} {totalFilas === 1 ? unidadFilas.singular : unidadFilas.plural}
+                    {data?.desde ? ` · ${fmtFecha(data.desde)} a ${fmtFecha(data.hasta)}` : ''}
                     {data?.modo ? ` · ${data.modo}` : ''}
                 </p>
             </div>
