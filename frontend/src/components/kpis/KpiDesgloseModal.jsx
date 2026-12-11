@@ -1,0 +1,154 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import api from '../../services/api';
+import { DetalleModal } from './DetalleModal';
+
+/**
+ * Modal de DESGLOSE de una tarjeta de plata (Fase 1 §11): tabla paginada con las
+ * filas que componen la cifra + su TOTAL de cuadre. La suma de las filas del
+ * backend ES el número de la tarjeta (misma consulta base, regla §11.4). Se monta
+ * sobre `DetalleModal` (mismo marco que el resto de los detalles).
+ *
+ * Props: titulo, subtitulo, nota, endpoint (GET), params (query fijos),
+ * columnas [{ key, label, tipo: 'texto'|'clp'|'fecha'|'hora' }], totalEtiqueta,
+ * onCerrar. La paginación la maneja el componente.
+ */
+const fmtCLP = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
+    ? '—' : `$${Number(n).toLocaleString('es-CL')}`);
+const fmtFecha = (iso) => {
+    if (!iso) return '—';
+    const [y, m, d] = String(iso).slice(0, 10).split('-');
+    return (y && m && d) ? `${Number(d)}/${Number(m)}/${y}` : String(iso).slice(0, 10);
+};
+const fmtHora = (iso) => {
+    if (!iso) return '—';
+    const fecha = new Date(iso);
+    if (Number.isNaN(fecha.getTime())) return '—';
+    return fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+};
+const celda = (valor, tipo) => {
+    if (tipo === 'clp') return fmtCLP(valor);
+    if (tipo === 'fecha') return fmtFecha(valor);
+    if (tipo === 'hora') return fmtHora(valor);
+    return (valor === null || valor === undefined || valor === '') ? '—' : String(valor);
+};
+
+const POR_PAGINA = 25;
+
+export const KpiDesgloseModal = ({
+    titulo, subtitulo, nota, endpoint, params = {}, columnas = [],
+    totalEtiqueta = 'Total que cuadra', onCerrar,
+}) => {
+    const [pagina, setPagina] = useState(1);
+    const [cargando, setCargando] = useState(true);
+    const [error, setError] = useState(null);
+    const [data, setData] = useState(null);
+
+    const paramsClave = JSON.stringify(params);
+
+    const cargar = useCallback(async () => {
+        setCargando(true); setError(null);
+        try {
+            const r = await api.get(endpoint, {
+                params: { ...params, pagina, por_pagina: POR_PAGINA },
+            });
+            setData(r.data);
+        } catch (e) {
+            setError(e?.response?.data?.detail || e.message || 'No se pudo cargar el desglose.');
+            setData(null);
+        } finally {
+            setCargando(false);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [endpoint, paramsClave, pagina]);
+
+    useEffect(() => { cargar(); }, [cargar]);
+
+    const filas = data?.filas || [];
+    const totalFilas = data?.total_filas ?? 0;
+    const totalPaginas = Math.max(1, Math.ceil(totalFilas / POR_PAGINA));
+    const contenido = (
+        <div className="space-y-3">
+            <div className="rounded-lg border border-zinc-700 bg-zinc-800/60 p-4">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    {totalEtiqueta}
+                </p>
+                <p className="mt-1 text-2xl font-bold text-zinc-100" data-testid="desglose-total">
+                    {fmtCLP(data?.total_cuadre)}
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                    {totalFilas} movimiento{totalFilas === 1 ? '' : 's'}
+                    {data?.desde ? ` · ${data.desde} a ${data.hasta}` : ''}
+                    {data?.modo ? ` · ${data.modo}` : ''}
+                </p>
+            </div>
+
+            {cargando && <p className="text-sm text-zinc-400">Cargando el desglose…</p>}
+            {error && (
+                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                    {error}
+                    <button type="button" onClick={cargar} className="ml-2 font-semibold underline">
+                        Reintentar
+                    </button>
+                </div>
+            )}
+
+            {!cargando && !error && (
+                <>
+                    <div className="overflow-x-auto rounded-lg border border-zinc-700">
+                        <table className="min-w-full text-sm">
+                            <thead className="bg-zinc-800">
+                                <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-400">
+                                    {columnas.map((c) => (
+                                        <th key={c.key} className="whitespace-nowrap px-3 py-2">{c.label}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {filas.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={columnas.length} className="px-3 py-6 text-center text-zinc-500">
+                                            Sin movimientos para este período.
+                                        </td>
+                                    </tr>
+                                ) : filas.map((f, i) => (
+                                    <tr key={f.pedido_id || `${f.fecha}-${i}`}
+                                        className="border-t border-zinc-800 text-zinc-300">
+                                        {columnas.map((c) => (
+                                            <td key={c.key} className="whitespace-nowrap px-3 py-1.5">
+                                                {celda(f[c.key], c.tipo)}
+                                            </td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs text-zinc-400">
+                        <span>Página {pagina} de {totalPaginas}</span>
+                        <div className="flex gap-2">
+                            <button type="button" disabled={pagina <= 1}
+                                onClick={() => setPagina((p) => Math.max(1, p - 1))}
+                                className="rounded border border-zinc-700 px-3 py-1 disabled:opacity-40 hover:bg-zinc-800">
+                                Anterior
+                            </button>
+                            <button type="button" disabled={pagina >= totalPaginas}
+                                onClick={() => setPagina((p) => Math.min(totalPaginas, p + 1))}
+                                className="rounded border border-zinc-700 px-3 py-1 disabled:opacity-40 hover:bg-zinc-800">
+                                Siguiente
+                            </button>
+                        </div>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+
+    return (
+        <DetalleModal titulo={titulo} subtitulo={subtitulo} explicacion={nota} onCerrar={onCerrar}>
+            {contenido}
+        </DetalleModal>
+    );
+};
+
+export default KpiDesgloseModal;

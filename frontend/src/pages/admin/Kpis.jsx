@@ -18,6 +18,7 @@ import { ChartCard } from '../../components/kpis/ChartCard';
 import { DataTable } from '../../components/kpis/DataTable';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
+import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import AvisoCarga from '../../components/AvisoCarga';
 
 // ── Bloqueo temporal de Inteligencia de Negocio (6 meses) ───────────────────
@@ -168,6 +169,8 @@ const AdminKpis = () => {
     // Tarjeta de KPI abierta en su detalle: `{ id, valor, unidad, nota }`. El texto sale del
     // catálogo `detallesKpi` (id = "<pestaña>:<dato>") y el valor se copia del que se está viendo.
     const [detalleKpi, setDetalleKpi] = useState(null);
+    // Desglose de PLATA (tabla + total de cuadre) abierto en `KpiDesgloseModal`.
+    const [desglose, setDesglose] = useState(null);
     // Estado del bloqueo de Inteligencia de Negocio (6 meses desde la 1ª
     // activación). `null` = todavía consultando `/kpis/estado-bi`.
     const [estadoBi, setEstadoBi] = useState(null);
@@ -530,6 +533,43 @@ const AdminKpis = () => {
         id, valor, unidad, nota,
     });
 
+    // ─── Desgloses de PLATA (Fase 1 §11): tabla + total de cuadre ────────────
+    // Reutiliza `KpiDesgloseModal`; el total lo calcula el backend con la MISMA
+    // consulta del KPI (regla de cuadre §11.4). Columnas por tipo de desglose.
+    const abrirDesglose = (cfg) => setDesglose(cfg);
+    const COLS_INGRESOS_DIA = [
+        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+        { key: 'hora', label: 'Hora', tipo: 'hora' },
+        { key: 'origen', label: 'Origen', tipo: 'texto' },
+        { key: 'categoria', label: 'Categoría', tipo: 'texto' },
+        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+        { key: 'plan', label: 'Plan', tipo: 'texto' },
+        { key: 'monto', label: 'Monto', tipo: 'clp' },
+    ];
+    const COLS_INGRESOS_MES = [
+        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+        { key: 'hora', label: 'Hora', tipo: 'hora' },
+        { key: 'tipo', label: 'Tipo', tipo: 'texto' },
+        { key: 'categoria', label: 'Categoría', tipo: 'texto' },
+        { key: 'origen', label: 'Origen', tipo: 'texto' },
+        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+        { key: 'plan', label: 'Plan', tipo: 'texto' },
+        { key: 'monto', label: 'Monto', tipo: 'clp' },
+    ];
+    const COLS_BAZAR = [
+        { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
+        { key: 'hora', label: 'Hora', tipo: 'hora' },
+        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+        { key: 'estado', label: 'Estado', tipo: 'texto' },
+        { key: 'monto', label: 'Monto', tipo: 'clp' },
+    ];
+    const COLS_MRR = [
+        { key: 'alumno', label: 'Alumno', tipo: 'texto' },
+        { key: 'plan', label: 'Plan', tipo: 'texto' },
+        { key: 'monto', label: 'Precio de lista', tipo: 'clp' },
+        { key: 'fecha_expiracion', label: 'Vence', tipo: 'fecha' },
+    ];
+
     // Pico vs valle: ordenado por cantidad de clases (dato real de la oferta).
     const bloquesOrdenados = [...(bloques?.bloques || [])]
         .sort((a, b) => b.clases - a.clases);
@@ -800,12 +840,12 @@ const AdminKpis = () => {
 
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Ingresos del día</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                            <KpiCard label="Ingresos del día" value={Number(dia.ingresos_total)} unit="CLP" icon={DollarSign} color="border-emerald-500"
-                                onDetalle={verKpiDiario('diario:ingresos_total', Number(dia.ingresos_total), 'CLP')} />
+                            <KpiCard label="Ingresos del día (bruto)" value={Number(dia.ingresos_total)} unit="CLP" icon={DollarSign} color="border-emerald-500"
+                                onDetalle={() => abrirDesglose({ titulo: 'Ingresos del día (bruto)', subtitulo: dia ? `Día ${fmtFechaCorta(dia.fecha)}` : '', nota: 'Membresía + matrícula (transacciones) y pedidos de Bazar cobrados del día. Es BRUTO: no resta egresos.', endpoint: '/api/v1/kpis/desglose/ingresos', params: { periodo: 'dia', fecha: dia?.fecha }, columnas: COLS_INGRESOS_DIA })} />
                             <KpiCard label="Ingresos por membresía" value={Number(dia.ingresos_membresia)} unit="CLP" icon={Banknote} color="border-emerald-500"
                                 onDetalle={verKpiDiario('diario:ingresos_membresia', Number(dia.ingresos_membresia), 'CLP')} />
                             <KpiCard label="Ingresos por bazar" value={Number(dia.ingresos_bazar)} unit="CLP" icon={ShoppingCart} color="border-teal-500"
-                                onDetalle={verKpiDiario('diario:ingresos_bazar', Number(dia.ingresos_bazar), 'CLP')} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Ingresos por bazar', subtitulo: dia ? `Día ${fmtFechaCorta(dia.fecha)}` : '', nota: 'Pedidos de Bazar cobrados (validado/entregado) del día.', endpoint: '/api/v1/kpis/desglose/bazar', params: { periodo: 'dia', fecha: dia?.fecha }, columnas: COLS_BAZAR })} />
                         </div>
 
                         <ChartCard title="Últimos 7 días · asistentes vs reservas confirmadas">
@@ -872,6 +912,11 @@ const AdminKpis = () => {
                                     <h2 className="mt-1 text-2xl font-bold text-white" data-testid="mes-mensual-explicito">
                                         {fmtMesLargo(mes.year, mes.month)}
                                     </h2>
+                                    {mes.actualizado_en && (
+                                        <p className="mt-0.5 text-[11px] text-zinc-500" data-testid="mes-calculado-en">
+                                            Calculado el {fmtFechaCompleta(String(mes.actualizado_en).slice(0, 10))}
+                                        </p>
+                                    )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
                                     {mesParcial ? (
@@ -898,13 +943,13 @@ const AdminKpis = () => {
                             {mesParcial ? ' (mes en curso, parcial)' : ' (mes cerrado)'}.
                         </p>
                         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4">
-                            <KpiCard label="Ingresos Recurrentes Mensuales (MRR)" value={numOrNull(mes.mrr)} unit="CLP" icon={Banknote} color="border-emerald-500"
-                                onDetalle={verKpiMensual('mensual:mrr', numOrNull(mes.mrr), 'CLP')} />
-                            <KpiCard label="Ingresos del mes" value={numOrNull(mes.ingresos_total)} unit="CLP" icon={DollarSign} color="border-blue-500"
-                                onDetalle={verKpiMensual('mensual:ingresos_total', numOrNull(mes.ingresos_total), 'CLP')} />
+                            <KpiCard label="MRR al cierre (precio de lista)" value={numOrNull(mes.mrr)} unit="CLP" icon={Banknote} color="border-emerald-500"
+                                onDetalle={() => abrirDesglose({ titulo: 'MRR al cierre (precio de lista)', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Un alumno con 2 planes cuenta 2.', endpoint: '/api/v1/kpis/desglose/mrr', params: { year: mes?.year, month: mes?.month }, columnas: COLS_MRR })} />
+                            <KpiCard label="Ingreso neto del mes" value={numOrNull(mes.ingresos_total)} unit="CLP" icon={DollarSign} color="border-blue-500"
+                                onDetalle={() => abrirDesglose({ titulo: 'Ingreso neto del mes', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Ingresos menos egresos de transacciones_financieras del mes (caja NETA). El detalle lista ingresos y egresos por separado.', endpoint: '/api/v1/kpis/desglose/ingresos', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_INGRESOS_MES })} />
                             {/* Ventas del Bazar: tarjeta APARTE del MRR y del ingreso del mes. */}
                             <KpiCard label="Ventas Bazar" value={numOrNull(mes.ingresos_bazar)} unit="CLP" icon={ShoppingCart} color="border-teal-500"
-                                onDetalle={verKpiMensual('mensual:ingresos_bazar', numOrNull(mes.ingresos_bazar), 'CLP')} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Ventas Bazar', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Pedidos de Bazar cobrados (validado/entregado) del mes.', endpoint: '/api/v1/kpis/desglose/bazar', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_BAZAR })} />
                             <KpiCard
                                 label="Conversión prueba→plan"
                                 value={conversionMes}
@@ -1445,6 +1490,19 @@ const AdminKpis = () => {
             </div>
 
             {/* ── Detalle de una tarjeta de KPI (clic o Enter/Espacio en la tarjeta) ── */}
+            {desglose && (
+                <KpiDesgloseModal
+                    titulo={desglose.titulo}
+                    subtitulo={desglose.subtitulo}
+                    nota={desglose.nota}
+                    endpoint={desglose.endpoint}
+                    params={desglose.params}
+                    columnas={desglose.columnas}
+                    totalEtiqueta={desglose.totalEtiqueta}
+                    onCerrar={() => setDesglose(null)}
+                />
+            )}
+
             {detalleKpi && (
                 <KpiDetalleModal
                     id={detalleKpi.id}

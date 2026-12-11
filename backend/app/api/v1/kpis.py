@@ -33,14 +33,18 @@ from app.services import plan_vencimiento
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos
-from app.services.metricas_service import (MIN_BASE_RETENCION, ocupacion_promedio,
-                                           sql_usuario_real, sql_transaccion_real)
+from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_netos,
+                                           mrr as mrr_metrica, ocupacion_promedio,
+                                           sql_usuario_real, sql_transaccion_real,
+                                           ventas_bazar)
 # El embudo prueba→plan y la asistencia real del MES EN CURSO se calculan con las MISMAS
 # funciones que usa el job BI para publicar `monthly_kpis` (una sola definición de cada
 # métrica, sin duplicar SQL en el endpoint que lee el Dashboard).
 from app.api.v1.kpis_populate import (calcular_asistencia_mes,
                                       calcular_embudo_conversion)
-from shared.estados import ESTADOS_USUARIO_SIN_MRR
+from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql_pago_bazar,
+                            sql_fecha_en_chile, sql_plan_comercial,
+                            sql_suscripcion_vigente)
 # La asistencia REAL del panel (`reservas.asistio` sobre la fecha de la clase): UNA sola definición
 # para el churn servido en vivo y para las dos consultas crudas de BI (`sql_cte_asistencias()`).
 from app.services.asistencia_real import (asistencias_entre_por_alumno, sql_cte_asistencias,
@@ -555,6 +559,10 @@ def get_kpis_mensual(
             db, tenant_id, date(year, month, 1),
             date(year, month, 1) + timedelta(
                 days=calendar.monthrange(year, month)[1])),
+        # Fecha en que se calculó la foto guardada (monthly_kpis.updated_at): la
+        # tarjeta muestra "Calculado el ..." para no confundir el snapshot con vivo.
+        "actualizado_en": (kpi.updated_at.isoformat()
+                           if kpi.updated_at else None),
     }
 
 
@@ -1508,3 +1516,274 @@ def get_cohortes(
         "cohortes": cohortes,
         "global": globales,
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 8) DESGLOSES DE PLATA (Fase 1 de AUDITORIA_KPIS_DESGLOSE §11) — SOLO LECTURA
+# ───────────────────────────────────────────────────────────────────────────────
+# Cada desglose REUTILIZA el helper que calcula la cifra de la tarjeta
+# (`metricas_service`) para el TOTAL de cuadre y lista las filas con el MISMO
+# WHERE (regla de cuadre §11.4: una sola fuente, no dos cálculos). Todos:
+# `get_current_admin`, tenant del token, paginación con tope. No escriben nada.
+DESGLOSE_MAX_FILAS = 100
+
+
+def _rangos_desglose(periodo: str, fecha, year, month):
+    """(inicio, fin) en DÍAS de Chile para el desglose. `dia` = [fecha, fecha];
+    `mes` = [día 1, último día]. Default: hoy (día) / mes en curso (mes)."""
+    if periodo == "dia":
+        objetivo = fecha or hoy_santiago()
+        return objetivo, objetivo
+    hoy = hoy_santiago()
+    anio = int(year or hoy.year)
+    mes = int(month or hoy.month)
+    inicio = date(anio, mes, 1)
+    fin = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    return inicio, fin
+
+
+def _paginar_desglose(filas: list, pagina, por_pagina):
+    """(pagina, por_pagina, filas_de_la_pagina), con tope de filas."""
+    try:
+        pp = max(1, min(int(por_pagina or DESGLOSE_MAX_FILAS), DESGLOSE_MAX_FILAS))
+    except (TypeError, ValueError):
+        pp = DESGLOSE_MAX_FILAS
+    try:
+        pg = max(1, int(pagina or 1))
+    except (TypeError, ValueError):
+        pg = 1
+    inicio = (pg - 1) * pp
+    return pg, pp, filas[inicio:inicio + pp]
+
+
+def _origen_movimiento(alias: str = "t") -> str:
+    """Etiqueta del ORIGEN del movimiento (columna, NO suma). `s` = join a
+    suscripciones (se resuelve por `referencia_tipo`/`referencia_id`)."""
+    return (
+        f"CASE "
+        f" WHEN {alias}.referencia_tipo = 'suscripcion' THEN "
+        f"   CASE WHEN s.mp_preapproval_id IS NOT NULL OR s.pago_id IS NOT NULL "
+        f"        THEN 'Mercado Pago' "
+        f"        WHEN s.id IS NOT NULL THEN 'Alta manual' ELSE 'Carga manual' END "
+        f" WHEN {alias}.referencia_tipo = 'solicitud_plan' THEN 'Solicitud de plan' "
+        f" ELSE 'Carga manual' END"
+    )
+
+
+@router.get("/desglose/ingresos")
+def desglose_ingresos(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None, description="YYYY-MM-DD (para periodo=dia)"),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Desglose de INGRESOS del día (BRUTO) o del mes (NETO). SOLO LECTURA.
+
+    `dia` -> transacciones de membresía y matrícula (reales) + pedidos de Bazar
+    cobrados del día; la suma == `daily_kpis.ingresos_total`.
+    `mes` -> transacciones ingreso y egreso (reales); SUM(ing)-SUM(egr) ==
+    `metricas_service.ingresos_netos` == `monthly_kpis.ingresos_total`.
+    `origen` (Mercado Pago / Alta manual / Carga manual / Solicitud de plan /
+    Bazar) es informativo: no entra en el monto ni en el total.
+    """
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    real = sql_transaccion_real("t")
+    if periodo == "dia":
+        tx_where = ("t.tenant_id = :tid AND t.fecha = :inicio "
+                    "AND t.tipo = 'ingreso' "
+                    "AND t.categoria IN ('membresia','matricula') "
+                    "AND " + real)
+    else:
+        tx_where = ("t.tenant_id = :tid AND t.fecha >= :inicio AND t.fecha <= :fin "
+                    "AND " + real)
+    tx_rows = db.execute(sql_text(f"""
+        SELECT t.fecha, t.created_at, t.tipo, t.categoria, t.monto, t.descripcion,
+               {_origen_movimiento('t')} AS origen,
+               COALESCE(us.nombre, usp.nombre) AS alumno,
+               COALESCE(pl.nombre, plp.nombre) AS plan
+        FROM transacciones_financieras t
+        LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
+               AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
+        LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
+        LEFT JOIN planes pl ON pl.id = s.plan_id
+        LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'
+               AND sp.id = t.referencia_id AND sp.tenant_id = t.tenant_id
+        LEFT JOIN usuarios usp ON usp.id = sp.alumno_id AND usp.tenant_id = sp.tenant_id
+        LEFT JOIN planes plp ON plp.id = sp.plan_id
+        WHERE {tx_where}
+    """), {"tid": tenant_id, "inicio": inicio, "fin": fin}).fetchall()  # nosec B608
+    filas = [{
+        "fuente": "transaccion",
+        "fecha": r.fecha.isoformat() if r.fecha else None,
+        "hora": r.created_at.isoformat() if r.created_at else None,
+        "orden": r.created_at, "tipo": r.tipo, "categoria": r.categoria,
+        "origen": r.origen, "alumno": r.alumno, "plan": r.plan,
+        "descripcion": r.descripcion, "monto": float(r.monto or 0),
+    } for r in tx_rows]
+    # Bazar (sólo en el DÍA bruto): pedidos COBRADOS, MISMA regla que ventas_bazar.
+    if periodo == "dia":
+        ped = db.execute(sql_text(f"""
+            SELECT p.fecha_pedido, p.total, p.estado, u.nombre AS alumno
+            FROM pedidos p
+            LEFT JOIN usuarios u ON u.id = p.alumno_id AND u.tenant_id = p.tenant_id
+            WHERE p.tenant_id = :tid
+              AND {sql_fecha_en_chile('p.fecha_pedido')} = :inicio
+              AND p.estado IN ({lista_sql_pago_bazar()})
+              AND NOT EXISTS (SELECT 1 FROM usuarios u2
+                              WHERE u2.id = p.alumno_id AND u2.tenant_id = p.tenant_id
+                                AND u2.es_prueba = true)
+        """), {"tid": tenant_id, "inicio": inicio}).fetchall()  # nosec B608
+        for r in ped:
+            filas.append({
+                "fuente": "bazar",
+                "fecha": r.fecha_pedido.date().isoformat() if r.fecha_pedido else None,
+                "hora": r.fecha_pedido.isoformat() if r.fecha_pedido else None,
+                "orden": r.fecha_pedido,
+                "tipo": "ingreso", "categoria": "bazar",
+                "origen": "Bazar", "alumno": r.alumno, "plan": None,
+                "descripcion": "Pedido de Bazar (" + str(r.estado) + ")",
+                "monto": float(r.total or 0),
+            })
+    filas.sort(key=lambda f: (f["orden"] is None, f["orden"]), reverse=True)
+
+    if periodo == "dia":
+        subs = {
+            "ingresos_membresia": round(sum(f["monto"] for f in filas
+                                            if f["fuente"] == "transaccion"
+                                            and f["categoria"] == "membresia"), 2),
+            "ingresos_matricula": round(sum(f["monto"] for f in filas
+                                            if f["fuente"] == "transaccion"
+                                            and f["categoria"] == "matricula"), 2),
+            "ingresos_bazar": round(sum(f["monto"] for f in filas
+                                        if f["fuente"] == "bazar"), 2),
+        }
+        total = round(sum(f["monto"] for f in filas), 2)  # bruto
+        modo = "bruto"
+    else:
+        ing = sum(f["monto"] for f in filas if f["tipo"] == "ingreso")
+        egr = sum(f["monto"] for f in filas if f["tipo"] == "egreso")
+        subs = {"ingresos": round(ing, 2), "egresos": round(egr, 2)}
+        total = round(ing - egr, 2)
+        subs["ingresos_netos_helper"] = round(
+            ingresos_netos(db, tenant_id, inicio, fin), 2)
+        modo = "neto"
+
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    for f in page_filas:
+        f.pop("orden", None)
+    return {
+        "periodo": periodo, "modo": modo,
+        "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+        "total_cuadre": total, "subtotales": subs,
+        "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
+        "filas": page_filas,
+    }
+
+
+@router.get("/desglose/bazar")
+def desglose_bazar(
+    periodo: Literal["dia", "mes"] = Query("mes"),
+    fecha: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Desglose de VENTAS BAZAR (pedidos COBRADOS). SOLO LECTURA.
+
+    Misma regla que `metricas_service.ventas_bazar` (pedidos `validado`/`entregado`,
+    día de Chile de `fecha_pedido`, excluye alumno `es_prueba`); la suma de las
+    filas == `daily_kpis.ingresos_bazar` / `monthly_kpis.ingresos_bazar`.
+    """
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    rows = db.execute(sql_text(f"""
+        SELECT p.id, p.fecha_pedido, p.total, p.estado, u.nombre AS alumno, u.correo
+        FROM pedidos p
+        LEFT JOIN usuarios u ON u.id = p.alumno_id AND u.tenant_id = p.tenant_id
+        WHERE p.tenant_id = :tid
+          AND {sql_fecha_en_chile('p.fecha_pedido')} >= :inicio
+          AND {sql_fecha_en_chile('p.fecha_pedido')} <= :fin
+          AND p.estado IN ({lista_sql_pago_bazar()})
+          AND NOT EXISTS (SELECT 1 FROM usuarios u2
+                          WHERE u2.id = p.alumno_id AND u2.tenant_id = p.tenant_id
+                            AND u2.es_prueba = true)
+        ORDER BY p.fecha_pedido DESC
+    """), {"tid": tenant_id, "inicio": inicio, "fin": fin}).fetchall()  # nosec B608
+    filas = [{
+        "pedido_id": r.id,
+        "fecha": r.fecha_pedido.date().isoformat() if r.fecha_pedido else None,
+        "hora": r.fecha_pedido.isoformat() if r.fecha_pedido else None,
+        "estado": r.estado, "alumno": r.alumno, "correo": r.correo,
+        "monto": float(r.total or 0),
+    } for r in rows]
+    total = round(sum(f["monto"] for f in filas), 2)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {
+        "periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+        "total_cuadre": total,
+        "ventas_bazar_helper": round(ventas_bazar(db, tenant_id, inicio, fin), 2),
+        "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
+        "filas": page_filas,
+    }
+
+
+@router.get("/desglose/mrr")
+def desglose_mrr(
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    pagina: int = Query(1),
+    por_pagina: int = Query(DESGLOSE_MAX_FILAS),
+    current_user: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Desglose del MRR al CIERRE del mes (precio de lista). SOLO LECTURA.
+
+    Mismos filtros que `metricas_service.mrr` (suscripciones comerciales vigentes
+    por fecha al cierre, alumno real, estado ∉ sin-MRR); la suma de `precio_clp`
+    == `monthly_kpis.mrr` / `bi:mrr`. Un alumno con 2 planes vigentes cuenta 2.
+    """
+    tenant_id = current_user["tenant_id"]
+    hoy = hoy_santiago()
+    anio = int(year or hoy.year)
+    mes = int(month or hoy.month)
+    fin = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    motivos = ", ".join(f"'{e}'" for e in ESTADOS_USUARIO_SIN_MRR)
+    rows = db.execute(sql_text(f"""
+        SELECT u.nombre AS alumno, pl.nombre AS plan, pl.precio_clp,
+               s.fecha_inicio, s.fecha_expiracion
+        FROM suscripciones s
+        JOIN planes pl ON pl.id = s.plan_id
+        JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+        WHERE s.tenant_id = :tid
+          AND u.rol = 'alumno' AND {sql_usuario_real('u')}
+          AND u.estado NOT IN ({motivos})
+          AND {sql_suscripcion_vigente('s', ':fin')}
+          AND {sql_plan_comercial('pl')}
+        ORDER BY u.nombre
+    """), {"tid": tenant_id, "fin": fin}).fetchall()  # nosec B608
+    filas = [{
+        "alumno": r.alumno, "plan": r.plan, "monto": float(r.precio_clp or 0),
+        "fecha_inicio": r.fecha_inicio.isoformat() if r.fecha_inicio else None,
+        "fecha_expiracion": r.fecha_expiracion.isoformat() if r.fecha_expiracion else None,
+    } for r in rows]
+    total = round(sum(f["monto"] for f in filas), 2)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {
+        "year": anio, "month": mes, "corte": fin.isoformat(),
+        "total_cuadre": total,
+        "mrr_helper": round(mrr_metrica(db, tenant_id, fin), 2),
+        "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
+        "filas": page_filas,
+    }
+
+
+
+
