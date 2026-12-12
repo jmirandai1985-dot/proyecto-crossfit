@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
-    useCambiarMotorPremios,
     useDespublicarEscaleraTramos,
     useEliminarTramoReferido,
     useGuardarTramoReferido,
     usePublicarEscaleraTramos,
     useTramosReferidos,
 } from '../hooks/queries';
+import PremiosTramoCiclo from './PremiosTramoCiclo';
 import {
     formatearValorPremio, mensajeDeError, TIPOS_PREMIO, validarPromocionReferido,
 } from '../utils/referidos';
@@ -34,15 +34,13 @@ const fechaCorta = (valor) => String(valor ?? '').slice(0, 10);
  * solo premio (el escalón más alto alcanzado). El backend congela el premio en
  * cada ciclo detectado, así que cambiar un escalón NO reescribe premios ganados.
  *
- * El selector de motor es el interruptor de negocio: con `promociones` sigue
- * pagando la Fase 5 por mes calendario; con `tramos`, la escalera. Los dos
- * motores NO conviven (el backend se salta el box que no le toca).
+ * El motor de tramos es el ÚNICO del producto: acá no hay selector de motor. Los
+ * premios que esperan confirmación se ven en la misma tarjeta, en "Premios por ciclo".
  */
 const GestionTramosReferidos = () => {
     const { data, isPending, isError, error } = useTramosReferidos();
     const guardar = useGuardarTramoReferido();
     const eliminar = useEliminarTramoReferido();
-    const cambiarMotor = useCambiarMotorPremios();
     const publicar = usePublicarEscaleraTramos();
     const despublicar = useDespublicarEscaleraTramos();
 
@@ -62,7 +60,6 @@ const GestionTramosReferidos = () => {
     // fallback; `activos` (abajo) ya depende de `tramos`, así que también se estabiliza.
     const tramos = useMemo(() => data?.tramos ?? [], [data]);
     const escalera = data?.escalera ?? [];
-    const motor = data?.motor ?? 'promociones';
     const activos = useMemo(() => tramos.filter((tramo) => tramo.activo), [tramos]);
     const advertencias = data?.advertencias ?? [];
 
@@ -142,22 +139,6 @@ const GestionTramosReferidos = () => {
         } catch (err) {
             aviso('error', mensajeDeError(
                 err, 'No pudimos borrar el tramo: si ya generó premios, apágalo.'));
-        }
-    };
-
-    const cambiar = async (nuevoMotor) => {
-        if (nuevoMotor === motor) return;
-        const texto = nuevoMotor === 'tramos'
-            ? 'El motor de tramos evalúa al cierre del ciclo del alumno y deja de pagar las promociones por mes calendario. ¿Continuar?'
-            : 'Volver a promociones por umbral deja de evaluar la escalera de tramos. Los premios ya detectados se conservan. ¿Continuar?';
-        if (!window.confirm(texto)) return;
-        try {
-            await cambiarMotor.mutateAsync(nuevoMotor);
-            aviso('exito', nuevoMotor === 'tramos'
-                ? 'Motor de tramos activado.'
-                : 'Volviste al motor de promociones por umbral.');
-        } catch (err) {
-            aviso('error', mensajeDeError(err, 'No pudimos cambiar el motor de premios.'));
         }
     };
 
@@ -256,44 +237,6 @@ const GestionTramosReferidos = () => {
                         </button>
                     )}
                 </div>
-            </div>
-
-            {/* ── Selector de motor: el interruptor de negocio ── */}
-            <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-950/40 p-4">
-                <p className="text-[12px] font-bold text-zinc-300">Motor de premios del invitador</p>
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                    {[
-                        {
-                            id: 'promociones',
-                            titulo: 'Promociones por umbral',
-                            detalle: 'Mes calendario (Fase 5): varias promociones y umbrales acumulables.',
-                        },
-                        {
-                            id: 'tramos',
-                            titulo: 'Tramos por ciclo',
-                            detalle: 'Ciclo de facturación: un solo premio, el escalón más alto.',
-                        },
-                    ].map((opcion) => (
-                        <button
-                            key={opcion.id}
-                            type="button"
-                            onClick={() => cambiar(opcion.id)}
-                            disabled={cambiarMotor.isPending}
-                            aria-pressed={motor === opcion.id}
-                            className={`rounded-xl border p-3 text-left transition-colors ${motor === opcion.id
-                                ? 'border-orange-500/60 bg-orange-500/10'
-                                : 'border-zinc-800 hover:border-zinc-700'}`}
-                        >
-                            <span className="block text-sm font-bold text-zinc-100">
-                                {motor === opcion.id ? '● ' : '○ '}{opcion.titulo}
-                            </span>
-                            <span className="block text-[11px] text-zinc-400 mt-1">{opcion.detalle}</span>
-                        </button>
-                    ))}
-                </div>
-                <p className={`${AYUDA} mt-2`}>
-                    Sólo un motor evalúa por box: cambiar de motor no reescribe los premios ya detectados.
-                </p>
             </div>
 
             {mensaje && (
@@ -397,6 +340,10 @@ const GestionTramosReferidos = () => {
                     </tbody>
                 </table>
             </div>
+
+            {/* La cola de premios del motor de tramos (confirmar/rechazar). */}
+            <PremiosTramoCiclo />
+
             {/* ── Modal alta/edición de un escalón ── */}
             {modal && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"

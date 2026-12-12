@@ -25,7 +25,7 @@
 | `configuracion_referidos` (1 fila por tenant) | `porcentaje_descuento_invitado`, `porcentaje_descuento_invitador`, `activo` — `backend/app/models/referidos.py:259` |
 | `promociones_referidos` | `umbral_referidos_convertidos`, `periodo` (`mensual`), `tipo_premio`, `valor_premio`, `activo` — `referidos.py:337` (migración 053) |
 | `promociones_referidos_detectadas` | snapshot del premio + `periodo_cumplido` `'YYYY-MM'` + `estado` (`pendiente_confirmacion`/`confirmado`/`rechazado`) — `referidos.py:375` |
-| Detección | job diario **23:55 CLT** `detectar_promociones_referidos` — `backend/app/services/scheduler.py:199`, servicio `promociones_referidos_service.py:175` |
+| Detección (MOTOR VIEJO, DESPROGRAMADA) | job diario **23:55 CLT** `detectar_promociones_referidos` — `backend/app/services/scheduler.py:199`, servicio `promociones_referidos_service.py:175`. Desde el motor único de Tramos ya NO se agenda; el código queda dormido y reversible |
 | Confirmación admin | `POST /referidos/promociones-detectadas/{id}/confirmar` — `backend/app/api/v1/referidos.py:725`; aplica premio en `promociones_referidos_service.py:392` |
 | Cola unificada | pestaña **Premios** de `/admin/pendientes` (`PendientesPromocionesReferidos.jsx`) |
 | Crédito del invitador | `creditos_referido` (`porcentaje`, `estado`, `promocion_detectada_id`), se consume en la próxima compra (`referidos_service.py:517`) |
@@ -370,10 +370,11 @@ Estas últimas van con datos propios y limpieza al final (patrón de
 ## 9. Decisiones de negocio — CERRADAS (2026-10-28)
 
 1. **Motor único**: `configuracion_referidos.motor_premios` (`'promociones'` |
-   `'tramos'`). Sólo uno evalúa por box: el job de promociones filtra los boxes en
-   `'tramos'` (`promociones_referidos_service.detectar_promociones`) y el de tramos
-   sólo mira los que están en `'tramos'`. Al encender `'tramos'`, la detección por
-   mes calendario deja de pagar sin borrar historial.
+   `'tramos'`). Sólo uno evalúa por box: el job de tramos sólo mira los que están en
+   `'tramos'`. **Actualización (2026-12):** el job de promociones por mes calendario
+   quedó DESPROGRAMADO del scheduler (el motor del producto es Tramos); su servicio y
+   sus endpoints siguen en el código, dormidos. Ojo: el default de la columna sigue
+   siendo `'promociones'`, así que un box sin fila no queda evaluado por ningún motor.
 2. **Alumno sin ciclo**: no se evalúa. `evaluar_ciclos` recorre sólo ciclos
    cerrados de suscripciones de alumnos activos; sin suscripción no hay ciclo.
 3. **Premio sin plan vigente**: queda `confirmado` con `aplicado_en = NULL` (NO es

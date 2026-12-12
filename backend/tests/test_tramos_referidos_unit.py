@@ -1,8 +1,10 @@
 """Pruebas PURAS (sin BD) del editor de tramos de referidos.
 
 Cubren las validaciones de `TramoReferidoCreate` (umbral entero >=1; días gratis
-entero >=1; descuento extra 0.01–100; mes gratis sin valor) y el `texto_premio`
-por tipo (el que se muestra al panel y al alumno).
+entero >=1; descuento extra 0.01–100; mes gratis sin valor), el `texto_premio`
+por tipo (el que se muestra al panel y al alumno) y las reglas PURAS de la
+escalera: `umbral_mas_alto` (un solo premio, el más alto), `ventana_efectiva`
+(corte por compra anticipada), `texto_escalera` y `advertencias_escalera`.
 
     cd backend && py -3.12 -m pytest tests/test_tramos_referidos_unit.py -q --noconftest
 """
@@ -19,7 +21,73 @@ if str(BACKEND) not in sys.path:
 from app.schemas.referidos import TramoReferidoCreate  # noqa: E402
 from app.services.promociones_referidos_service import (  # noqa: E402
     DIAS_PREMIO_MES_GRATIS, dias_de_extension, texto_premio)
+from app.services.tramos_referidos_service import (  # noqa: E402
+    advertencias_escalera, texto_escalera, umbral_mas_alto, ventana_efectiva)
 from app.models.referidos import TipoPremio  # noqa: E402
+
+
+# ── Selección del escalón MÁS ALTO (pura, sin BD) ───────────────────────────
+
+def _escalera():
+    return [
+        {"umbral_referidos": 1, "tipo_premio": "descuento_extra", "valor_premio": 10},
+        {"umbral_referidos": 2, "tipo_premio": "dias_gratis", "valor_premio": 7},
+        {"umbral_referidos": 3, "tipo_premio": "mes_gratis", "valor_premio": None},
+    ]
+
+
+def test_con_tres_referidos_devuelve_solo_el_escalon_de_tres():
+    """Con 3 convertidos y escalera 1/2/3 se paga UN premio: el de 3."""
+    tramo = umbral_mas_alto(3, _escalera())
+    assert tramo is not None
+    assert tramo["umbral_referidos"] == 3
+
+
+def test_sin_alcanzar_nada_devuelve_none():
+    assert umbral_mas_alto(0, _escalera()) is None
+
+
+def test_si_no_llega_al_siguiente_paga_el_anterior():
+    assert umbral_mas_alto(2, _escalera())["umbral_referidos"] == 2
+
+
+def test_mas_referidos_que_el_tope_paga_el_tope():
+    assert umbral_mas_alto(50, _escalera())["umbral_referidos"] == 3
+
+
+def test_un_tramo_apagado_no_compite():
+    escalera = _escalera()
+    escalera[2]["activo"] = False
+    assert umbral_mas_alto(3, escalera)["umbral_referidos"] == 2
+
+
+def test_ventana_efectiva_corta_por_compra_anticipada():
+    """El día del nuevo inicio pertenece al ciclo siguiente (no se cuenta doble)."""
+    from datetime import date
+
+    assert ventana_efectiva(date(2026, 1, 1), date(2026, 1, 31)) == \
+        (date(2026, 1, 1), date(2026, 1, 31))
+    assert ventana_efectiva(date(2026, 1, 1), date(2026, 1, 31),
+                            date(2026, 1, 20)) == \
+        (date(2026, 1, 1), date(2026, 1, 20))
+
+
+def test_texto_escalera_ordena_y_omite_apagados():
+    escalera = _escalera()
+    escalera[0]["activo"] = False
+    assert texto_escalera(escalera) == [
+        "2 referidos = 7 días gratis",
+        "3 referidos = 1 mes gratis (30 días)",
+    ]
+
+
+def test_advertencias_avisa_escalon_que_premia_menos():
+    escalera = [
+        {"umbral_referidos": 1, "tipo_premio": "mes_gratis", "valor_premio": None},
+        {"umbral_referidos": 2, "tipo_premio": "descuento_extra", "valor_premio": 5},
+    ]
+    avisos = advertencias_escalera(escalera)
+    assert len(avisos) == 1 and "premia menos" in avisos[0]
 
 
 # ── Validaciones de creación ────────────────────────────────────────────────

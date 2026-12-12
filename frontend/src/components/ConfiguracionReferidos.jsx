@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import GestionPromocionesReferidos from './GestionPromocionesReferidos';
-import PendientesPromocionesReferidos from './PendientesPromocionesReferidos';
 import TarjetaReferidosMarketing from './TarjetaReferidosMarketing';
 import {
     useConfiguracionReferidos, useGuardarConfiguracionReferidos,
-    useTramosReferidos,
 } from '../hooks/queries';
 import {
     formatearPorcentajeReferido, mensajeDeError, validarPorcentajeReferido,
@@ -25,7 +22,6 @@ const CAMPOS = [
 
 const TABS = [
     { key: 'configuracion', label: 'Configuración' },
-    { key: 'promociones', label: 'Promociones' },
     { key: 'tarjeta', label: 'Tarjeta del carrusel' },
 ];
 
@@ -37,20 +33,18 @@ const claseInput = (conError) => `w-full rounded-xl border bg-zinc-950 px-4 py-3
  * Sub-pestaña "Referidos" de Marketing: el admin define los dos porcentajes y
  * apaga/enciende el programa. El GET devuelve los defaults (0 % / inactivo) y
  * `configurada=false` cuando el box todavía no guardó nada; el PUT crea la fila.
+ *
+ * El motor de premios es SIEMPRE el de Tramos por ciclo (ver `GestionTramosReferidos`):
+ * por eso ya no hay sub-pestaña de promociones por mes calendario.
  */
 const ConfiguracionReferidos = () => {
     const configQuery = useConfiguracionReferidos();
     const guardar = useGuardarConfiguracionReferidos();
-    // Motor de premios activo del box (lo expone `GET /referidos/tramos`): con
-    // 'tramos' el formulario de promociones por mes calendario NO se aplica, así
-    // que se avisa al admin (Task: advertencia del formulario viejo).
-    const tramosQuery = useTramosReferidos();
-    const motorActivo = tramosQuery.data?.motor;
 
     const [form, setForm] = useState({ invitado: '20', invitador: '20', activo: false });
     const [errores, setErrores] = useState({});
     const [mensaje, setMensaje] = useState(null);
-    // Sub-pestañas de la sección Referidos: Configuración / Promociones / Tarjeta del carrusel.
+    // Sub-pestañas de la sección Referidos: Configuración / Tarjeta del carrusel.
     const [tab, setTab] = useState('configuracion');
     const [verDinero, setVerDinero] = useState(false);
 
@@ -297,33 +291,6 @@ const ConfiguracionReferidos = () => {
                         </div>
                     )}
                 </div>
-                </>
-            )}
-
-            {tab === 'promociones' && (
-                <>
-            {motorActivo === 'tramos' && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-200 mb-2"
-                    data-testid="aviso-motor-tramos">
-                    El box está usando <strong>tramos por ciclo de facturación</strong>. Las
-                    promociones de abajo son del motor <strong>por mes calendario</strong> y
-                    <strong> no se aplican</strong> mientras el motor de tramos esté activo. Para
-                    cambiar los premios, usa la escalera de <strong>Tramos del invitador</strong>.
-                </div>
-            )}
-
-            {/* ── Promoción Mensual por Referidos ── */}
-            <div className="mt-2">
-                <h2 className="text-lg font-extrabold text-zinc-100">Promoción Mensual por Referidos</h2>
-                <p className="text-sm text-zinc-400 mt-1">
-                    Configura un umbral de referidos y el premio que gana quien lo alcanza
-                    dentro del mes calendario.
-                </p>
-                <div className="mt-4">
-                    <GestionPromocionesReferidos />
-                </div>
-            </div>
-            <PendientesPromocionesReferidos />
                 </>
             )}
 

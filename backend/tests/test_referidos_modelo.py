@@ -420,6 +420,12 @@ def test_defaults_del_esquema():
     assert ConfiguracionReferidos.__table__.c.activo.nullable is False
     assert PromocionReferidos.__table__.c.activo.nullable is False
     assert PromocionReferidos.__table__.c.valor_premio.nullable is True
+    # El motor por defecto de un box nuevo es 'promociones' (NO se cambió:
+    # decisión de negocio; el motor único de Tramos se activa por configuración).
+    motor = ConfiguracionReferidos.__table__.c.motor_premios
+    assert motor.nullable is False
+    assert motor.default.arg == "promociones"
+    assert str(motor.server_default.arg) == "promociones"
     detectada = PromocionReferidosDetectada.__table__.c
     assert detectada.estado.nullable is False
     assert detectada.fecha_confirmacion.nullable is True

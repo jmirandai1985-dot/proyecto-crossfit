@@ -1,9 +1,13 @@
 """Tests de los locks por (job, día) aplicados a los jobs del scheduler.
 
-Cada job de `scheduler.py` (generar clases, las 5 alertas, cierre de mes y el
-reentrenamiento semanal del churn) envuelve su cuerpo en `lock_de_job("...")`. Si otra
-instancia ya tomó ese (job, día), el job sale SIN hacer nada (segunda línea de defensa
-detrás del lock de líder).
+Cada job de `scheduler.py` (generar clases, las 5 alertas, cierre de mes, el
+reentrenamiento semanal del churn y los tramos de referidos) envuelve su cuerpo en
+`lock_de_job("...")`. Si otra instancia ya tomó ese (job, día), el job sale SIN hacer
+nada (segunda línea de defensa detrás del lock de líder).
+
+La detección de promociones por mes calendario quedó DESPROGRAMADA (motor único de
+tramos), pero su función y su lock se conservan: los tests del cuerpo siguen acá para
+que una reactivación no arranque sin cobertura.
 
 Acá se fija, sin BD ni correos:
   · con lock libre (`puede=True`) → el job ejecuta su cuerpo real;
@@ -159,7 +163,40 @@ def test_cierre_mes_se_omite_si_el_lock_esta_tomado(monkeypatch):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Promociones de referidos (Fase 5)
+# Tramos de referidos (motor único, 00:20 CLT)
+# ══════════════════════════════════════════════════════════════════════════════
+def test_evaluar_tramos_corre_con_lock(monkeypatch):
+    corridas = []
+
+    def fake_impl():
+        corridas.append("impl")
+        return {"evaluacion": {"nuevos": 0}, "aplicados": {"total": 0}}
+
+    monkeypatch.setattr(sch, "_evaluar_tramos_referidos_impl", fake_impl)
+    usados = []
+    monkeypatch.setattr(sl, "lock_de_job", _lock(True, usados))
+
+    resultado = asyncio.run(sch.job_evaluar_tramos_referidos())
+
+    assert corridas == ["impl"]
+    assert usados == ["evaluar_tramos_referidos"]
+    assert resultado["aplicados"] == {"total": 0}
+
+
+def test_evaluar_tramos_se_omite_si_el_lock_esta_tomado(monkeypatch):
+    def fake_impl():
+        raise AssertionError("no debía evaluar: el lock ya estaba tomado")
+
+    monkeypatch.setattr(sch, "_evaluar_tramos_referidos_impl", fake_impl)
+    usados = []
+    monkeypatch.setattr(sl, "lock_de_job", _lock(False, usados))
+
+    assert asyncio.run(sch.job_evaluar_tramos_referidos()) is None
+    assert usados == ["evaluar_tramos_referidos"]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Promociones de referidos (Fase 5, DESPROGRAMADA: el cuerpo queda dormido)
 # ══════════════════════════════════════════════════════════════════════════════
 def test_deteccion_promociones_corre_con_lock(monkeypatch):
     corridas = []
@@ -196,6 +233,7 @@ def test_deteccion_promociones_se_omite_si_el_lock_esta_tomado(monkeypatch):
 # ══════════════════════════════════════════════════════════════════════════════
 def test_todas_las_claves_de_jobs_estan_en_el_mapa():
     for jid in ("generar_clases_diarias", "cierre_mes", "reentrenar_churn",
+                "evaluar_tramos_referidos",
                 "detectar_promociones_referidos",
                 "alerta_urgencia", "alerta_renovacion", "alerta_inactividad",
                 "alerta_ultimo_credito", "alerta_sin_creditos"):

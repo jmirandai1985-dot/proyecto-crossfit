@@ -6,8 +6,14 @@ Además de las clases, agenda (sólo en la instancia LÍDER, con lock por job/d�
   · las 5 alertas de email (06:00 a 10:00 CLT),
   · el cierre de mes (día 1, 00:05 CLT),
   · el REENTRENAMIENTO SEMANAL del churn (lunes 04:30 CLT, ver `job_reentrenar_churn`),
-  · y la DETECCIÓN DIARIA de promociones de referidos (23:55 CLT, ver
-    `job_detectar_promociones_referidos`).
+  · y la EVALUACIÓN DIARIA de los tramos de referidos (00:20 CLT, ver
+    `job_evaluar_tramos_referidos`).
+
+El job VIEJO de promociones por mes calendario (`job_detectar_promociones_referidos`,
+23:55 CLT) ya NO se programa: el motor de premios del producto es el de TRAMOS por
+ciclo de facturación. Se dejó su función y su servicio dormidos (reversibles) para
+no tocar datos ni endpoints; programarlo junto a los tramos podía pagar DOS VECES
+los mismos referidos.
 """
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -136,14 +142,16 @@ LATIDO_MIN = 5
 # agenda SIEMPRE, también en standby.
 # Eran 7; desde el 2026-10-16 son 8 (se sumó `reentrenar_churn`, el reentrenamiento
 # semanal del modelo de churn con la fuente real de asistencia).
-# Desde la Fase 5 de Referidos son 9: se sumó `detectar_promociones_referidos`
-# (23:55 CLT), que detecta umbrales de promociones por volumen y avisa al admin.
-# Con los Tramos de Referidos son 10: `evaluar_tramos_referidos` corre todos los
+# Desde la Fase 5 de Referidos pasaron a 9 al sumarse `detectar_promociones_referidos`
+# (23:55 CLT). Ese job quedó DESPROGRAMADO: el motor de premios único es el de Tramos
+# por ciclo (evita el doble premio por los mismos referidos). Su función y su servicio
+# siguen en el código, dormidos y reversibles.
+# Hoy son 9: los 8 de siempre más `evaluar_tramos_referidos`, que corre todos los
 # días a las 00:20 CLT y aplica los premios de los ciclos cerrados.
 IDS_NEGOCIO = ("generar_clases_diarias", "alerta_urgencia_renovacion",
                "alerta_renovacion", "alerta_inactividad", "alerta_ultimo_credito",
                "alerta_sin_creditos", "cierre_mes", "reentrenar_churn",
-               "detectar_promociones_referidos", "evaluar_tramos_referidos")
+               "evaluar_tramos_referidos")
 
 # Tenant del reentrenamiento de ML: hoy hay UN solo box, igual que
 # `app/api/v1/ml.py` y `app/api/v1/kpis_populate.py` (TENANT_ID = 1).
@@ -151,7 +159,7 @@ TENANT_ML = 1
 
 
 def _programar_jobs_de_negocio():
-    """Agenda los 10 jobs de negocio (sólo la líder). Idempotente: `replace_existing`.
+    """Agenda los 9 jobs de negocio (sólo la líder). Idempotente: `replace_existing`.
 
     Se vuelve a llamar cuando la instancia recupera el liderazgo. El catch-up de
     `_programar` + el lock (job, día) cubren el hueco de los minutos sin líder.
@@ -196,13 +204,10 @@ def _programar_jobs_de_negocio():
                "reentrenar_churn",
                "Reentrena el churn semanalmente (asistencia real)", ahora)
     # ── Promociones de referidos por volumen (Fase 5, 23:55 CLT) ──
-    # Se corre al cerrar el día para que los referidos convertidos de hoy ya
-    # cuenten. La detección es idempotente (UNIQUE promoción/alumno/período).
-    _programar(job_detectar_promociones_referidos,
-               CronTrigger(hour=23, minute=55, timezone=tz),
-               "detectar_promociones_referidos",
-               "Detecta umbrales de promociones de referidos y avisa al admin",
-               ahora)
+    # DESPROGRAMADO a propósito: el motor de premios del producto es el de Tramos
+    # por ciclo de facturación. Mantener ambos jobs vivos podía otorgar un premio
+    # duplicado por los mismos referidos. La función `job_detectar_promociones_referidos`
+    # y `promociones_referidos_service` quedan en el código, sin agendar (reversible).
     # ── Tramos de referidos (todos los días 00:20 CLT) ──
     # Evalúa los ciclos cerrados y aplica los premios confirmados. El lock
     # (job, día) de `job_evaluar_tramos_referidos` evita duplicados entre
@@ -331,7 +336,7 @@ def iniciar_scheduler():
     logger.info(
         "🚀 Scheduler iniciado - generación de clases 00:05, "
         "alertas de email 06:00 / 07:00 / 08:00 / 09:00 / 10:00 CLT, "
-        "cierre de mes día 1 00:05 CLT "
+        "cierre de mes día 1 00:05 CLT, tramos de referidos 00:20 CLT "
         f"(latido del lock de líder cada {LATIDO_MIN} min; "
         "mantenimiento diario/mensual movido al contenedor de mantenimiento)")
 
@@ -635,6 +640,11 @@ def _reentrenar_churn_impl():
 
 async def job_detectar_promociones_referidos():
     """Job diario 23:55 CLT: detecta umbrales de promociones de referidos.
+
+    DORMIDO: ya NO se agenda en `_programar_jobs_de_negocio`. El motor de premios
+    único del producto es el de Tramos por ciclo (`job_evaluar_tramos_referidos`);
+    este job se conserva (con su lock y su servicio) para poder reactivarlo sin
+    reescribir nada si el negocio lo pidiera.
 
     El trabajo es bloqueante (consulta referidos convertidos y escribe avisos),
     así que corre en un hilo aparte igual que las alertas. El lock (job, día)

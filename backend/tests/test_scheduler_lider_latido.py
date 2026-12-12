@@ -18,7 +18,7 @@ Acá se fija, sin BD y sin correos:
   · líder con el lock vivo → no toca nada;
   · líder que perdió el lock → suelta los jobs, devuelve la ranura y RECUPERA;
   · líder que perdió el lock y otra instancia se adelantó → queda en standby;
-  · standby con el lock libre → toma el relevo y programa los 8 jobs;
+  · standby con el lock libre → toma el relevo y programa los 9 jobs;
   · standby con el lock ocupado → no programa nada (y sigue latiendo);
   · el latido corre en OTRO hilo (no puede congelar a los usuarios) y no propaga errores.
 
@@ -40,10 +40,10 @@ import app.services.scheduler_lock as sl       # noqa: E402
 class _SchedulerFalso:
     """Registra los `add_job`/`remove_job` sin arrancar nada real."""
 
-    def __init__(self, con_los_7_jobs=False):
+    def __init__(self, con_jobs_de_negocio=False):
         # El latido va SIEMPRE (lo agenda `iniciar_scheduler`, también en standby).
         self.jobs = {"vigilar_liderazgo": "vigilar_liderazgo"}
-        if con_los_7_jobs:
+        if con_jobs_de_negocio:
             for job_id in sch.IDS_NEGOCIO:
                 self.jobs[job_id] = job_id
 
@@ -59,7 +59,7 @@ class _SchedulerFalso:
 def _latido(monkeypatch, *, es_lider, verifica=True, toma=True):
     """Dobla el lock y los jobs, y corre UN latido. Devuelve (resultado, registro, sched)."""
     registro = {"olvido": 0, "programados": 0}
-    falso = _SchedulerFalso(con_los_7_jobs=es_lider)
+    falso = _SchedulerFalso(con_jobs_de_negocio=es_lider)
     monkeypatch.setattr(sch, "scheduler", falso)
     monkeypatch.setattr(sl, "es_lider", lambda: es_lider)
     monkeypatch.setattr(sl, "verificar_lock_lider", lambda conexion=None: verifica)
@@ -68,7 +68,7 @@ def _latido(monkeypatch, *, es_lider, verifica=True, toma=True):
                         lambda: registro.__setitem__("olvido", registro["olvido"] + 1))
 
     def fake_programar():
-        """Doble de `_programar_jobs_de_negocio`: cuenta y agenda los 7 en el falso."""
+        """Doble de `_programar_jobs_de_negocio`: cuenta y agenda los 9 en el falso."""
         registro["programados"] += 1
         for job_id in sch.IDS_NEGOCIO:
             falso.jobs[job_id] = job_id
@@ -140,9 +140,9 @@ def test_standby_con_el_lock_ocupado_sigue_esperando(monkeypatch):
     assert sorted(falso.jobs) == ["vigilar_liderazgo"]
 
 
-def test_quitar_jobs_de_negocio_saca_los_7_y_deja_el_latido(monkeypatch):
+def test_quitar_jobs_de_negocio_saca_los_9_y_deja_el_latido(monkeypatch):
     """`_quitar_jobs_de_negocio` no toca el latido y no explota si un job no estaba."""
-    falso = _SchedulerFalso(con_los_7_jobs=True)
+    falso = _SchedulerFalso(con_jobs_de_negocio=True)
     monkeypatch.setattr(sch, "scheduler", falso)
 
     quitados = sch._quitar_jobs_de_negocio()

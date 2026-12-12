@@ -96,7 +96,12 @@ CLAVES_JOB = {
     # `_clave_job` devolvería el default 9000 y el lock no sería el de ESTE job.
     "reentrenar_churn": 1008,
     # Detección diaria de umbrales de promociones de referidos (23:55 CLT).
+    # DORMIDA: el job ya no se agenda (motor único de Tramos, 00:20 CLT). La clave
+    # se conserva para que reactivarlo no cambie los locks de días anteriores.
     "detectar_promociones_referidos": 1009,
+    # Evaluación diaria de los tramos de referidos (00:20 CLT). Antes caía en el
+    # default 9000; con clave propia, ningún job nuevo puede compartir su lock.
+    "evaluar_tramos_referidos": 1010,
 }
 
 _conexion_lider = None

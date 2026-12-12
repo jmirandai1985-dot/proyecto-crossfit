@@ -307,6 +307,11 @@ def test_cada_tipo_detecta_y_aplica(db, escenario_f):
         assert fila is not None
         assert int(fila.referidos_convertidos) == 3
         assert int(fila.umbral_referidos) == 3
+        # El premio nace PENDIENTE: el job no aplica nada hasta que el admin confirma.
+        estado = db.execute(text(
+            "SELECT estado::text FROM premios_tramo_ciclo WHERE id = :i"),
+            {"i": premio_id}).scalar()
+        assert estado == "pendiente_confirmacion"
 
         resultado = svc.confirmar_premio(db, tenant_id=tenant,
                                          premio_id=premio_id, admin_id=admin)

@@ -3205,19 +3205,6 @@ export function useEliminarTramoReferido() {
     });
 }
 
-export function useCambiarMotorPremios() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (motor) => api.put('/api/v1/referidos/tramos/motor',
-            { motor_premios: motor }).then((r) => r.data),
-        // El motor decide qué job evalúa: también mueve el contador de Premios.
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
-        },
-    });
-}
-
 export function usePremiosTramo(estado = 'pendiente_confirmacion') {
     return useQuery({
         queryKey: claves.premiosTramo(estado),

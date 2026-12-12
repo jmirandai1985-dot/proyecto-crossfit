@@ -249,13 +249,27 @@ ok(/useInvitarAlumno\s*\(/.test(invitarCorreo)
     && /invitacion-enviada/.test(invitarCorreo)
     && /btn-copiar-enlace/.test(invitarCorreo),
     'InvitarPorCorreo envía, muestra el enlace y permite copiarlo');
-ok(/useSearchParams/.test(landing) && /searchParams\.get\('inv'\)/.test(landing)
-    && /token_invitacion/.test(landing),
-    'LandingPage lee ?inv= y lo manda al alta como token_invitacion');
+const origen = leer('../src/utils/origenAdquisicion.js');
+ok(/extraerParametrosLanding/.test(landing) && /token_invitacion/.test(landing)
+    && /get\('inv'\)/.test(origen) && /landing_params/.test(landing),
+    'LandingPage lee ?inv= (vía extraerParametrosLanding) y lo manda al alta como token_invitacion');
 
-ok(/<GestionPromocionesReferidos\s*\/>/.test(configuracion)
-    && /<PendientesPromocionesReferidos\s*\/>/.test(configuracion),
-    'ConfiguracionReferidos monta la gestión y la bandeja de umbrales');
+// El motor viejo (promociones por mes calendario) salió de la pantalla: la
+// configuración conserva los porcentajes y la tarjeta, y la cola de premios del
+// motor de TRAMOS se confirma junto a la escalera (no en la pestaña eliminada).
+const gestionTramos = leer('../src/components/GestionTramosReferidos.jsx');
+const premiosTramo = leer('../src/components/PremiosTramoCiclo.jsx');
+ok(!/<GestionPromocionesReferidos\s*\/>/.test(configuracion)
+    && !/<PendientesPromocionesReferidos\s*\/>/.test(configuracion),
+    'ConfiguracionReferidos ya NO monta el formulario ni la bandeja del motor viejo');
+ok(!/'promociones'/.test(configuracion) && !/Promoción Mensual por Referidos/.test(configuracion),
+    'la sub-pestaña Promociones y el formulario mensual salieron de la pantalla');
+ok(/<PremiosTramoCiclo\s*\/>/.test(gestionTramos)
+    && /usePremiosTramo\s*\(/.test(premiosTramo)
+    && /useConfirmarPremioTramo\s*\(/.test(premiosTramo),
+    'la cola de premios de tramos sigue visible y confirmable junto a la escalera');
+ok(!/useCambiarMotorPremios/.test(gestionTramos) && !/Motor de premios/.test(gestionTramos),
+    'la pantalla de tramos ya no ofrece cambiar de motor');
 ok(/usePromocionesReferidos\s*\(/.test(gestion)
     && /useGuardarPromocionReferidos\s*\(/.test(gestion)
     && /useEliminarPromocionReferidos\s*\(/.test(gestion),
