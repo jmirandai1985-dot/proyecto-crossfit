@@ -14,7 +14,7 @@ Cubre:
 """
 import sys
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, time  # noqa: F401
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.core.security import create_access_token  # noqa: E402
+from app.core.estados import ESTADOS_CANCELADA  # noqa: E402
 from app.utils.santiago import hoy_santiago  # noqa: E402
 from app.services import metricas_service as metricas  # noqa: E402
 
@@ -120,6 +121,8 @@ def escenario(db):
         coach = _ins_alumno(db, ids["tenant"], "Coach", f"c.{suf}@t.local", rol="coach")
         real = _ins_alumno(db, ids["tenant"], "Real", f"r.{suf}@t.local")
         prueba = _ins_alumno(db, ids["tenant"], "Prueba", f"p.{suf}@t.local", es_prueba=True)
+        ids["real_alumno"] = real
+        ids["prueba_alumno"] = prueba
         otro = _ins_alumno(db, ids["otro"], "Otro", f"o.{suf}@t.local")
         plan = _ins_plan(db, ids["tenant"], "Mensual", 20000)
         plan_otro = _ins_plan(db, ids["otro"], "Mensual", 20000)
@@ -141,7 +144,8 @@ def escenario(db):
         "rol": "coach", "correo": f"c.{suf}@t.local"})}
     yield ids
     db.rollback()
-    for tabla in ("transacciones_financieras", "suscripciones", "planes",
+    for tabla in ("reservas", "clases", "horarios", "disciplinas",
+                  "transacciones_financieras", "suscripciones", "planes",
                   "usuarios", "auditoria"):
         for clave in ("tenant", "otro"):
             try:
@@ -196,4 +200,49 @@ def test_activos_y_conversion_numero_igual_filas(cliente, escenario):
     assert r2.status_code == 200, r2.text
     d2 = r2.json()
     assert d2["total_cuadre"] == len(d2["filas"])
+
+
+def test_cancelaciones_excluye_es_prueba(db, cliente, escenario):
+    """Una reserva cancelada de una cuenta es_prueba NO cuenta ni aparece en el
+    desglose de Cancelaciones (misma definición compartida que el cron)."""
+    # Clase de un día PASADO dentro de su propio mes (siempre "realizada").
+    # `clases` exige horario_base_id y disciplina_id NOT NULL → se crean antes.
+    disciplina = db.execute(text("""
+        INSERT INTO disciplinas (tenant_id, nombre, es_open_box, requiere_coach,
+                                 activo)
+        VALUES (:t, 'CF', false, true, true) RETURNING id"""),
+        {"t": escenario["tenant"]}).scalar()
+    horario = db.execute(text("""
+        INSERT INTO horarios (tenant_id, disciplina_id, dia_semana, hora_inicio,
+                              hora_fin, activo)
+        VALUES (:t, :d, 0, :hi, :hf, true) RETURNING id"""),
+        {"t": escenario["tenant"], "d": disciplina,
+         "hi": time(20, 0), "hf": time(21, 0)}).scalar()
+    clase_fecha = hoy_santiago() - timedelta(days=1)
+    clase = db.execute(text("""
+        INSERT INTO clases (tenant_id, horario_base_id, disciplina_id, fecha,
+                            hora_inicio, hora_fin, cupo_maximo,
+                            asistentes_confirmados, cancelada)
+        VALUES (:t, :hb, :d, :f, :hi, :hf, 10, 0, false) RETURNING id"""),
+        {"t": escenario["tenant"], "hb": horario, "d": disciplina,
+         "f": clase_fecha, "hi": time(20, 0), "hf": time(21, 0)}).scalar()
+    estado = list(ESTADOS_CANCELADA)[0]
+    for alumno_id in (escenario["real_alumno"], escenario["prueba_alumno"]):
+        db.execute(text("""
+            INSERT INTO reservas (tenant_id, clase_id, alumno_id, estado, asistio,
+                                  tokens_gastados, fecha_reserva)
+            VALUES (:t, :c, :a, :e, false, 0, now())"""),
+            {"t": escenario["tenant"], "c": clase, "a": alumno_id, "e": estado})
+    db.commit()
+
+    r = cliente.get("/api/v1/kpis/desglose/cancelaciones", headers=escenario["admin"],
+                    params={"periodo": "mes", "year": clase_fecha.year,
+                            "month": clase_fecha.month})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["unidad"] == "cancelaciones"
+    assert data["total_cuadre"] == 1        # sólo la cancelación REAL
+    nombres = [f["alumno"] for f in data["filas"]]
+    assert "Real" in nombres and "Prueba" not in nombres
+
 

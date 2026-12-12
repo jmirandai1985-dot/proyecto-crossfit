@@ -17,7 +17,7 @@ const fmtCLP = (n) => (n === null || n === undefined || Number.isNaN(Number(n))
 const fmtFecha = (iso) => {
     if (!iso) return '—';
     const [y, m, d] = String(iso).slice(0, 10).split('-');
-    return (y && m && d) ? `${Number(d)}/${Number(m)}/${y}` : String(iso).slice(0, 10);
+    return (y && m && d) ? `${d}/${m}/${y}` : String(iso).slice(0, 10);
 };
 const fmtHora = (iso) => {
     if (!iso) return '—';
@@ -56,14 +56,24 @@ const textoVacioPara = (endpoint) => {
     return 'Sin movimientos para este período.';
 };
 
+// Unidad que declara el BACKEND en cada desglose (`unidad`). El modal NUNCA
+// asume dinero por defecto: si no hay unidad conocida, muestra sólo el número.
+const UNIDADES = {
+    plata: { esDinero: true, singular: 'movimiento', plural: 'movimientos', sufijo: '' },
+    alumnos: { esDinero: false, singular: 'alumno', plural: 'alumnos', sufijo: '' },
+    clases: { esDinero: false, singular: 'clase', plural: 'clases', sufijo: '' },
+    reservas: { esDinero: false, singular: 'reserva', plural: 'reservas', sufijo: '' },
+    asistencias: { esDinero: false, singular: 'asistencia', plural: 'asistencias', sufijo: '' },
+    cancelaciones: { esDinero: false, singular: 'cancelación', plural: 'cancelaciones', sufijo: '' },
+    porcentaje: { esDinero: false, singular: 'clase', plural: 'clases', sufijo: '%' },
+};
+const UNIDAD_DESCONOCIDA = { esDinero: false, singular: 'registro', plural: 'registros', sufijo: '' };
+
 const POR_PAGINA = 25;
 
 export const KpiDesgloseModal = ({
     titulo, subtitulo, nota, endpoint, params = {}, columnas = [],
     totalEtiqueta = 'Total que cuadra',
-    esDinero = true,
-    unidadFilas = { singular: 'movimiento', plural: 'movimientos' },
-    sufijoTotal = '',
     textoVacio: textoVacioOverride, onCerrar,
 }) => {
     const [pagina, setPagina] = useState(1);
@@ -95,6 +105,7 @@ export const KpiDesgloseModal = ({
     const filas = data?.filas || [];
     const totalFilas = data?.total_filas ?? 0;
     const totalPaginas = Math.max(1, Math.ceil(totalFilas / POR_PAGINA));
+    const u = UNIDADES[data?.unidad] || UNIDAD_DESCONOCIDA;
     const contenido = (
         <div className="space-y-3">
             <div className="rounded-lg border border-zinc-700 bg-zinc-800/60 p-4">
@@ -102,12 +113,12 @@ export const KpiDesgloseModal = ({
                     {totalEtiqueta}
                 </p>
                 <p className="mt-1 text-2xl font-bold text-zinc-100" data-testid="desglose-total">
-                    {esDinero
+                    {u.esDinero
                         ? fmtCLP(data?.total_cuadre)
-                        : `${fmtNum(data?.total_cuadre)}${data?.total_cuadre == null ? '' : sufijoTotal}`}
+                        : `${fmtNum(data?.total_cuadre)}${data?.total_cuadre == null ? '' : u.sufijo}`}
                 </p>
                 <p className="mt-1 text-[11px] text-zinc-500">
-                    {totalFilas} {totalFilas === 1 ? unidadFilas.singular : unidadFilas.plural}
+                    {totalFilas} {totalFilas === 1 ? u.singular : u.plural}
                     {data?.desde ? ` · ${fmtFecha(data.desde)} a ${fmtFecha(data.hasta)}` : ''}
                     {data?.modo ? ` · ${data.modo}` : ''}
                 </p>

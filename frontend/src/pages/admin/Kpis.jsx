@@ -20,9 +20,9 @@ import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { KpiDetalleModal } from '../../components/kpis/KpiDetalleModal';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_ACTIVIDAD, COLS_ALUMNOS, COLS_ASISTENCIA, COLS_BAZAR, COLS_CLASES,
-    COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA, COLS_INGRESOS_MES, COLS_MRR,
-    COLS_OCUPACION,
+    COLS_ACTIVIDAD, COLS_ACTIVOS, COLS_ALUMNOS, COLS_ASISTENCIA, COLS_BAZAR,
+    COLS_CLASES, COLS_CONVERSION, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
+    COLS_INGRESOS_MES, COLS_MRR, COLS_OCUPACION, COLS_RIESGO,
 } from '../../components/kpis/columnasDesglose';
 import AvisoCarga from '../../components/AvisoCarga';
 
@@ -826,7 +826,7 @@ const AdminKpis = () => {
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos y actividad</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Alumnos activos" value={dia.alumnos_activos} icon={Users} color="border-blue-500"
-                                onDetalle={verKpiDiario('diario:alumnos_activos', dia.alumnos_activos)} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Alumnos activos', subtitulo: 'Hoy', nota: 'Alumnos con suscripción vigente hoy; las cuentas de prueba no se cuentan.', endpoint: '/api/v1/kpis/desglose/activos', params: {}, columnas: COLS_ACTIVOS })} />
                             <KpiCard label="Alumnos nuevos" value={dia.alumnos_nuevos} icon={UserPlus} color="border-green-500"
                                 onDetalle={() => desgloseAlumnosNuevos({ periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
                             <KpiCard label="Asistentes del día" value={dia.asistentes_totales} icon={Activity} color="border-purple-500"
@@ -1013,18 +1013,18 @@ const AdminKpis = () => {
                                 icon={TrendingUp}
                                 color="border-green-500"
                                 hint={hintConversionMes + notaSnapshot}
-                                onDetalle={verKpiMensual('mensual:conversion_rate', conversionMes, conversionMes === null ? '' : '%')}
+                                onDetalle={() => abrirDesglose({ titulo: 'Conversión prueba→plan', subtitulo: mes ? `${MESES[mes.month - 1]} ${mes.year}` : '', nota: 'Cohorte de alumnos en prueba del período y su estado (en prueba / hizo clase / compró plan).', endpoint: '/api/v1/kpis/desglose/conversion', params: { periodo: 'mes', year: mes?.year, month: mes?.month }, columnas: COLS_CONVERSION })}
                             />
                             <KpiCard label="Riesgo de abandono" value={numOrNull(mes.churn_rate)} unit={numOrNull(mes.churn_rate) === null ? '' : '%'} icon={TriangleAlert} color="border-red-500"
                                 hint={notaSnapshot || undefined}
-                                onDetalle={verKpiMensual('mensual:churn_rate', numOrNull(mes.churn_rate), '%')} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Alumnos en riesgo', subtitulo: 'Hoy', nota: 'Alumnos activos con riesgo CRÍTICO o ALTO (crítico + alto).', endpoint: '/api/v1/kpis/desglose/riesgo', params: {}, columnas: COLS_RIESGO })} />
                         </div>
 
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Actividad y ocupación</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Alumnos activos (inicio)" value={mes.alumnos_activos_inicio} icon={Users} color="border-sky-500"
                                 hint={notaSnapshot || undefined}
-                                onDetalle={verKpiMensual('mensual:alumnos_activos_inicio', mes.alumnos_activos_inicio)} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Alumnos activos', subtitulo: 'Hoy', nota: 'Alumnos con suscripción vigente hoy; las cuentas de prueba no se cuentan.', endpoint: '/api/v1/kpis/desglose/activos', params: {}, columnas: COLS_ACTIVOS })} />
                             <KpiCard label="Asistencia real" value={numOrNull(mes.asistencia_promedio)} unit="%" icon={Activity} color="border-purple-500"
                                 onDetalle={verKpiMensual('mensual:asistencia_promedio', numOrNull(mes.asistencia_promedio), '%')} />
                             <KpiCard label="Frecuencia semanal" value={numOrNull(mes.frecuencia_semanal)} unit="clases/sem" icon={Gauge} color="border-cyan-500"

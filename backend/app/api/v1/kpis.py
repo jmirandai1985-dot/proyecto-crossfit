@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.core.dependencies import get_current_admin, require_bi_desbloqueada
-from app.core.estados import dia_chile, ESTADOS_CANCELADA   # el DÍA de Chile (no el de la sesión de Postgres)
+from app.core.estados import dia_chile       # el DÍA de Chile (no el de la sesión de Postgres)
 from app.models.churn_gestion import ChurnGestion
 from app.models.daily_kpis import DailyKpi
 from app.models.monthly_kpis import MonthlyKpi
@@ -46,6 +46,7 @@ from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_brutos,
 from app.api.v1.kpis_populate import (calcular_actividad_mes,
                                       calcular_asistencia_mes,
                                       calcular_embudo_conversion,
+                                      listar_cancelaciones,
                                       listar_cohorte_prueba)
 from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql_pago_bazar,
                             sql_fecha_en_chile, sql_plan_comercial,
@@ -1689,7 +1690,7 @@ def desglose_ingresos(
     for f in page_filas:
         f.pop("orden", None)
     return {
-        "periodo": periodo, "modo": modo,
+        "periodo": periodo, "modo": modo, "unidad": "plata",
         "desde": inicio.isoformat(), "hasta": fin.isoformat(),
         "total_cuadre": total, "subtotales": subs,
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
@@ -1740,7 +1741,7 @@ def desglose_bazar(
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {
         "periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-        "total_cuadre": total,
+        "total_cuadre": total, "unidad": "plata",
         "ventas_bazar_helper": round(ventas_bazar(db, tenant_id, inicio, fin), 2),
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
@@ -1790,7 +1791,7 @@ def desglose_mrr(
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {
         "year": anio, "month": mes, "corte": fin.isoformat(),
-        "total_cuadre": total,
+        "total_cuadre": total, "unidad": "plata",
         "mrr_helper": round(mrr_metrica(db, tenant_id, fin), 2),
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
@@ -1835,7 +1836,7 @@ def desglose_alumnos(
     return {
         "periodo": periodo, "desde": inicio.isoformat(),
         "hasta": (fin - timedelta(days=1)).isoformat(),
-        "origen": origen, "total_cuadre": total,
+        "origen": origen, "total_cuadre": total, "unidad": "alumnos",
         "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
@@ -1845,7 +1846,7 @@ def desglose_alumnos(
 # Read-only, admin, tenant del token. `periodo` dia|mes; bordes INCLUSIVOS.
 # Ventana por FECHA DE CLASE (mismo criterio que `calcular_actividad_mes`).
 def _desglose_actividad(db, tenant_id, periodo, fecha, year, month, pagina,
-                        por_pagina, sql_filas, params_extra=None):
+                        por_pagina, sql_filas, unidad, params_extra=None):
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
     params = {"tid": tenant_id, "ini": inicio, "fin": fin}
     if params_extra:
@@ -1858,8 +1859,9 @@ def _desglose_actividad(db, tenant_id, periodo, fecha, year, month, pagina,
     total = len(filas)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(),
-            "hasta": fin.isoformat(), "total_cuadre": total, "total_filas": total,
-            "pagina": pg, "por_pagina": pp, "filas": page_filas}
+            "hasta": fin.isoformat(), "unidad": unidad, "total_cuadre": total,
+            "total_filas": total, "pagina": pg, "por_pagina": pp,
+            "filas": page_filas}
 
 
 @router.get("/desglose/clases")
@@ -1885,7 +1887,7 @@ def desglose_clases(
         ORDER BY c.fecha DESC, c.hora_inicio DESC
     """
     return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
-                               year, month, pagina, por_pagina, sql)
+                               year, month, pagina, por_pagina, sql, "clases")
 
 
 @router.get("/desglose/asistencias")
@@ -1913,7 +1915,7 @@ def desglose_asistencias(
         ORDER BY c.fecha DESC
     """
     return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
-                               year, month, pagina, por_pagina, sql)
+                               year, month, pagina, por_pagina, sql, "asistencias")
 
 
 # __DESGLOSE_C1__
@@ -1941,7 +1943,7 @@ def desglose_reservas(
         ORDER BY c.fecha DESC
     """
     return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
-                               year, month, pagina, por_pagina, sql)
+                               year, month, pagina, por_pagina, sql, "reservas")
 
 
 @router.get("/desglose/cancelaciones")
@@ -1955,21 +1957,17 @@ def desglose_cancelaciones(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """CANCELACIONES del período (reservas canceladas de clases realizadas)."""
-    estados = ", ".join(f"'{e}'" for e in ESTADOS_CANCELADA)
-    sql = f"""
-        SELECT c.fecha, ua.nombre AS alumno, d.nombre AS disciplina
-        FROM reservas r
-        JOIN clases c ON c.id = r.clase_id
-        LEFT JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
-        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
-        WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
-          AND r.estado IN ({estados})
-          AND {sql_clase_realizada('c')}
-        ORDER BY c.fecha DESC
-    """
-    return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,
-                               year, month, pagina, por_pagina, sql)
+    """CANCELACIONES del período (reservas canceladas de clases realizadas).
+    Definición ÚNICA compartida (`listar_cancelaciones`): excluye cuentas es_prueba
+    y roles no alumno. total_cuadre = nº cancelaciones reales."""
+    tenant_id = current_user["tenant_id"]
+    inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    filas = listar_cancelaciones(db, tenant_id, inicio, fin)
+    total = len(filas)
+    pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
+            "unidad": "cancelaciones", "total_cuadre": total, "total_filas": total,
+            "pagina": pg, "por_pagina": pp, "filas": page_filas}
 
 
 # __DESGLOSE_C2__
@@ -2017,7 +2015,8 @@ def desglose_ocupacion(
     total = round(tot_asis / tot_cupo * 100, 2) if tot_cupo else None
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "unidad": "porcentaje", "total_cuadre": total,
+            "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 
 
@@ -2067,7 +2066,8 @@ def desglose_asistencia(
     total = round(tot_asis / tot_conf * 100, 2) if tot_conf else None
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "unidad": "porcentaje", "total_cuadre": total,
+            "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 
 
@@ -2115,7 +2115,8 @@ def desglose_ingresos_membresia(
     total = round(sum(f["monto"] for f in filas), 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "total_cuadre": total, "total_filas": len(filas), "pagina": pg,
+            "unidad": "plata", "total_cuadre": total,
+            "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 
 
@@ -2138,7 +2139,7 @@ def desglose_activos(
     total = len(filas)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     hoy = hoy_santiago().isoformat()
-    return {"desde": hoy, "hasta": hoy, "total_cuadre": total,
+    return {"desde": hoy, "hasta": hoy, "unidad": "alumnos", "total_cuadre": total,
             "total_filas": total, "pagina": pg, "por_pagina": pp,
             "filas": page_filas}
 
@@ -2169,7 +2170,7 @@ def desglose_riesgo(
     total = len(filas)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     hoy = hoy_santiago().isoformat()
-    return {"desde": hoy, "hasta": hoy, "total_cuadre": total,
+    return {"desde": hoy, "hasta": hoy, "unidad": "alumnos", "total_cuadre": total,
             "total_filas": total, "pagina": pg, "por_pagina": pp,
             "filas": page_filas}
 
@@ -2195,8 +2196,8 @@ def desglose_conversion(
     total = data["total"]
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "total_cuadre": total, "total_filas": total, "pagina": pg,
-            "por_pagina": pp, "filas": page_filas}
+            "unidad": "alumnos", "total_cuadre": total, "total_filas": total,
+            "pagina": pg, "por_pagina": pp, "filas": page_filas}
 
 
 

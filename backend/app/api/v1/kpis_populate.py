@@ -203,11 +203,9 @@ def populate_daily_kpis(
         Reserva.estado == "confirmada",
     ).scalar() or 0
 
-    cancellaciones = db.query(func.count(Reserva.id)).filter(
-        Reserva.tenant_id == tenant_id,
-        dia_chile(Reserva.fecha_reserva) == objetivo,
-        Reserva.estado.in_(ESTADOS_CANCELADA),
-    ).scalar() or 0
+    # MISMA definición compartida que el mes en curso y el desglose (fecha de clase,
+    # sólo alumnos reales, sin cuentas es_prueba).
+    cancellaciones = len(listar_cancelaciones(db, tenant_id, objetivo, objetivo))
 
     ingresos_membresia = _sum_ingresos(db, tenant_id, objetivo, objetivo, "membresia")
     # Matrícula: ingreso APARTE de la membresía (cobro único del alumno nuevo).
@@ -427,6 +425,32 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
     }
 
 
+def listar_cancelaciones(db, tenant_id, inicio, fin) -> list:
+    """Reservas CANCELADAS de clases realizadas en `[inicio, fin]` (fecha de clase),
+    de ALUMNOS REALES (`rol='alumno'` y `NOT es_prueba`).
+
+    Definición ÚNICA: la usan el cron diario (`populate_daily_kpis`), el mes en
+    curso (`calcular_actividad_mes`) y el desglose `/desglose/cancelaciones`. Así
+    una cancelación de una cuenta de prueba NO cuenta ni aparece en ningún lado.
+    Devuelve filas `{fecha, alumno, disciplina}`; el conteo es `len()`.
+    """
+    estados = ", ".join(f"'{e}'" for e in ESTADOS_CANCELADA)
+    filas = db.execute(text(f"""
+        SELECT c.fecha AS fecha, ua.nombre AS alumno, d.nombre AS disciplina
+        FROM reservas r
+        JOIN clases c ON c.id = r.clase_id
+        JOIN usuarios ua ON ua.id = r.alumno_id AND ua.tenant_id = c.tenant_id
+        LEFT JOIN disciplinas d ON d.id = c.disciplina_id
+        WHERE r.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
+          AND r.estado IN ({estados})
+          AND ua.rol = 'alumno' AND NOT ua.es_prueba
+          AND {sql_clase_realizada('c')}
+        ORDER BY c.fecha DESC
+    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).fetchall()
+    return [{"fecha": r.fecha.isoformat() if r.fecha else None,
+             "alumno": r.alumno, "disciplina": r.disciplina} for r in filas]
+
+
 def calcular_actividad_mes(db, tenant_id, inicio, fin) -> dict:
     """Actividad del MES (en vivo): clases ejecutadas, asistentes, reservas
     confirmadas, cancelaciones, ocupación y asistencia promedio.
@@ -442,15 +466,7 @@ def calcular_actividad_mes(db, tenant_id, inicio, fin) -> dict:
         Clase.fecha >= inicio, Clase.fecha <= fin,
         text(sql_clase_realizada("clases")),
     ).scalar() or 0
-    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo
-    cancelaciones = db.query(func.count(Reserva.id)).join(
-        Clase, Reserva.clase_id == Clase.id
-    ).filter(
-        Reserva.tenant_id == tenant_id,
-        Clase.fecha >= inicio, Clase.fecha <= fin,
-        Reserva.estado.in_(ESTADOS_CANCELADA),
-        text(sql_clase_realizada("clases")),
-    ).scalar() or 0
+    cancelaciones = len(listar_cancelaciones(db, tenant_id, inicio, fin))
     asis = calcular_asistencia_mes(db, tenant_id, inicio, fin)
     return {
         "clases_ejecutadas": int(clases_ejecutadas),

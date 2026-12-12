@@ -24,11 +24,12 @@ import GraficoClasesHoy from '../../components/dashboard/GraficoClasesHoy';
 // tarjeta (TarjetaConPanel), no debajo de la fila. Los datos los trae `useResumenAdmin`.
 import {
     PanelAlumnosActivos, PanelAsistenciaHoy, PanelDetalle,
-    PanelMembresiasMes, PanelOcupacionConDatos,
+    PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
+    COLS_INGRESOS_MES, COLS_MRR,
 } from '../../components/kpis/columnasDesglose';
 // Resumen compacto de clases (sin caja con scroll) para la tarjeta de Hoy.
 import ResumenClasesHoy from '../../components/dashboard/ResumenClasesHoy';
@@ -45,7 +46,7 @@ import { mensajeError } from '../../services/queryClient';
 import {
     useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
     useClasesAsistenciaHoy, useClasesHoy, useCountPendientesActivacion,
-    useDesgloseAlumnos,
+    useDesgloseAlumnos, useDesgloseIngresosMembresia,
     useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
 } from '../../hooks/queries';
@@ -137,6 +138,9 @@ const AdminDashboard = () => {
     const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
     const desgloseNuevosMesQ = useDesgloseAlumnos({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
     const [desgloseNuevos, setDesgloseNuevos] = useState(false);
+    // "Membresías del mes": MISMA definición que "Ingresos por membresía" (sin
+    // cuentas de prueba). El número es la cantidad de cobros de membresía del mes.
+    const desgloseMembresiasQ = useDesgloseIngresosMembresia({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
     // "Clases de hoy": se refresca sola cada 45 s y NO con la pestaña oculta (React
     // Query pausa el intervalo solo), igual que el setInterval + visibility de antes.
     const clasesHoyQ = useClasesHoy();
@@ -684,21 +688,22 @@ const AdminDashboard = () => {
                             abierto={panelActivo === 'membresias'}
                             align="right"
                             panel={(
-                                <PanelMembresiasMes
-                                    ranking={resumenAdmin.membresiasMes}
-                                    cargando={resumenAdmin.membresiasMesCargando}
-                                    error={resumenAdmin.membresiasMesError}
+                                <KpiDesgloseModal
+                                    titulo="Membresías del mes"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Cobros de membresía del mes (misma fuente que Kpis: ingresos por membresía, sin cuentas de prueba)."
+                                    endpoint="/api/v1/kpis/desglose/ingresos-membresia"
+                                    params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos }}
+                                    columnas={COLS_INGRESOS_MEMBRESIA}
                                     onCerrar={cerrarPanel}
                                 />
                             )}>
                             <KpiCard
                                 label="Membresías del mes"
-                                value={resumenAdmin.membresiasMesCargando ? '…'
-                                    : (resumenAdmin.membresiasMes?.total_altas ?? null)}
+                                value={desgloseMembresiasQ.data ? desgloseMembresiasQ.data.total_filas : null}
                                 icon={Users}
                                 color="border-green-500"
-                                hint={resumenAdmin.membresiasMesError
-                                    || 'Mes en curso · planes de membresía pagados (sin pruebas) — Clic para ver el ranking'}
+                                hint="Mes en curso · cobros de membresía (sin cuentas de prueba) — Clic para ver el desglose"
                                 onDetalle={() => alternarPanel('membresias')}
                                 chevron
                             />

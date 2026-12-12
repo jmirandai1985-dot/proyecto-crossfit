@@ -8,6 +8,7 @@ bug `text` vs `sql_text`), y (3) las funciones compartidas nuevas son importable
 """
 import builtins
 import dis
+import inspect
 import sys
 from pathlib import Path
 
@@ -66,3 +67,38 @@ def test_funciones_compartidas_nuevas_existen():
     for clave in ("clases_ejecutadas", "asistentes", "reservas_confirmadas",
                   "cancelaciones", "ocupacion_promedio", "asistencia_promedio"):
         assert clave in src, f"calcular_actividad_mes no devuelve {clave}"
+
+
+def _src(nombre):
+    return inspect.getsource(getattr(kpis, nombre))
+
+
+def test_plata_endpoints_declaran_plata():
+    for fn in ("desglose_ingresos", "desglose_bazar", "desglose_mrr",
+               "desglose_ingresos_membresia"):
+        assert '"unidad": "plata"' in _src(fn), fn
+
+
+def test_conteos_no_declaran_plata():
+    """Ningún desglose de CONTEO declara unidad de plata (bug '$1 / 1 movimiento')."""
+    for fn in ("desglose_alumnos", "desglose_clases", "desglose_reservas",
+               "desglose_asistencias", "desglose_cancelaciones",
+               "desglose_activos", "desglose_riesgo", "desglose_conversion",
+               "desglose_ocupacion", "desglose_asistencia"):
+        assert '"unidad": "plata"' not in _src(fn), f"{fn} no debe declarar plata"
+
+
+def test_conteos_declaran_su_unidad():
+    inline = {
+        "desglose_alumnos": "alumnos", "desglose_activos": "alumnos",
+        "desglose_riesgo": "alumnos", "desglose_conversion": "alumnos",
+        "desglose_ocupacion": "porcentaje", "desglose_asistencia": "porcentaje",
+        "desglose_cancelaciones": "cancelaciones",
+    }
+    for fn, tok in inline.items():
+        assert f'"unidad": "{tok}"' in _src(fn), fn
+    # clases/asistencias/reservas pasan la unidad al helper `_desglose_actividad`.
+    for fn, tok in {"desglose_clases": "clases", "desglose_reservas": "reservas",
+                    "desglose_asistencias": "asistencias"}.items():
+        assert f', "{tok}")' in _src(fn), fn
+
