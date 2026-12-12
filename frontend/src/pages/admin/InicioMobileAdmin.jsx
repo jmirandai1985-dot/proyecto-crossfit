@@ -11,10 +11,13 @@ import ModalEntregarPedido from '../../components/ModalEntregarPedido';
 // Voucher privado: el blob se pide CON token (el mismo hook que usan el Dashboard
 // ≥768px y Pendientes). Sin él, la URL pública /static/uploads/... no sirve.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
-// Hora y fecha de CHILE (el navegador puede estar en otra zona) para el reloj, la franja
-// actual y el rótulo del día elegido en la rejilla semanal.
-import { fechaSolaAInstante, horaChileStr, hoyChileStr } from '../../utils/fecha';
-import { useDesgloseAlumnos } from '../../hooks/queries';
+// Fecha de CHILE (el navegador puede estar en otra zona) para el rótulo "hoy/ayer",
+// el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
+import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
+import { useClasesAsistenciaHoy, useDesgloseAlumnos } from '../../hooks/queries';
+// Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
+// y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
+import { contadoresDeClases, sinCoach } from '../../utils/asistenciaDia';
 // Cupo de créditos del alumno: la MISMA regla que el resto del panel (ilimitado -> ∞,
 // cupo sin cargar -> —, número -> el número).
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
@@ -59,19 +62,6 @@ import { cargarPreviewAviso } from '../../utils/avisoRetiro';
 // Secciones del Bazar móvil (pestañas "Catálogo" | "Entregar pedido"): única definición
 // de cuáles son, cuál arranca y qué pestaña abre cada acceso rápido.
 import { TABS_BAZAR, TAB_INICIAL, etiquetaTab, tabDelAcceso } from '../../utils/bazarMovil';
-// Corte por franjas de "Asistencia de hoy" (cálculo puro, con test aislado propio).
-import {
-    FRANJAS, agruparPorFranja, franjaActual, resumenFranja,
-    claseEnCurso, ocupacion, horaCorta, estaMarcada, reservasDe,
-} from '../../utils/franjasAsistencia';
-// La SEMANA en curso (lunes a domingo) y los totales de cada día: la rejilla de
-// "Asistencia" (A3). Cálculo puro con test aislado propio (`test:semana`).
-import { clasesDeFecha, diasDeLaSemana, resumenesDeSemana } from '../../utils/semanaAsistencia';
-// Chips por disciplina de la asistencia: el MISMO control, el MISMO estado y la MISMA
-// memoria de sesión que "Clases disponibles" del Inicio del alumno (A2).
-import FiltroDisciplina from '../../components/FiltroDisciplina';
-import { useFiltroDisciplina } from '../../hooks/useFiltroDisciplina';
-import { CLAVE_FILTRO_ASISTENCIA, filtrarPorDisciplina } from '../../utils/filtroDisciplina';
 // Enlaces a la pantalla unificada "Pendientes" (Tanda 4): el deep-link viejo
 // (`/admin/alumnos-pendientes`) sigue funcionando como redirect, pero acá vamos
 // directo a la pestaña que corresponde (`?tab=`).
@@ -164,9 +154,6 @@ const motivoError = (resultado) => resultado?.reason?.response?.data?.detail
     || (resultado?.reason?.response?.status
         ? `HTTP ${resultado.reason.response.status}` : resultado?.reason?.message)
     || 'No se pudo cargar';
-
-/** "05" desde 5 (para el rango "05:00 a 12:00" del mockup). */
-const dosDigitos = (n) => String(n).padStart(2, '0');
 
 /** Píldora de estado del alumno en la ficha rápida (plan y días que le quedan). */
 const estadoAlumno = (membresia) => {
@@ -411,146 +398,20 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         nombreFallback: revision ? `voucher_${revision.id}` : 'voucher',
     });
 
-    // ── D. "Asistencia" (hoy + la semana en curso) ───────────────────────────
-    const [clases, setClases] = useState([]);
-    const [clasesCargando, setClasesCargando] = useState(true);
-    const [clasesError, setClasesError] = useState('');
-    const [franja, setFranja] = useState(null);          // franja elegida (default: la del reloj)
-    const [ahora, setAhora] = useState(() => horaChileStr());
-    // A3. La SEMANA (lunes a domingo): se pide APARTE porque `/asistencia/clases-hoy`
-    // sólo devuelve HOY. `diaPedido` es el día que el admin tocó en la rejilla
-    // (null = seguir al calendario).
-    const [semana, setSemana] = useState([]);
-    const [semanaCargando, setSemanaCargando] = useState(true);
-    const [semanaError, setSemanaError] = useState('');
-    const [diaPedido, setDiaPedido] = useState(null);
-    const [roster, setRoster] = useState(null);          // { clase, reservas, marcada }
-    const [marcados, setMarcados] = useState({});        // reserva_id -> asistió
-    const [rosterCargando, setRosterCargando] = useState(false);
-    const [guardando, setGuardando] = useState(false);
-
-    const cargarClases = useCallback(async () => {
-        setClasesCargando(true);
-        try {
-            // MISMO endpoint que usan Asistencia y Supervisión. El admin recibe el día
-            // completo (el coach, solo lo que resta).
-            const res = await api.get('/api/v1/asistencia/clases-hoy');
-            setClases(Array.isArray(res.data) ? res.data : []);
-            setClasesError('');
-        } catch (err) {
-            setClases([]);
-            setClasesError(err.response?.data?.detail || 'No se pudieron cargar las clases de hoy');
-        }
-        setClasesCargando(false);
-    }, []);
-
-    useEffect(() => {
-        cargarClases();
-    }, [cargarClases]);
-
-    // A3. La semana en curso: `GET /clases` acepta rango de fechas y devuelve
-    // `asistentes_confirmados` (el contador que lee `utils/semanaAsistencia.js`).
-    // Sin generar clases (`generar` queda en false por defecto): un GET no escribe.
-    const cargarSemana = useCallback(async () => {
-        setSemanaCargando(true);
-        try {
-            const dias = diasDeLaSemana(hoyChileStr());
-            const res = await api.get('/api/v1/clases/', {
-                params: {
-                    fecha_desde: dias[0].fechaStr,
-                    fecha_hasta: dias[6].fechaStr,
-                    limit: 300,
-                },
-            });
-            const data = res.data;
-            setSemana(Array.isArray(data) ? data : (data?.clases || []));
-            setSemanaError('');
-        } catch (err) {
-            setSemana([]);
-            setSemanaError(err.response?.data?.detail || 'No se pudo cargar la semana');
-        }
-        setSemanaCargando(false);
-    }, []);
-
-    useEffect(() => {
-        cargarSemana();
-    }, [cargarSemana]);
-
-    // Reloj de la tarjeta ("Ahora · 14:05") + punto de la franja actual, cada 30s.
-    useEffect(() => {
-        const t = setInterval(() => setAhora(horaChileStr()), 30000);
-        return () => clearInterval(t);
-    }, []);
-
-    // Auto-refresco de la asistencia: 45s, pausado con la pestaña oculta (no gastamos
-    // cuota de la BD si el admin no está mirando), igual que el panel ≥768px. A3: se
-    // refresca también la rejilla de la semana, para que una reserva nueva se vea.
-    useEffect(() => {
-        const refrescar = () => { cargarClases(); cargarSemana(); };
-        const t = setInterval(() => { if (!document.hidden) refrescar(); }, 45000);
-        const alVolver = () => { if (!document.hidden) refrescar(); };
-        document.addEventListener('visibilitychange', alVolver);
-        return () => {
-            clearInterval(t);
-            document.removeEventListener('visibilitychange', alVolver);
-        };
-    }, [cargarClases, cargarSemana]);
-
-    // La franja por defecto es la del reloj; si el admin elige otra, se respeta.
-    const franjaReloj = franjaActual(ahora);
-    const franjaActiva = franja || franjaReloj;
-    const grupos = agruparPorFranja(clases);
-    const visiblesFranja = grupos[franjaActiva] || [];
-
-    // ── A3. La semana en curso y el día que se está mirando ──────────────────
-    // `diaPedido` es lo que tocó el admin; si no tocó nada, el día elegido SIGUE al
-    // calendario (el reloj se refresca cada 30s, así que a medianoche no queda en ayer).
+    // ── D. Asistencia de hoy: UNA tarjeta; el detalle vive en /admin/asistencia ──
+    // Mismo hook y mismo util puro que el Dashboard de escritorio. No se duplica el
+    // cálculo de contadores ni se pide el listado de alumnos en el celular.
+    const clasesQ = useClasesAsistenciaHoy({ autoRefrescoMs: 45_000 });
+    const clases = clasesQ.data || [];
+    const clasesError = clasesQ.isError
+        ? (clasesQ.error?.response?.data?.detail || 'No se pudieron cargar las clases de hoy')
+        : '';
+    const contadoresAsistencia = contadoresDeClases(clases);
+    const asistenciaHoy = clasesQ.data ? contadoresAsistencia.asistieron : null;
+    const clasesSinCoach = clases.filter(sinCoach).length;
+    // Fecha del día chileno para el panel de Ocupación (mes en curso).
     const hoy = hoyChileStr();
-    const diaAsistencia = diaPedido || hoy;
-    const esHoy = diaAsistencia === hoy;
-    // "En curso" (la clase que ya empezó, con la hora en verde) sólo tiene sentido
-    // mirando HOY y en la franja del reloj: se calcula DESPUÉS de saber si es hoy, así
-    // un índice de la franja de hoy no marca una fila de otro día.
-    const indiceCursando = esHoy && franjaActiva === franjaReloj
-        ? claseEnCurso(visiblesFranja, ahora)
-        : -1;
-    const diasSemana = diasDeLaSemana(hoy);
-    const resumenesSemana = resumenesDeSemana(semana, diasSemana);
-    // La etiqueta del día elegido ("Viernes 12"). Si el admin eligió un día y después
-    // cambió la semana (medianoche del domingo), `find` no lo encuentra: se cae al
-    // genérico en vez de mostrar "undefined".
-    const diaElegido = diasSemana.find((d) => d.fechaStr === diaAsistencia) || null;
-    // La celda de HOY usa el MISMO endpoint que las franjas cuando respondió, así el
-    // número de hoy no contradice el "Mañana + Tarde + Noche" del resumen.
-    const hoyConDato = (!clasesError && !clasesCargando) || clases.length > 0;
-    const resumenes = hoyConDato
-        ? { ...resumenesSemana, [hoy]: resumenFranja(clases) }
-        : resumenesSemana;
-    const clasesRealizadasHoy = clases.filter((c) => c?.estado === 'realizada').length;
-    // "Asistencia de hoy" = asistencias REALES registradas en las clases del día
-    // (`marcados_count`, reservas con `asistio=True`). Mismo número que el contador
-    // "Asistieron" de /admin/asistencia; antes sumaba reservas (`asistentes_confirmados`).
-    const asistenciaHoy = clasesError ? null
-        : clases.reduce((total, c) => total + (Number(c?.marcados_count) || 0), 0);
 
-    // Clases del día elegido: si es HOY, la franja seleccionada (como siempre); si es
-    // otro día, el día completo con la lista pelada (sin franjas, sin botón Marcar).
-    const filasDelDia = esHoy ? visiblesFranja : clasesDeFecha(semana, diaAsistencia);
-    const resumen = esHoy ? resumenFranja(visiblesFranja) : resumenFranja(filasDelDia);
-    const cargandoLista = esHoy
-        ? (!clases.length && clasesCargando)
-        : (!semana.length && semanaCargando);
-    const errorLista = esHoy ? clasesError : semanaError;
-    const reintentarLista = esHoy ? cargarClases : cargarSemana;
-
-    // ── A2. Chips por disciplina de las clases del día elegido ───────────────
-    // Mismo control, mismo hook y misma memoria de sesión que el Inicio del alumno,
-    // con clave PROPIA: el admin recuerda su última disciplina de la asistencia.
-    const {
-        disponibles: disciplinasDia, filtro: filtroDia,
-        cambiar: cambiarFiltroDia, mostrar: mostrarFiltro,
-    } = useFiltroDisciplina(filasDelDia, CLAVE_FILTRO_ASISTENCIA);
-    const visiblesDelDia = filtrarPorDisciplina(filasDelDia, filtroDia);
 
     // ── E. Buscador de alumnos (ficha rápida) ───────────────────────────────
     const [buscador, setBuscador] = useState(false);
@@ -649,55 +510,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
             avisar(err.response?.data?.detail || 'No se pudo rechazar la solicitud', true);
         }
         setProcesando(false);
-    };
-
-    // ── D. Marcar asistencia ────────────────────────────────────────────────
-    const abrirRoster = async (clase) => {
-        setRoster({ clase, reservas: [], marcada: false });
-        setMarcados({});
-        setRosterCargando(true);
-        try {
-            const res = await api.get(`/api/v1/asistencia/clases/${clase.id}/alumnos`);
-            const reservas = res.data?.reservas || [];
-            const marcada = Boolean(res.data?.marcada);
-            setRoster({ clase, reservas, marcada });
-            // Igual que el panel ≥768px: si la clase YA fue marcada se muestran los
-            // valores guardados; si no, NINGUNO pre-marcado (evita confirmar todo por error).
-            const inicial = {};
-            reservas.forEach((r) => { inicial[r.reserva_id] = marcada ? Boolean(r.asistio) : false; });
-            setMarcados(inicial);
-        } catch (err) {
-            avisar(err.response?.data?.detail || 'No se pudo abrir la clase', true);
-            setRoster(null);
-        }
-        setRosterCargando(false);
-    };
-
-    const guardarAsistencia = async () => {
-        if (!roster || guardando) return;
-        const asistencias = roster.reservas.map((r) => ({
-            reserva_id: r.reserva_id,
-            asistio: Boolean(marcados[r.reserva_id]),
-        }));
-        if (!asistencias.length) {
-            avisar('La clase no tiene reservas activas', true);
-            return;
-        }
-        setGuardando(true);
-        try {
-            await api.post(`/api/v1/asistencia/clases/${roster.clase.id}/confirmar`, { asistencias });
-            const cuantos = asistencias.filter((a) => a.asistio).length;
-            avisar(`Asistencia guardada: ${cuantos} en ${roster.clase.disciplina_nombre} ${horaCorta(roster.clase.hora_inicio)}`);
-            setRoster(null);
-            cargarClases();
-        } catch (err) {
-            avisar(err.response?.data?.detail || 'No se pudo guardar la asistencia', true);
-        }
-        setGuardando(false);
-    };
-
-    const alternar = (reservaId) => {
-        setMarcados((prev) => ({ ...prev, [reservaId]: !prev[reservaId] }));
     };
 
     // "En revisión": abre la hoja con el comprobante del voucher (sin salir del Inicio).
@@ -875,8 +687,10 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     <Kpi
                         clase="k-venc" icono="users" label="Asistencia de hoy"
                         valor={asistenciaHoy}
-                        error={clasesError} cargando={clasesCargando && !clases.length}
-                        sub="Hoy · asistencias registradas — Clic para marcar"
+                        error={clasesError} cargando={clasesQ.isPending}
+                        sub={contadoresAsistencia.reservaron > 0
+                            ? `Hoy · ${contadoresAsistencia.asistieron} de ${contadoresAsistencia.reservaron} marcados${contadoresAsistencia.sinMarcar > 0 ? ` · ${contadoresAsistencia.sinMarcar} sin marcar` : ''} — Clic para marcar`
+                            : 'Hoy · sin reservas registradas — Clic para marcar'}
                         chevron onClick={() => navigate('/admin/asistencia')}
                     />
                     <TarjetaMovilConPanel
@@ -904,6 +718,16 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         />
                     </TarjetaMovilConPanel>
                 </section>
+
+                {clasesSinCoach > 0 && (
+                    <p className="note" style={{ margin: 0, textAlign: 'left' }}>
+                        <button type="button" className="link"
+                            onClick={() => navigate('/admin/asistencia')}
+                            data-testid="aviso-clases-sin-coach-movil">
+                            {clasesSinCoach} {clasesSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach · Revisar
+                        </button>
+                    </p>
+                )}
 
                 {/* ── Pagos del día (accordion DEBAJO de la fila Hoy) ─────────
                     La tarjeta "Ingresos de hoy" alterna este panel en el mismo lugar,
@@ -957,33 +781,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     </button>
                 </nav>
 
-                {/* ── C. "En revisión": vouchers por aprobar + pedidos del Bazar nuevos ── */}
-                {/* ── Asistencia de la semana (resumen) ───────────────────── */}
-                <section className="card" aria-labelledby="ub-semana-resumen" data-testid="admin-semana-resumen">
-                    <div className="card-head">
-                        <h2 id="ub-semana-resumen">Asistencia de la semana</h2>
-                        <span className="live">L–D · semana en curso</span>
-                    </div>
-                    <div className="week" role="group" aria-label="Resumen de la semana">
-                        {diasSemana.map((d) => {
-                            const r = resumenes[d.fechaStr] || { clases: 0, reservas: 0, ocupacion: 0 };
-                            const elegido = d.fechaStr === diaAsistencia;
-                            return (
-                                <button key={d.fechaStr} type="button"
-                                    className={`day${elegido ? ' sel' : ''}${d.fechaStr === hoy ? ' today' : ''}`}
-                                    aria-pressed={elegido}
-                                    aria-label={`${d.nombre} ${d.diaNum}: ${r.clases} ${r.clases === 1 ? 'clase' : 'clases'}, ${r.reservas} reservas, ${r.ocupacion === null ? 'acceso libre sin cupo' : `${r.ocupacion}% de ocupación`}`}
-                                    onClick={() => setDiaPedido(d.fechaStr === hoy ? null : d.fechaStr)}>
-                                    <span className="dw">{d.letra}<b>{d.diaNum}</b></span>
-                                    <b className="dc num">{r.reservas}</b>
-                                    <span className="dp">{r.ocupacion === null ? 'libre' : `${r.ocupacion}%`}</span>
-                                </button>
-                            );
-                        })}
-                    </div>
-                    <p className="note">Reservas y ocupación por día. El detalle del día elegido está abajo.</p>
-                    {semanaError && <p className="empty-line" role="alert">⚠️ {semanaError}</p>}
-                </section>
 
                 {/* ── Negocio del mes ──────────────────────────────────────── */}
                 <section className="card" aria-labelledby="ub-negocio" data-testid="admin-negocio">
@@ -1090,6 +887,30 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         <h2 id="ub-alumnos">Alumnos</h2>
                         <span className="live">Hoy + mes en curso</span>
                     </div>
+                    {/* El subtítulo de alumnos activos/nuevos se conserva: sus DOS
+                        números navegan a las vistas filtradas (paridad con escritorio).
+                        No es una tarjeta de asistencia y no abre ningún listado de clase. */}
+                    <p className="att-sub" data-testid="admin-activos">
+                        {resumenAdmin.errores.diario ? (
+                            <>
+                                <b className="num">n/d</b> alumnos activos
+                                <span className="att-err" role="alert">Error: {resumenAdmin.errores.diario}</span>
+                            </>
+                        ) : (
+                            <button type="button" className="att-link"
+                                onClick={() => navigate('/admin/alumnos?estado=activo')}
+                                aria-label="Ver el padrón de alumnos activos">
+                                <b className="num">{resumenAdmin.alumnosActivosCargando ? '…' : (resumenAdmin.alumnosActivos ?? 'n/d')}</b> alumnos activos
+                            </button>
+                        )}
+                        {!resumenAdmin.cargando && stats?.nuevosAlumnosMes != null && (
+                            <button type="button" className="att-link"
+                                onClick={() => navigate('/admin/alumnos?alta=mes')}
+                                aria-label="Ver los alumnos nuevos de este mes">
+                                · <em>+{stats.nuevosAlumnosMes}</em> nuevos este mes
+                            </button>
+                        )}
+                    </p>
                     <div className="kpis">
                         <TarjetaMovilConPanel
                             abierto={mostrarAlumnosActivos}
@@ -1277,192 +1098,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                 {/* ── Pagos del día: el panel vive arriba, debajo de la fila Hoy ── */}
 
 
-                {/* ── D. "Asistencia": HOY por franja + la semana en curso ─────
-                    El subtítulo de alumnos activos usa el conteo EN VIVO de
-                    `/reportes/` (misma fuente que la tarjeta "Alumnos activos" del bloque A).
-                    A3: rejilla de los 7 días (L-D) con el total de reservas y el
-                        % de ocupación de cada uno. El día elegido manda en la
-                        lista de abajo; HOY conserva las franjas y los botones
-                        "Marcar" (los otros días son de consulta: la asistencia se
-                        marca el día en que se dicta la clase).
-                    A2: chips de disciplina sobre la lista del día elegido (el
-                        MISMO control y la MISMA memoria de sesión que "Clases
-                        disponibles" del Inicio del alumno). ─────────────────── */}
-                <section className="card att" aria-labelledby="ub-asistencia" data-testid="admin-asistencia">
-                    <div className="card-head">
-                        <h2 id="ub-asistencia">Asistencia de hoy</h2>
-                        <span className="live">Ahora · {ahora || '--:--'}</span>
-                    </div>
-
-                    {/* A1 (ajustado 2026-10-25). "Alumnos activos" sigue siendo el subtítulo
-                        que encabeza la asistencia (informa primero), pero sus DOS números
-                        vuelven a navegar con el MISMO destino que las tarjetas del panel
-                        de escritorio (paridad móvil):
-                          · "N alumnos activos" -> /admin/alumnos?estado=activo
-                          · "+N nuevos este mes" -> /admin/alumnos?alta=mes
-                        Antes el subtítulo era sólo texto. Van como DOS botones HERMANOS
-                        (un botón dentro de otro no es HTML válido ni se anuncia bien en
-                        lectores de pantalla) y cada uno con `aria-label`, porque el texto
-                        visible arranca con un número.
-                        Si /reportes falló se dice "s/d" con el motivo —nunca un 0 falso—. */}
-                    <p className="att-sub" data-testid="admin-activos">
-                        {resumenAdmin.errores.diario ? (
-                            <>
-                                <b className="num">n/d</b> alumnos activos
-                                <span className="att-err" role="alert">⚠️ {resumenAdmin.errores.diario}</span>
-                            </>
-                        ) : (
-                            <button type="button" className="att-link"
-                                onClick={() => navigate('/admin/alumnos?estado=activo')}
-                                aria-label="Ver el padrón de alumnos activos">
-                                <b className="num">{resumenAdmin.alumnosActivosCargando ? '…' : (resumenAdmin.alumnosActivos ?? 'n/d')}</b> alumnos activos
-                            </button>
-                        )}
-                        {!resumenAdmin.cargando && stats?.nuevosAlumnosMes != null && (
-                            <button type="button" className="att-link"
-                                onClick={() => navigate('/admin/alumnos?alta=mes')}
-                                aria-label="Ver los alumnos nuevos de este mes">
-                                · <em>+{stats.nuevosAlumnosMes}</em> nuevos este mes
-                            </button>
-                        )}
-                    </p>
-
-                    {/* A3. La semana en curso, de lunes a domingo: la celda muestra las
-                        reservas del día (arriba chico: letra + nº de día) y su % de
-                        ocupación. El día elegido va en verde; HOY lleva un anillo. El
-                        total de un día sin clases queda en 0 (no es un hueco). */}
-                    <div className="week" role="group" aria-label="Días de la semana"
-                        data-testid="admin-semana">
-                        {diasSemana.map((d) => {
-                            const r = resumenes[d.fechaStr]
-                                || { clases: 0, reservas: 0, ocupacion: 0 };
-                            const elegido = d.fechaStr === diaAsistencia;
-                            return (
-                                <button key={d.fechaStr} type="button"
-                                    className={`day${elegido ? ' sel' : ''}${d.fechaStr === hoy ? ' today' : ''}`}
-                                    aria-pressed={elegido}
-                                    aria-label={`${d.nombre} ${d.diaNum}: ${r.clases} ${r.clases === 1 ? 'clase' : 'clases'}, ${r.reservas} reservas, ${r.ocupacion === null ? 'acceso libre sin cupo' : `${r.ocupacion}% de ocupación`}`}
-                                    onClick={() => setDiaPedido(d.fechaStr === hoy ? null : d.fechaStr)}>
-                                    <span className="dw">{d.letra}<b>{d.diaNum}</b></span>
-                                    <b className="dc num">{r.reservas}</b>
-                                    <span className="dp">{r.ocupacion === null ? 'libre' : `${r.ocupacion}%`}</span>
-                                </button>
-                            );
-                        })}
-                    </div>
-
-                    {esHoy ? (
-                        /* Franjas de HOY: elegir otra franja sólo cambia la lista de hoy. */
-                        <div className="seg" role="tablist" aria-label="Franja del día">
-                            {FRANJAS.map((f) => (
-                                <button key={f.id} type="button" role="tab"
-                                    aria-selected={f.id === franjaActiva}
-                                    onClick={() => setFranja(f.id)}>
-                                    {f.label}
-                                    {f.id === franjaReloj && (
-                                        /* A5.3: la franja del reloj se marca con texto
-                                           visible ("ahora" junto al punto), no con un
-                                           title= que en el teléfono no se lee. */
-                                        <span className="now">
-                                            <span className="now-dot" />ahora
-                                        </span>
-                                    )}
-                                </button>
-                            ))}
-                        </div>
-                    ) : (
-                        /* Otro día: las franjas no aplican (se muestran sus clases completas). */
-                        <div className="day-head" data-testid="admin-dia-elegido">
-                            <span>
-                                <b>{diaElegido?.nombre || 'Ese día'}</b>
-                                {diaElegido ? ` ${diaElegido.diaNum}` : ''} · de consulta
-                            </span>
-                            <button type="button" className="link" onClick={() => setDiaPedido(null)}>
-                                Volver a hoy
-                            </button>
-                        </div>
-                    )}
-
-                    {/* A2. Chips de disciplina del día elegido: filtran el resumen y la
-                        lista de abajo. El control decide solo si vale la pena pintarse
-                        (con una sola disciplina no hay nada que filtrar). */}
-                    {mostrarFiltro && (
-                        <FiltroDisciplina
-                            variante="ub"
-                            disciplinas={disciplinasDia}
-                            valor={filtroDia}
-                            onCambiar={cambiarFiltroDia}
-                            testid="admin-filtro-disciplina"
-                        />
-                    )}
-
-                    <div className="slot-sum">
-                        <span>
-                            {resumen.clases} {resumen.clases === 1 ? 'clase' : 'clases'}
-                            {resumen.desde != null
-                                ? ` · ${dosDigitos(resumen.desde)}:00 a ${dosDigitos(Math.min(resumen.hasta + 1, 24))}:00`
-                                : ''}
-                        </span>
-                        <span>Ocupación {resumen.ocupacion === null ? 'libre (sin cupo)' : `${resumen.ocupacion}%`}</span>
-                    </div>
-
-                    {errorLista ? (
-                        <p className="empty-line" role="alert">
-                            ⚠️ {errorLista}{' '}
-                            <button type="button" className="link" onClick={reintentarLista}>Reintentar</button>
-                        </p>
-                    ) : cargandoLista ? (
-                        <p className="empty-line">
-                            {esHoy ? 'Cargando las clases de hoy…' : 'Cargando la semana…'}
-                        </p>
-                    ) : visiblesDelDia.length === 0 ? (
-                        <p className="empty-line">
-                            {filasDelDia.length > 0
-                                ? `No hay clases de ${filtroDia} ese día.`
-                                : esHoy ? 'No hay clases en esta franja.' : 'No hay clases ese día.'}
-                        </p>
-                    ) : (
-                        visiblesDelDia.map((c, i) => {
-                            const oc = ocupacion(reservasDe(c), c.cupo_maximo);
-                            const hecha = estaMarcada(c);
-                            // El endpoint de HOY manda `coach`; `/clases` (la semana) manda
-                            // `coach_nombre`: se acepta cualquiera de los dos.
-                            const coach = c.coach || c.coach_nombre;
-                            return (
-                                <div key={c.id} className={`class${i === indiceCursando ? ' current' : ''}`}>
-                                    <div className="hour">{horaCorta(c.hora_inicio)}</div>
-                                    <div style={{ minWidth: 0 }}>
-                                        <div className="name">
-                                            {c.disciplina_nombre}{' '}
-                                            <span className={coach ? '' : 'nocoach'}>
-                                                · {coach || 'Sin coach'}
-                                            </span>
-                                        </div>
-                                        <div className="sub">
-                                            {oc.sinTope
-                                                ? `${reservasDe(c)} reservas · acceso libre`
-                                                : `${reservasDe(c)} de ${c.cupo_maximo} cupos · ${oc.pct}%`}
-                                        </div>
-                                        <div className="bar">
-                                            <i className={oc.nivel}
-                                                style={{ width: `${oc.sinTope ? 0 : Math.min(oc.pct, 100)}%` }} />
-                                        </div>
-                                    </div>
-                                    {/* "Marcar" sólo HOY: en los otros días no hay asistencia
-                                        que marcar (sería un roster de una clase que no se ha
-                                        dictado). Los demás días se consultan. */}
-                                    {esHoy && (
-                                        <button type="button" className={`att-btn${hecha ? ' done' : ''}`}
-                                            onClick={() => abrirRoster(c)}
-                                            aria-label={`Marcar asistencia de ${c.disciplina_nombre} ${horaCorta(c.hora_inicio)}`}>
-                                            {hecha ? <><Icono nombre="check" />{reservasDe(c)} ok</> : 'Marcar'}
-                                        </button>
-                                    )}
-                                </div>
-                            );
-                        })
-                    )}
-                </section>
             </div>
 
             {/* ── Capas del móvil (hojas, comprobante, toast y pantallas) ──
@@ -1565,53 +1200,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             style={{ width: '100%', borderRadius: 12 }} />
                     )}
                 </div>
-            )}
-
-            {/* ── Hoja inferior: roster de la clase (D) ─────────────────── */}
-            {roster && (
-                <>
-                    <div className="scrim" onClick={() => setRoster(null)} />
-                    <section className="sheet" aria-label="Marcar asistencia">
-                        <div className="sheet-grab" />
-                        <div className="sheet-head">
-                            <div>
-                                <h3>
-                                    {roster.clase.disciplina_nombre} {horaCorta(roster.clase.hora_inicio)}
-                                </h3>
-                                <small>
-                                    {roster.clase.reservas_count}{' '}
-                                    {roster.clase.reservas_count === 1 ? 'reserva' : 'reservas'}
-                                    {roster.marcada ? ' · ya marcada' : ''}
-                                    {' · '}{roster.clase.coach || 'sin coach'}
-                                </small>
-                            </div>
-                            <button type="button" className="close-x" onClick={() => setRoster(null)}
-                                aria-label="Cerrar">✕</button>
-                        </div>
-                        <div className="sheet-body roll">
-                            {rosterCargando ? (
-                                <p className="empty-line">Cargando el roster…</p>
-                            ) : roster.reservas.length === 0 ? (
-                                <p className="empty-line">Esta clase no tiene reservas activas.</p>
-                            ) : (
-                                roster.reservas.map((r) => (
-                                    <label key={r.reserva_id}>
-                                        <input type="checkbox"
-                                            checked={Boolean(marcados[r.reserva_id])}
-                                            onChange={() => alternar(r.reserva_id)} />
-                                        {r.nombre}
-                                    </label>
-                                ))
-                            )}
-                        </div>
-                        <div className="sheet-foot una">
-                            <button type="button" className="btn primary" onClick={guardarAsistencia}
-                                disabled={guardando || rosterCargando || roster.reservas.length === 0}>
-                                {guardando ? 'Guardando…' : 'Guardar asistencia'}
-                            </button>
-                        </div>
-                    </section>
-                </>
             )}
 
             {toast && (
