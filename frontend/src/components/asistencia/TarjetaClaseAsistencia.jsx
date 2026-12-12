@@ -1,0 +1,123 @@
+import React from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useAlumnosDeClase } from '../../hooks/queries';
+import {
+    resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar,
+} from '../../utils/asistenciaDia';
+import FilaAlumnoAsistencia from './FilaAlumnoAsistencia';
+
+const hora = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
+
+/**
+ * Tarjeta colapsable de UNA clase del día (pantalla Asistencia del admin).
+ *
+ * El detalle (alumnos) se pide SOLO al desplegarla (`enabled`): el día puede tener
+ * varias clases y no tiene sentido bajar todas las listas de entrada. La lista del
+ * día y sus contadores vienen de `GET /asistencia/clases-hoy`; las filas, de
+ * `GET /asistencia/clases/{id}/alumnos` (que ahora trae vía y hora de la marca).
+ */
+const TarjetaClaseAsistencia = ({
+    clase, abierta, onToggle, onMarcar, onDeshacer, onTodos,
+    ocupadoReservaId = null, marcandoTodos = false,
+}) => {
+    const detalleQ = useAlumnosDeClase(clase?.id, { enabled: Boolean(abierta) });
+    const reservas = detalleQ.data?.reservas || [];
+    const sePuede = sePuedeMarcar(clase);
+    const pendientes = reservas.filter((r) => !r.asistio);
+    const etiquetaPendientes = textoSinMarcar(clase);
+    const idDetalle = `clase-detalle-${clase.id}`;
+
+    return (
+        <article className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900"
+            data-testid={`tarjeta-clase-${clase.id}`}>
+            <button
+                type="button"
+                onClick={onToggle}
+                aria-expanded={abierta}
+                aria-controls={idDetalle}
+                data-testid={`toggle-clase-${clase.id}`}
+                className="flex min-h-14 w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-zinc-800/40"
+            >
+                <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-extrabold text-zinc-100">
+                        <span className="tabular-nums">{hora(clase) || '--:--'}</span>
+                        <span className="mx-1.5 text-zinc-600">·</span>
+                        <span>{clase.disciplina_nombre || 'Clase'}</span>
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-zinc-400">{resumenClase(clase)}</p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {etiquetaPendientes && (
+                            <span className="rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10.5px] font-bold text-orange-300">
+                                {etiquetaPendientes}
+                            </span>
+                        )}
+                        {sinCoach(clase) && (
+                            <span data-testid={`sin-coach-${clase.id}`}
+                                className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-bold text-amber-300">
+                                Sin coach
+                            </span>
+                        )}
+                    </div>
+                </div>
+                <span className="flex min-h-11 shrink-0 items-center gap-1 text-[12px] font-bold text-orange-300">
+                    {abierta ? 'Ocultar' : 'Ver lista'}
+                    {abierta ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </span>
+            </button>
+
+            {abierta && (
+                <div id={idDetalle} className="border-t border-zinc-800">
+                    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                        <p className="text-[12px] font-semibold text-zinc-400">
+                            {reservas.length > 0
+                                ? `${reservas.length} ${reservas.length === 1 ? 'reserva' : 'reservas'}`
+                                : 'Lista de alumnos'}
+                        </p>
+                        {sePuede && (
+                            <button
+                                type="button"
+                                onClick={() => onTodos(pendientes.map((r) => r.reserva_id))}
+                                disabled={marcandoTodos || pendientes.length === 0}
+                                data-testid={`todos-asistieron-${clase.id}`}
+                                className="min-h-11 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 text-[12px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                                {marcandoTodos ? 'Marcando…' : 'Todos asistieron'}
+                            </button>
+                        )}
+                    </div>
+
+                    {detalleQ.isPending ? (
+                        <div className="flex justify-center py-8">
+                            <div className="h-7 w-7 animate-spin rounded-full border-4 border-orange-500 border-t-transparent" />
+                        </div>
+                    ) : detalleQ.isError ? (
+                        <p className="px-4 py-5 text-[12.5px] text-red-300">
+                            {detalleQ.error?.response?.data?.detail
+                                || 'No pudimos cargar los alumnos de la clase.'}
+                        </p>
+                    ) : reservas.length === 0 ? (
+                        <p className="px-4 py-5 text-[12.5px] text-zinc-500">
+                            Esta clase no tiene reservas activas.
+                        </p>
+                    ) : (
+                        <ul>
+                            {reservas.map((reserva) => (
+                                <FilaAlumnoAsistencia
+                                    key={reserva.reserva_id}
+                                    reserva={reserva}
+                                    esFutura={!sePuede}
+                                    ocupado={ocupadoReservaId === reserva.reserva_id}
+                                    onMarcar={(r) => onMarcar(r, clase)}
+                                    onDeshacer={(r) => onDeshacer(r, clase)}
+                                />
+                            ))}
+                        </ul>
+                    )}
+                </div>
+            )}
+        </article>
+    );
+};
+
+export default TarjetaClaseAsistencia;
+

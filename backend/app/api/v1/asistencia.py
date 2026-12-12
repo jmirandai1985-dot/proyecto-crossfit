@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.core.rate_limit import limiter
 from app.core.dependencies import (
-    get_current_user, get_current_coach, verificar_coach_disciplina,
+    get_current_admin, get_current_coach, get_current_user, verificar_coach_disciplina,
 )
 from app.core.estados import da_acceso_hoy, no_cancelada   # "viva" = NOT IN (cancelled, cancelada)
 from app.services import churn_service
@@ -48,6 +48,7 @@ from app.utils.santiago import ahora_santiago, hoy_santiago, SANTIAGO
 from app.schemas.asistencia import (ConfirmarAsistenciaRequest,
                                     PresenteSinReservaRequest)
 from app.services import asistencia_service as svc
+from app.services.asistencia_reglas import puede_desmarcar
 # `estado_clase` = estado de la clase (realizada/en curso/…) y `condicion_mis_clases` = la
 # definición ÚNICA de "esta clase es del coach" (las 3 vías), compartida con /clases?coach_id=.
 from app.services.clases_service import (
@@ -101,12 +102,16 @@ def _contadores_de_clases(db: Session, ids):
         (`asistencia_via` distingue la vía). Se exige al menos una reserva vigente para que
         una clase vacía NO cuente como marcada por vacuidad (0 reservas = "no aplica", lo
         resuelve el front).
+      · `pendientes_count` — reservas vigentes que todavía NO tienen marca
+        (`asistencia_marcada_at IS NULL`). Es el número de la etiqueta "N sin marcar" de la
+        pantalla Asistencia: sale de acá y no de una resta del front (una reserva con
+        `asistio=False` pero marcada como ausente NO está pendiente).
 
     "Faltan" NO viaja: es una resta (reservas menos marcados, o cupo menos marcados) y la
     hace el front con UNA sola cuenta en `utils/franjasAsistencia` / `utils/historialAsistencia`.
     """
     if not ids:
-        return {}, {}, set()
+        return {}, {}, set(), {}
     reservas_count = dict(db.query(Reserva.clase_id, func.count(Reserva.id)).filter(
         Reserva.clase_id.in_(ids),
         no_cancelada(Reserva.estado),
@@ -115,6 +120,11 @@ def _contadores_de_clases(db: Session, ids):
         Reserva.clase_id.in_(ids),
         no_cancelada(Reserva.estado),
         Reserva.asistio.is_(True),
+    ).group_by(Reserva.clase_id).all())
+    pendientes_count = dict(db.query(Reserva.clase_id, func.count(Reserva.id)).filter(
+        Reserva.clase_id.in_(ids),
+        no_cancelada(Reserva.estado),
+        Reserva.asistencia_marcada_at.is_(None),
     ).group_by(Reserva.clase_id).all())
     ESTADOS_VIGENTES = ("confirmada", "completada")
     con_reservas = {
@@ -130,7 +140,7 @@ def _contadores_de_clases(db: Session, ids):
             Reserva.asistencia_marcada_at.is_(None),
         ).distinct().all()
     }
-    return reservas_count, marcados_count, con_reservas - con_pendientes
+    return reservas_count, marcados_count, con_reservas - con_pendientes, pendientes_count
 
 
 # ── Coach: TODO su día (pasadas, en curso y por venir) ───────────────────────
@@ -172,7 +182,7 @@ def clases_hoy(
     # Los contadores de la fila (reservas vigentes / ya presentes) y el set de clases con la
     # asistencia CERRADA salen del MISMO helper que usa `/historial` (una sola definición:
     # las dos pantallas muestran lo mismo y no pueden discrepar).
-    counts, marcados_count, marcadas = _contadores_de_clases(db, ids)
+    counts, marcados_count, marcadas, pendientes_count = _contadores_de_clases(db, ids)
 
     disc_ids_set = {c.disciplina_id for c in clases if c.disciplina_id}
     disc_map, disc_req = {}, {}
@@ -210,6 +220,7 @@ def clases_hoy(
             "asistentes_confirmados": c.asistentes_confirmados,
             "reservas_count": counts.get(c.id, 0),
             "marcados_count": marcados_count.get(c.id, 0),
+            "pendientes_count": pendientes_count.get(c.id, 0),
             "marcada": c.id in marcadas,
             "estado": estado_clase(c.fecha, c.hora_inicio, c.hora_fin, c.cancelada, ahora_dt),
         }
@@ -275,7 +286,7 @@ def historial_mes(
 
     ids = [c.id for c in clases]
     # Mismo helper que `/clases-hoy`: reservas vigentes, ya presentes y asistencia cerrada.
-    reservas_count, marcados_count, marcadas = _contadores_de_clases(db, ids)
+    reservas_count, marcados_count, marcadas, pendientes_count = _contadores_de_clases(db, ids)
 
     # El HECHO de la tarjeta "Personas con asistencia marcada en el mes": quién quedó con
     # `asistio = True` aunque su reserva se haya CANCELADO después (check-in por QR y luego
@@ -351,6 +362,7 @@ def historial_mes(
                 "cupo_original": c.cupo_original,
                 "reservas_count": reservas_count.get(c.id, 0),
                 "marcados_count": marcados_count.get(c.id, 0),
+                "pendientes_count": pendientes_count.get(c.id, 0),
                 # Presentes que quedaron marcados aunque la reserva se cancelara después (el
                 # hecho de la tarjeta del mes; ver el comentario de arriba y el docstring).
                 "asistieron_count": asistieron_count.get(c.id, 0),
@@ -431,6 +443,13 @@ def alumnos_clase(
                 "asistencia_marcada_por_nombre": (
                     nombres.get(r.asistencia_marcada_por, f"Usuario #{r.asistencia_marcada_por}")
                     if r.asistencia_marcada_por is not None else None
+                ),
+                # Vía y hora de la marca: la pantalla Asistencia distingue el QR (no
+                # editable) de una marca manual y muestra "QR HH:MM". `None` = sin marcar.
+                "asistencia_via": r.asistencia_via,
+                "asistencia_marcada_at": (
+                    r.asistencia_marcada_at.isoformat()
+                    if r.asistencia_marcada_at is not None else None
                 ),
             }
             for r in reservas
@@ -523,6 +542,123 @@ def confirmar_asistencia(
         "clase_id": clase_id,
         "confirmados": len(body.asistencias),
         "via": via,
+    }
+
+
+# ── Admin: deshacer una marca MANUAL (mismo día, nunca QR) ────────────────────
+@router.post("/reservas/{reserva_id}/desmarcar")
+def desmarcar_asistencia(
+    reserva_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Quita una asistencia marcada a mano por el admin/coach (solo HOY, Chile).
+
+    Seguridad y alcance:
+      * SOLO rol admin (`get_current_admin`): un coach o un alumno reciben 403.
+      * la reserva se busca con el `tenant_id` del token: otro box recibe 404.
+      * la clase tiene que ser de HOY (misma ventana que marcar/corregir).
+      * NUNCA se deshace una marca por QR (`qr_alumno`) ni la presencia sin cargo
+        (`sin_cargo`): ver `services/asistencia_reglas.py`.
+
+    Reversión EXACTA: `asistio = False` y se limpian `asistencia_marcada_por/at/via`,
+    que es el estado "sin marcar". NO toca `tokens_gastados`, `estado` ni el aforo:
+    marcar asistencia tampoco los toca (el crédito se descuenta al RESERVAR), así que
+    deshacer no devuelve ni cobra nada. Deja una fila de auditoría con la marca previa
+    y programa el recálculo de churn, igual que el marcado. Idempotente: repetir el
+    llamado con la reserva ya desmarcada responde 200 con `desmarcada: false`.
+    """
+    tenant_id = current_user["tenant_id"]
+    rol = current_user.get("rol", "")
+
+    reserva = (db.query(Reserva)
+               .filter(Reserva.id == reserva_id, Reserva.tenant_id == tenant_id)
+               .with_for_update()
+               .first())
+    if not reserva:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reserva no encontrada")
+
+    clase = db.query(Clase).filter(
+        Clase.id == reserva.clase_id,
+        Clase.tenant_id == tenant_id,
+    ).first()
+    if not clase:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Clase no encontrada")
+
+    # Idempotencia ANTES de validar la vía: repetir el deshacer no debe dar 409.
+    if reserva.asistencia_marcada_at is None and not reserva.asistio:
+        return {
+            "reserva_id": reserva.id,
+            "clase_id": reserva.clase_id,
+            "alumno_id": reserva.alumno_id,
+            "asistio": False,
+            "desmarcada": False,
+            "via_previa": reserva.asistencia_via,
+        }
+
+    es_hoy = clase.fecha == hoy_santiago()
+    if not es_hoy:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="La asistencia solo se puede deshacer el mismo día de la clase "
+                   "(hasta las 23:59 hora de Chile).")
+
+    permitido, motivo = puede_desmarcar(
+        via=reserva.asistencia_via, es_hoy=es_hoy, rol=rol)
+    if not permitido:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=motivo)
+
+    via_previa = reserva.asistencia_via
+    marcada_por_previa = reserva.asistencia_marcada_por
+    marcada_at_previa = reserva.asistencia_marcada_at
+    alumno_id = reserva.alumno_id
+    clase_id = reserva.clase_id
+
+    reserva.asistio = False
+    reserva.asistencia_marcada_por = None
+    reserva.asistencia_marcada_at = None
+    reserva.asistencia_via = None
+    db.commit()
+
+    # Trazabilidad: borrar la marca es una acción sensible; la fila de auditoría
+    # conserva quién la había puesto y por qué vía (best-effort, no corta).
+    registrar_auditoria(
+        db,
+        tenant_id=tenant_id,
+        usuario_id=current_user["usuario_id"],
+        accion="DELETE",
+        entidad="asistencia",
+        entidad_id=reserva.id,
+        detalle={
+            "reserva_id": reserva.id,
+            "clase_id": clase_id,
+            "alumno_id": alumno_id,
+            "via_previa": via_previa,
+            "marcada_por_previa": marcada_por_previa,
+            "marcada_at_previa": (
+                marcada_at_previa.isoformat()
+                if marcada_at_previa is not None else None
+            ),
+            "desmarcada_por_rol": rol,
+        },
+    )
+
+    # La asistencia cambió -> el churn del alumno se recalcula en segundo plano.
+    churn_service.programar_recalculo(background_tasks, tenant_id, alumno_id)
+
+    return {
+        "reserva_id": reserva.id,
+        "clase_id": clase_id,
+        "alumno_id": alumno_id,
+        "asistio": False,
+        "desmarcada": True,
+        "via_previa": via_previa,
     }
 
 

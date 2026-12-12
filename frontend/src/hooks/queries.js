@@ -68,10 +68,8 @@ export const claves = {
     alumnosConvertidos: (anio, mes) => ['admin', 'alumnos-convertidos', anio, mes],
     alumnosEnRiesgo: (tenantId) => ['fidelizacion', 'tenant', tenantId, 'en-riesgo'],
     vencimientosInminentes: (tenantId) => ['fidelizacion', 'tenant', tenantId, 'vencimientos'],
-    clasesHoy: ['asistencia', 'clases-hoy'],
-    // Misma consulta del backend, pero SIN el filtro de `requiere_coach` que aplica la
-    // tarjeta del panel admin (`useClasesHoy`): clave propia para que cada pantalla
-    // reciba el dato que necesita sin pisarse.
+    // La consulta de clases del día para la pantalla Asistencia (todas las clases).
+    // La usan el Dashboard (contadores + alerta de coach) y /admin/asistencia.
     clasesAsistenciaHoy: ['asistencia', 'clases-hoy', 'todas'],
     // Detalle de UNA clase para marcar asistencia. Cuelga de `['asistencia']` para que
     // confirmar la asistencia refresque también la clase que está abierta.
@@ -543,23 +541,9 @@ export function useVencimientosInminentes(tenantId, diasUmbral = 5) {
     });
 }
 
-export function useClasesHoy({ autoRefrescoMs = 45_000 } = {}) {
-    return useQuery({
-        queryKey: claves.clasesHoy,
-        queryFn: async () => {
-            const res = await api.get('/api/v1/asistencia/clases-hoy');
-            // Sólo las clases que exigen coach: el filtro que aplicaba el Dashboard.
-            return (res.data || []).filter((c) => c.requiere_coach);
-        },
-        staleTime: 30_000,
-        refetchInterval: autoRefrescoMs || false,
-    });
-}
-
 // ── Asistencia del día (pestaña Asistencia: coach + admin) ───────────────────
-// La MISMA consulta del backend, pero con la lista pelada: la pestaña muestra todas las
-// clases del día de sus disciplinas. (El filtro de `requiere_coach` de `useClasesHoy` es
-// una decisión de la tarjeta del panel admin, no del dato.)
+// La MISMA consulta del backend, con la lista completa: la pestaña muestra todas las
+// clases del día de sus disciplinas y el panel admin las cuenta/agrupa.
 export function useClasesAsistenciaHoy({ autoRefrescoMs = 0 } = {}) {
     return useQuery({
         queryKey: claves.clasesAsistenciaHoy,
@@ -570,14 +554,15 @@ export function useClasesAsistenciaHoy({ autoRefrescoMs = 0 } = {}) {
 }
 
 // Detalle de una clase: sus reservas y si la asistencia ya fue marcada.
-export function useAlumnosDeClase(claseId) {
+// `enabled` permite pedirlo recién al desplegar la tarjeta (pantalla Asistencia nueva).
+export function useAlumnosDeClase(claseId, { enabled = true } = {}) {
     return useQuery({
         queryKey: claves.alumnosDeClase(claseId),
         queryFn: async () => (await api.get(
             `/api/v1/asistencia/clases/${claseId}/alumnos`,
         )).data || {},
         staleTime: 30_000,
-        enabled: Boolean(claseId),
+        enabled: Boolean(claseId) && enabled,
     });
 }
 
@@ -601,15 +586,108 @@ export function useHistorialAsistencia(anio, mes) {
     });
 }
 
+// Resumen de una clase a partir de sus filas: mismos números que el backend
+// (`marcados_count` / `pendientes_count`) para que el optimista no invente nada.
+function _resumenAsistencia(reservas = []) {
+    const marcados = reservas.filter((r) => r.asistio).length;
+    const pendientes = reservas.filter((r) => !r.asistencia_marcada_at).length;
+    return { marcados, pendientes, marcada: reservas.length > 0 && pendientes === 0 };
+}
+
+// Pinta el cambio en la caché del detalle y en la lista del día (contadores y badge).
+// Si el detalle no está cargado no toca la lista: el refetch reconcilia.
+function _aplicarCambioAsistencia(qc, { claseId, cambios, via, marcadaAt }) {
+    const porId = new Map(cambios.map((c) => [Number(c.reserva_id), Boolean(c.asistio)]));
+    let resumen = null;
+    qc.setQueryData(claves.alumnosDeClase(claseId), (previo) => {
+        if (!previo || !Array.isArray(previo.reservas)) return previo;
+        const reservas = previo.reservas.map((r) => {
+            const id = Number(r.reserva_id);
+            if (!porId.has(id)) return r;
+            const asistio = porId.get(id);
+            return {
+                ...r,
+                asistio,
+                asistencia_via: via,
+                asistencia_marcada_at: marcadaAt,
+                asistencia_marcada_por: asistio ? r.asistencia_marcada_por : null,
+                asistencia_marcada_por_nombre: asistio ? r.asistencia_marcada_por_nombre : null,
+            };
+        });
+        resumen = _resumenAsistencia(reservas);
+        return { ...previo, marcada: resumen.marcada, reservas };
+    });
+    if (!resumen) return;
+    qc.setQueriesData({ queryKey: ['asistencia', 'clases-hoy'] }, (lista) => {
+        if (!Array.isArray(lista)) return lista;
+        return lista.map((c) => (Number(c.id) === Number(claseId) ? {
+            ...c,
+            marcados_count: resumen.marcados,
+            pendientes_count: resumen.pendientes,
+            marcada: resumen.marcada,
+        } : c));
+    });
+}
+
 // Confirmar la asistencia de una clase: mueve la lista del día Y el detalle de la clase
 // (las dos viven bajo `['asistencia']`), así que el panel del admin ve lo mismo al toque.
+// Optimista: la fila y los contadores cambian antes de la respuesta; si falla, se
+// restauran las dos cachés y el `onSettled` reconcilia con el servidor.
 export function useConfirmarAsistenciaClase() {
     const qc = useQueryClient();
     return useMutation({
         mutationFn: ({ claseId, asistencias }) => api.post(
             `/api/v1/asistencia/clases/${claseId}/confirmar`, { asistencias },
         ).then((r) => r.data),
-        onSuccess: () => qc.invalidateQueries({ queryKey: ['asistencia'] }),
+        onMutate: async ({ claseId, asistencias }) => {
+            await qc.cancelQueries({ queryKey: ['asistencia'] });
+            const previo = qc.getQueryData(claves.alumnosDeClase(claseId));
+            const listas = qc.getQueriesData({ queryKey: ['asistencia', 'clases-hoy'] });
+            _aplicarCambioAsistencia(qc, {
+                claseId,
+                cambios: asistencias,
+                via: 'batch',
+                marcadaAt: new Date().toISOString(),
+            });
+            return { previo, listas, claseId };
+        },
+        onError: (_error, _variables, contexto) => {
+            if (contexto?.previo !== undefined) {
+                qc.setQueryData(claves.alumnosDeClase(contexto.claseId), contexto.previo);
+            }
+            (contexto?.listas || []).forEach(([key, data]) => qc.setQueryData(key, data));
+        },
+        onSettled: () => qc.invalidateQueries({ queryKey: ['asistencia'] }),
+    });
+}
+
+// Deshacer una marca MANUAL del staff (solo admin; el backend bloquea QR y walk-in).
+// Mismo optimismo que marcar: la fila vuelve a "sin marcar" y los contadores se mueven.
+export function useDesmarcarAsistenciaReserva() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ reservaId }) => api.post(
+            `/api/v1/asistencia/reservas/${reservaId}/desmarcar`,
+        ).then((r) => r.data),
+        onMutate: async ({ reservaId, claseId }) => {
+            await qc.cancelQueries({ queryKey: ['asistencia'] });
+            const previo = qc.getQueryData(claves.alumnosDeClase(claseId));
+            const listas = qc.getQueriesData({ queryKey: ['asistencia', 'clases-hoy'] });
+            _aplicarCambioAsistencia(qc, {
+                claseId,
+                cambios: [{ reserva_id: reservaId, asistio: false }],
+                via: null,
+                marcadaAt: null,
+            });
+            return { previo, listas, claseId };
+        },
+        onError: (_error, _variables, contexto) => {
+            if (contexto?.previo !== undefined) {
+                qc.setQueryData(claves.alumnosDeClase(contexto.claseId), contexto.previo);
+            }
+            (contexto?.listas || []).forEach(([key, data]) => qc.setQueryData(key, data));
+        },
+        onSettled: () => qc.invalidateQueries({ queryKey: ['asistencia'] }),
     });
 }
 

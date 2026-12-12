@@ -22,6 +22,7 @@
     "test:rotulo": "node scripts/test-rotulo-creditos.mjs",
     "test:franjas": "node scripts/test-franjas-asistencia.mjs",
     "test:asistencia-franjas": "node scripts/test-asistencia-franjas.mjs",
+    "test:asistencia-dia": "node scripts/test-asistencia-dia.mjs",
     "test:reloj-clases": "node scripts/test-reloj-clases.mjs",
     "test:cajon-coach": "node scripts/test-cajon-coach.mjs",
     "test:semana": "node scripts/test-semana-asistencia.mjs",

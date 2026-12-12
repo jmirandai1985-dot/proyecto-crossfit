@@ -1,36 +1,251 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import Layout from '../../components/Layout';
-import AsistenciaClases from '../../components/AsistenciaClases';
+import ModalAgregarSinReserva from '../../components/ModalAgregarSinReserva';
+import Toast from '../../components/Toast';
+import FiltroDisciplinas from '../../components/asistencia/FiltroDisciplinas';
+import ContadoresAsistencia from '../../components/asistencia/ContadoresAsistencia';
+import TarjetaClaseAsistencia from '../../components/asistencia/TarjetaClaseAsistencia';
+import {
+    useClasesAsistenciaHoy, useConfirmarAsistenciaClase, useDesmarcarAsistenciaReserva,
+} from '../../hooks/queries';
+import {
+    TODAS, contadoresDeClases, disciplinasDeClases, filtrarPorDisciplina, tituloFecha,
+} from '../../utils/asistenciaDia';
+
+const AVISO_MS = 3200;
+
+const mensajeDeError = (error, porDefecto) => (
+    error?.response?.data?.detail || porDefecto
+);
 
 /**
- * Página "Asistencia" del panel de Administración.
+ * Pantalla única de Asistencia del día (admin).
  *
- * Permite al admin marcar la asistencia de CUALQUIER clase del día (sin
- * restricción de disciplina asignada) cubriendo el caso en que el coach
- * asignado no está presente. Reutiliza el componente compartido
- * AsistenciaClases en variante oscura (consistente con el resto del panel).
- * El backend ya distingue por rol (admin ve todas las clases y registra la
- * marca con via="admin").
+ * Reemplaza la mezcla anterior: acá se ve quién reservó, quién llegó (QR o marca
+ * manual) y quién sigue sin marcar, por disciplina y por clase, sin abrir modales
+ * para marcar. "Todos asistieron" y "deshacer" usan los endpoints existentes
+ * (`POST /asistencia/clases/{id}/confirmar` y `POST /asistencia/reservas/{id}/desmarcar`).
  *
- * El HISTORIAL DE ASISTENCIA ya NO vive acá: es su propia pestaña del menú
- * (`/admin/historial`), igual que la sub-pestaña `?tab=historial` del coach.
- * Marcar y revisar el mes son dos tareas distintas; apiladas, en el teléfono el
- * historial quedaba al final de una pantalla larga. El componente compartido
- * (`components/HistorialAsistencia.jsx`) es el mismo en los dos roles.
- *
- * `permitirFiltroDisciplina` suma el selector "Disciplina" sobre las clases del día. El
- * coach sigue montando el componente sin la prop: su pantalla no cambia.
- *
- * `permitirSinReserva` suma el botón "+ Agregar alumno sin reserva" dentro del detalle de
- * la clase (el walk-in). Lo usa el coach desde su pestaña Asistencia; el admin lo monta
- * igual porque el backend ya lo autoriza (`GET /clases/{id}/elegibles` y
- * `POST /clases/{id}/sin-reserva` aceptan rol admin: `get_current_coach` incluye
- * coach/administrador y el candado de alcance no aplica al admin).
+ * Refresco: 45 s solo con la pestaña visible (React Query pausa el intervalo cuando
+ * la ventana queda en segundo plano). Marcar/deshacer es optimista en `queries.js`.
  */
 const AdminAsistencia = () => {
+    const clasesQ = useClasesAsistenciaHoy({ autoRefrescoMs: 45_000 });
+    const confirmar = useConfirmarAsistenciaClase();
+    const desmarcar = useDesmarcarAsistenciaReserva();
+
+    const [disciplina, setDisciplina] = useState(TODAS);
+    const [abiertas, setAbiertas] = useState({});
+    // { tipo: 'reserva'|'todos', claseId, reservaId? } de la acción en vuelo.
+    const [ocupado, setOcupado] = useState(null);
+    const [toast, setToast] = useState(null);
+    const [selectorAbierto, setSelectorAbierto] = useState(false);
+    const [claseSinReservaId, setClaseSinReservaId] = useState('');
+    const [modalSinReserva, setModalSinReserva] = useState(false);
+
+    const clases = useMemo(() => clasesQ.data || [], [clasesQ.data]);
+    const disciplinas = useMemo(() => disciplinasDeClases(clases), [clases]);
+    // Se deriva en el render (sin efecto): si la disciplina elegida ya no tiene clases
+    // hoy, se muestra "Todas" y no queda un filtro fantasma.
+    const disciplinaEfectiva = useMemo(() => (
+        disciplina === TODAS || disciplinas.some((d) => String(d.id) === String(disciplina))
+            ? disciplina : TODAS
+    ), [disciplina, disciplinas]);
+    const visibles = useMemo(
+        () => filtrarPorDisciplina(clases, disciplinaEfectiva), [clases, disciplinaEfectiva],
+    );
+    const contadores = useMemo(() => contadoresDeClases(visibles), [visibles]);
+
+    const avisar = (texto) => {
+        setToast(texto);
+        window.setTimeout(() => setToast(null), AVISO_MS);
+    };
+
+    const alternarClase = (claseId) => setAbiertas((previo) => ({
+        ...previo, [claseId]: !previo[claseId],
+    }));
+
+    const marcar = async (reserva, clase) => {
+        setOcupado({ tipo: 'reserva', claseId: clase.id, reservaId: reserva.reserva_id });
+        try {
+            await confirmar.mutateAsync({
+                claseId: clase.id,
+                asistencias: [{ reserva_id: Number(reserva.reserva_id), asistio: true }],
+            });
+            avisar(`${reserva.nombre} quedó como presente.`);
+        } catch (error) {
+            avisar(mensajeDeError(error, 'No pudimos marcar la asistencia.'));
+        } finally {
+            setOcupado(null);
+        }
+    };
+
+    const deshacer = async (reserva, clase) => {
+        if (!window.confirm(`¿Deshacer la asistencia de ${reserva.nombre}?`)) return;
+        setOcupado({ tipo: 'reserva', claseId: clase.id, reservaId: reserva.reserva_id });
+        try {
+            await desmarcar.mutateAsync({ reservaId: reserva.reserva_id, claseId: clase.id });
+            avisar(`Se deshizo la asistencia de ${reserva.nombre}.`);
+        } catch (error) {
+            avisar(mensajeDeError(error, 'No pudimos deshacer la asistencia.'));
+        } finally {
+            setOcupado(null);
+        }
+    };
+
+    const todosAsistieron = async (reservaIds, clase) => {
+        if (!reservaIds.length) return;
+        setOcupado({ tipo: 'todos', claseId: clase.id });
+        try {
+            await confirmar.mutateAsync({
+                claseId: clase.id,
+                asistencias: reservaIds.map((id) => ({ reserva_id: Number(id), asistio: true })),
+            });
+            avisar(`${reservaIds.length} alumno(s) marcados como presentes.`);
+        } catch (error) {
+            avisar(mensajeDeError(error, 'No pudimos marcar a todos los alumnos.'));
+        } finally {
+            setOcupado(null);
+        }
+    };
+
+    const abrirSinReserva = () => {
+        if (clases.length === 0) return;
+        if (clases.length === 1) {
+            setClaseSinReservaId(String(clases[0].id));
+            setModalSinReserva(true);
+            return;
+        }
+        setClaseSinReservaId(String(clases[0].id));
+        setSelectorAbierto(true);
+    };
+
+    const claseSinReserva = clases.find((c) => String(c.id) === String(claseSinReservaId)) || null;
+    const cargando = clasesQ.isPending;
+    const error = clasesQ.isError
+        ? mensajeDeError(clasesQ.error, 'No pudimos cargar las clases de hoy.')
+        : null;
+
     return (
         <Layout>
-            <AsistenciaClases variant="dark" permitirFiltroDisciplina permitirSinReserva />
+            <div className="mx-auto max-w-3xl space-y-4 px-4 py-5 sm:px-6" data-testid="asistencia-hoy">
+                <header>
+                    <h1 className="text-2xl font-extrabold text-zinc-100">Asistencia de hoy</h1>
+                    <p className="mt-0.5 text-[13px] capitalize text-zinc-400">{tituloFecha()}</p>
+                </header>
+
+                {error && (
+                    <div className="rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                        {error}
+                    </div>
+                )}
+
+                {cargando ? (
+                    <div className="flex justify-center py-16">
+                        <div className="h-9 w-9 animate-spin rounded-full border-4 border-orange-500 border-t-transparent" />
+                    </div>
+                ) : (
+                    <>
+                        <FiltroDisciplinas
+                            disciplinas={disciplinas}
+                            valor={disciplinaEfectiva}
+                            onChange={setDisciplina}
+                        />
+                        <ContadoresAsistencia {...contadores} />
+
+                        {clases.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400">
+                                No hay clases hoy.
+                            </p>
+                        ) : visibles.length === 0 ? (
+                            <p className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400">
+                                No hay clases de esta disciplina hoy.
+                            </p>
+                        ) : (
+                            <div className="space-y-3">
+                                {visibles.map((clase) => (
+                                    <TarjetaClaseAsistencia
+                                        key={clase.id}
+                                        clase={clase}
+                                        abierta={Boolean(abiertas[clase.id])}
+                                        onToggle={() => alternarClase(clase.id)}
+                                        onMarcar={marcar}
+                                        onDeshacer={deshacer}
+                                        onTodos={(ids) => todosAsistieron(ids, clase)}
+                                        ocupadoReservaId={ocupado?.tipo === 'reserva'
+                                            && ocupado?.claseId === clase.id
+                                            ? ocupado?.reservaId : null}
+                                        marcandoTodos={ocupado?.tipo === 'todos'
+                                            && ocupado?.claseId === clase.id}
+                                    />
+                                ))}
+                            </div>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={abrirSinReserva}
+                            disabled={clases.length === 0}
+                            data-testid="agregar-sin-reserva"
+                            className="flex min-h-12 w-full items-center justify-center rounded-2xl border-2 border-dashed border-zinc-700 px-4 text-sm font-bold text-amber-200 transition-colors hover:border-amber-500/60 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            + Agregar alumno sin reserva
+                        </button>
+                    </>
+                )}
+            </div>
+
+
+            {selectorAbierto && (
+                <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+                    role="dialog" aria-modal="true" aria-label="Elegir clase"
+                    onClick={() => setSelectorAbierto(false)}>
+                    <div className="w-full rounded-t-2xl border border-zinc-800 bg-zinc-900 p-5 sm:max-w-md sm:rounded-2xl"
+                        onClick={(evento) => evento.stopPropagation()}>
+                        <h2 className="text-base font-extrabold text-zinc-100">¿A qué clase lo agregas?</h2>
+                        <label className="mt-4 block text-[12px] text-zinc-400" htmlFor="clase-sin-reserva">
+                            Clase de hoy
+                        </label>
+                        <select
+                            id="clase-sin-reserva"
+                            value={claseSinReservaId}
+                            onChange={(evento) => setClaseSinReservaId(evento.target.value)}
+                            className="mt-1.5 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 focus:border-orange-500 focus:outline-none"
+                        >
+                            {clases.map((clase) => (
+                                <option key={clase.id} value={clase.id}>
+                                    {String(clase.hora_inicio || '').slice(0, 5)} · {clase.disciplina_nombre}
+                                </option>
+                            ))}
+                        </select>
+                        <div className="mt-5 flex gap-2">
+                            <button type="button" onClick={() => setSelectorAbierto(false)}
+                                className="min-h-11 flex-1 rounded-xl border border-zinc-700 bg-zinc-900 text-sm font-semibold text-zinc-200">
+                                Cancelar
+                            </button>
+                            <button type="button"
+                                onClick={() => { setSelectorAbierto(false); setModalSinReserva(true); }}
+                                disabled={!claseSinReserva}
+                                className="min-h-11 flex-1 rounded-xl bg-orange-500 text-sm font-bold text-white disabled:opacity-40">
+                                Continuar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {modalSinReserva && claseSinReserva && (
+                <ModalAgregarSinReserva
+                    clase={claseSinReserva}
+                    onCerrar={() => setModalSinReserva(false)}
+                    onAgregado={(alumno) => {
+                        setModalSinReserva(false);
+                        avisar(alumno.mensaje || 'Alumno agregado a la clase.');
+                    }}
+                />
+            )}
+
+            <Toast texto={toast} />
         </Layout>
     );
 };

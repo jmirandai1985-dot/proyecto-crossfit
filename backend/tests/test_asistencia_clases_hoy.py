@@ -23,49 +23,35 @@ QUÉ SE PRUEBA (integración real contra la API del branch TEST):
   4. los contadores de la fila son reales (`reservas_count` / `marcados_count` = reservas
      con `asistio = true`) y las reservas canceladas no cuentan.
 
-⚠️ INTEGRACIÓN: requiere la API corriendo contra el branch TEST (`run_tests.bat`) y BORRA
-todo lo que crea (clases y reservas de prueba). Mismo patrón que
-`test_clases_coach_alcance.py`.
+⚠️ INTEGRACIÓN REAL: llama por HTTP a la API local y usa la rama de prueba de Neon.
+El escenario es AUTOSUFICIENTE: crea su coach, disciplina, horario (con el día de semana
+de HOY), clases, alumnos y reservas con un marcador único, y los borra en el teardown por
+los IDs creados. No usa ids fijos ni horarios reales del box (evita
+`uq_clases_horario_base_fecha`), así que pasa cualquier día de la semana.
+
+Cómo levantar la API local en modo test (BD apuntando a la rama de prueba):
+    cd backend
+    $env:ENVIRONMENT='test'
+    $env:EMAIL_MODO='noop'
+    py -3.12 -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+Cómo correr este archivo:
+    cd backend
+    $env:BOX_TEST_BASE='http://localhost:8000/api/v1'
+    py -3.12 -m pytest tests/test_asistencia_clases_hoy.py -q -rs
 """
-from datetime import timedelta
+from datetime import time, timedelta
+from types import SimpleNamespace
 
 import pytest
 import requests
-from sqlalchemy import text
 
 from app.core.security import create_access_token
-from app.db.database import engine
 from app.utils.santiago import ahora_santiago, hoy_santiago
-from tests.conftest import BASE, TENANT_ID
+from tests.asistencia_factory import EscenarioAsistencia
+from tests.conftest import BASE
 
 HOY = hoy_santiago()
-
-
-def _one(sql, **params):
-    """SELECT: conexión de sólo lectura (no escribe nada)."""
-    with engine.connect() as c:
-        return c.execute(text(sql), params).first()
-
-
-def _exec(sql, **params):
-    """INSERT/UPDATE/DELETE: abre Y COMMITEA la transacción."""
-    with engine.begin() as c:
-        return c.execute(text(sql), params)
-
-
-def _one_commit(sql, **params):
-    """INSERT ... RETURNING: como `_one`, pero COMMITEANDO la fila.
-
-    ⚠️ Para escribir NO sirve `_one`: `engine.connect()` sin commit hace ROLLBACK al
-    cerrar, así que la clase creada no existiría para la API (que usa otra conexión).
-    """
-    c = engine.connect()
-    try:
-        fila = c.execute(text(sql), params).first()
-        c.commit()
-        return fila
-    finally:
-        c.close()
 
 
 def _token(row, rol="coach"):
@@ -77,57 +63,41 @@ def _token(row, rol="coach"):
     })}
 
 
-def _coach_activo():
-    return _one("SELECT id, tenant_id, correo, nombre FROM usuarios "
-                "WHERE tenant_id = :t AND rol::text = 'coach' AND estado = 'activo' "
-                "ORDER BY id LIMIT 1", t=TENANT_ID)
+@pytest.fixture(scope="session", autouse=True)
+def api_test_disponible():
+    """La API local tiene que existir y estar en TEST; si no, se salta con el motivo."""
+    raiz = BASE.replace("/api/v1", "")
+    try:
+        respuesta = requests.get(f"{raiz}/debug/db-url", timeout=3)
+    except requests.RequestException as error:
+        pytest.skip(
+            "La API local no responde en "
+            f"{BASE}. Levantala con ENVIRONMENT=test y EMAIL_MODO=noop "
+            f"(detalle: {error.__class__.__name__})")
+    if respuesta.status_code != 200:
+        pytest.skip(
+            "La API local no está en ENVIRONMENT=test: /debug/db-url devolvió "
+            f"{respuesta.status_code}. No se ejecutan tests contra otra base.")
+    datos = respuesta.json()
+    if not datos.get("is_safe"):
+        pytest.skip(
+            "La API local no está conectada a la rama de prueba "
+            f"({datos.get('branch', 'sin branch')}).")
 
 
-def _disc_ajena_a(coach_id):
-    """Disciplina del box que ese coach NO dicta y que SÍ tiene horarios cargados."""
-    return _one(
-        "SELECT d.id, d.nombre FROM disciplinas d "
-        "WHERE d.tenant_id = :t AND d.activo = true "
-        "AND NOT EXISTS (SELECT 1 FROM coach_disciplinas cd WHERE cd.coach_id = :c "
-        "                AND cd.disciplina_id = d.id AND cd.activo = true) "
-        "AND EXISTS (SELECT 1 FROM horarios h WHERE h.disciplina_id = d.id AND h.activo) "
-        "ORDER BY d.id LIMIT 1", t=TENANT_ID, c=coach_id)
-
-
-def _horario_de(disciplina_id):
-    return _one(
-        "SELECT id, disciplina_id, hora_inicio, hora_fin, cupo_maximo FROM horarios "
-        "WHERE tenant_id = :t AND disciplina_id = :d AND activo ORDER BY id LIMIT 1",
-        t=TENANT_ID, d=disciplina_id)
-
-
-def _disciplina_con_horarios_del_coach(coach_id):
-    """Disciplina que dicta ese coach y que tiene horarios cargados (para crear clases)."""
-    fila = _one(
-        "SELECT cd.disciplina_id FROM coach_disciplinas cd "
-        "JOIN horarios h ON h.disciplina_id = cd.disciplina_id AND h.activo "
-        "WHERE cd.coach_id = :c AND cd.activo AND cd.tenant_id = :t "
-        "ORDER BY cd.disciplina_id LIMIT 1", c=coach_id, t=TENANT_ID)
-    return fila.disciplina_id if fila else None
-
-
-def _crear_clase(fecha, horario, coach_id=None, hora_inicio=None, hora_fin=None):
-    """Clase de prueba. `hora_inicio`/`hora_fin` permiten fijar una hora del día."""
-    fila = _one_commit(
-        "INSERT INTO clases (tenant_id, horario_base_id, disciplina_id, coach_id, fecha, "
-        "hora_inicio, hora_fin, cupo_maximo, cupo_original, asistentes_confirmados, cancelada) "
-        "VALUES (:t, :h, :d, :co, :f, :hi, :hf, :c, :c, 0, false) RETURNING id",
-        t=TENANT_ID, h=horario.id, d=horario.disciplina_id, co=coach_id, f=fecha,
-        hi=hora_inicio or horario.hora_inicio, hf=hora_fin or horario.hora_fin,
-        c=horario.cupo_maximo)
-    return fila.id
-
-
-def _borrar(ids):
-    """Borra las clases de prueba y sus reservas (por si algún caso dejó alguna)."""
-    for clase_id in ids:
-        _exec("DELETE FROM reservas WHERE clase_id = :id", id=clase_id)
-        _exec("DELETE FROM clases WHERE id = :id", id=clase_id)
+@pytest.fixture()
+def escenario():
+    """Coach, disciplina y horario PROPIOS (día de semana de HOY). Limpieza por IDs."""
+    e = EscenarioAsistencia()
+    try:
+        coach = e.usuario("coach")
+        disciplina = e.disciplina(requiere_coach=True)
+        horario = e.horario(disciplina.id, HOY, time(10, 0), time(11, 0))
+        yield SimpleNamespace(
+            e=e, coach=coach, disciplina=disciplina, horario=horario,
+        )
+    finally:
+        e.limpiar()
 
 
 def _get(headers, ruta, **params):
@@ -150,191 +120,139 @@ def _ids_por_mis_clases(headers, coach_id):
 
 
 def _horas_de_prueba():
-    """(pasada, en_curso_inicio, en_curso_fin) — o None si el reloj del box lo impide.
+    """(pasada, en_curso_inicio, en_curso_fin) DENTRO del mismo día chileno.
 
-    Con "ahora" a menos de 90 minutos de la medianoche la clase "pasada" cae en el día
-    anterior, así que el test se saltea: preferimos no afirmar algo que no es cierto.
+    No se salta por el reloj: si el proceso corre cerca de medianoche, las horas se
+    recortan al día actual (00:00 / 23:59:59), de modo que una clase siga siendo
+    'realizada' y otra 'en_curso' sin cruzar de fecha.
     """
     ahora = ahora_santiago()
-    # `ahora - 90 min` cruza la medianoche antes de las 01:30: a las 00:40 daría 23:10,
-    # una hora de HOY que todavía no ocurrió (antes sólo se cubría 00:00–00:29).
-    if (ahora - timedelta(minutes=90)).date() != ahora.date():
-        return None
-    if ahora.hour == 23 and ahora.minute > 30:
-        return None
-    return ((ahora - timedelta(minutes=90)).time(),
-            (ahora - timedelta(minutes=20)).time(),
-            (ahora + timedelta(minutes=20)).time())
+    inicio_dia = ahora.replace(hour=0, minute=0, second=0, microsecond=0)
+    fin_dia = ahora.replace(hour=23, minute=59, second=59, microsecond=999999)
+    pasada = max(ahora - timedelta(minutes=90), inicio_dia)
+    curso_ini = max(ahora - timedelta(minutes=20), inicio_dia)
+    curso_fin = min(ahora + timedelta(minutes=20), fin_dia)
+    return pasada.time(), curso_ini.time(), curso_fin.time()
+
+
 
 
 # ── 1. Todo el día del coach (pasadas, en curso y futuras) ─────────────────────────────
-def test_el_coach_ve_todo_su_dia_no_solo_lo_que_resta():
+def test_el_coach_ve_todo_su_dia_no_solo_lo_que_resta(escenario):
     """La clase de la mañana sigue ahí a la tarde; la que está en curso, también."""
-    coach = _coach_activo()
-    if not coach:
-        pytest.skip("Hace falta un coach activo en TEST")
     horas = _horas_de_prueba()
-    if horas is None:
-        pytest.skip("El reloj del box está a <90 min de la medianoche: la 'pasada' cae en el día anterior")
     pasada, curso_ini, curso_fin = horas
-    disc_id = _disciplina_con_horarios_del_coach(coach.id)
-    coach_horario = _horario_de(disc_id) if disc_id else None
-    if not coach_horario:
-        pytest.skip("El coach no tiene disciplinas con horarios cargados en TEST")
+    coach = escenario.coach
 
     # Las dos son SUYAS por la vía 1 (`clases.coach_id`), que no depende de sus disciplinas.
-    mia_pasada = _crear_clase(HOY, coach_horario, coach_id=coach.id, hora_inicio=pasada,
-                              hora_fin=pasada)
-    mia_en_curso = _crear_clase(HOY, coach_horario, coach_id=coach.id, hora_inicio=curso_ini,
-                                hora_fin=curso_fin)
-    try:
-        filas = {c["id"]: c for c in _get(_token(coach), "/asistencia/clases-hoy")}
-        assert mia_pasada in filas, (
-            "la clase de HOY ya PASADA no vino en /asistencia/clases-hoy: el endpoint "
-            "volvió a recortar por `hora_inicio >= ahora`")
-        assert mia_en_curso in filas, (
-            "la clase EN CURSO no vino en /asistencia/clases-hoy (hora_inicio < ahora)")
-        assert filas[mia_pasada]["estado"] == "realizada", (
-            f"la clase de {pasada} debería estar 'realizada', vino "
-            f"{filas[mia_pasada]['estado']!r}")
-        assert filas[mia_en_curso]["estado"] == "en_curso", (
-            f"la clase de {curso_ini} debería estar 'en_curso', vino "
-            f"{filas[mia_en_curso]['estado']!r}")
-        # El contador que alimenta la fila del mockup viaja SIEMPRE (aunque sea 0).
-        assert filas[mia_pasada]["marcados_count"] == 0, (
-            "una clase sin reservas marcadas debe traer marcados_count = 0")
-    finally:
-        _borrar([mia_pasada, mia_en_curso])
+    # Horarios PROPIOS distintos: `(horario_base_id, fecha)` es UNIQUE.
+    horario_pasada = escenario.e.horario(
+        escenario.disciplina.id, HOY, pasada, pasada)
+    horario_curso = escenario.e.horario(
+        escenario.disciplina.id, HOY, curso_ini, curso_fin)
+    mia_pasada = escenario.e.clase(
+        horario_pasada, HOY, hora_inicio=pasada, hora_fin=pasada,
+        coach_id=coach.id)
+    mia_en_curso = escenario.e.clase(
+        horario_curso, HOY, hora_inicio=curso_ini, hora_fin=curso_fin,
+        coach_id=coach.id)
+
+    filas = {c["id"]: c for c in _get(_token(coach), "/asistencia/clases-hoy")}
+    assert mia_pasada.id in filas, (
+        "la clase de HOY ya PASADA no vino en /asistencia/clases-hoy: el endpoint "
+        "volvió a recortar por `hora_inicio >= ahora`")
+    assert mia_en_curso.id in filas, (
+        "la clase EN CURSO no vino en /asistencia/clases-hoy (hora_inicio < ahora)")
+    assert filas[mia_pasada.id]["estado"] == "realizada", (
+        f"la clase de {pasada} debería estar 'realizada', vino "
+        f"{filas[mia_pasada.id]['estado']!r}")
+    assert filas[mia_en_curso.id]["estado"] == "en_curso", (
+        f"la clase de {curso_ini} debería estar 'en_curso', vino "
+        f"{filas[mia_en_curso.id]['estado']!r}")
+    # El contador que alimenta la fila del mockup viaja SIEMPRE (aunque sea 0).
+    assert filas[mia_pasada.id]["marcados_count"] == 0, (
+        "una clase sin reservas marcadas debe traer marcados_count = 0")
 
 
 # ── 2. Clase asignada de OTRA disciplina: se ve Y se puede abrir/marcar ────────────────
-def test_la_clase_asignada_de_otra_disciplina_se_ve_y_se_puede_marcar():
+def test_la_clase_asignada_de_otra_disciplina_se_ve_y_se_puede_marcar(escenario):
     """El caso de PROD: la clase que el admin le asignó no es de sus disciplinas."""
-    coach = _coach_activo()
-    if not coach:
-        pytest.skip("Hace falta un coach activo en TEST")
-    disc = _disc_ajena_a(coach.id)
-    if not disc:
-        pytest.skip("Hace falta una disciplina del box que ese coach no dicte")
-    horario = _horario_de(disc.id)
-    if not horario:
-        pytest.skip("Esa disciplina no tiene horarios cargados en TEST")
-
-    mia = _crear_clase(HOY, horario, coach_id=coach.id)     # asignada a él
-    del_box = _crear_clase(HOY, horario)                    # misma disciplina, sin coach
+    coach = escenario.coach
+    mia = escenario.e.clase(escenario.horario, HOY, coach_id=coach.id)
+    horario_box = escenario.e.horario(
+        escenario.disciplina.id, HOY, time(12, 0), time(13, 0))
+    del_box = escenario.e.clase(horario_box, HOY)
     headers = _token(coach)
-    try:
-        ids = _ids_por_asistencia(headers)
-        assert mia in ids, (
-            "la clase ASIGNADA al coach no vino en /asistencia/clases-hoy: el filtro volvió "
-            "a mirar sólo sus disciplinas (el bug de PROD)")
-        assert del_box not in ids, (
-            "el coach ve una clase del box que no es suya (misma disciplina, sin coach)")
 
-        # Y el candado de la pestaña tiene que dejar abrir/marcar lo MISMO que muestra.
-        r_mia = requests.get(f"{BASE}/asistencia/clases/{mia}/alumnos",
-                             headers=headers, timeout=20)
-        assert r_mia.status_code == 200, (
-            f"el coach no puede abrir la clase que su propia pantalla le muestra: "
-            f"{r_mia.status_code} {r_mia.text[:200]}")
-        # El batch con una reserva que no es de esa clase da 400 (no 403): prueba de que el
-        # candado dejó pasar al coach. El 422 no sirve para esto: FastAPI valida el body
-        # ANTES del candado (una lista vacía no llega ni a ejecutar el endpoint).
-        r_confirmar = requests.post(
-            f"{BASE}/asistencia/clases/{mia}/confirmar",
-            json={"asistencias": [{"reserva_id": 999999999, "asistio": True}]},
-            headers=headers, timeout=20)
-        assert r_confirmar.status_code == 400, (
-            f"el candado del coach debía dejar pasar el batch (400 por reserva ajena) y dio "
-            f"{r_confirmar.status_code}: {r_confirmar.text[:200]}")
+    ids = _ids_por_asistencia(headers)
+    assert mia.id in ids, (
+        "la clase ASIGNADA al coach no vino en /asistencia/clases-hoy: el filtro volvió "
+        "a mirar sólo sus disciplinas (el bug de PROD)")
+    assert del_box.id not in ids, (
+        "el coach ve una clase del box que no es suya (misma disciplina, sin coach)")
 
-        r_ajena = requests.get(f"{BASE}/asistencia/clases/{del_box}/alumnos",
-                               headers=headers, timeout=20)
-        assert r_ajena.status_code == 403, (
-            f"una clase ajena DEBE seguir dando 403, dio {r_ajena.status_code}")
-    finally:
-        _borrar([mia, del_box])
+    # Y el candado de la pestaña tiene que dejar abrir/marcar lo MISMO que muestra.
+    r_mia = requests.get(f"{BASE}/asistencia/clases/{mia.id}/alumnos",
+                         headers=headers, timeout=20)
+    assert r_mia.status_code == 200, (
+        f"el coach no puede abrir la clase que su propia pantalla le muestra: "
+        f"{r_mia.status_code} {r_mia.text[:200]}")
+    # El batch con una reserva que no es de esa clase da 400 (no 403): prueba de que el
+    # candado dejó pasar al coach. El 422 no sirve para esto: FastAPI valida el body
+    # ANTES del candado (una lista vacía no llega ni a ejecutar el endpoint).
+    r_confirmar = requests.post(
+        f"{BASE}/asistencia/clases/{mia.id}/confirmar",
+        json={"asistencias": [{"reserva_id": 999999999, "asistio": True}]},
+        headers=headers, timeout=20)
+    assert r_confirmar.status_code == 400, (
+        f"el candado del coach debía dejar pasar el batch (400 por reserva ajena) y dio "
+        f"{r_confirmar.status_code}: {r_confirmar.text[:200]}")
+
+    r_ajena = requests.get(f"{BASE}/asistencia/clases/{del_box.id}/alumnos",
+                           headers=headers, timeout=20)
+    assert r_ajena.status_code == 403, (
+        f"una clase ajena DEBE seguir dando 403, dio {r_ajena.status_code}")
+
 
 
 # ── 3. Una sola definición de "mis clases" ────────────────────────────────────────────
-def test_la_pestana_y_mis_clases_devuelven_lo_mismo():
+def test_la_pestana_y_mis_clases_devuelven_lo_mismo(escenario):
     """`/asistencia/clases-hoy` y `/clases/?coach_id=` no pueden discrepar."""
-    coach = _coach_activo()
-    if not coach:
-        pytest.skip("Hace falta un coach activo en TEST")
-    disc_id = _disciplina_con_horarios_del_coach(coach.id)
-    horario = _horario_de(disc_id) if disc_id else None
-    if not horario:
-        pytest.skip("El coach no tiene disciplinas con horarios cargados en TEST")
-    # La clase que NO es suya tiene que ser de una disciplina que NO dicta (si fuera de su
-    # disciplina entraría por la vía 3 y el contraste no probaría nada).
-    ajena = _disc_ajena_a(coach.id)
-    horario_ajeno = _horario_de(ajena.id) if ajena else None
-    if not horario_ajeno:
-        pytest.skip("Hace falta una disciplina del box que ese coach no dicte, con horarios")
-
-    mia = _crear_clase(HOY, horario, coach_id=coach.id)
-    del_box = _crear_clase(HOY, horario_ajeno)
+    coach = escenario.coach
+    mia = escenario.e.clase(escenario.horario, HOY, coach_id=coach.id)
+    horario_box = escenario.e.horario(
+        escenario.disciplina.id, HOY, time(12, 0), time(13, 0))
+    del_box = escenario.e.clase(horario_box, HOY)   # misma disciplina, sin coach
     headers = _token(coach)
-    try:
-        de_la_pestana = _ids_por_asistencia(headers)
-        de_mis_clases = _ids_por_mis_clases(headers, coach.id)
-        assert de_la_pestana == de_mis_clases, (
-            "la pestaña Asistencia y `GET /clases/?coach_id=` dicen cosas distintas del "
-            f"mismo día: sólo en la pestaña {de_la_pestana - de_mis_clases}, sólo en "
-            f"mis-clases {de_mis_clases - de_la_pestana}")
-        assert mia in de_la_pestana and del_box not in de_la_pestana
-    finally:
-        _borrar([mia, del_box])
+
+    de_la_pestana = _ids_por_asistencia(headers)
+    de_mis_clases = _ids_por_mis_clases(headers, coach.id)
+    assert de_la_pestana == de_mis_clases, (
+        "la pestaña Asistencia y `GET /clases/?coach_id=` dicen cosas distintas del "
+        f"mismo día: sólo en la pestaña {de_la_pestana - de_mis_clases}, sólo en "
+        f"mis-clases {de_mis_clases - de_la_pestana}")
+    assert mia.id in de_la_pestana and del_box.id not in de_la_pestana
 
 
 # ── 4. Los contadores de la fila son reales ───────────────────────────────────────────
-def _alumnos_de_prueba(cantidad):
-    with engine.connect() as c:
-        return [r[0] for r in c.execute(text(
-            "SELECT id FROM usuarios WHERE tenant_id = :t AND rol::text = 'alumno' "
-            "AND activo = true ORDER BY id LIMIT :n"), {"t": TENANT_ID, "n": cantidad})]
-
-
-def _crear_reserva(clase_id, alumno_id, asistio, estado="confirmada"):
-    fila = _one_commit(
-        "INSERT INTO reservas (tenant_id, clase_id, alumno_id, asistio, tokens_gastados, "
-        "estado) VALUES (:t, :c, :a, :asis, 0, :e) RETURNING id",
-        t=TENANT_ID, c=clase_id, a=alumno_id, asis=asistio, e=estado)
-    return fila.id
-
-
-def test_los_contadores_de_la_clase_son_los_de_sus_reservas():
+def test_los_contadores_de_la_clase_son_los_de_sus_reservas(escenario):
     """`reservas_count` = reservas vigentes; `marcados_count` = las que ya están presentes."""
-    coach = _coach_activo()
-    if not coach:
-        pytest.skip("Hace falta un coach activo en TEST")
-    disc_id = _disciplina_con_horarios_del_coach(coach.id)
-    horario = _horario_de(disc_id) if disc_id else None
-    if not horario:
-        pytest.skip("El coach no tiene disciplinas con horarios cargados en TEST")
-    alumnos = _alumnos_de_prueba(3)
-    if len(alumnos) < 3:
-        pytest.skip("TEST necesita 3 alumnos activos")
+    coach = escenario.coach
+    alumnos = [escenario.e.usuario("alumno") for _ in range(3)]
+    mia = escenario.e.clase(escenario.horario, HOY, coach_id=coach.id)
 
-    mia = _crear_clase(HOY, horario, coach_id=coach.id)
-    try:
-        _crear_reserva(mia, alumnos[0], asistio=True)               # vino
-        _crear_reserva(mia, alumnos[1], asistio=True)               # vino
-        _crear_reserva(mia, alumnos[2], asistio=False)              # reservó y faltó
-        _crear_reserva(mia, alumnos[2], asistio=True, estado="cancelada")  # cancelada: no cuenta
+    escenario.e.reserva(mia.id, alumnos[0].id, asistio=True)     # vino
+    escenario.e.reserva(mia.id, alumnos[1].id, asistio=True)     # vino
+    escenario.e.reserva(mia.id, alumnos[2].id, asistio=False)    # reservó y faltó
+    escenario.e.reserva(mia.id, alumnos[2].id, asistio=True,
+                        estado="cancelada")                       # cancelada: no cuenta
 
-        fila = next((c for c in _get(_token(coach), "/asistencia/clases-hoy")
-                     if c["id"] == mia), None)
-        assert fila is not None, "la clase de prueba no vino en /asistencia/clases-hoy"
-        assert fila["reservas_count"] == 3, (
-            f"reservas_count debe contar las 3 vigentes (la cancelada queda fuera), "
-            f"dio {fila['reservas_count']}")
-        assert fila["marcados_count"] == 2, (
-            f"marcados_count debe contar las 2 que asistieron, dio {fila['marcados_count']}")
-    finally:
-        _borrar([mia])
-
-
-
+    fila = next((c for c in _get(_token(coach), "/asistencia/clases-hoy")
+                 if c["id"] == mia.id), None)
+    assert fila is not None, "la clase de prueba no vino en /asistencia/clases-hoy"
+    assert fila["reservas_count"] == 3, (
+        f"reservas_count debe contar las 3 vigentes (la cancelada queda fuera), "
+        f"dio {fila['reservas_count']}")
+    assert fila["marcados_count"] == 2, (
+        f"marcados_count debe contar las 2 que asistieron, dio {fila['marcados_count']}")
 

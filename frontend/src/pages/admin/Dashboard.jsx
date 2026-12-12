@@ -11,7 +11,7 @@ import { useAuth } from '../../context/AuthContext';
 // que el Inicio del alumno: en ≥768px esta pantalla queda EXACTAMENTE como hoy.
 import InicioMobileAdmin from './InicioMobileAdmin';
 import api from '../../services/api';
-import { horaChileStr, hoyChileStr } from '../../utils/fecha';
+import { hoyChileStr } from '../../utils/fecha';
 // Filtros del modal "Membresías del Mes": buscador por alumno, tipo de plan (con la
 // opción de sacar las pruebas) y orden por fecha. Lógica en JS puro y testeable.
 import {
@@ -19,11 +19,10 @@ import {
 } from '../../utils/membresiasMes';
 import AdminTarjetaAlumnosPrueba from '../../components/AdminTarjetaAlumnosPrueba';
 // La tarjeta "Ingresos del día (bruto)" abre el desglose de /kpis/desglose/* (KpiDesgloseModal).
-import GraficoClasesHoy from '../../components/dashboard/GraficoClasesHoy';
 // Paneles de las tarjetas de NEGOCIO y de OCUPACIÓN: se abren anclados a su
 // tarjeta (TarjetaConPanel), no debajo de la fila. Los datos los trae `useResumenAdmin`.
 import {
-    PanelAlumnosActivos, PanelAsistenciaHoy, PanelDetalle,
+    PanelAlumnosActivos,
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
@@ -45,7 +44,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 import { mensajeError } from '../../services/queryClient';
 import {
     useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
-    useClasesAsistenciaHoy, useClasesHoy, useCountPendientesActivacion,
+    useClasesAsistenciaHoy, useCountPendientesActivacion,
     useDesgloseAlumnos, useDesgloseIngresosMembresia,
     useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
@@ -70,30 +69,10 @@ const COLOR_CERTIFICADO = {
     rechazado: 'bg-red-900/60 text-red-200',
 };
 
-// Estilo de una clase del día (ocupación, color de barra, cupo ampliado y badge de estado).
-// Lo comparten la tarjeta y la sección "Clases de hoy": misma lectura para todas las filas.
-// El estado viene del backend (`clases_service.estado_clase`): realizada / en_curso / proxima.
-const ESTADO_CLASE_LABEL = {
-    realizada: 'Terminada',
-    en_curso: 'En curso',
-    proxima: 'Próxima',
-    cancelada: 'Cancelada',
-};
+// (La lista grande de "Clases de hoy" y su modal de alumnos se retiraron: la
+// asistencia se marca en /admin/asistencia. La alerta de coach vive como una línea
+// compacta más abajo, para no perderla.)
 
-const visualClaseHoy = (c) => {
-    // Migración 066: `cupo_maximo` NULL = sin tope (Musculación / Open Box).
-    // No hay % de ocupación: la fila muestra el conteo de reservas y "libre".
-    const sinTope = c.cupo_maximo === null || c.cupo_maximo === undefined;
-    const pct = sinTope ? null : Math.round((c.reservas_count || 0) / c.cupo_maximo * 100);
-    const color = sinTope ? 'sky' : pct >= 100 ? 'red' : pct >= 80 ? 'amber' : 'green';
-    const ampliado = (c.cupo_original && c.cupo_maximo > c.cupo_original)
-        ? c.cupo_maximo - c.cupo_original : 0;
-    const badge = c.estado === 'realizada' ? 'bg-green-100 text-green-800'
-        : c.estado === 'en_curso' ? 'bg-blue-100 text-blue-800'
-            : c.estado === 'cancelada' ? 'bg-red-100 text-red-800'
-                : 'bg-zinc-700 text-zinc-300';
-    return { pct, color, ampliado, estado: ESTADO_CLASE_LABEL[c.estado] || '', badge, sinTope };
-};
 
 /**
  * Tarjeta + su panel ANCLADO. El panel se posiciona absoluto justo debajo de
@@ -141,9 +120,8 @@ const AdminDashboard = () => {
     // "Membresías del mes": MISMA definición que "Ingresos por membresía" (sin
     // cuentas de prueba). El número es la cantidad de cobros de membresía del mes.
     const desgloseMembresiasQ = useDesgloseIngresosMembresia({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
-    // "Clases de hoy": se refresca sola cada 45 s y NO con la pestaña oculta (React
-    // Query pausa el intervalo solo), igual que el setInterval + visibility de antes.
-    const clasesHoyQ = useClasesHoy();
+    // "Clases de hoy": el listado y la asistencia viven en /admin/asistencia. Acá
+    // quedan los contadores de la tarjeta y la alerta compacta de coach.
     const aprobarSolicitud = useAprobarSolicitud();
     const rechazarSolicitud = useRechazarSolicitud();
     // Revisión del CERTIFICADO de estudiante (migración 099): el admin lo aprueba o
@@ -208,41 +186,25 @@ const AdminDashboard = () => {
     const [vencimientos, setVencimientos] = useState([]);
     const [fidelizacionLoading, setFidelizacionLoading] = useState(true);
     const [fidelizacionError, setFidelizacionError] = useState({ vencimientos: '' });
-    // ── "Clases de hoy" (tarjeta + sección) ────────────────────────────────────
-    // Reutiliza GET /asistencia/clases-hoy (ya trae coach, estado y reservas) y filtra
-    // en el front las disciplinas que EXIGEN coach (`requiere_coach`), sin hardcodear
-    // CrossFit/Levantamiento. Se refresca solo cada 45s (pausado si la pestaña está oculta).
-    // Derivados de la consulta de clases de hoy (los mismos nombres que el estado local
-    // de antes: el error se sigue mostrando como "s/d" con el motivo en el title).
-    const clasesHoy = clasesHoyQ.data || [];
-    const clasesHoyLoading = clasesHoyQ.isLoading;
-    const clasesHoyError = clasesHoyQ.error
-        ? mensajeError(clasesHoyQ.error, 'No se pudieron cargar las clases de hoy') : '';
-    // El GRÁFICO de la tarjeta muestra TODAS las clases del día (incluidas las de cupo
-    // libre: Musculación / Open Box), no sólo las que exigen coach. `useClasesHoy` sí
-    // filtra por `requiere_coach` y sigue alimentando la sección "Clases de hoy".
+    // ── "Clases de hoy" (tarjeta y alerta de coach) ────────────────────────────
+    // La tarjeta cuenta el día completo y la línea de abajo avisa cuántas clases que
+    // EXIGEN coach no lo tienen. El listado accionable se movió a /admin/asistencia.
     const clasesDiaQ = useClasesAsistenciaHoy();
     const clasesDia = clasesDiaQ.data || [];
     const clasesDiaLoading = clasesDiaQ.isLoading;
     const clasesDiaError = clasesDiaQ.error
         ? mensajeError(clasesDiaQ.error, 'No se pudieron cargar las clases de hoy') : '';
-    // "Asistencia de hoy" = asistencias REGISTRADAS hoy (suma de
-    // `asistentes_confirmados` de las clases del día). Sin retroceso de días ni
-    // snapshot del BI: si la consulta no llegó, la tarjeta dice "n/d".
+    // "Asistencia de hoy" = asistencias REALES registradas hoy (suma de
+    // `marcados_count`, las reservas con `asistio=True`). Es el MISMO número que el
+    // contador "Asistieron" de /admin/asistencia; antes sumaba `asistentes_confirmados`
+    // (reservas creadas) y la tarjeta no cuadraba con la pantalla.
     const asistenciaHoy = clasesDiaQ.data
-        ? clasesDia.reduce((total, c) => total + (Number(c.asistentes_confirmados) || 0), 0)
+        ? clasesDia.reduce((total, c) => total + (Number(c.marcados_count) || 0), 0)
         : null;
     // Año/mes del calendario de Chile para el panel de Ocupación.
     const [anioActual, mesActual] = String(hoyChileStr()).split('-').map(Number);
-    const ultimaActualizacion = clasesHoyQ.dataUpdatedAt
-        ? new Date(clasesHoyQ.dataUpdatedAt) : null;
-    // Detalle de una clase (modal): reservas de la clase desde /asistencia/clases/{id}/alumnos.
-    const [claseDetalle, setClaseDetalle] = useState(null);
-    const [detalleReservas, setDetalleReservas] = useState([]);
-    const [detalleLoading, setDetalleLoading] = useState(false);
     // ── Paneles anclados: UNO SOLO abierto a la vez ─────────────────────────
-    // 'clases' | 'asistencia' | 'pagos' | 'ingreso' | 'mrr' | 'bazar'
-    // | 'membresias' | 'alumnos' | 'ocupacion' | null.
+    // 'pagos' | 'ingreso' | 'mrr' | 'bazar' | 'membresias' | 'alumnos' | 'ocupacion' | null.
     // Abrir otro cierra el anterior (no se superponen) y un segundo clic cierra.
     const [panelActivo, setPanelActivo] = useState(null);
     const alternarPanel = (clave) => setPanelActivo(
@@ -273,19 +235,6 @@ const AdminDashboard = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tenant_id]);
 
-    const abrirDetalleClase = async (clase) => {
-        setClaseDetalle(clase);
-        setDetalleReservas([]);
-        setDetalleLoading(true);
-        try {
-            const r = await api.get(`/api/v1/asistencia/clases/${clase.id}/alumnos`);
-            setDetalleReservas(r.data?.reservas || []);
-        } catch {
-            setDetalleReservas([]);
-        }
-        setDetalleLoading(false);
-    };
-
     // Botón "Actualizar" del dashboard: refresca TODO. Lo que vive en React Query se
     // re-pide con `refetch()` (y comparte caché con las otras pantallas); la
     // fidelización sigue con su carga local.
@@ -293,7 +242,6 @@ const AdminDashboard = () => {
         solicitudesQ.refetch();
         registrosQ.refetch();
         statsQ.refetch();
-        clasesHoyQ.refetch();
         clasesDiaQ.refetch();
         nuevosMesQ.refetch();
         resumenAdmin.recargar();
@@ -416,22 +364,11 @@ const AdminDashboard = () => {
     const totalNuevosMes = nuevosMesQ.data?.total ?? nuevosMes.length;
     const convertidosNuevosMes = nuevosMes.filter((a) => a.convertido).length;
 
-    // Resumen de "Clases de hoy" (tarjeta + encabezado de la sección):
-    // X de Y realizadas + ocupación del día (reservas sobre cupos ofrecidos).
-    const clasesHoyRealizadas = clasesHoy.filter(c => c.estado === 'realizada').length;
-    const clasesHoyTotal = clasesHoy.length;
-    // Contadores del GRÁFICO: TODAS las clases del día (la sección de abajo sigue con
-    // las que exigen coach).
+    // Resumen de "Clases de hoy" (tarjeta de Hoy): realizadas + total del día.
     const clasesDiaRealizadas = clasesDia.filter(c => c.estado === 'realizada').length;
     const clasesDiaTotal = clasesDia.length;
-    const reservasHoy = clasesHoy.reduce((a, c) => a + (c.reservas_count || 0), 0);
-    const cuposHoy = clasesHoy.reduce((a, c) => a + (c.cupo_maximo || 0), 0);
-    // Migración 066: el cociente es sólo de las clases CON tope; las reservas de
-    // las salas libres (Musculación / Open Box) no tienen denominador.
-    const reservasHoyConTope = clasesHoy
-        .filter(c => c.cupo_maximo !== null && c.cupo_maximo !== undefined)
-        .reduce((a, c) => a + (c.reservas_count || 0), 0);
-    const ocupacionHoyPct = cuposHoy > 0 ? Math.round(reservasHoyConTope / cuposHoy * 100) : 0;
+    // Alerta compacta de coach: clases que EXIGEN coach y no lo tienen asignado.
+    const clasesDiaSinCoach = clasesDia.filter(c => c.requiere_coach && !c.coach).length;
 
     if (loading) {
         return (
@@ -485,80 +422,58 @@ const AdminDashboard = () => {
                         <h2 id="dashboard-hoy" className="text-lg font-bold text-zinc-100">Hoy</h2>
                         <p className="text-xs text-zinc-500">Operación e ingresos del día en curso</p>
                     </div>
+                    {clasesDiaSinCoach > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => navigate('/admin/asistencia')}
+                            data-testid="aviso-clases-sin-coach"
+                            className="flex w-full items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-left text-[13px] font-semibold text-amber-200 transition-colors hover:bg-amber-500/15"
+                        >
+                            <span>
+                                {clasesDiaSinCoach} {clasesDiaSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach
+                            </span>
+                            <span className="shrink-0 font-bold">Revisar</span>
+                        </button>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                        {/* "Clases de hoy": resumen legible (hora + reservas/cupo; las
-                            clases sin cupo van como texto). El gráfico completo se abre
-                            ANCLADO debajo de esta misma tarjeta. */}
-                        <TarjetaConPanel
-                            abierto={panelActivo === 'clases'}
-                            panel={(
-                                <PanelDetalle
-                                    id="dashboard-grafico-clases"
-                                    titulo="Clases de hoy · reservas / cupo"
-                                    subtitulo="Reservas confirmadas sobre el cupo de cada clase. Las clases sin cupo muestran sólo sus reservas."
-                                    onCerrar={cerrarPanel}>
-                                    <GraficoClasesHoy clases={clasesDia} alto="24rem"
-                                        testid="grafico-clases-hoy-panel-escritorio" />
-                                </PanelDetalle>
-                            )}>
-                            <div
-                                role="button"
-                                tabIndex={0}
-                                aria-label="Ver el detalle de las clases de hoy"
-                                aria-expanded={panelActivo === 'clases'}
-                                data-testid="kpi-grafico-clases-escritorio"
-                                onClick={() => alternarPanel('clases')}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        alternarPanel('clases');
-                                    }
-                                }}
-                                className="bg-zinc-900 rounded-lg shadow p-4 border-l-4 border-indigo-500 cursor-pointer transition hover:ring-2 hover:ring-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                            >
-                                <div className="flex items-start justify-between gap-2">
-                                    <p className="text-xs text-gray-400 uppercase tracking-wide">Clases de hoy</p>
-                                    <div className="flex items-center gap-1">
-                                        <CalendarDays className="w-6 h-6 text-gray-600" />
-                                        <span className="text-lg leading-none text-gray-500" aria-hidden="true">›</span>
-                                    </div>
+                        {/* "Clases de hoy" y "Asistencia de hoy" llevan a la pantalla única
+                            /admin/asistencia: ahí se marca y se deshace. Ya no abren paneles. */}
+                        <button
+                            type="button"
+                            onClick={() => navigate('/admin/asistencia')}
+                            data-testid="kpi-grafico-clases-escritorio"
+                            aria-label="Ir a Asistencia de hoy para ver las clases del día"
+                            className="bg-zinc-900 rounded-lg shadow p-4 border-l-4 border-indigo-500 text-left transition hover:ring-2 hover:ring-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                            <div className="flex items-start justify-between gap-2">
+                                <p className="text-xs text-gray-400 uppercase tracking-wide">Clases de hoy</p>
+                                <div className="flex items-center gap-1">
+                                    <CalendarDays className="w-6 h-6 text-gray-600" />
+                                    <span className="text-lg leading-none text-gray-500" aria-hidden="true">›</span>
                                 </div>
-                                <div className="mt-1">
-                                    {clasesDiaLoading ? (
-                                        <p className="text-2xl font-bold text-zinc-600">…</p>
-                                    ) : clasesDiaError ? (
-                                        <p className="text-sm font-bold text-amber-400 mt-2" title={clasesDiaError}>⚠️ s/d</p>
-                                    ) : (
-                                        <ResumenClasesHoy clases={clasesDia} max={6} />
-                                    )}
-                                </div>
-                                <p className="text-[11px] text-zinc-500 mt-2">
-                                    {clasesDiaRealizadas}/{clasesDiaTotal} realizadas · reservas / cupo — Clic para ver el detalle
-                                </p>
                             </div>
-                        </TarjetaConPanel>
-                        <TarjetaConPanel
-                            abierto={panelActivo === 'asistencia'}
-                            align="right"
-                            panel={(
-                                <PanelAsistenciaHoy
-                                    clases={clasesDia}
-                                    cargando={clasesDiaLoading}
-                                    error={clasesDiaError}
-                                    onCerrar={cerrarPanel}
-                                    onVerTodo={() => navigate('/admin/asistencia')}
-                                />
-                            )}>
-                            <KpiCard
-                                label="Asistencia de hoy"
-                                value={asistenciaHoy}
-                                icon={Users}
-                                color="border-purple-500"
-                                hint="Hoy · asistencias registradas en las clases del día — Clic para ver el resumen"
-                                onDetalle={() => alternarPanel('asistencia')}
-                                chevron
-                            />
-                        </TarjetaConPanel>
+                            <div className="mt-1">
+                                {clasesDiaLoading ? (
+                                    <p className="text-2xl font-bold text-zinc-600">…</p>
+                                ) : clasesDiaError ? (
+                                    <p className="text-sm font-bold text-amber-400 mt-2" title={clasesDiaError}>s/d</p>
+                                ) : (
+                                    <ResumenClasesHoy clases={clasesDia} max={6} />
+                                )}
+                            </div>
+                            <p className="text-[11px] text-zinc-500 mt-2">
+                                {clasesDiaRealizadas}/{clasesDiaTotal} realizadas · Clic para marcar la asistencia
+                            </p>
+                        </button>
+                        <KpiCard
+                            label="Asistencia de hoy"
+                            value={asistenciaHoy}
+                            icon={Users}
+                            color="border-purple-500"
+                            hint="Hoy · asistencias registradas en las clases del día — Clic para marcar"
+                            onDetalle={() => navigate('/admin/asistencia')}
+                            chevron
+                        />
                         {/* "Ingresos de hoy" es la ÚNICA tarjeta del día: muestra el total
                             cobrado del día y la cantidad de cobros, y abre la lista de
                             pagos. El valor sale de "Pagos del día" (membresías + Bazar),
@@ -849,7 +764,7 @@ const AdminDashboard = () => {
                 </div>
 
                 {/* 1. OPERATIVA INMEDIATA: lo que requiere atención HOY va primero.
-                    Clases de hoy y solicitudes de plan son las dos colas accionables. */}
+                    Quedó la cola de solicitudes de plan: la asistencia se marca en su pantalla. */}
                 {stats && (
                     <section aria-labelledby="dashboard-operativa" className="space-y-3">
                         <div>
@@ -857,27 +772,10 @@ const AdminDashboard = () => {
                                 Operativa de hoy
                             </h2>
                             <p className="text-xs text-zinc-500">
-                                Clases y solicitudes de plan que requieren atención ahora
+                                Solicitudes de plan que requieren atención ahora
                             </p>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <button onClick={() => document.getElementById('clases-hoy')?.scrollIntoView({ behavior: 'smooth' })} className="bg-zinc-900 rounded-lg shadow p-5 border-l-4 border-indigo-600 hover:shadow-md hover:border-indigo-700 transition-all cursor-pointer text-left">
-                                <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Clases de Hoy</p>
-                                {clasesHoyLoading ? (
-                                    <p className="text-3xl font-bold text-zinc-600 mt-1">…</p>
-                                ) : clasesHoyError ? (
-                                    <p className="text-sm font-bold text-amber-400 mt-2" title={clasesHoyError}>⚠️ s/d</p>
-                                ) : (
-                                    <>
-                                        <p className="text-3xl font-bold text-indigo-700 mt-1">
-                                            {clasesHoyRealizadas}<span className="text-lg font-semibold text-zinc-500">/{clasesHoyTotal}</span>
-                                        </p>
-                                        <p className="text-xs text-zinc-500 mt-1">
-                                            {clasesHoyRealizadas} de {clasesHoyTotal} realizadas — Clic para ver
-                                        </p>
-                                    </>
-                                )}
-                            </button>
+                        <div className="grid grid-cols-1 gap-4">
                             <button onClick={() => navigate(rutaPendientes('solicitudes'))} className="bg-zinc-900 rounded-lg shadow p-5 border-l-4 border-rose-600 hover:shadow-md hover:border-rose-700 transition-all cursor-pointer text-left">
                                 <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Solicitudes Pendientes</p>
                                 {totalPendientes === null ? (
@@ -897,74 +795,6 @@ const AdminDashboard = () => {
                         </div>
                     </section>
                 )}
-
-                {/* SECCIÓN "CLASES DE HOY": todas las clases del día que exigen coach, por hora,
-                    con ocupación, coach y estado. Reutiliza GET /asistencia/clases-hoy; al hacer
-                    clic en una clase se abren sus alumnos (GET /asistencia/clases/{id}/alumnos). */}
-                <div id="clases-hoy" className="bg-zinc-900 rounded-lg shadow p-5">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                        <h2 className="text-lg font-bold text-zinc-100 flex items-center gap-2">
-                            📅 Clases de hoy
-                        </h2>
-                        {ultimaActualizacion && (
-                            <span className="text-xs text-zinc-500">
-                                Actualizado {horaChileStr(ultimaActualizacion)} · se refresca solo
-                            </span>
-                        )}
-                    </div>
-                    <p className="text-xs text-zinc-400 mt-0.5">
-                        Clases del día que exigen coach · {clasesHoyRealizadas}/{clasesHoyTotal} realizadas ·
-                        {' '}{reservasHoy}/{cuposHoy} reservas ({ocupacionHoyPct}%)
-                    </p>
-                    {clasesHoyLoading ? (
-                        <div className="flex justify-center py-6"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-indigo-500"></div></div>
-                    ) : clasesHoyError ? (
-                        <div className="py-6 text-center text-sm text-amber-400">⚠️ {clasesHoyError}</div>
-                    ) : clasesHoy.length === 0 ? (
-                        <div className="py-6 text-center text-zinc-500 text-sm">No hay clases hoy que exijan coach</div>
-                    ) : (
-                        <div className="mt-4 space-y-1">
-                            {clasesHoy.map(c => {
-                                const v = visualClaseHoy(c);
-                                return (
-                                    <div key={c.id} onClick={() => abrirDetalleClase(c)}
-                                        className="cursor-pointer rounded-lg px-2 py-2 hover:bg-zinc-800/60 transition-colors">
-                                        <div className="flex items-center gap-3">
-                                            <div className="text-sm font-semibold text-zinc-300 w-12 shrink-0">{c.hora_inicio?.slice(0, 5)}</div>
-                                            <div className="w-40 shrink-0">
-                                                <div className="text-sm text-zinc-200 truncate">{c.disciplina_nombre}</div>
-                                                <div className={`text-xs truncate ${c.coach ? 'text-zinc-500' : 'text-amber-400 font-semibold'}`}>
-                                                    {c.coach ? `👤 ${c.coach}` : '⚠️ Sin coach'}
-                                                </div>
-                                            </div>
-                                            <div className="flex-1 bg-zinc-800 rounded-full h-4 overflow-hidden min-w-[40px]">
-                                                <div className={`h-full rounded-full transition-all ${v.color === 'red' ? 'bg-red-500' : v.color === 'amber' ? 'bg-amber-500' : v.color === 'sky' ? 'bg-sky-500' : 'bg-green-500'}`}
-                                                    style={{ width: `${Math.min(v.pct ?? 0, 100)}%` }} />
-                                            </div>
-                                            <div className="text-sm text-zinc-400 w-28 shrink-0 text-right">
-                                                {c.reservas_count || 0}{v.sinTope ? ' (libre)' : `/${c.cupo_maximo || 0}`}
-                                                {v.ampliado > 0 && (
-                                                    <span className="text-amber-400" title={`Cupo ampliado +${v.ampliado} sobre el original de ${c.cupo_original}`}> (+{v.ampliado})</span>
-                                                )}
-                                            </div>
-                                            <div className="text-sm font-semibold text-zinc-300 w-12 shrink-0 text-right">
-                                                {v.pct === null ? 'libre' : `${v.pct}%`}
-                                            </div>
-                                            <span className={`px-2 py-0.5 rounded-full text-xs font-medium shrink-0 w-24 text-center ${v.badge}`}>
-                                                {v.estado}
-                                            </span>
-                                        </div>
-                                        {c.estado === 'realizada' && (
-                                            <div className="text-xs text-zinc-500 mt-1 pl-14">
-                                                ✅ {c.asistentes_confirmados || 0} asistieron · {c.reservas_count || 0} reservaron
-                                            </div>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
 
                 {/* SOLICITUDES PENDIENTES */}
                 <div id="solicitudes-pendientes" className="bg-zinc-900 rounded-lg shadow overflow-hidden">
@@ -1498,57 +1328,6 @@ const AdminDashboard = () => {
                                     </table>
                                 )}
                             </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* MODAL DETALLE CLASE (alumnos): se abre al hacer clic en una fila de "Clases de hoy".
-                Reutiliza GET /asistencia/clases/{id}/alumnos (mismos datos que el panel del coach). */}
-            {claseDetalle && (
-                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4"
-                    onClick={() => setClaseDetalle(null)}>
-                    <div className="bg-zinc-900 rounded-xl max-w-md w-full shadow-2xl"
-                        onClick={e => e.stopPropagation()}>
-                        <div className="p-4 border-b border-zinc-800 flex justify-between items-start">
-                            <div>
-                                <h3 className="font-bold text-zinc-100">
-                                    {claseDetalle.disciplina_nombre} · {claseDetalle.hora_inicio?.slice(0, 5)}
-                                </h3>
-                                <p className="text-xs text-zinc-500 mt-0.5">
-                                    {claseDetalle.coach ? `👤 ${claseDetalle.coach}` : '⚠️ Sin coach asignado'}
-                                    {' '}· {claseDetalle.reservas_count || 0}
-                                    {claseDetalle.cupo_maximo === null || claseDetalle.cupo_maximo === undefined
-                                        ? ' reservas (acceso libre)'
-                                        : `/${claseDetalle.cupo_maximo} reservas`}
-                                </p>
-                            </div>
-                            <button onClick={() => setClaseDetalle(null)}
-                                className="text-zinc-400 hover:text-zinc-200 text-xl font-bold">✕</button>
-                        </div>
-                        <div className="p-4 max-h-96 overflow-y-auto">
-                            {detalleLoading ? (
-                                <div className="flex justify-center py-8"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div></div>
-                            ) : detalleReservas.length === 0 ? (
-                                <p className="text-center text-sm text-zinc-500 py-8">Esta clase no tiene reservas activas.</p>
-                            ) : (
-                                <ul className="space-y-2">
-                                    {detalleReservas.map(r => (
-                                        <li key={r.reserva_id} className="flex items-center justify-between p-2.5 rounded-lg border border-zinc-800">
-                                            <span className="text-sm text-zinc-200">{r.nombre}</span>
-                                            <span className={`text-xs font-medium ${r.asistio ? 'text-green-400' : 'text-zinc-500'}`}>
-                                                {r.asistio ? '✅ Asistió' : '—'}
-                                            </span>
-                                        </li>
-                                    ))}
-                                </ul>
-                            )}
-                        </div>
-                        <div className="px-4 py-3 border-t border-zinc-800 flex justify-end">
-                            <button onClick={() => setClaseDetalle(null)}
-                                className="px-4 py-2 bg-zinc-700 text-zinc-200 rounded-lg hover:bg-zinc-600 text-sm font-bold">
-                                Cerrar
-                            </button>
                         </div>
                     </div>
                 </div>

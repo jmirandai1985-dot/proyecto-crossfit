@@ -37,7 +37,7 @@ import {
 // Paneles de las tarjetas de Negocio/Ocupación: los MISMOS componentes del
 // escritorio (ingreso por día, ranking de planes, MRR y ocupación por clase).
 import {
-    PanelAlumnosActivos, PanelAsistenciaHoy, PanelMembresiasMes,
+    PanelAlumnosActivos, PanelMembresiasMes,
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { iniciales } from '../../utils/iniciales';
@@ -527,11 +527,11 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         ? { ...resumenesSemana, [hoy]: resumenFranja(clases) }
         : resumenesSemana;
     const clasesRealizadasHoy = clases.filter((c) => c?.estado === 'realizada').length;
-    // "Asistencia de hoy" = asistencias registradas en las clases del día
-    // (`asistentes_confirmados`). Sin snapshot ni retroceso de días: si todavía
-    // no se marcó a nadie, es 0; si la consulta falló, la tarjeta dice "s/d".
+    // "Asistencia de hoy" = asistencias REALES registradas en las clases del día
+    // (`marcados_count`, reservas con `asistio=True`). Mismo número que el contador
+    // "Asistieron" de /admin/asistencia; antes sumaba reservas (`asistentes_confirmados`).
     const asistenciaHoy = clasesError ? null
-        : clases.reduce((total, c) => total + (Number(c?.asistentes_confirmados) || 0), 0);
+        : clases.reduce((total, c) => total + (Number(c?.marcados_count) || 0), 0);
 
     // Clases del día elegido: si es HOY, la franja seleccionada (como siempre); si es
     // otro día, el día completo con la lista pelada (sin franjas, sin botón Marcar).
@@ -740,7 +740,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
     const [panelNegocio, setPanelNegocio] = useState(null);
     const [mostrarOcupacion, setMostrarOcupacion] = useState(false);
-    const [mostrarAsistencia, setMostrarAsistencia] = useState(false);
     const [mostrarAlumnosActivos, setMostrarAlumnosActivos] = useState(false);
 
     const [tarjeta, setTarjeta] = useState(false);       // pantalla abierta
@@ -873,25 +872,13 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     Asistentes e ingresos. "Pagos de hoy" SE ELIMINÓ: sus pagos se abren
                     desde "Ingresos de hoy", que es la única tarjeta del día. ───────── */}
                 <section className="kpis" aria-label="Resumen de hoy">
-                    <TarjetaMovilConPanel
-                        abierto={mostrarAsistencia}
-                        panel={(
-                            <PanelAsistenciaHoy
-                                clases={clases}
-                                cargando={clasesCargando && !clases.length}
-                                error={clasesError}
-                                onCerrar={() => setMostrarAsistencia(false)}
-                                onVerTodo={() => navigate('/admin/asistencia')}
-                            />
-                        )}>
-                        <Kpi
-                            clase="k-venc" icono="users" label="Asistencia de hoy"
-                            valor={asistenciaHoy}
-                            error={clasesError} cargando={clasesCargando && !clases.length}
-                            sub="Hoy · asistencias registradas — Clic para ver el resumen"
-                            chevron onClick={() => setMostrarAsistencia((v) => !v)}
-                        />
-                    </TarjetaMovilConPanel>
+                    <Kpi
+                        clase="k-venc" icono="users" label="Asistencia de hoy"
+                        valor={asistenciaHoy}
+                        error={clasesError} cargando={clasesCargando && !clases.length}
+                        sub="Hoy · asistencias registradas — Clic para marcar"
+                        chevron onClick={() => navigate('/admin/asistencia')}
+                    />
                     <TarjetaMovilConPanel
                         abierto={mostrarPagos}
                         panel={(
