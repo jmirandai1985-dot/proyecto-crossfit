@@ -72,7 +72,7 @@ const InvitarPorCorreo = ({ className = '' }) => {
             className={`bg-white border border-gray-200 rounded-xl p-5 shadow-sm ${className}`}
             data-testid="invitar-por-correo"
         >
-            <h2 className="text-base font-bold text-gray-900">✉️ Invita por correo</h2>
+            <h2 className="text-base font-bold text-gray-900">Invita por correo</h2>
             <p className="text-sm text-gray-600 mt-1">
                 Escríbele a tu amigo y le llegará una invitación con tu código y un enlace
                 directo al formulario de la clase de prueba.

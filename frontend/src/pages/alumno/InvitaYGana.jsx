@@ -190,7 +190,7 @@ const InvitaYGana = () => {
                                 data-testid="btn-copiar-codigo"
                                 className="rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-50 disabled:cursor-not-allowed border border-white/30 px-4 py-2.5 text-sm font-bold transition-colors"
                             >
-                                📋 Copiar código
+                                Copiar código
                             </button>
                             <button
                                 type="button"
@@ -199,7 +199,7 @@ const InvitaYGana = () => {
                                 data-testid="btn-compartir-codigo"
                                 className="rounded-lg bg-white text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 text-sm font-bold transition-colors"
                             >
-                                📤 Compartir invitación
+                                Compartir invitación
                             </button>
                             <button
                                 type="button"
@@ -284,9 +284,10 @@ const InvitaYGana = () => {
                                 )}
                             </div>
                             {progreso.ciclo && (
-                                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[12px] font-bold text-emerald-700">
+                                <span title="Referidos convertidos en tu ciclo de facturación actual"
+                                    className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[12px] font-bold text-emerald-700">
                                     {progreso.referidos_convertidos}
-                                    {progreso.referidos_convertidos === 1 ? ' referido' : ' referidos'}
+                                    {progreso.referidos_convertidos === 1 ? ' referido' : ' referidos'} este ciclo
                                 </span>
                             )}
                         </div>

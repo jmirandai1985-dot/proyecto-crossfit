@@ -64,7 +64,7 @@ from app.services.promociones_referidos_service import (
     DIAS_PREMIO_MES_GRATIS, ErrorPromocion, _enviar_correos,
     _suscripcion_a_extender, dias_de_extension, texto_premio)
 from app.utils.santiago import (fin_de_plan_chile, fecha_chile,
-                                inicio_del_dia_chile, hoy_santiago)
+                                inicio_del_dia_chile)
 
 __all__ = [
     "DIAS_EVALUACION_ATRAS",
@@ -200,14 +200,18 @@ def advertencias_escalera(tramos: Iterable) -> list[str]:
 # ── Motor por box ───────────────────────────────────────────────────────────
 
 def motor_del_tenant(db: Session, tenant_id: int) -> str:
-    """Siempre `'promociones'` (decisión de negocio 2026).
+    """El motor de premios CONFIGURADO para el box (`configuracion_referidos.motor_premios`).
 
-    El motor de "tramos por ciclo" salió de la UI y su job se desactivó; la
-    columna `motor_premios` se conserva por compatibilidad pero ya no decide
-    nada. Los parámetros se mantienen para no romper a los llamadores que siguen
-    vivos (los endpoints de tramos quedan por compatibilidad).
+    Lee la columna real (default `'promociones'` si el box todavía no tiene fila).
+    La leen el selector de motor del panel, el "Tu ciclo" del alumno y la
+    evaluación POR TENANT del job. (Antes estaba fijo en `'promociones'`, lo que
+    hacía que un box configurado en `'tramos'` viera el motor equivocado en el
+    panel; el job global igual evaluaba por la columna, pero el panel no.)
     """
-    return MotorPremios.promociones.value
+    valor = (db.query(ConfiguracionReferidos.motor_premios)
+             .filter(ConfiguracionReferidos.tenant_id == tenant_id)
+             .scalar())
+    return valor or MotorPremios.promociones.value
 
 
 def _tenants_con_motor_tramos(db: Session) -> set[int]:

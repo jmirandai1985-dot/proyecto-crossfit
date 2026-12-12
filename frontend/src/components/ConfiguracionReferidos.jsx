@@ -4,6 +4,7 @@ import PendientesPromocionesReferidos from './PendientesPromocionesReferidos';
 import TarjetaReferidosMarketing from './TarjetaReferidosMarketing';
 import {
     useConfiguracionReferidos, useGuardarConfiguracionReferidos,
+    useTramosReferidos,
 } from '../hooks/queries';
 import {
     formatearPorcentajeReferido, mensajeDeError, validarPorcentajeReferido,
@@ -40,6 +41,11 @@ const claseInput = (conError) => `w-full rounded-xl border bg-zinc-950 px-4 py-3
 const ConfiguracionReferidos = () => {
     const configQuery = useConfiguracionReferidos();
     const guardar = useGuardarConfiguracionReferidos();
+    // Motor de premios activo del box (lo expone `GET /referidos/tramos`): con
+    // 'tramos' el formulario de promociones por mes calendario NO se aplica, así
+    // que se avisa al admin (Task: advertencia del formulario viejo).
+    const tramosQuery = useTramosReferidos();
+    const motorActivo = tramosQuery.data?.motor;
 
     const [form, setForm] = useState({ invitado: '20', invitador: '20', activo: false });
     const [errores, setErrores] = useState({});
@@ -296,6 +302,15 @@ const ConfiguracionReferidos = () => {
 
             {tab === 'promociones' && (
                 <>
+            {motorActivo === 'tramos' && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-200 mb-2"
+                    data-testid="aviso-motor-tramos">
+                    El box está usando <strong>tramos por ciclo de facturación</strong>. Las
+                    promociones de abajo son del motor <strong>por mes calendario</strong> y
+                    <strong> no se aplican</strong> mientras el motor de tramos esté activo. Para
+                    cambiar los premios, usa la escalera de <strong>Tramos del invitador</strong>.
+                </div>
+            )}
 
             {/* ── Promoción Mensual por Referidos ── */}
             <div className="mt-2">
