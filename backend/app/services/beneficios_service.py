@@ -578,6 +578,15 @@ def usar(db: Session, beneficio: Beneficio, *, precio_lista_clp=None,
     la descuenta la reserva, que es la que sabe qué clase se tomó; esto sólo marca que el regalo
     sirvió.
 
+    Hoy se llama desde DOS lugares, uno por tipo:
+      * `descuento`: al COMPRAR el plan que lo aplica (`services/pagos.py` y
+        `api/v1/solicitudes_planes.py`), con el precio de lista de ese plan;
+      * `clases_gratis`: en la PRIMERA reserva que gasta un crédito de la suscripción del regalo
+        (`marcar_uso_por_reserva`, invocada por `POST /reservas`). Los créditos son FUNGIBLES —no se
+        distingue cuál es del regalo—, así que cualquier clase de esa suscripción vale como "la
+        primera": la conversión se cuenta una sola vez y no se revierte si después el alumno
+        cancela.
+
     Un `descuento` necesita el precio de LISTA del plan que el alumno está comprando: el descuento se
     calcula en ese momento (`desglose`) y quien llama lo guarda en la solicitud, que es donde vive el
     snapshot de la compra.
@@ -605,6 +614,41 @@ def usar(db: Session, beneficio: Beneficio, *, precio_lista_clp=None,
     db.commit()
     db.refresh(beneficio)
     return beneficio
+
+
+def marcar_uso_por_reserva(db: Session, alumno_id: int, suscripcion_id: int, *,
+                           ahora: datetime | None = None) -> Beneficio | None:
+    """Marca el regalo de CLASES GRATIS como usado cuando la reserva gasta su primer crédito.
+
+    La reserva y el descuento del crédito ya están commiteados cuando esto se llama (`POST /reservas`
+    lo invoca después de su `commit()`): acá sólo se cierra la conversión que la F4 mide. Por eso el
+    llamador lo trata como SECUNDARIO — si esto falla, la reserva NO se deshace ni responde error.
+
+    Busca en el box/alumno el beneficio `clases_gratis` que materializó el acceso EN ESA suscripción
+    (`suscripcion_id`: el pase que abrió el regalo, o el plan del alumno al que se le sumaron las
+    clases) y sólo si sigue `ofrecido` y vivo (`esta_vivo`) lo pasa a `usado` con `usar()`.
+
+    Se busca sólo `ofrecido`: un beneficio ya `usado` no se toca, así la segunda reserva de la misma
+    suscripción no reescribe `usado_en` (la conversión ocurre UNA vez). Un `descuento` no se mira —
+    no materializa créditos y se usa al comprar el plan, no al reservar—. Sin regalo vivo en esa
+    suscripción no hay nada que hacer (devuelve `None`).
+    """
+    if alumno_id is None or suscripcion_id is None:
+        return None
+    momento = _ahora(ahora)
+    beneficio = db.query(Beneficio).filter(
+        Beneficio.alumno_id == alumno_id,
+        Beneficio.suscripcion_id == suscripcion_id,
+        Beneficio.tipo == TipoBeneficio.clases_gratis,
+        Beneficio.estado == EstadoBeneficio.ofrecido,
+    ).order_by(Beneficio.id).first()
+    # El filtro ya descarta lo usado y lo de otro tipo; esto lo deja explícito también en memoria
+    # (una fila rara no puede terminar en `usar()` por accidente).
+    if beneficio is None or beneficio.tipo != TipoBeneficio.clases_gratis:
+        return None
+    if not esta_vivo(beneficio, momento):
+        return None
+    return usar(db, beneficio, ahora=momento)
 
 
 def anular(db: Session, beneficio: Beneficio, *, motivo: str, por=None,

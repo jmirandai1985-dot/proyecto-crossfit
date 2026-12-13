@@ -1,3 +1,5 @@
+import logging
+
 from app.schemas.reserva import (
     ReservaCreate, ReservaUpdate, ReservaResponse
 )
@@ -25,6 +27,9 @@ from app.core.rate_limit import limiter, LIMIT_RESERVA
 # N-9: trazabilidad de las reservas que el staff crea en nombre de un alumno.
 from app.services.auditoria_service import registrar_auditoria
 from app.services import churn_service
+# F2: el regalo de clases gratis se marca USADO en la primera reserva que gasta un crédito de su
+# suscripción (los créditos son fungibles: la conversión se cuenta una vez).
+from app.services import beneficios_service
 # Devolución del crédito de una reserva cancelada: la MISMA función para la
 # cancelación manual y para la cancelación por suspensión (ver services/reservas_service.py).
 from app.services.reservas_service import reembolsar_credito_reserva, ReembolsoTransitorio
@@ -38,6 +43,8 @@ Router de endpoints para gestión de Reservas
 
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 @router.post("", response_model=ReservaResponse, status_code=status.HTTP_201_CREATED)
@@ -319,6 +326,26 @@ def crear_reserva(
             detail="El alumno ya tiene una reserva activa para esta clase",
         )
     db.refresh(db_reserva)
+
+    # ── F2: si esta reserva gastó un crédito de la suscripción de un regalo de CLASES GRATIS,
+    #    el regalo se marca `usado` (la conversión que mide la F4, UNA sola vez). Va DESPUÉS del
+    #    commit de la reserva y es BEST-EFFORT: si el marcado falla, la reserva ya creada NO se
+    #    deshace ni responde error — sólo se revierte lo pendiente del marcado y se deja un
+    #    warning. Una reserva sin regalo asociado no cambia nada (`marcar_uso_por_reserva` devuelve
+    #    `None`). Cancelar después no revierte el uso: la decisión de negocio es que la conversión
+    #    ocurrió una vez.
+    reserva_id = db_reserva.id
+    suscripcion_que_pago = db_reserva.suscripcion_id
+    try:
+        beneficios_service.marcar_uso_por_reserva(
+            db, alumno_id=reserva_data.alumno_id,
+            suscripcion_id=suscripcion_que_pago)
+    except Exception as error:      # noqa: BLE001 — el marcado NUNCA tumba la reserva
+        db.rollback()
+        logger.warning(
+            "La reserva %s se creó, pero no se pudo marcar el uso del beneficio "
+            "(alumno_id=%s, suscripcion_id=%s): %s",
+            reserva_id, reserva_data.alumno_id, suscripcion_que_pago, error)
 
     # ── La reserva descontó un crédito -> recalc del churn del alumno (segundo plano). ──
     churn_service.programar_recalculo(background_tasks, tenant_id, reserva_data.alumno_id)

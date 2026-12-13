@@ -39,7 +39,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import and_, text
 from sqlalchemy.dialects import postgresql
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -451,6 +451,103 @@ def test_a10_un_solo_regalo_vivo_por_alumno_y_tipo():
     # Una fila sin fecha no inventa una: el aviso dice menos, pero no miente.
     vivo.vigente_hasta = None
     assert svc.aviso_vigente(vivo) == "Ya tiene un regalo de 1 clase vigente."
+
+
+class _SesionUso:
+    """Sesión mínima para `marcar_uso_por_reserva` (sin BD): registra el WHERE y los commits.
+
+    `query(Beneficio).filter(...).order_by(...).first()` devuelve el beneficio declarado (o `None`) y
+    las condiciones se guardan para compilarlas: el test mira EXACTAMENTE qué busca la reserva.
+    """
+
+    def __init__(self, beneficio=None):
+        self.beneficio = beneficio
+        self.condiciones = []
+        self.eventos = []
+
+    def query(self, modelo, *args, **kwargs):
+        assert modelo is Beneficio, "la reserva sólo busca beneficios"
+        return self
+
+    def filter(self, *condiciones):
+        self.condiciones.extend(condiciones)
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        self.eventos.append("buscar")
+        return self.beneficio
+
+    def commit(self):
+        self.eventos.append("commit")
+
+    def refresh(self, obj):
+        self.eventos.append("refresh")
+
+
+def _sql_condiciones(sesion):
+    """El `WHERE` que armó el servicio, compilado con los literales a la vista."""
+    return str(and_(*sesion.condiciones).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def test_a11_marcar_uso_por_reserva_marca_el_regalo_de_esa_suscripcion_una_sola_vez():
+    """F2: la PRIMERA reserva con la suscripción del regalo lo pasa a `usado` (una sola vez).
+
+    El `WHERE` fija el alcance: ese alumno, ESA suscripción (pase o plan al que se sumaron las
+    clases) y sólo un `clases_gratis` todavía `ofrecido`. Los créditos son fungibles: la conversión
+    se cuenta en la primera reserva y después ya no hay fila que marcar.
+    """
+    vivo = _beneficio(EstadoBeneficio.ofrecido, T0 + timedelta(days=5),
+                      tipo=TipoBeneficio.clases_gratis, valor=CLASES)
+    vivo.suscripcion_id = 55
+    sesion = _SesionUso(vivo)
+
+    marcado = svc.marcar_uso_por_reserva(sesion, alumno_id=999, suscripcion_id=55, ahora=T0)
+
+    assert marcado is vivo
+    assert (vivo.estado, vivo.usado_en) == (EstadoBeneficio.usado, T0)
+    assert sesion.eventos == ["buscar", "commit", "refresh"], \
+        "se usa una vez y se commitea el marcado (la reserva ya está commiteada aparte)"
+    sql = _sql_condiciones(sesion)
+    assert "alumno_id = 999" in sql, sql
+    assert "suscripcion_id = 55" in sql, sql
+    assert "tipo = 'clases_gratis'" in sql, sql
+    assert "estado = 'ofrecido'" in sql, sql
+
+    # Segunda reserva: el regalo ya no está `ofrecido` (no hay fila que devolver) -> no se toca.
+    despues = _SesionUso(None)
+    assert svc.marcar_uso_por_reserva(despues, 999, 55, ahora=T0) is None
+    assert despues.eventos == ["buscar"], "una reserva sin regalo vivo no cambia nada"
+
+    # Un `descuento` no se marca por reservar: se usa al comprar el plan (y sin precio fallaría).
+    descuento = _beneficio(EstadoBeneficio.ofrecido, T0 + timedelta(days=5),
+                           tipo=TipoBeneficio.descuento, valor=20)
+    sesion_desc = _SesionUso(descuento)
+    assert svc.marcar_uso_por_reserva(sesion_desc, 999, 55, ahora=T0) is None
+    assert descuento.estado == EstadoBeneficio.ofrecido
+    assert sesion_desc.eventos == ["buscar"]
+
+
+def test_a12_marcar_uso_por_reserva_no_inventa_uso_sin_datos_ni_fuera_de_la_ventana():
+    """Sin alumno/suscripción no consulta; un regalo vencido no se marca (y NO se vence acá)."""
+    sesion = _SesionUso(None)
+    assert svc.marcar_uso_por_reserva(sesion, alumno_id=None, suscripcion_id=55, ahora=T0) is None
+    assert svc.marcar_uso_por_reserva(sesion, alumno_id=999, suscripcion_id=None, ahora=T0) is None
+    assert sesion.eventos == [], "sin datos no hay nada que buscar"
+
+    # `ofrecido` con la ventana pasada: no está vivo, así que NO se usa desde la reserva. La reserva
+    # tampoco lo vence: de eso se encarga el alta del regalo siguiente (corrección B).
+    vencido = _beneficio(EstadoBeneficio.ofrecido, T0 - timedelta(days=1))
+    vencido.suscripcion_id = 55
+    sesion_vencida = _SesionUso(vencido)
+    assert svc.marcar_uso_por_reserva(sesion_vencida, 999, 55, ahora=T0) is None
+    assert vencido.estado == EstadoBeneficio.ofrecido
+    assert not hasattr(vencido, "usado_en"), "no se marcó el uso"
+    assert sesion_vencida.eventos == ["buscar"]
+
 
 
 
