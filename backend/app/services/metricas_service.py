@@ -213,6 +213,14 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
     testers, cuentas de prueba y datos de demostración) y los estados de
     `ESTADOS_USUARIO_SIN_MRR` (`rechazado`). Un alta rechazada puede tener una
     suscripción date-vigente; no es un cliente y no debe inflar el MRR.
+
+    Tampoco suman los planes de PRUEBA por nombre (`sql_plan_no_prueba`: la lista
+    `FRAGMENTOS_PLAN_PRUEBA` de `prueba`/`test`/`trial`). `planes.es_comercial` no
+    alcanza: el plan "Prueba" del autoservicio sigue con `es_comercial = true` a
+    propósito, así que un plan de prueba con precio simbólico sumaba como ingreso
+    recurrente. Es la MISMA exclusión que ya hacía el ranking del Dashboard
+    (`dashboard_admin._no_es_plan_prueba`) y que `/kpis/desglose/mrr` aplica para
+    que la tarjeta y su detalle cuadren.
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     valor = db.execute(text("""
@@ -227,6 +235,7 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
           AND u.estado NOT IN (""" + lista_sql(ESTADOS_USUARIO_SIN_MRR) + """)
           AND """ + sql_suscripcion_vigente("s", ":hasta") + """
           AND """ + sql_plan_comercial("p") + """
+          AND """ + sql_plan_no_prueba("p") + """
     """), {"tid": tenant_id, "hasta": hasta}).scalar() or 0
     return float(valor)
 

@@ -38,8 +38,8 @@ from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_act
 from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_brutos,
                                            ingresos_categoria, ingresos_netos,
                                            mrr as mrr_metrica, ocupacion_promedio,
-                                           sql_usuario_real, sql_transaccion_real,
-                                           ventas_bazar)
+                                           sql_plan_no_prueba, sql_usuario_real,
+                                           sql_transaccion_real, ventas_bazar)
 # El embudo prueba→plan y la asistencia real del MES EN CURSO se calculan con las MISMAS
 # funciones que usa el job BI para publicar `monthly_kpis` (una sola definición de cada
 # métrica, sin duplicar SQL en el endpoint que lee el Dashboard).
@@ -1776,8 +1776,9 @@ def desglose_mrr(
     """Desglose del MRR al CIERRE del mes (precio de lista). SOLO LECTURA.
 
     Mismos filtros que `metricas_service.mrr` (suscripciones comerciales vigentes
-    por fecha al cierre, alumno real, estado ∉ sin-MRR); la suma de `precio_clp`
-    == `monthly_kpis.mrr` / `bi:mrr`. Un alumno con 2 planes vigentes cuenta 2.
+    por fecha al cierre, alumno real, estado ∉ sin-MRR y SIN planes de prueba por
+    nombre); la suma de `precio_clp` == `monthly_kpis.mrr` / `bi:mrr`. Un alumno
+    con 2 planes vigentes cuenta 2.
     """
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
@@ -1796,6 +1797,7 @@ def desglose_mrr(
           AND u.estado NOT IN ({motivos})
           AND {sql_suscripcion_vigente('s', ':fin')}
           AND {sql_plan_comercial('pl')}
+          AND {sql_plan_no_prueba('pl')}
         ORDER BY u.nombre
     """), {"tid": tenant_id, "fin": fin}).fetchall()  # nosec B608
     filas = [{
