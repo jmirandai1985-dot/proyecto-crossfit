@@ -5,9 +5,8 @@ reentrenamiento semanal del churn y los tramos de referidos) envuelve su cuerpo 
 `lock_de_job("...")`. Si otra instancia ya tomó ese (job, día), el job sale SIN hacer
 nada (segunda línea de defensa detrás del lock de líder).
 
-La detección de promociones por mes calendario quedó DESPROGRAMADA (motor único de
-tramos), pero su función y su lock se conservan: los tests del cuerpo siguen acá para
-que una reactivación no arranque sin cobertura.
+La detección de promociones por mes calendario se retiró el 13/12/2026 (motor
+único de tramos): su job, su lock y su servicio ya no existen.
 
 Acá se fija, sin BD ni correos:
   · con lock libre (`puede=True`) → el job ejecuta su cuerpo real;
@@ -196,45 +195,11 @@ def test_evaluar_tramos_se_omite_si_el_lock_esta_tomado(monkeypatch):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Promociones de referidos (Fase 5, DESPROGRAMADA: el cuerpo queda dormido)
-# ══════════════════════════════════════════════════════════════════════════════
-def test_deteccion_promociones_corre_con_lock(monkeypatch):
-    corridas = []
-
-    def fake_impl():
-        corridas.append("impl")
-        return {"nuevas": 0}
-
-    monkeypatch.setattr(sch, "_detectar_promociones_referidos_impl", fake_impl)
-    usados = []
-    monkeypatch.setattr(sl, "lock_de_job", _lock(True, usados))
-
-    resultado = asyncio.run(sch.job_detectar_promociones_referidos())
-
-    assert corridas == ["impl"]
-    assert usados == ["detectar_promociones_referidos"]
-    assert resultado == {"nuevas": 0}
-
-
-def test_deteccion_promociones_se_omite_si_el_lock_esta_tomado(monkeypatch):
-    def fake_impl():
-        raise AssertionError("no debía detectar: el lock ya estaba tomado")
-
-    monkeypatch.setattr(sch, "_detectar_promociones_referidos_impl", fake_impl)
-    usados = []
-    monkeypatch.setattr(sl, "lock_de_job", _lock(False, usados))
-
-    assert asyncio.run(sch.job_detectar_promociones_referidos()) is None
-    assert usados == ["detectar_promociones_referidos"]
-
-
-# ══════════════════════════════════════════════════════════════════════════════
 # Coherencia: las claves que usan los jobs están todas en el mapa
 # ══════════════════════════════════════════════════════════════════════════════
 def test_todas_las_claves_de_jobs_estan_en_el_mapa():
     for jid in ("generar_clases_diarias", "cierre_mes", "reentrenar_churn",
                 "evaluar_tramos_referidos",
-                "detectar_promociones_referidos",
                 "alerta_urgencia", "alerta_renovacion", "alerta_inactividad",
                 "alerta_ultimo_credito", "alerta_sin_creditos"):
         assert jid in sl.CLAVES_JOB, f"falta la clave {jid} en CLAVES_JOB"

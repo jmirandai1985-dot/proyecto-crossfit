@@ -209,8 +209,6 @@ def test_no_admin_recibe_403(cliente, box):
                        json={"umbral_referidos": 2, "tipo_premio": "mes_gratis",
                              "activo": True}).status_code == 403
     assert cliente.delete(f"{BASE}/999999", headers=box["coach"]).status_code == 403
-    assert cliente.put(f"{BASE}/motor", headers=box["coach"],
-                       json={"motor_premios": "tramos"}).status_code == 403
     assert cliente.post(f"{BASE}/publicar", headers=box["coach"], json={
         "titulo": "x", "texto": "y", "vigente_desde": "2026-01-01",
         "vigente_hasta": "2026-02-01", "fijado_arriba": False}).status_code == 403

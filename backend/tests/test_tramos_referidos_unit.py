@@ -20,11 +20,10 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.schemas.referidos import TramoReferidoCreate  # noqa: E402
-from app.services.promociones_referidos_service import (  # noqa: E402
-    DIAS_PREMIO_MES_GRATIS, dias_de_extension, texto_premio)
 from app.services.tramos_referidos_service import (  # noqa: E402
-    UMBRAL_CONSUELO, advertencias_escalera, decidir_premio,
-    es_premio_consuelo, texto_escalera, umbral_mas_alto, ventana_efectiva)
+    DIAS_PREMIO_MES_GRATIS, UMBRAL_CONSUELO, advertencias_escalera,
+    decidir_premio, dias_de_extension, es_premio_consuelo, texto_escalera,
+    texto_premio, umbral_mas_alto, ventana_efectiva)
 from app.models.referidos import TipoPremio  # noqa: E402
 
 

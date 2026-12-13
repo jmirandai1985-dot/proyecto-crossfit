@@ -171,7 +171,7 @@ def test_scheduler_real_sin_catchup_agenda_en_el_futuro(monkeypatch):
 # ══════════════════════════════════════════════════════════════════════════════
 # 9 desde los Tramos de Referidos: los 8 de siempre (el último, `reentrenar_churn`)
 # más `evaluar_tramos_referidos` (00:20 CLT). Si se agrega otro job, esta lista es
-# el contrato. `detectar_promociones_referidos` quedó DESPROGRAMADO (motor único).
+# el contrato. El job viejo de promociones por mes calendario se retiró el 13/12/2026.
 IDS_ESPERADOS = ["generar_clases_diarias", "alerta_urgencia_renovacion",
                  "alerta_renovacion", "alerta_inactividad", "alerta_ultimo_credito",
                  "alerta_sin_creditos", "cierre_mes", "reentrenar_churn",
@@ -222,24 +222,6 @@ def test_tramos_de_referidos_se_agendan_0020(monkeypatch):
     assert func is sch.job_evaluar_tramos_referidos
     assert "hour='0'" in str(trigger)
     assert "minute='20'" in str(trigger)
-
-
-def test_promociones_referidos_ya_no_se_agendan(monkeypatch):
-    """El job viejo (23:55 CLT) quedó dormido: no debe volver a programarse.
-
-    Programarlo junto a los tramos podía pagar DOS VECES los mismos referidos.
-    Su función sigue existiendo (y sus tests de lock), pero fuera de la agenda.
-    """
-    falso = _SchedulerFalso()
-    monkeypatch.setattr(sch, "scheduler", falso)
-
-    sch._programar_jobs_de_negocio()
-
-    ids = [kw.get("id") for _, _, kw in falso.jobs]
-    assert "detectar_promociones_referidos" not in ids
-    assert "detectar_promociones_referidos" not in sch.IDS_NEGOCIO
-    # La función sigue disponible para una reactivación (código dormido, no borrado).
-    assert callable(sch.job_detectar_promociones_referidos)
 
 
 def test_iniciar_scheduler_standby_no_programa_jobs_de_negocio(monkeypatch):
