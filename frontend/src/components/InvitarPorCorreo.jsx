@@ -128,9 +128,6 @@ const InvitarPorCorreo = ({ className = '' }) => {
                     <p className="text-sm font-semibold text-emerald-800">
                         ✅ Invitación enviada a {enviada.correo_prospecto}
                     </p>
-                    <p className="mt-1 break-all text-xs text-emerald-700">
-                        {enviada.enlace}
-                    </p>
                     <button
                         type="button"
                         onClick={copiarEnlace}
