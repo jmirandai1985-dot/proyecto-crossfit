@@ -8,7 +8,8 @@ Regla que fija:
     escalón (`tramo_id = NULL`, `umbral_referidos = 0`) y con snapshot congelado;
   * con 3 referidos alcanza el tramo: UN premio `mes_gratis` y ningún consuelo;
   * reejecutar el job no duplica (idempotencia del ciclo);
-  * el admin confirma el consuelo y el alumno lo consume UNA vez en su compra;
+  * el consuelo se aplica SOLO al cerrar el ciclo (sin confirmación del admin) y el
+    alumno lo consume UNA vez en su compra;
   * con `motor_premios = 'tramos'` el invitado conserva su descuento pero el
     invitador NO gana el crédito inmediato por referido.
 
@@ -216,7 +217,7 @@ def _premios_de(db, usuario_id):
     return db.execute(text(
         "SELECT id, tramo_id, tipo_premio::text AS tipo_premio, "
         "valor_premio, umbral_referidos, referidos_convertidos, "
-        "estado::text AS estado, aplicado_en "
+        "estado::text AS estado, aplicado_en, confirmado_por_usuario_id "
         "FROM premios_tramo_ciclo WHERE usuario_id = :u ORDER BY id"),
         {"u": usuario_id}).all()
 
@@ -226,7 +227,7 @@ def _premio(db, premio_id):
     return db.execute(text(
         "SELECT id, tramo_id, tipo_premio::text AS tipo_premio, "
         "valor_premio, umbral_referidos, referidos_convertidos, "
-        "estado::text AS estado, aplicado_en "
+        "estado::text AS estado, aplicado_en, confirmado_por_usuario_id "
         "FROM premios_tramo_ciclo WHERE id = :i"),
         {"i": premio_id}).first()
 
@@ -242,7 +243,7 @@ def _creditos(db, usuario_id):
 
 # ── 1. Flujo completo del consuelo ──────────────────────────────────────────
 
-def test_consuelo_dos_referidos_se_confirma_y_se_consume_una_vez(
+def test_consuelo_dos_referidos_se_aplica_solo_y_se_consume_una_vez(
         db, cliente, box, monkeypatch):
     datos = box(referidos=2)          # 2 < umbral 3: le toca consuelo
     tenant = datos["tenant"]
@@ -260,10 +261,13 @@ def test_consuelo_dos_referidos_se_confirma_y_se_consume_una_vez(
     assert premio["es_consuelo"] is True
     assert premio["tipo_premio"] == "descuento_extra"
     assert premio["valor_premio"] == float(PCT_INVITADOR)
+    assert premio["aplicado"] is True, "el consuelo se aplica solo"
     premio_id = premio["premio_id"]
 
-    # La campana y el correo salen por el MISMO canal, con el texto de consuelo.
+    # La campana y el correo salen por el MISMO canal, con el texto de consuelo
+    # (informativo: el premio YA se aplicó, no pide confirmar nada).
     assert len(avisos) == 1 and "sin alcanzar el premio mayor" in avisos[0]
+    assert "automáticamente" in avisos[0]
     assert len(correos) == 1 and correos[0]["es_consuelo"] is True
 
     fila = _premio(db, premio_id)
@@ -273,23 +277,23 @@ def test_consuelo_dos_referidos_se_confirma_y_se_consume_una_vez(
     assert int(fila.referidos_convertidos) == 2
     assert fila.tipo_premio == "descuento_extra"
     assert float(fila.valor_premio) == float(PCT_INVITADOR)
-    assert fila.estado == "pendiente_confirmacion"
-
-    # El admin lo confirma desde la cola de premios (endpoint real).
-    confirmado = cliente.post(f"{BASE}/premios/{premio_id}/confirmar",
-                              headers=datos["headers"])
-    assert confirmado.status_code == 200, confirmado.text
-    cuerpo = confirmado.json()
-    assert cuerpo["tipo_premio"] == "descuento_extra"
-    assert cuerpo["porcentaje"] == float(PCT_INVITADOR)
-    assert cuerpo["credito_referido_id"] is not None
+    # Sin cola de confirmación: nace confirmado, aplicado y sin admin.
+    assert fila.estado == "confirmado"
+    assert fila.aplicado_en is not None
+    assert fila.confirmado_por_usuario_id is None
 
     creditos = _creditos(db, invitador)
-    assert len(creditos) == 1
+    assert len(creditos) == 1, "el consuelo crea UN crédito al aplicarse solo"
     credito = creditos[0]
     assert credito.estado == "pendiente"
     assert float(credito.porcentaje) == float(PCT_INVITADOR)
     assert credito.premio_tramo_ciclo_id == premio_id
+
+    # La ruta HTTP de confirmación ya no existe (404/405, no 200).
+    ruta = cliente.post(f"{BASE}/premios/{premio_id}/confirmar",
+                        headers=datos["headers"])
+    assert ruta.status_code in (404, 405), (
+        "la confirmación manual ya no está expuesta por HTTP")
 
     # La SIGUIENTE compra del invitador consume el crédito, una sola vez.
     compra = referidos_svc.confirmar_compra(
@@ -328,6 +332,10 @@ def test_premio_mayor_con_tres_referidos_no_deja_consuelo(db, box):
     assert fila.tramo_id is not None
     assert int(fila.umbral_referidos) == 3
     assert fila.tipo_premio == "mes_gratis"
+    # Se aplicó solo (no hay confirmación del admin).
+    assert fila.estado == "confirmado"
+    assert fila.aplicado_en is not None
+    assert fila.confirmado_por_usuario_id is None
     assert len(_premios_de(db, datos["invitador"])) == 1, (
         "un ciclo entrega UN premio: tramo O consuelo, nunca los dos")
     assert _creditos(db, datos["invitador"]) == []
@@ -344,6 +352,8 @@ def test_reejecutar_el_job_no_duplica_el_premio(db, box):
     db.commit()
     assert segundo == [], "la segunda corrida no puede crear otro premio"
     assert len(_premios_de(db, datos["invitador"])) == 1
+    assert len(_creditos(db, datos["invitador"])) == 1, (
+        "la segunda corrida no puede duplicar el crédito del consuelo")
 
 
 # ── 4. Gate: el invitado descuenta, el invitador no cobra al instante ───────

@@ -1,16 +1,19 @@
-"""`GET /admin/pendientes/resumen`: los números de las cuatro pestañas y del menú.
+"""`GET /admin/pendientes/resumen`: los números de las tres pestañas y del menú.
 
-Por qué existe (Tanda 4): la pantalla unificada `/admin/pendientes` muestra CUATRO
-colas (solicitudes de plan, pedidos del Bazar, registros de alumnos y premios de
-referidos) y sus badges —igual que el menú lateral, la campana y el Dashboard— salen
-de este único endpoint. Si un contador no filtrara por tenant, o contara filas YA
-resueltas, el badge diría 3 y la lista mostraría 2: el admin dejaría de confiar en
-el número.
+Por qué existe (Tanda 4): la pantalla unificada `/admin/pendientes` muestra TRES
+colas (solicitudes de plan, pedidos del Bazar y registros de alumnos) y sus badges
+—igual que el menú lateral, la campana y el Dashboard— salen de este único
+endpoint. Si un contador no filtrara por tenant, o contara filas YA resueltas, el
+badge diría 3 y la lista mostraría 2: el admin dejaría de confiar en el número.
+
+La cola de PREMIOS de referidos se eliminó: los premios del invitador se aplican
+solos al cerrar su ciclo y no son un pendiente del admin. Su registro vive en
+Marketing → Referidos. El resumen ya NO devuelve la clave `premios`.
 
 Este test llama a la FUNCIÓN del endpoint con una sesión real (sin HTTP, así corre
 sin uvicorn) y comprueba, en un box TEMPORAL que se borra al final:
 
-  A. El contrato exacto: 4 enteros + `total` = suma, con una fila ABIERTA y una
+  A. El contrato exacto: 3 enteros + `total` = suma, con una fila ABIERTA y una
      CERRADA de cada cola (sólo cuenta la abierta).
   B. Aislamiento: el resumen de OTRO tenant no ve nada del box (todo en 0).
   C. El estado `pendiente_activacion` se cuenta sólo para ALUMNOS (un coach
@@ -60,23 +63,13 @@ def _borrar_box(db, tenant):
     """
     import warnings
 
-    # `promociones_referidos_detectadas` NO tiene `tenant_id` (cuelga de la promoción)
-    # y va AL FINAL: si la FK ya cascadeó al borrar la promoción, la subconsulta no
-    # encuentra nada y el DELETE es un no-op; si la FK NO cascadea, borra por promo.
-    sql_por_tabla = {
-        "promociones_referidos_detectadas":
-            "DELETE FROM promociones_referidos_detectadas WHERE promocion_id IN "
-            "(SELECT id FROM promociones_referidos WHERE tenant_id = :t)",
-    }
-    tablas = ["promociones_referidos", "pedidos", "solicitudes_planes", "productos",
-              "planes", "usuarios", "promociones_referidos_detectadas"]
+    tablas = ["pedidos", "solicitudes_planes", "productos", "planes", "usuarios"]
     for _ in range(3):
         for tabla in list(tablas):
-            sql = sql_por_tabla.get(
-                tabla, f"DELETE FROM {tabla} WHERE tenant_id = :t")
             try:
                 with db.begin_nested():
-                    db.execute(text(sql), {"t": tenant})
+                    db.execute(text(f"DELETE FROM {tabla} WHERE tenant_id = :t"),
+                               {"t": tenant})
             except Exception:
                 continue
             tablas.remove(tabla)
@@ -109,13 +102,10 @@ def _sincronizar_secuencias(db, tablas):
 
 @pytest.fixture(scope="module")
 def box(db, request):
-    """Box temporal con UNA fila abierta + UNA cerrada en cada una de las 4 colas."""
+    """Box temporal con UNA fila abierta + UNA cerrada en cada una de las 3 colas."""
     from app.models.pedido import Pedido
     from app.models.plan import Plan
     from app.models.producto import Producto
-    from app.models.referidos import (EstadoPromocionDetectada,
-                                      PromocionReferidos,
-                                      PromocionReferidosDetectada, TipoPremio)
     from app.models.solicitud_plan import SolicitudPlan
     from app.models.usuario import RolUsuario
 
@@ -134,8 +124,7 @@ def box(db, request):
     request.addfinalizer(lambda: _borrar_box(db, tenant))
 
     # Las secuencias pueden venir atrasadas de un dump de PROD (ver docstring del helper).
-    _sincronizar_secuencias(db, ["planes", "productos", "promociones_referidos",
-                                 "promociones_referidos_detectadas"])
+    _sincronizar_secuencias(db, ["planes", "productos"])
 
     def usuario(nombre, rol, estado):
         # `activo` es derivado de `estado`: la CHECK `ck_usuarios_activo_estado`
@@ -178,22 +167,9 @@ def box(db, request):
         Pedido(tenant_id=tenant, alumno_id=activo, producto_id=producto.id,
                cantidad=1, total=5000, estado="entregado"),
     ])
-    # Premios: 1 umbral por confirmar (+1 ya confirmado).
-    promo = PromocionReferidos(tenant_id=tenant, nombre=f"Promo {sufijo}",
-                               umbral_referidos_convertidos=3,
-                               tipo_premio=TipoPremio.mes_gratis)
-    db.add(promo)
-    db.flush()
-    for estado, alumno, periodo in (
-            (EstadoPromocionDetectada.pendiente_confirmacion, activo, "2026-10"),
-            (EstadoPromocionDetectada.confirmado, pendiente, "2026-09")):
-        db.add(PromocionReferidosDetectada(
-            promocion_id=promo.id, usuario_id=alumno, periodo_cumplido=periodo,
-            nombre_promocion=promo.nombre, umbral_referidos_convertidos=3,
-            tipo_premio=TipoPremio.mes_gratis, estado=estado))
     db.commit()
 
-    datos["ids"] = {"alumno_pendiente": pendiente, "promo": promo.id}
+    datos["ids"] = {"alumno_pendiente": pendiente}
     datos["db"] = db
     try:
         yield datos
@@ -202,15 +178,17 @@ def box(db, request):
         _borrar_box(db, tenant)
 
 
-# ── A. Contrato: 4 contadores, sólo las filas ABIERTAS ───────────────────────
+# ── A. Contrato: 3 contadores, sólo las filas ABIERTAS ───────────────────────
 def test_a_el_resumen_cuenta_solo_las_filas_abiertas_de_cada_cola(box):
     resumen = resumen_pendientes(box["db"], _contexto(box["tenant_id"]))
 
     assert resumen == {"solicitudes": 1, "pedidos": 1, "registros": 1,
-                       "premios": 1, "total": 4}, (
+                       "total": 3}, (
         "el box tiene UNA fila abierta y UNA cerrada por cola: sólo cuenta la abierta")
     assert all(isinstance(valor, int) for valor in resumen.values()), (
         "el front pinta estos valores directo en el badge: enteros, no Decimal")
+    assert "premios" not in resumen, (
+        "los premios de referidos se aplican solos: ya no son un pendiente")
 
 
 # ── B. Aislamiento entre boxes ───────────────────────────────────────────────
@@ -218,8 +196,8 @@ def test_b_otro_box_no_ve_los_pendientes_ajenos(box):
     resumen = resumen_pendientes(box["db"], _contexto(TENANT_INEXISTENTE))
 
     assert resumen == {"solicitudes": 0, "pedidos": 0, "registros": 0,
-                       "premios": 0, "total": 0}, (
-        "los cuatro COUNT filtran por el tenant del token: un box sin datos ve ceros")
+                       "total": 0}, (
+        "los tres COUNT filtran por el tenant del token: un box sin datos ve ceros")
 
 
 # ── C. Registros = ALUMNOS, no cualquier usuario pendiente ───────────────────

@@ -8,9 +8,10 @@ import { readFileSync } from 'node:fs';
 import {
     ETIQUETAS_ESTADO_DETECCION, LARGO_MAXIMO_CODIGO, MAX_CTA_TARJETA,
     MAX_TEXTO_TARJETA, MAX_TITULO_TARJETA, TARJETA_REFERIDOS_POR_DEFECTO,
-    TIPOS_PREMIO, formatearPorcentajeReferido, formatearValorPremio,
-    mensajeDeError, normalizarCodigoIngresado, textoSugeridoTarjetaReferidos,
-    textoCompartirReferido, validarCodigoIngresado, validarPorcentajeReferido,
+    TIPOS_PREMIO, etiquetaPremioCiclo, formatearPorcentajeReferido,
+    formatearValorPremio, mensajeDeError, normalizarCodigoIngresado,
+    textoSugeridoTarjetaReferidos, textoCompartirReferido,
+    validarCodigoIngresado, validarPorcentajeReferido,
     validarPromocionReferido, validarTarjetaReferidos,
 } from '../src/utils/referidos.js';
 import { COPY_REFERIDOS } from '../src/utils/avisosMarketing.js';
@@ -76,6 +77,18 @@ ok(TIPOS_PREMIO.length === 4 && TIPOS_PREMIO.some((t) => t.id === 'mes_gratis')
     'el panel ofrece los 4 tipos de premio del backend');
 ok(ETIQUETAS_ESTADO_DETECCION.pendiente_confirmacion === 'Pendiente',
     'traduce el estado pendiente_confirmacion');
+
+// Registro de premios por ciclo: SOLO dos estados visibles (no hay confirmación).
+ok(etiquetaPremioCiclo({ estado: 'confirmado', aplicado_en: '2026-12-01T12:00:00Z' })
+    === 'Aplicado', 'un premio con aplicado_en se muestra como Aplicado');
+ok(etiquetaPremioCiclo({ estado: 'confirmado', aplicado_en: null })
+    === 'Guardado hasta que contrate un plan',
+    'confirmado sin aplicado_en = guardado esperando plan');
+ok(etiquetaPremioCiclo({ estado: 'rechazado' }) === 'Rechazado',
+    'las filas históricas rechazadas se leen como Rechazado');
+ok(etiquetaPremioCiclo({}) === 'Pendiente',
+    'sin datos cae en Pendiente (fila histórica, no rompe)');
+ok(etiquetaPremioCiclo(null) === 'Pendiente', 'null no rompe la etiqueta');
 
 const promoMes = validarPromocionReferido({
     nombre: '  3 referidos = mes gratis ',
@@ -277,8 +290,9 @@ ok(/extraerParametrosLanding/.test(landing) && /token_invitacion/.test(landing)
     'LandingPage lee ?inv= (vía extraerParametrosLanding) y lo manda al alta como token_invitacion');
 
 // El motor viejo (promociones por mes calendario) salió de la pantalla: la
-// configuración conserva los porcentajes y la tarjeta, y la cola de premios del
-// motor de TRAMOS se confirma junto a la escalera (no en la pestaña eliminada).
+// configuración conserva los porcentajes y la tarjeta, y los premios del motor de
+// TRAMOS se ven como REGISTRO de solo lectura junto a la escalera (se aplican
+// solos al cerrar el ciclo: el admin no confirma nada).
 const gestionTramos = leer('../src/components/GestionTramosReferidos.jsx');
 const premiosTramo = leer('../src/components/PremiosTramoCiclo.jsx');
 ok(!/<GestionPromocionesReferidos\s*\/>/.test(configuracion)
@@ -287,9 +301,15 @@ ok(!/<GestionPromocionesReferidos\s*\/>/.test(configuracion)
 ok(!/'promociones'/.test(configuracion) && !/Promoción Mensual por Referidos/.test(configuracion),
     'la sub-pestaña Promociones y el formulario mensual salieron de la pantalla');
 ok(/<PremiosTramoCiclo\s*\/>/.test(gestionTramos)
-    && /usePremiosTramo\s*\(/.test(premiosTramo)
-    && /useConfirmarPremioTramo\s*\(/.test(premiosTramo),
-    'la cola de premios de tramos sigue visible y confirmable junto a la escalera');
+    && /usePremiosTramo\('todas'\)/.test(premiosTramo),
+    'el registro de premios por ciclo está montado y pide el historial completo');
+ok(!/useConfirmarPremioTramo|useRechazarPremioTramo/.test(premiosTramo)
+    && !/Confirmar premio|Rechazar/.test(premiosTramo)
+    && !/window\.confirm/.test(premiosTramo),
+    'el registro NO ofrece confirmar ni rechazar (se aplican solos)');
+ok(!/export function useConfirmarPremioTramo/.test(queries)
+    && !/export function useRechazarPremioTramo/.test(queries),
+    'los hooks de confirmar/rechazar de premios de tramo ya no existen');
 ok(!/useCambiarMotorPremios/.test(gestionTramos) && !/Motor de premios/.test(gestionTramos),
     'la pantalla de tramos ya no ofrece cambiar de motor');
 ok(/usePromocionesReferidos\s*\(/.test(gestion)

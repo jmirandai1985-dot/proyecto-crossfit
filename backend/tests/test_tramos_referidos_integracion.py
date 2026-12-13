@@ -6,8 +6,9 @@ Cubre (Task del editor de tramos):
   (c) un rol NO admin recibe 403 en los endpoints de escritura;
   (d) aislamiento entre tenants (no ve ni borra tramos de otro box);
   (e) el texto publicado coincide con el tramo real;
-  (f) al cerrar un ciclo con los referidos necesarios, cada tipo de premio queda
-      registrado (y el `descuento_extra` crea su crédito).
+  (f) al cerrar un ciclo con los referidos necesarios, cada tipo de premio se
+      APLICA solo (sin confirmación del admin): extiende el plan o crea el
+      crédito; `confirmado_por_usuario_id` queda NULL.
 
 Cada test usa un tenant FRESCO (fixture `box`) y limpia en orden de claves foráneas.
 
@@ -292,37 +293,38 @@ def escenario_f(db):
 
 
 def test_cada_tipo_detecta_y_aplica(db, escenario_f):
+    """El premio se APLICA solo al detectarse (no hay cola de confirmación)."""
     for tipo, valor, dias in [("mes_gratis", None, 30), ("dias_gratis", 10, 10),
                               ("descuento_extra", 25, None)]:
-        tenant, admin = escenario_f(tipo, valor)
+        tenant, _admin = escenario_f(tipo, valor)
         premios = svc.evaluar_ciclos(db, tenant_id=tenant)
+        db.commit()
         assert premios, f"no se detectó premio para {tipo}"
         premio = premios[0]
         assert premio["tipo_premio"] == tipo
         premio_id = premio["premio_id"]
+        assert premio["aplicado"] is True, (
+            "el premio se aplica solo al cerrar el ciclo (sin confirmación)")
 
         fila = db.execute(text(
-            "SELECT referidos_convertidos, umbral_referidos "
+            "SELECT referidos_convertidos, umbral_referidos, estado::text AS estado, "
+            "aplicado_en, confirmado_por_usuario_id "
             "FROM premios_tramo_ciclo WHERE id = :i"), {"i": premio_id}).first()
         assert fila is not None
         assert int(fila.referidos_convertidos) == 3
         assert int(fila.umbral_referidos) == 3
-        # El premio nace PENDIENTE: el job no aplica nada hasta que el admin confirma.
-        estado = db.execute(text(
-            "SELECT estado::text FROM premios_tramo_ciclo WHERE id = :i"),
-            {"i": premio_id}).scalar()
-        assert estado == "pendiente_confirmacion"
+        # Nace CONFIRMADO y aplicado, con `confirmado_por_usuario_id` NULL
+        # (= automático): el admin no confirma nada.
+        assert fila.estado == "confirmado"
+        assert fila.aplicado_en is not None
+        assert fila.confirmado_por_usuario_id is None
 
-        resultado = svc.confirmar_premio(db, tenant_id=tenant,
-                                         premio_id=premio_id, admin_id=admin)
-        db.commit()
-        assert resultado["status"] == "confirmado"
         if tipo == "descuento_extra":
             credito = db.execute(text(
                 "SELECT porcentaje FROM creditos_referido "
                 "WHERE premio_tramo_ciclo_id = :p"), {"p": premio_id}).first()
             assert credito is not None and float(credito.porcentaje) == 25
         else:
-            assert resultado["dias_extendidos"] == dias
+            assert premio["dias_extendidos"] == dias
 
 

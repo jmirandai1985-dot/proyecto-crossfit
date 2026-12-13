@@ -2,7 +2,7 @@
 
 Qué fija este archivo (análisis estático, sin red y sin base):
 
-  A. Las CUATRO pestañas montan su panel y el badge de cada una sale del resumen
+  A. Las TRES pestañas montan su panel y el badge de cada una sale del resumen
      (no de la lista montada, que sólo conoce su propia cola).
   B. REGRESIÓN 2026-10-23: el `const contadores = normalizarResumen(resumenQ.data)`
      quedó PEGADO AL FINAL del archivo, después de `export default Pendientes` (o
@@ -14,8 +14,12 @@ Qué fija este archivo (análisis estático, sin red y sin base):
      traduce el `?cola=` histórico a la pestaña equivalente.
   D. Los badges de menú lateral, Dashboard, campana y tabla de notificaciones
      apuntan TODOS a la pantalla nueva (un solo origen de números y de destinos).
-  E. El endpoint `GET /admin/pendientes/resumen` cuenta las CUATRO colas filtrando
-     por el tenant del token.
+  E. El endpoint `GET /admin/pendientes/resumen` cuenta las TRES colas filtrando
+     por el tenant del token. Ya NO cuenta premios: se aplican solos.
+  F. La pestaña/panel de Premios se ELIMINÓ (los premios de referidos se aplican
+     solos al cerrar el ciclo): `tramo_referido` navega al registro de
+     Marketing → Referidos y la campana también; un `?tab=premios` viejo cae en
+     la pestaña por defecto.
 
 Correr (aislado):
     cd backend && py -3.12 -m pytest tests/test_pendientes_unificada_front.py -q --noconftest
@@ -35,13 +39,13 @@ CAMPANA = "frontend/src/components/CampanaNotificaciones.jsx"
 DESTINOS = "frontend/src/components/kpis/destinoNotificacion.js"
 QUERIES = "frontend/src/hooks/queries.js"
 API = "backend/app/api/v1/admin.py"
+SERVICIO_TRAMOS = "backend/app/services/tramos_referidos_service.py"
 
-TABS = ("solicitudes", "pedidos", "registros", "premios")
+TABS = ("solicitudes", "pedidos", "registros")
 PANELES = {
     "solicitudes": "PanelSolicitudes",
     "pedidos": "PanelPedidos",
     "registros": "PanelRegistros",
-    "premios": "PanelPremios",
 }
 
 
@@ -136,16 +140,22 @@ def test_a_refrescar_invalida_las_cuatro_colas_y_el_resumen():
         assert f"queryKey: {clave}" in fuente, f"falta invalidar {clave}"
 
 
-def test_a_las_pestanas_son_las_cuatro_del_util():
+def test_a_las_pestanas_son_las_tres_del_util():
     utils = _fuente(UTILS)
     for clave in TABS:
         assert f"key: '{clave}', cola: '{clave}'" in utils, (
             f"la pestaña '{clave}' tiene que existir en TABS_PENDIENTES")
-    # `?cola=` viejo -> pestaña nueva (los cuatro valores, con default histórico).
+    # `?cola=` viejo -> pestaña nueva (con default histórico).
     for clave in TABS:
         assert f"\n    {clave}: '{clave}'," in utils, (
             f"falta el mapeo legacy de cola={clave}")
     assert "COLA_A_TAB[cola] || 'solicitudes'" in utils
+
+    # La pestaña de PREMIOS se eliminó: los premios se aplican solos y su registro
+    # vive en Marketing -> Referidos. Un `?tab=premios` viejo cae en la default.
+    assert "key: 'premios'" not in utils
+    assert "\n    premios: 'premios'," not in utils
+    assert "premios: 0" not in utils
 
 
 
@@ -195,21 +205,53 @@ def test_d_el_dashboard_usa_el_resumen_y_linkea_a_las_pestanas():
         "no puede quedar un enlace a la ruta vieja")
 
 
-def test_d_la_campana_y_la_tabla_de_notificaciones_abren_la_pestana_correcta():
+def test_d_la_campana_y_la_tabla_de_notificaciones_abren_la_pantalla_correcta():
     campana = _fuente(CAMPANA)
     for tipo, tab in (("pedido_nuevo", "pedidos"), ("plan_solicitado", "solicitudes"),
                       ("alumno_nuevo", "registros")):
         assert f"{tipo}: '/admin/pendientes?tab={tab}'," in campana, (
             f"el aviso {tipo} tiene que abrir la pestaña {tab}")
+    # El aviso de premio por ciclo ya NO abre Pendientes (no hay nada que hacer):
+    # lleva al registro de Marketing -> Referidos.
+    assert ("tramo_referido: '/admin/marketing?tab=referidos'," in campana)
 
     destinos = _fuente(DESTINOS)
     assert ("solicitud_registro: { path: '/admin/pendientes?tab=registros', "
             "label: 'Pendientes · Registros' }") in destinos
     assert ("pedido_nuevo: { path: '/admin/pendientes?tab=pedidos', "
             "label: 'Pendientes · Pedidos' }") in destinos
-    assert "promo_referido: { path: '/admin/pendientes?tab=premios'" in destinos, (
-        "la notificación de premio de referidos no tenía destino y la fila quedaba muerta")
-    assert "promo_referido: 'Premio de referidos'," in destinos
+    # Motor viejo (histórico) y motor vigente: los dos llevan al registro.
+    assert ("promo_referido: { path: '/admin/marketing?tab=referidos', "
+            "label: 'Marketing · Premios por ciclo' }") in destinos
+    assert ("tramo_referido: { path: '/admin/marketing?tab=referidos', "
+            "label: 'Marketing · Premios por ciclo' }") in destinos
+    assert "tramo_referido: 'Premio por ciclo de referidos'," in destinos
+    assert "pendientes?tab=premios" not in destinos, (
+        "la pestaña Premios de Pendientes se eliminó")
+
+
+def test_d_la_pestana_de_premios_ya_no_existe():
+    """Los premios se aplican solos: no hay pestaña, panel ni contador."""
+    pantalla = _fuente(PANTALLA)
+    assert "PanelPremios" not in pantalla
+    assert "tabActivo === 'premios'" not in pantalla
+    assert not (RAIZ / "frontend/src/components/pendientes/PanelPremios.jsx").exists()
+
+    utils = _fuente(UTILS)
+    assert "key: 'premios'" not in utils
+    assert "cola: 'premios'" not in utils
+
+
+def test_d_el_tipo_de_notificacion_coincide_con_el_backend():
+    """El backend emite `tramos_referidos_service.TIPO_NOTIFICACION`."""
+    servicio = _fuente(SERVICIO_TRAMOS)
+    assert 'TIPO_NOTIFICACION = "tramo_referido"' in servicio
+
+    destinos = _fuente(DESTINOS)
+    assert "tramo_referido: { path: '/admin/marketing?tab=referidos'" in destinos
+    campana = _fuente(CAMPANA)
+    assert "tramo_referido: '/admin/marketing?tab=referidos'," in campana, (
+        "la campana tiene que llevar el aviso al registro de premios")
 
 
 def test_d_el_hook_pega_al_endpoint_y_comparte_la_query_key():
@@ -225,7 +267,7 @@ def test_d_el_hook_pega_al_endpoint_y_comparte_la_query_key():
 
 
 # ── E. El endpoint de contadores ─────────────────────────────────────────────
-def test_e_el_endpoint_cuenta_las_cuatro_colas_del_tenant_del_token():
+def test_e_el_endpoint_cuenta_las_tres_colas_del_tenant_del_token():
     fuente = _fuente(API)
     assert '@router.get("/pendientes/resumen")' in fuente
     assert "def resumen_pendientes(" in fuente
@@ -235,14 +277,18 @@ def test_e_el_endpoint_cuenta_las_cuatro_colas_del_tenant_del_token():
     assert 'SolicitudPlan.estado == "pending"' in fuente
     assert 'Pedido.estado == "pendiente"' in fuente
     assert 'Usuario.estado == "pendiente_activacion"' in fuente
-    assert "EstadoPromocionDetectada.pendiente_confirmacion" in fuente
     for tabla in ("SolicitudPlan.tenant_id == tenant_id",
                   "Pedido.tenant_id == tenant_id",
-                  "Usuario.tenant_id == tenant_id",
-                  "PromocionReferidos.tenant_id == tenant_id"):
+                  "Usuario.tenant_id == tenant_id"):
         assert tabla in fuente, f"falta el filtro de tenant: {tabla}"
 
-    # El total es la suma de los cuatro (lo que muestra el menú lateral).
+    # Los premios de referidos YA NO son un pendiente: se aplican solos al cerrar
+    # el ciclo y su registro vive en Marketing -> Referidos.
+    assert '"premios": int(premios)' not in fuente
+    assert "PremioTramoCiclo" not in fuente
+    assert "PromocionReferidosDetectada" not in fuente
+
+    # El total es la suma de las tres (lo que muestra el menú lateral).
     assert '"total": sum(contadores.values())' in fuente
     assert '"solicitudes": int(solicitudes)' in fuente
-    assert '"premios": int(premios)' in fuente
+    assert '"registros": int(registros)' in fuente

@@ -94,6 +94,13 @@ CASOS = (
     ("promocion_referidos/nombre_promocion",
      lambda: email_service.enviar_email_promocion_referidos_admin(
          1, "Ana", MALO, 3, "Premio de prueba", "2026-11")),
+    # Motor de tramos: el correo informativo (aplicado / guardado) también escapa.
+    ("promocion_referidos_aplicado/alumno_nombre",
+     lambda: email_service.enviar_email_promocion_referidos_admin(
+         1, MALO, "Tramos", 3, "1 mes gratis", "2026-11", aplicado=True)),
+    ("promocion_referidos_guardado/alumno_nombre",
+     lambda: email_service.enviar_email_promocion_referidos_admin(
+         1, MALO, "Tramos", 3, "1 mes gratis", "2026-11", aplicado=False)),
     ("invitacion_externa/nombre_coach",
      lambda: email_service.render_email_invitacion_externa("Ana", MALO)),
     ("solicitud_admin/correo_alumno",

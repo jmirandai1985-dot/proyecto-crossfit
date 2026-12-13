@@ -37,64 +37,70 @@ const igual = (recibido, esperado, msg) => {
 
 console.log('== 1. Pestañas ==');
 igual(TABS_PENDIENTES.map((tab) => tab.key),
-    ['solicitudes', 'pedidos', 'registros', 'premios'],
-    'cuatro pestañas en orden de trabajo');
+    ['solicitudes', 'pedidos', 'registros'],
+    'tres pestañas en orden de trabajo (la de premios se eliminó)');
 ok(TABS_PENDIENTES.every((tab) => tab.cola === tab.key),
     'la clave del resumen coincide con el `?tab=`');
 ok(TABS_PENDIENTES.every((tab) => tab.label && tab.icono && tab.descripcion),
     'cada pestaña tiene label, icono y descripción');
+ok(!TABS_PENDIENTES.some((tab) => tab.key === 'premios'),
+    'los premios se aplican solos: no hay pestaña de confirmación');
 igual(Object.keys(CONTADORES_VACIOS).sort(),
-    ['pedidos', 'premios', 'registros', 'solicitudes', 'total'],
-    'CONTADORES_VACIOS cubre las cuatro colas + total');
+    ['pedidos', 'registros', 'solicitudes', 'total'],
+    'CONTADORES_VACIOS cubre las tres colas + total');
 ok(Object.values(CONTADORES_VACIOS).every((n) => n === 0), 'todos los contadores vacíos valen 0');
 
 console.log('== 2. normalizarResumen / totalPendientes / pendientesDe ==');
 igual(normalizarResumen(null), CONTADORES_VACIOS, 'sin datos => contadores en cero');
 igual(normalizarResumen({}), CONTADORES_VACIOS, 'objeto vacío => contadores en cero');
 igual(
-    normalizarResumen({ solicitudes: 2, pedidos: '3', registros: 0, premios: null }),
-    { solicitudes: 2, pedidos: 3, registros: 0, premios: 0, total: 5 },
-    'acepta números y strings, y normaliza null',
+    normalizarResumen({ solicitudes: 2, pedidos: '3', registros: 0, premios: 9 }),
+    { solicitudes: 2, pedidos: 3, registros: 0, total: 5 },
+    'acepta números y strings; `premios` ya no es una cola (se ignora)',
 );
 igual(
-    normalizarResumen({ solicitudes: -4, pedidos: 'x', registros: 2.9, premios: undefined }),
-    { solicitudes: 0, pedidos: 0, registros: 2, premios: 0, total: 2 },
+    normalizarResumen({ solicitudes: -4, pedidos: 'x', registros: 2.9 }),
+    { solicitudes: 0, pedidos: 0, registros: 2, total: 2 },
     'negativos, NaN y decimales no rompen el badge',
 );
 igual(
     normalizarResumen({ solicitudes: 1, pedidos: 1, total: 999 }),
-    { solicitudes: 1, pedidos: 1, registros: 0, premios: 0, total: 2 },
+    { solicitudes: 1, pedidos: 1, registros: 0, total: 2 },
     'el total se recalcula y NO se confía en el del backend',
 );
-igual(totalPendientes({ solicitudes: 1, pedidos: 2, registros: 3, premios: 4 }), 10,
-    'totalPendientes suma las cuatro colas');
+igual(totalPendientes({ solicitudes: 1, pedidos: 2, registros: 3 }), 6,
+    'totalPendientes suma las tres colas');
 igual(totalPendientes({ total: 7 }), 0, 'un `total` suelto no se cuela como pendientes');
 igual(pendientesDe('pedidos', { pedidos: 5 }), 5, 'pendientesDe lee la cola pedida');
-igual(pendientesDe('premios', {}), 0, 'pendientesDe devuelve 0 si no está en el resumen');
-igual(pendientesDe('regalos', { premios: 5 }), 0, 'pendientesDe ignora claves que no son colas');
+igual(pendientesDe('premios', { premios: 5 }), 0, 'premios ya no es una cola');
 
 console.log('== 3. Pestaña por defecto y ?tab= ==');
 igual(tabPorDefecto({}), 'solicitudes', 'sin pendientes abre Solicitudes');
 igual(tabPorDefecto({ registros: 2 }), 'registros', 'abre la primera pestaña CON pendientes');
 igual(tabPorDefecto({ premios: 1, pedidos: 1 }), 'pedidos',
-    'respeta el orden de trabajo (pedidos antes que premios)');
-ok(esTabValida('premios'), 'esTabValida acepta una pestaña real');
+    'respeta el orden de trabajo e ignora la cola de premios eliminada');
+ok(esTabValida('premios') === false, 'la pestaña de premios ya no es válida');
+ok(esTabValida('registros'), 'esTabValida acepta una pestaña real');
 ok(!esTabValida('cola-solicitudes') && !esTabValida(undefined) && !esTabValida(''),
     'esTabValida rechaza valores viejos, vacíos y undefined');
 igual(resolverTab('registros', {}), 'registros', 'resolverTab respeta un ?tab= válido');
 igual(resolverTab('foo', {}), 'solicitudes', 'un ?tab= inválido cae en la pestaña por defecto');
+igual(resolverTab('premios', {}), 'solicitudes',
+    'un ?tab=premios viejo cae en la pestaña por defecto sin romper');
 igual(resolverTab(undefined, { pedidos: 4 }), 'pedidos',
     'sin ?tab= se usa la pestaña con pendientes');
 
 console.log('== 4. Deep-links y enlace viejo ?cola= ==');
 igual(rutaPendientes('solicitudes'), '/admin/pendientes?tab=solicitudes',
     'rutaPendientes arma el enlace nuevo');
-igual(rutaPendientes('premios'), '/admin/pendientes?tab=premios',
-    'rutaPendientes sirve para la pestaña de premios');
+igual(rutaPendientes('premios'), '/admin/pendientes?tab=solicitudes',
+    'la pestaña de premios ya no existe: cae en Solicitudes');
 igual(rutaPendientes('no-existe'), '/admin/pendientes?tab=solicitudes',
     'rutaPendientes cae en Solicitudes con una pestaña inventada');
 igual(rutaPendientes(), '/admin/pendientes?tab=solicitudes',
     'rutaPendientes sin argumento apunta a Solicitudes');
+igual(mapearColaLegacy('premios'), 'solicitudes',
+    'el enlace viejo ?cola=premios cae en la pestaña por defecto');
 igual(mapearColaLegacy('registros'), 'registros', '?cola=registros se mantiene');
 igual(mapearColaLegacy('solicitudes'), 'solicitudes', '?cola=solicitudes se mantiene');
 igual(mapearColaLegacy('pedidos'), 'pedidos', '?cola=pedidos ahora tiene pestaña propia');
