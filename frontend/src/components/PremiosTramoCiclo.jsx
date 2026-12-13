@@ -1,8 +1,6 @@
-import React, { useState } from 'react';
-import {
-    useConfirmarPremioTramo, usePremiosTramo, useRechazarPremioTramo,
-} from '../hooks/queries';
-import { ETIQUETAS_ESTADO_DETECCION, mensajeDeError } from '../utils/referidos';
+import React from 'react';
+import { usePremiosTramo } from '../hooks/queries';
+import { etiquetaPremioCiclo, mensajeDeError } from '../utils/referidos';
 
 const formatearFecha = (valor) => {
     if (!valor) return '—';
@@ -15,93 +13,40 @@ const formatearFecha = (valor) => {
 };
 
 /**
- * Cola de premios de TRAMO por ciclo (Parte C).
+ * REGISTRO de los premios por ciclo del invitador (Marketing > Referidos).
  *
- * El premio llega ya CONGELADO al cierre del ciclo del alumno: el escalón más
- * alto alcanzado o, si no alcanzó ninguno, el descuento de consuelo (un solo
- * premio por ciclo, nunca los dos). Confirmar lo aplica: extiende la
- * suscripción vigente o crea un crédito. Si el alumno está entre planes NO es
- * un error: queda confirmado y "pendiente de aplicar" hasta que vuelva a tener
- * plan (el job diario lo aplica).
+ * SOLO LECTURA: el admin no confirma ni rechaza nada. El premio se aplica SOLO al
+ * cerrar el ciclo del alumno (job diario de las 00:20):
+ *   · tramo alcanzado: el premio del escalón más alto (p. ej. 1 mes gratis);
+ *   · sin tramo pero con 1+ referidos convertidos: UN descuento para su próxima
+ *     compra (el % de "Descuento para quien invita", igual con 1 o 2);
+ *   · 0 referidos: nada. Nunca los dos premios: máximo uno por ciclo.
  *
- * Vivía dentro de la pestaña "Promociones" (motor viejo). Al sacar ese motor de la
- * pantalla se extrajo acá para que la cola del motor de tramos siga visible.
+ * Los `mes_gratis`/`dias_gratis` extienden el plan VIGENTE (el del ciclo
+ * siguiente). Si el alumno todavía no contrató, el premio queda GUARDADO y se
+ * aplica en la primera corrida en que tenga plan. El `descuento_extra` crea un
+ * crédito pendiente para la próxima compra.
  */
 const PremiosTramoCiclo = () => {
-    const [verHistorial, setVerHistorial] = useState(false);
-    const estado = verHistorial ? 'todas' : 'pendiente_confirmacion';
-    const premiosQuery = usePremiosTramo(estado);
-    const confirmar = useConfirmarPremioTramo();
-    const rechazar = useRechazarPremioTramo();
-    const [ocupadoId, setOcupadoId] = useState(null);
-    const [mensaje, setMensaje] = useState(null);
+    const premiosQuery = usePremiosTramo('todas');
 
     const premios = premiosQuery.data || [];
-    const pendientes = premios.filter(
-        (fila) => fila.estado === 'pendiente_confirmacion',
+    const aplicados = premios.filter((fila) => Boolean(fila.aplicado_en)).length;
+    const guardados = premios.filter(
+        (fila) => fila.estado === 'confirmado' && !fila.aplicado_en,
     ).length;
-
-    const resolver = async (fila, accion) => {
-        const esConfirmar = accion === 'confirmar';
-        const pregunta = esConfirmar
-            ? `¿Confirmar "${fila.premio_texto}" para ${fila.alumno_nombre}?\n\n`
-                + 'El premio se aplica AHORA (o queda pendiente si no tiene plan vigente).'
-            : `¿Rechazar el premio de ${fila.alumno_nombre}?\n\n`
-                + 'No se aplicará ningún premio.';
-        if (!window.confirm(pregunta)) return;
-
-        setOcupadoId(fila.id);
-        setMensaje(null);
-        try {
-            const resultado = esConfirmar
-                ? await confirmar.mutateAsync(fila.id)
-                : await rechazar.mutateAsync(fila.id);
-            setMensaje({
-                tipo: 'exito',
-                texto: `${resultado.mensaje || 'Listo.'} ${resultado.premio_texto || ''}`.trim(),
-            });
-        } catch (err) {
-            console.error('Error al %s el premio de tramo:', accion, err);
-            setMensaje({
-                tipo: 'error',
-                texto: mensajeDeError(
-                    err,
-                    `No pudimos ${esConfirmar ? 'confirmar' : 'rechazar'} el premio del tramo.`,
-                ),
-            });
-        } finally {
-            setOcupadoId(null);
-        }
-    };
 
     return (
         <section className="space-y-3 border-t border-zinc-800 pt-4"
-            data-testid="pendientes-tramos-referidos">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                    <h3 className="text-base font-extrabold text-zinc-100">Premios por ciclo</h3>
-                    <p className="text-[12.5px] text-zinc-500 mt-1">
-                        {verHistorial
-                            ? 'Historial de premios por ciclo: tramo alcanzado o descuento cuando no se alcanza.'
-                            : `${pendientes} premio(s) esperando tu confirmación.`}
-                    </p>
-                </div>
-                <button
-                    type="button"
-                    onClick={() => setVerHistorial((previo) => !previo)}
-                    className="self-start rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-bold text-zinc-300 hover:border-orange-500 hover:text-orange-300"
-                >
-                    {verHistorial ? 'Ver pendientes' : 'Ver historial'}
-                </button>
+            data-testid="premios-ciclo-registro">
+            <div>
+                <h3 className="text-base font-extrabold text-zinc-100">Premios por ciclo</h3>
+                <p className="text-[12.5px] text-zinc-500 mt-1">
+                    Se aplican solos al cerrar el ciclo de cada alumno: este es el registro,
+                    no hay nada que confirmar.
+                    {' '}{aplicados} aplicado(s), {guardados} guardado(s) esperando plan.
+                </p>
             </div>
-
-            {mensaje && (
-                <div role="status" className={`rounded-xl border px-4 py-3 text-sm font-medium ${mensaje.tipo === 'exito'
-                    ? 'border-green-500/30 bg-green-500/10 text-green-300'
-                    : 'border-red-500/40 bg-red-500/10 text-red-200'}`}>
-                    {mensaje.tipo === 'exito' ? '✅ ' : '❌ '}{mensaje.texto}
-                </div>
-            )}
 
             {premiosQuery.isPending ? (
                 <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 flex justify-center">
@@ -109,73 +54,64 @@ const PremiosTramoCiclo = () => {
                 </div>
             ) : premiosQuery.isError ? (
                 <p className="rounded-2xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
-                    {mensajeDeError(premiosQuery.error, 'No pudimos cargar los premios de tramo.')}
+                    {mensajeDeError(premiosQuery.error, 'No pudimos cargar los premios por ciclo.')}
                 </p>
             ) : premios.length === 0 ? (
                 <p className="rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-6 text-sm text-zinc-400">
-                    {verHistorial
-                        ? 'Todavía no se detectó ningún premio por ciclo en este box.'
-                        : 'No hay premios por ciclo pendientes. Se detectan al cerrar el ciclo de cada alumno.'}
+                    Todavía no se aplicó ningún premio por ciclo en este box. Se calculan al
+                    cerrar el ciclo de facturación de cada alumno que trajo referidos.
                 </p>
             ) : (
                 <div className="space-y-3">
-                    {premios.map((fila) => (
-                        <article key={fila.id}
-                            data-testid={`premio-tramo-${fila.id}`}
-                            className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-5">
-                            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-                                <div>
-                                    <p className="text-sm font-bold text-zinc-100">
-                                        {fila.alumno_nombre}
-                                        <span className="ml-2 text-xs font-normal text-zinc-500">{fila.alumno_correo}</span>
-                                    </p>
-                                    <p className="text-[13px] text-zinc-300 mt-1">
-                                        {fila.referidos_convertidos} referido(s) en su ciclo
-                                        {fila.es_consuelo
-                                            ? ' · sin tramo alcanzado · descuento para su próxima compra'
-                                            : ` · tramo de ${fila.umbral_referidos}`}
-                                        {' · '}{fila.ciclo_inicio} → {fila.ciclo_fin}
-                                    </p>
+                    {premios.map((fila) => {
+                        const etiqueta = etiquetaPremioCiclo(fila);
+                        const aplicado = Boolean(fila.aplicado_en);
+                        return (
+                            <article key={fila.id}
+                                data-testid={`premio-tramo-${fila.id}`}
+                                className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4 sm:p-5">
+                                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                                    <div>
+                                        <p className="text-sm font-bold text-zinc-100">
+                                            {fila.alumno_nombre}
+                                            <span className="ml-2 text-xs font-normal text-zinc-500">{fila.alumno_correo}</span>
+                                        </p>
+                                        <p className="text-[13px] text-zinc-300 mt-1">
+                                            {fila.referidos_convertidos} referido(s) en su ciclo
+                                            {fila.es_consuelo
+                                                ? ' · sin tramo alcanzado · descuento por traer referidos'
+                                                : ` · tramo de ${fila.umbral_referidos}`}
+                                            {' · '}{fila.ciclo_inicio} a {fila.ciclo_fin}
+                                        </p>
+                                    </div>
+                                    <span className={`self-start rounded-full border px-2.5 py-1 text-[11px] font-bold ${aplicado
+                                        ? 'border-green-500/30 bg-green-500/10 text-green-300'
+                                        : fila.estado === 'rechazado'
+                                            ? 'border-zinc-700 bg-zinc-800 text-zinc-400'
+                                            : fila.estado === 'confirmado'
+                                                ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                                                : 'border-zinc-700 bg-zinc-800 text-zinc-300'}`}>
+                                        {etiqueta}
+                                    </span>
                                 </div>
-                                <span className={`self-start rounded-full border px-2.5 py-1 text-[11px] font-bold ${fila.estado === 'confirmado'
-                                    ? 'border-green-500/30 bg-green-500/10 text-green-300'
-                                    : fila.estado === 'rechazado'
-                                        ? 'border-zinc-700 bg-zinc-800 text-zinc-400'
-                                        : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}>
-                                    {ETIQUETAS_ESTADO_DETECCION[fila.estado] || fila.estado}
-                                </span>
-                            </div>
 
-                            <div className="mt-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-3">
-                                <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Premio</p>
-                                <p className="text-sm font-bold text-orange-300 mt-1">{fila.premio_texto}</p>
-                                <p className="text-[11.5px] text-zinc-500 mt-1">
-                                    Detectado el {formatearFecha(fila.fecha_deteccion)}
-                                    {fila.fecha_confirmacion && ` · Resuelto el ${formatearFecha(fila.fecha_confirmacion)}`}
-                                </p>
-                                {fila.pendiente_de_aplicar && (
-                                    <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-200">
-                                        Confirmado, esperando que el alumno tenga un plan vigente.
+                                <div className="mt-3 rounded-xl border border-zinc-800 bg-zinc-950/60 px-3.5 py-3">
+                                    <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Premio</p>
+                                    <p className="text-sm font-bold text-orange-300 mt-1">{fila.premio_texto}</p>
+                                    <p className="text-[11.5px] text-zinc-500 mt-1">
+                                        Ciclo cerrado el {formatearFecha(fila.fecha_deteccion)}
+                                        {aplicado && ` · Aplicado el ${formatearFecha(fila.aplicado_en)}`}
                                     </p>
-                                )}
-                            </div>
-
-                            {fila.estado === 'pendiente_confirmacion' && (
-                                <div className="mt-3 flex flex-wrap justify-end gap-2">
-                                    <button type="button" onClick={() => resolver(fila, 'rechazar')}
-                                        disabled={ocupadoId === fila.id}
-                                        className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-bold text-zinc-300 hover:border-red-500 hover:text-red-400 disabled:opacity-50">
-                                        Rechazar
-                                    </button>
-                                    <button type="button" onClick={() => resolver(fila, 'confirmar')}
-                                        disabled={ocupadoId === fila.id}
-                                        className="rounded-lg bg-orange-500 px-4 py-2 text-xs font-bold text-white hover:bg-orange-600 disabled:bg-orange-500/50">
-                                        {ocupadoId === fila.id ? 'Aplicando…' : 'Confirmar premio'}
-                                    </button>
+                                    {!aplicado && fila.estado === 'confirmado' && (
+                                        <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-200">
+                                            Guardado: se aplicará solo en la primera corrida en que
+                                            el alumno tenga un plan vigente.
+                                        </p>
+                                    )}
                                 </div>
-                            )}
-                        </article>
-                    ))}
+                            </article>
+                        );
+                    })}
                 </div>
             )}
         </section>

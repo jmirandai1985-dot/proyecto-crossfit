@@ -2,7 +2,7 @@
  * Lógica PURA de la tarjeta "Tu ciclo de referidos" (Invita y gana).
  *
  * Regla vigente del invitador: UN premio por ciclo, evaluado al cerrar el ciclo
- * y aplicado en el siguiente, con confirmación del box:
+ * y aplicado AUTOMÁTICAMENTE (sin confirmación del box) en el siguiente:
  *   - si alcanza algún tramo, gana el premio del escalón más alto alcanzado;
  *   - si trae 1 o más referidos y no alcanza ningún tramo, gana el % de
  *     descuento configurado para quien invita (consuelo);
@@ -85,7 +85,7 @@ export function textoFaltan(faltan, premioTexto = '') {
  *   - `oculto`    : programa apagado o % del invitador en 0 (no hay consuelo);
  *   - `neutro`    : 0 referidos (invita a traer el primero);
  *   - `asegurado` : 1+ referidos sin alcanzar ningún tramo (ya asegura el %);
- *   - `premio`    : alcanzó al menos un tramo (se confirma y se aplica al cerrar).
+ *   - `premio`    : alcanzó al menos un tramo (se aplica solo al cerrar el ciclo).
  */
 export function resumenCicloReferidos({ referidos, escalera,
     porcentajeInvitador, programaActivo }) {

@@ -69,6 +69,25 @@ export const ETIQUETAS_ESTADO_DETECCION = {
     rechazado: 'Rechazada',
 };
 
+/**
+ * Estado legible de un premio POR CICLO en el registro (Marketing > Referidos).
+ *
+ * No hay cola de confirmación: el premio se aplica solo al cerrar el ciclo del
+ * alumno. Dos estados visibles:
+ *   - aplicado (`aplicado_en` con fecha)  -> "Aplicado";
+ *   - confirmado sin `aplicado_en`        -> "Guardado hasta que contrate un plan".
+ * `rechazado` y "Pendiente" sólo pueden venir de filas históricas de la cola
+ * vieja (ya no se generan).
+ */
+export function etiquetaPremioCiclo(premio) {
+    const datos = premio && typeof premio === 'object' ? premio : {};
+    const estado = String(datos.estado || '');
+    if (estado === 'rechazado') return 'Rechazado';
+    if (datos.aplicado_en) return 'Aplicado';
+    if (estado === 'confirmado') return 'Guardado hasta que contrate un plan';
+    return 'Pendiente';
+}
+
 export function etiquetaTipoPremio(tipo) {
     return TIPOS_PREMIO.find((opcion) => opcion.id === tipo)?.label || tipo || '—';
 }

@@ -35,7 +35,8 @@ const fechaCorta = (valor) => String(valor ?? '').slice(0, 10);
  * cada ciclo detectado, así que cambiar un escalón NO reescribe premios ganados.
  *
  * El motor de tramos es el ÚNICO del producto: acá no hay selector de motor. Los
- * premios que esperan confirmación se ven en la misma tarjeta, en "Premios por ciclo".
+ * premios se aplican SOLOS al cerrar cada ciclo y el REGISTRO (solo lectura) se ve
+ * en la misma tarjeta, en "Premios por ciclo".
  */
 const GestionTramosReferidos = () => {
     const { data, isPending, isError, error } = useTramosReferidos();
@@ -341,7 +342,7 @@ const GestionTramosReferidos = () => {
                 </table>
             </div>
 
-            {/* La cola de premios del motor de tramos (confirmar/rechazar). */}
+            {/* Registro de premios por ciclo (solo lectura: se aplican solos). */}
             <PremiosTramoCiclo />
 
             {/* ── Modal alta/edición de un escalón ── */}

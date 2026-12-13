@@ -118,7 +118,7 @@ export const claves = {
     // para que un cambio de escalera refresque también la tarjeta del carrusel.
     tramosReferidos: ['referidos', 'tramos'],
     premiosTramo: (estado) =>
-        ['referidos', 'tramos', 'premios', estado || 'pendiente_confirmacion'],
+        ['referidos', 'tramos', 'premios', estado || 'todas'],
     miProgreso: ['referidos', 'mi-progreso'],
     // ── Pantalla unificada "Pendientes" (Tanda 4) ────────────────────────────
     // UNA llamada (`GET /admin/pendientes/resumen`) alimenta TODOS los badges:
@@ -723,7 +723,7 @@ export function useEntregarPedido() {
 }
 
 // ── Pantalla unificada "Pendientes" (Tanda 4) ────────────────────────────────
-// `GET /admin/pendientes/resumen` → {solicitudes, pedidos, registros, premios, total}.
+// `GET /admin/pendientes/resumen` → {solicitudes, pedidos, registros, total}.
 // Lo consumen la pantalla, el menú lateral, la campana del admin y el Dashboard: con
 // la MISMA queryKey, el primero que llega pinta los cuatro badges y los demás leen
 // de la caché (nadie pide cuatro veces lo mismo).
@@ -3123,8 +3123,8 @@ export function useConfirmarPromocionDetectada() {
     return useMutation({
         mutationFn: (id) => api.post(
             `/api/v1/referidos/promociones-detectadas/${id}/confirmar`).then((r) => r.data),
-        // Confirmar un premio lo saca de la cola: se refresca la vista de referidos Y
-        // el contador de la pantalla unificada (pestaña "Premios").
+        // Motor viejo (Fase 5): su bandeja no está montada en ninguna pantalla y el
+        // job está desprogramado. Se invalida `['referidos']` por si se reusa.
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: ['referidos'] });
             qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
@@ -3205,37 +3205,16 @@ export function useEliminarTramoReferido() {
     });
 }
 
-export function usePremiosTramo(estado = 'pendiente_confirmacion') {
+// REGISTRO de premios por ciclo (solo lectura). `estado='todas'` = el registro
+// completo; los premios se aplican solos al cerrar el ciclo, así que no hay
+// mutaciones de confirmar/rechazar desde la UI.
+export function usePremiosTramo(estado = 'todas') {
     return useQuery({
         queryKey: claves.premiosTramo(estado),
         queryFn: async () => (await api.get('/api/v1/referidos/tramos/premios', {
             params: { estado },
         })).data,
         staleTime: 15_000,
-    });
-}
-
-export function useConfirmarPremioTramo() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (id) => api.post(
-            `/api/v1/referidos/tramos/premios/${id}/confirmar`).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
-        },
-    });
-}
-
-export function useRechazarPremioTramo() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (id) => api.post(
-            `/api/v1/referidos/tramos/premios/${id}/rechazar`).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
-        },
     });
 }
 

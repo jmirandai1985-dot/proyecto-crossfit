@@ -284,9 +284,9 @@ const ConfiguracionReferidos = () => {
                             <p>
                                 Al confirmar la compra de un invitado, el descuento se calcula sobre el precio
                                 de lista y queda registrado en el ingreso del box. El beneficio de quien invita
-                                se resuelve al cerrar su ciclo de facturación: se otorga el premio del tramo más
-                                alto alcanzado o, si no alcanza ninguno, este porcentaje de descuento en su
-                                siguiente compra. Nunca se suman.
+                                se resuelve automáticamente al cerrar su ciclo de facturación: se aplica el premio
+                                del tramo más alto alcanzado o, si no alcanza ninguno, este porcentaje de descuento
+                                en su siguiente compra. Nunca se suman y el admin no tiene que aprobar nada.
                             </p>
                             <p className="mt-2">
                                 Apagar el programa no borra las invitaciones ya registradas: evita aplicar

@@ -373,7 +373,7 @@ const InvitaYGana = () => {
 
                                 {resumen.premioAlcanzado && (
                                     <p className="mt-3 text-[15px] text-gray-700">
-                                        El box confirma tu premio al cerrar el ciclo y lo aplica en tu siguiente ciclo.
+                                        Tu premio se aplica solo al cerrar el ciclo, en tu siguiente ciclo.
                                     </p>
                                 )}
                                 {!resumen.premioAlcanzado && partes && resumen.siguiente && (
@@ -400,7 +400,7 @@ const InvitaYGana = () => {
 
                         {progreso.premio_pendiente_aplicar && (
                             <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
-                                Tienes un premio confirmado esperando: se aplicará automáticamente cuando
+                                Tienes un premio guardado: se aplicará automáticamente cuando
                                 tengas un plan activo.
                             </p>
                         )}
@@ -436,12 +436,12 @@ const InvitaYGana = () => {
                         <li className="flex gap-3">
                             <span className="shrink-0 w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">4</span>
                             <span>
-                                Al cerrar tu ciclo, el box te entrega un solo premio: el premio mayor si
-                                llegaste a los referidos que pide el box
+                                Al cerrar tu ciclo recibes automáticamente un solo premio: el premio
+                                mayor si llegaste a los referidos que pide el box
                                 {porcentajeInvitadorTexto
                                     ? `, o ${porcentajeInvitadorTexto} de descuento si trajiste al menos uno`
                                     : ''}.
-                                Se aplica en tu siguiente ciclo.
+                                Se aplica solo en tu siguiente ciclo.
                             </span>
                         </li>
                     </ol>
