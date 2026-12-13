@@ -700,8 +700,10 @@ async def job_evaluar_tramos_referidos():
     Dos tareas en la misma corrida:
       1. evaluar los ciclos de facturación que vencieron y crear el premio del
          tramo MÁS ALTO alcanzado (idempotente por `UNIQUE (usuario, ciclo)`);
-      2. aplicar los premios que se confirmaron mientras el alumno no tenía plan
-         (`aplicado_en = NULL`), ahora que puede tenerlo.
+         ese premio se aplica automáticamente al cerrarse el ciclo;
+      2. aplicar los que quedaron guardados por falta de plan vigente
+         (`aplicado_en = NULL`): se aplican en la primera corrida en que el
+         alumno tenga plan.
 
     El trabajo es bloqueante (consulta suscripciones/referidos y escribe
     premios), así que corre en un hilo aparte igual que las alertas. El lock
