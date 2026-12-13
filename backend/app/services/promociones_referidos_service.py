@@ -315,7 +315,11 @@ def _enviar_correos(detectadas: list[dict]) -> int:
                     periodo=detectada["periodo_cumplido"],
                     # Los premios de consuelo (motor de tramos) no "alcanzan un
                     # umbral": el correo cambia el texto, el canal es el mismo.
-                    es_consuelo=bool(detectada.get("es_consuelo", False))):
+                    es_consuelo=bool(detectada.get("es_consuelo", False)),
+                    # Motor de tramos: el premio YA se aplicó (True) o quedó
+                    # guardado hasta que el alumno contrate (False). El motor viejo
+                    # no manda la clave y conserva su texto de siempre.
+                    aplicado=detectada.get("aplicado")):
                 enviados += 1
         except Exception:  # pragma: no cover - un correo no corta el job  # nosec B112 - best-effort: un correo que falla no corta la campaña
             continue

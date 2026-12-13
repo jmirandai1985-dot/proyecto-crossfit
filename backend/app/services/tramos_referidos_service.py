@@ -22,9 +22,13 @@ REGLAS (aprobadas por el negocio)
    cae en el PRIMER ciclo que la contiene.
 5. El premio queda CONGELADO (snapshot) al detectar: editar o apagar el escalón
    después no reescribe lo ya ganado.
-6. Al confirmar, si el alumno NO tiene plan vigente el premio **no se pierde**:
-   queda `confirmado` con `aplicado_en = NULL` y el job diario lo aplica cuando
-   vuelva a tener plan (la Fase 5 devolvía 409 y el premio quedaba trabado).
+6. NO hay confirmación del admin: al cerrar el ciclo el premio se APLICA SOLO
+   (`evaluar_ciclos` → `_aplicar_premio`). `mes_gratis`/`dias_gratis` extienden la
+   suscripción VIGENTE (la del ciclo siguiente); si el alumno no tiene plan
+   vigente el premio queda `confirmado` con `aplicado_en = NULL` (guardado, no se
+   pierde) y el job diario lo aplica cuando vuelva a tener plan
+   (`aplicar_pendientes`). `descuento_extra` crea UN crédito pendiente en
+   `creditos_referido` consumible en la próxima compra (no vence por no renovar).
 7. Los premios **no se suman** entre sí: `descuento_extra` crea UN crédito en
    `creditos_referido` (mismo camino que la Fase 3b/5, que consume un crédito
    por compra), así el premio del tramo y el crédito individual del referido son
@@ -38,11 +42,16 @@ REGLAS (aprobadas por el negocio)
 
 TRANSACCIONES
 -------------
-  * `evaluar_ciclos` NO commitea (el llamador decide: job o test).
-  * `evaluar_y_notificar` SÍ commitea: primero guarda los premios y después
-    avisa (un aviso no puede tumbar la detección).
-  * `confirmar_premio` / `rechazar_premio` / `aplicar_pendientes` tampoco
-    commitean: el router cierra la transacción con el cambio incluido.
+  * `evaluar_ciclos` NO commitea (el llamador decide: job o test). Inserta y
+    aplica en la MISMA transacción: correrla dos veces no duplica créditos ni
+    extensiones (idempotencia por `UNIQUE (usuario_id, suscripcion_id)` y por el
+    crédito ligado al premio).
+  * `evaluar_y_notificar` SÍ commitea: primero guarda los premios (ya aplicados)
+    y después avisa (un aviso no puede tumbar la detección).
+  * `aplicar_pendientes` tampoco commitea: el job cierra la transacción.
+  * `confirmar_premio` / `rechazar_premio` se conservan como API interna
+    (compatibilidad y filas históricas). YA NO se exponen por HTTP ni se usan
+    desde la UI: el admin no confirma ni rechaza nada.
 """
 from __future__ import annotations
 
@@ -329,6 +338,9 @@ def _ciclos_cerrados(db: Session, tenants: set[int], momento: datetime,
             Suscripcion.estado.notin_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES),
             Usuario.rol == RolUsuario.alumno,
             Usuario.estado == "activo",
+            # Las cuentas de prueba/demostración no ganan premios (misma regla que
+            # el resto de las métricas del box).
+            Usuario.es_prueba.is_(False),
             ~ya_evaluado,
         )
         .order_by(Suscripcion.usuario_id, Suscripcion.fecha_inicio,
@@ -409,15 +421,23 @@ def _contar_convertidos(db: Session, *, usuario_id: int, desde: date,
 def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
                    ahora: Optional[datetime] = None,
                    dias_atras: Optional[int] = None) -> list[dict]:
-    """Evalúa los ciclos cerrados y crea los premios que falten (sin commit).
+    """Evalúa los ciclos cerrados, crea los premios que falten y los APLICA (sin commit).
 
-    Devuelve SÓLO los premios NUEVOS (los que hay que notificar). Correrla dos
-    veces devuelve `[]` la segunda vez: el `ON CONFLICT DO NOTHING` contra
-    `uq_premios_tramo_ciclo_ciclo` y el `NOT EXISTS` de `_ciclos_cerrados`
-    cubren los dos casos (misma corrida y corridas siguientes).
+    NO hay cola de confirmación: cada premio nuevo se aplica en el acto con el
+    snapshot congelado (`_aplicar_premio`). `mes_gratis`/`dias_gratis` extienden
+    la suscripción VIGENTE (la del ciclo siguiente); si el alumno todavía no
+    contrató, el premio queda `confirmado` con `aplicado_en = NULL` y
+    `aplicar_pendientes` lo aplica en la primera corrida en que tenga plan.
+    `descuento_extra` crea su crédito en el acto.
 
-    Un ciclo sin ningún referido convertido **no escribe nada**: la cola del
-    admin no se llena con filas de 0 referidos.
+    Devuelve SÓLO los premios NUEVOS (los que hay que notificar), con el
+    resultado de la aplicación (`aplicado`, `pendiente_de_aplicar`, días, % o
+    crédito). Correrla dos veces devuelve `[]` la segunda vez: el
+    `ON CONFLICT DO NOTHING` contra `uq_premios_tramo_ciclo_ciclo` y el
+    `NOT EXISTS` de `_ciclos_cerrados` cubren los dos casos (misma corrida y
+    corridas siguientes).
+
+    Un ciclo sin ningún referido convertido **no escribe nada**.
 
     Cada ciclo entrega UN premio: el escalón más alto alcanzado o, si no
     alcanza ninguno, el descuento de consuelo (`decidir_premio`). La regla vive
@@ -514,7 +534,9 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
                 umbral_referidos=umbral_snapshot,
                 tipo_premio=tipo_premio,
                 valor_premio=valor_premio,
-                estado=EstadoPromocionDetectada.pendiente_confirmacion,
+                # El premio NACE CONFIRMADO: no hay cola de confirmación. Abajo se
+                # aplica en el acto (extiende el plan o crea el crédito).
+                estado=EstadoPromocionDetectada.confirmado,
                 fecha_deteccion=momento,
             )
             .on_conflict_do_nothing(
@@ -523,6 +545,19 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
         ).scalar()
         if premio_id is None:
             continue  # ya evaluado en otra corrida: idempotente
+
+        # Aplicación AUTOMÁTICA (sin confirmación del admin). Si el snapshot fuera
+        # imposible (no debería: se valida al crear el tramo/configuración) el
+        # premio queda guardado y el job NO se cae por un box.
+        premio = db.get(PremioTramoCiclo, int(premio_id))
+        aplicacion: dict = {}
+        if premio is not None:
+            try:
+                aplicacion = _aplicar_premio(db, premio, momento)
+            except ErrorPromocion as error:
+                logger.error(
+                    "[Tramos] no se pudo aplicar el premio %s: %s",
+                    premio_id, error.mensaje)
 
         alumno = alumnos.get(usuario_id)
         premio_texto = texto_premio(tipo_premio, valor_premio)
@@ -549,6 +584,15 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
             "nombre_promocion": NOMBRE_MOTOR,
             "periodo_cumplido": (f"{inicio.day:02d}/{inicio.month:02d} - "
                                  f"{fin_ventana.day:02d}/{fin_ventana.month:02d}"),
+            # Resultado de la aplicación (lo usa el aviso informativo).
+            "aplicado": bool(aplicacion
+                             and not aplicacion.get("pendiente_de_aplicar")),
+            "pendiente_de_aplicar": bool(
+                aplicacion.get("pendiente_de_aplicar")),
+            "dias_extendidos": aplicacion.get("dias_extendidos"),
+            "porcentaje": aplicacion.get("porcentaje"),
+            "credito_referido_id": aplicacion.get("credito_referido_id"),
+            "fecha_expiracion_nueva": aplicacion.get("fecha_expiracion_nueva"),
         })
     return nuevos
 
@@ -556,24 +600,25 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
 # ── Aviso al admin (mismos dos canales que la Fase 5) ───────────────────────
 
 def _mensaje_notificacion(premio: dict) -> str:
-    """Texto de la campana: quién, qué ciclo, cuántos y qué premio confirmar."""
-    if premio.get("es_consuelo"):
-        return (
-            f"🎁 {premio['alumno_nombre']} cerró su ciclo "
+    """Texto INFORMATIVO de la campana: el premio YA se aplicó (o quedó guardado).
+
+    No pide ninguna acción: el admin no confirma ni rechaza los premios de
+    referidos (se aplican solos al cerrar el ciclo).
+    """
+    base = (f"{premio['alumno_nombre']} cerró su ciclo "
             f"({premio['periodo_cumplido']}) con "
-            f"{premio['referidos_convertidos']} referido(s) convertido(s), sin "
-            f"alcanzar el premio mayor: le corresponde "
-            f"{premio['premio_texto']} en su próxima compra. Confirma el "
-            "premio en Marketing → Referidos → Premios."
-        )
-    return (
-        f"🎁 {premio['alumno_nombre']} cerró su ciclo "
-        f"({premio['periodo_cumplido']}) con "
-        f"{premio['referidos_convertidos']} referido(s) convertido(s) y alcanzó "
-        f"el tramo de {premio['umbral_referidos']} "
-        f"({premio['premio_texto']}). Confirma el premio en Marketing → "
-        f"Referidos → Premios."
-    )
+            f"{premio['referidos_convertidos']} referido(s) convertido(s)")
+    if premio.get("es_consuelo"):
+        base += (", sin alcanzar el premio mayor: le corresponde "
+                 f"{premio['premio_texto']} en su próxima compra")
+    else:
+        base += (f" y alcanzó el tramo de {premio['umbral_referidos']} "
+                 f"({premio['premio_texto']})")
+
+    if premio.get("aplicado"):
+        return f"Se aplicó automáticamente. {base}."
+    return (f"{base}. Quedó guardado y se aplicará solo en la primera corrida "
+            "en que el alumno tenga un plan vigente.")
 
 
 def _notificar(db: Session, premios: list[dict]) -> int:
@@ -662,27 +707,28 @@ def _resultado(premio: PremioTramoCiclo, *, mensaje: str, **extra) -> dict:
     }
 
 
-def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
-                     admin_id: int,
-                     ahora: Optional[datetime] = None) -> dict:
-    """Confirma un premio de tramo y lo aplica con el snapshot congelado.
+def _aplicar_premio(db: Session, premio: PremioTramoCiclo, momento: datetime,
+                    confirmado_por: Optional[int] = None) -> dict:
+    """Aplica UN premio con su snapshot congelado (plan o crédito). ÚNICO lugar.
 
-    No commitea: el router cierra la transacción con la extensión o el crédito.
+    Lo usan el flujo AUTOMÁTICO (`evaluar_ciclos`, al cerrar el ciclo) y
+    `confirmar_premio` (API interna). No commitea: el llamador cierra la
+    transacción.
 
-    Diferencia deliberada con la Fase 5: si el alumno no tiene plan vigente, el
-    premio queda `confirmado` con `aplicado_en = NULL` (NO es un 409). Un premio
-    ganado no se pierde porque el alumno esté entre planes; el job diario lo
-    aplica cuando vuelva a tener uno.
+    - `confirmado_por=None` = automático (lo normal desde que el admin dejó de
+      confirmar); el premio queda con `confirmado_por_usuario_id = NULL`.
+    - `mes_gratis`/`dias_gratis`: extienden la suscripción VIGENTE (la del ciclo
+      siguiente). Si el alumno no tiene plan vigente, el premio queda
+      `confirmado` con `aplicado_en = NULL` (guardado) y `aplicar_pendientes` lo
+      aplica cuando contrate.
+    - `descuento_extra`: crea UN crédito pendiente en `creditos_referido`
+      (consumible en la próxima compra; no depende del plan ni vence por no
+      renovar). Idempotente: no crea un segundo crédito para el mismo premio.
     """
-    premio = _premio_del_tenant(db, tenant_id, premio_id, bloquear=True)
-    if premio is None:
-        raise ErrorPromocion("Premio de tramo no encontrado.", 404)
-    if premio.estado != EstadoPromocionDetectada.pendiente_confirmacion:
-        raise ErrorPromocion(
-            "Este premio ya fue confirmado o rechazado.", 409)
-
-    momento = ahora or datetime.now(timezone.utc)
     tipo = str(getattr(premio.tipo_premio, "value", premio.tipo_premio))
+    premio.estado = EstadoPromocionDetectada.confirmado
+    premio.fecha_confirmacion = momento
+    premio.confirmado_por_usuario_id = confirmado_por
 
     if tipo in (TipoPremio.mes_gratis.value, TipoPremio.dias_gratis.value):
         try:
@@ -691,12 +737,8 @@ def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
             raise ErrorPromocion(str(error), 409)
 
         suscripcion = _suscripcion_a_extender(
-            db, tenant_id=tenant_id, usuario_id=int(premio.usuario_id),
+            db, tenant_id=int(premio.tenant_id), usuario_id=int(premio.usuario_id),
             hoy=fecha_chile(momento))
-
-        premio.estado = EstadoPromocionDetectada.confirmado
-        premio.fecha_confirmacion = momento
-        premio.confirmado_por_usuario_id = admin_id
 
         if suscripcion is None:
             premio.aplicado_en = None
@@ -731,7 +773,7 @@ def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
                .first())
     if credito is None:
         credito = CreditoReferido(
-            tenant_id=tenant_id,
+            tenant_id=int(premio.tenant_id),
             usuario_id=int(premio.usuario_id),
             premio_tramo_ciclo_id=premio.id,
             porcentaje=porcentaje,
@@ -740,9 +782,6 @@ def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
         )
         db.add(credito)
 
-    premio.estado = EstadoPromocionDetectada.confirmado
-    premio.fecha_confirmacion = momento
-    premio.confirmado_por_usuario_id = admin_id
     premio.aplicado_en = momento
     db.flush()
     return _resultado(
@@ -754,10 +793,33 @@ def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
     )
 
 
+def confirmar_premio(db: Session, *, tenant_id: int, premio_id: int,
+                     admin_id: int,
+                     ahora: Optional[datetime] = None) -> dict:
+    """Aplica un premio que quedó PENDIENTE (API interna, sin ruta HTTP).
+
+    Se conserva para filas históricas / operaciones manuales: el flujo normal NO
+    pasa por acá (el premio se aplica solo al cerrar el ciclo). No commitea.
+    """
+    premio = _premio_del_tenant(db, tenant_id, premio_id, bloquear=True)
+    if premio is None:
+        raise ErrorPromocion("Premio de tramo no encontrado.", 404)
+    if premio.estado != EstadoPromocionDetectada.pendiente_confirmacion:
+        raise ErrorPromocion(
+            "Este premio ya fue confirmado o rechazado.", 409)
+
+    return _aplicar_premio(db, premio, ahora or datetime.now(timezone.utc),
+                           confirmado_por=admin_id)
+
+
 def rechazar_premio(db: Session, *, tenant_id: int, premio_id: int,
                     admin_id: int,
                     ahora: Optional[datetime] = None) -> dict:
-    """Rechaza el premio: no aplica nada y deja la traza de quién lo decidió."""
+    """Rechaza un premio PENDIENTE (API interna, sin ruta HTTP ni uso en la UI).
+
+    Ya no hay cola de confirmación: esto sólo sirve para filas históricas que
+    quedaron en `pendiente_confirmacion`. No commitea.
+    """
     premio = _premio_del_tenant(db, tenant_id, premio_id, bloquear=True)
     if premio is None:
         raise ErrorPromocion("Premio de tramo no encontrado.", 404)
@@ -989,8 +1051,10 @@ def serializar_premio(premio: PremioTramoCiclo,
         "fecha_deteccion": premio.fecha_deteccion,
         "fecha_confirmacion": premio.fecha_confirmacion,
         "confirmado_por_usuario_id": premio.confirmado_por_usuario_id,
-        # `aplicado_en = NULL` con estado confirmado = premio esperando plan.
+        # `aplicado_en = NULL` con estado confirmado = premio GUARDADO esperando
+        # que el alumno contrate un plan (no hay nada que confirmar).
         "aplicado_en": premio.aplicado_en,
+        "aplicado": premio.aplicado_en is not None,
         "pendiente_de_aplicar": (premio.estado
                                  == EstadoPromocionDetectada.confirmado
                                  and premio.aplicado_en is None),

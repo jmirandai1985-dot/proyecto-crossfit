@@ -1434,22 +1434,26 @@ def send_emergencia_cobertura(admin_correo: str, admin_id: int, mensaje: str,
 def enviar_email_promocion_referidos_admin(
         tenant_id: int, alumno_nombre: str, nombre_promocion: str,
         umbral: int, premio_texto: str, periodo: str,
-        es_consuelo: bool = False) -> bool:
+        es_consuelo: bool = False, aplicado: bool = None) -> bool:
     """Avisa al admin del box que un alumno ganó un premio de referidos.
 
-    Dos casos comparten el canal (campana + correo):
-      * `es_consuelo=False`: alcanzó un umbral de la escalera (motor de tramos)
-        o una promoción por volumen (motor viejo).
-      * `es_consuelo=True`: cerró su ciclo SIN alcanzar el premio mayor y le
-        corresponde el descuento para quien invita. Ahí `umbral` llega con los
-        referidos convertidos reales del ciclo, no con un umbral.
+    Tres casos comparten el canal (campana + correo):
+      * `aplicado=True`: el motor de tramos YA aplicó el premio al cerrar el
+        ciclo (extendió el plan o creó el crédito). El correo es INFORMATIVO: el
+        admin no confirma nada.
+      * `aplicado=False`: el premio quedó GUARDADO (`aplicado_en = NULL`) y se
+        aplicará solo cuando el alumno tenga un plan vigente.
+      * `aplicado=None`: motor viejo (promociones por volumen), que sí mantiene
+        su confirmación manual; conserva el texto de siempre.
+
+    `es_consuelo=True` (motor de tramos): cerró su ciclo SIN alcanzar el premio
+    mayor y le corresponde el descuento para quien invita. Ahí `umbral` llega con
+    los referidos convertidos reales del ciclo, no con un umbral.
 
     Destinatario: primer admin ACTIVO del tenant (mismo patrón que
     `enviar_email_solicitud_admin`). El correo queda registrado en
     `notificaciones_enviadas` como destinatario ADMIN: es el canal de correo
-    del aviso que además aparece en la campana in-app. No aplica ningún premio:
-    la confirmación es manual y vive en `promociones_referidos_service` /
-    `tramos_referidos_service`.
+    del aviso que además aparece en la campana in-app. No aplica ningún premio.
     """
     if not tenant_id:
         return False
@@ -1477,28 +1481,50 @@ def enviar_email_promocion_referidos_admin(
             f"referidos (tenant={tenant_id})")
         return False
 
-    titulo = "🎁 Un alumno alcanzó una promoción de referidos"
-    saludo = (f"{_escape_html(alumno_nombre or '')} cumplió el umbral de la promoción "
-              f"\"{_escape_html(str(nombre_promocion or ''))}\".")
-    if es_consuelo:
+    if aplicado is True:
+        titulo = "Premio de referidos aplicado"
+        saludo = (f"{_escape_html(alumno_nombre or '')} cerró su ciclo de "
+                  "referidos y el sistema ya le aplicó el premio.")
+    elif aplicado is False:
+        titulo = "Premio de referidos guardado"
+        saludo = (f"{_escape_html(alumno_nombre or '')} cerró su ciclo de "
+                  "referidos y ganó un premio que quedará guardado.")
+    elif es_consuelo:
         # Sin escalón alcanzado: el texto no puede decir "cumplió el umbral".
         titulo = "Premio de referidos por confirmar"
         saludo = (f"{_escape_html(alumno_nombre or '')} cerró su ciclo de "
                   "referidos sin alcanzar el premio mayor.")
+    else:
+        titulo = "🎁 Un alumno alcanzó una promoción de referidos"
+        saludo = (f"{_escape_html(alumno_nombre or '')} cumplió el umbral de la promoción "
+                  f"\"{_escape_html(str(nombre_promocion or ''))}\".")
     cuerpo = (
         f"<p><strong>Referidos convertidos:</strong> {umbral}<br/>"
         f"<strong>Período:</strong> {periodo}<br/>"
-        f"<strong>Premio a confirmar:</strong> {premio_texto}</p>"
-        + ("<p>Le corresponde el descuento para quien invita. El premio no se "
-           "aplicó todavía: ingresa al panel y confírmalo o recházalo.</p>"
-           if es_consuelo else
-           "<p>El premio no se aplicó todavía: ingresa al panel, revisa el umbral "
-           "y confírmalo o recházalo.</p>")
+        f"<strong>Premio:</strong> {premio_texto}</p>"
     )
+    if aplicado is True:
+        cuerpo += ("<p>Se aplicó automáticamente al cerrar el ciclo: no tienes "
+                   "que confirmar nada.</p>")
+    elif aplicado is False:
+        cuerpo += ("<p>Quedó guardado y se aplicará automáticamente en la "
+                   "primera corrida en que el alumno tenga un plan vigente.</p>")
+    elif es_consuelo:
+        cuerpo += ("<p>Le corresponde el descuento para quien invita. El premio no se "
+                   "aplicó todavía: ingresa al panel y confírmalo o recházalo.</p>")
+    else:
+        cuerpo += ("<p>El premio no se aplicó todavía: ingresa al panel, revisa el umbral "
+                   "y confírmalo o recházalo.</p>")
     url = url_frontend("/admin/marketing?tab=referidos")
-    html = _template(titulo, saludo, cuerpo, "Revisar premios", url)
-    asunto = (f"Premio de referidos por confirmar: {alumno_nombre}" if es_consuelo
-              else f"🎁 Promoción de referidos alcanzada: {alumno_nombre}")
+    html = _template(titulo, saludo, cuerpo, "Ver premios por ciclo", url)
+    if aplicado is True:
+        asunto = f"Premio de referidos aplicado: {alumno_nombre}"
+    elif aplicado is False:
+        asunto = f"Premio de referidos guardado: {alumno_nombre}"
+    elif es_consuelo:
+        asunto = f"Premio de referidos por confirmar: {alumno_nombre}"
+    else:
+        asunto = f"🎁 Promoción de referidos alcanzada: {alumno_nombre}"
     return _enviar(
         correo_admin, asunto, html, None, tipo="promo_referido",
         destinatario_nombre=admin_nombre, destinatario_rol="administrador",
