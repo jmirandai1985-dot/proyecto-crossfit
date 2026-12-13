@@ -58,7 +58,7 @@ from app.services.asistencia_real import (asistencias_entre_por_alumno, sql_cte_
 from app.services.auditoria_service import registrar_auditoria
 from app.services.bloqueo_bi import estado_bi_tenant
 from app.utils.busqueda import columna_normalizada, normalizar
-from app.utils.santiago import hoy_santiago
+from app.utils.santiago import fecha_chile, hoy_santiago
 
 router = APIRouter(prefix="/api/v1/kpis", tags=["KPIs"])
 
@@ -118,14 +118,20 @@ def _ultimo_contacto_por_alumno(db: Session, tenant_id: int, ids: list) -> dict:
         ultimo.setdefault(n.alumno_id, n)   # el 1º de cada alumno = el más reciente
 
     hoy = hoy_santiago()
-    return {
-        uid: {
+    # El DÍA del envío es el de CHILE (`fecha_chile`): `fecha_envio` es `timestamptz` y su
+    # `.date()` sale en la TZ del proceso (UTC), así que un correo enviado entre las 21:00 y
+    # las 23:59 CLT aparecía con un día de más en "hace X días".
+    salida = {}
+    for uid, n in ultimo.items():
+        dia = fecha_chile(n.fecha_envio)
+        if dia is None:
+            continue
+        salida[uid] = {
             "tipo": n.tipo,
-            "fecha": n.fecha_envio.date().isoformat(),
-            "hace_dias": (hoy - n.fecha_envio.date()).days,
+            "fecha": dia.isoformat(),
+            "hace_dias": (hoy - dia).days,
         }
-        for uid, n in ultimo.items() if n.fecha_envio
-    }
+    return salida
 
 
 def _arquetipo_por_alumno(db: Session, tenant_id: int, ids: list) -> dict:
@@ -1350,7 +1356,7 @@ def get_bloques_horarios(
     - `clases` y `cupo_promedio` son REALES (tabla `clases`).
     - `asistencias` / `asistencias_por_clase` salen de la asistencia REAL
       (`reservas.asistio` sobre la clase, ver `services/asistencia_real.py`), agrupada por la hora
-      de inicio de la clase.
+      de inicio de la clase, y EXCLUYEN las cuentas de prueba (`usuarios.es_prueba`: definición 1).
       ⚠️ Antes esto leía la tabla histórica `asistencias`, que nadie puebla: TODOS los bloques
       daban 0 asistencias (y no se podía distinguir de "sin datos"). `cobertura` se mantiene como
       contrato de la UI: ahora la asistencia queda asociada a su clase por construcción (100%).
@@ -1360,17 +1366,22 @@ def get_bloques_horarios(
     # La asistencia REAL entra como CTE, con la MISMA forma que la tabla histórica (`id`,
     # `usuario_id`, `clase_id`, `tenant_id`, `fecha`): el resto de la consulta no cambia. El
     # `presente = true` del join viejo ya no hace falta: el CTE sólo trae asistencias.
+    # Las cuentas de prueba (`es_prueba`) se excluyen del CONTEO (definición 1): el CTE las
+    # incluye (es la misma fuente del churn) y acá se filtran con el join a `usuarios`.
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     filas = db.execute(sql_text(f"""
         WITH {sql_cte_asistencias()}
         SELECT EXTRACT(HOUR FROM c.hora_inicio)::int AS hora,
                COUNT(DISTINCT c.id) AS clases,
                ROUND(AVG(c.cupo_maximo), 1) AS cupo_promedio,
-               COUNT(a.id) AS asistencias
+               COUNT(a.id) FILTER (WHERE COALESCE(ua.es_prueba, false) = false) AS asistencias
         FROM clases c
         LEFT JOIN asistencias a
                ON a.clase_id = c.id
               AND a.tenant_id = c.tenant_id
+        LEFT JOIN usuarios ua
+               ON ua.id = a.usuario_id
+              AND ua.tenant_id = c.tenant_id
         WHERE c.tenant_id = :tid AND c.cancelada = false
         GROUP BY 1 ORDER BY 1
     """), {"tid": tenant_id}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
@@ -1378,8 +1389,12 @@ def get_bloques_horarios(
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     cobertura = db.execute(sql_text(f"""
         WITH {sql_cte_asistencias()}
-        SELECT COUNT(*) AS total, COUNT(clase_id) AS con_clase
-        FROM asistencias WHERE tenant_id = :tid
+        SELECT COUNT(*) AS total, COUNT(a.clase_id) AS con_clase
+        FROM asistencias a
+        LEFT JOIN usuarios ua
+               ON ua.id = a.usuario_id
+              AND ua.tenant_id = a.tenant_id
+        WHERE a.tenant_id = :tid AND COALESCE(ua.es_prueba, false) = false
     """), {"tid": tenant_id}).first()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
 
     por_hora = [
@@ -1417,7 +1432,7 @@ def get_bloques_horarios(
         "criterio": (
             "clases/cupo reales de `clases` (no canceladas); asistencias por el "
             "join `reservas.asistio -> clases.hora_inicio` (asistencia REAL: ver "
-            "`services/asistencia_real.py`)"),
+            "`services/asistencia_real.py`), sin cuentas de prueba `es_prueba`"),
         "cobertura": {
             "asistencias_total": total_asis,
             "con_clase": con_clase,
@@ -1454,36 +1469,37 @@ def get_cohortes(
         historia.
     """
     tenant_id = current_user["tenant_id"]
+    hoy = hoy_santiago()
 
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     filas = db.execute(sql_text(f"""
         WITH {sql_cte_asistencias()},
         altas AS (
-            SELECT u.id, u.tenant_id, u.created_at::date AS alta
+            SELECT u.id, u.tenant_id, {sql_fecha_en_chile("u.created_at")} AS alta
             FROM usuarios u
             WHERE u.tenant_id = :tid AND u.rol = 'alumno'
               AND {sql_usuario_real("u")}
         )
         SELECT to_char(date_trunc('month', alta), 'YYYY-MM') AS cohorte,
                COUNT(*) AS n_alumnos,
-               COUNT(*) FILTER (WHERE alta + 30 <= (now() AT TIME ZONE 'America/Santiago')::date) AS eval_30,
-               COUNT(*) FILTER (WHERE alta + 30 <= (now() AT TIME ZONE 'America/Santiago')::date AND EXISTS (
+               COUNT(*) FILTER (WHERE alta + 30 <= :hoy) AS eval_30,
+               COUNT(*) FILTER (WHERE alta + 30 <= :hoy AND EXISTS (
                    SELECT 1 FROM asistencias a
                    WHERE a.usuario_id = altas.id AND a.tenant_id = altas.tenant_id
                      AND a.fecha BETWEEN altas.alta AND altas.alta + 30)) AS act_30,
-               COUNT(*) FILTER (WHERE alta + 60 <= (now() AT TIME ZONE 'America/Santiago')::date) AS eval_60,
-               COUNT(*) FILTER (WHERE alta + 60 <= (now() AT TIME ZONE 'America/Santiago')::date AND EXISTS (
+               COUNT(*) FILTER (WHERE alta + 60 <= :hoy) AS eval_60,
+               COUNT(*) FILTER (WHERE alta + 60 <= :hoy AND EXISTS (
                    SELECT 1 FROM asistencias a
                    WHERE a.usuario_id = altas.id AND a.tenant_id = altas.tenant_id
                      AND a.fecha BETWEEN altas.alta AND altas.alta + 60)) AS act_60,
-               COUNT(*) FILTER (WHERE alta + 90 <= (now() AT TIME ZONE 'America/Santiago')::date) AS eval_90,
-               COUNT(*) FILTER (WHERE alta + 90 <= (now() AT TIME ZONE 'America/Santiago')::date AND EXISTS (
+               COUNT(*) FILTER (WHERE alta + 90 <= :hoy) AS eval_90,
+               COUNT(*) FILTER (WHERE alta + 90 <= :hoy AND EXISTS (
                    SELECT 1 FROM asistencias a
                    WHERE a.usuario_id = altas.id AND a.tenant_id = altas.tenant_id
                      AND a.fecha BETWEEN altas.alta AND altas.alta + 90)) AS act_90
         FROM altas
         GROUP BY 1 ORDER BY 1
-    """), {"tid": tenant_id}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+    """), {"tid": tenant_id, "hoy": hoy}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
 
     def _h(evaluables, activos):
         evaluables, activos = int(evaluables or 0), int(activos or 0)
@@ -1515,7 +1531,7 @@ def get_cohortes(
                              sum(int(r[i_act] or 0) for r in filas))
 
     return {
-        "hoy": str(hoy_santiago()),
+        "hoy": str(hoy),
         "definicion": (
             "Cohorte = el mes en que el alumno se dio de alta. Activo a los N días "
             "= tiene al menos 1 asistencia desde su alta hasta N días después; sólo "

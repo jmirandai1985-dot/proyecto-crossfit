@@ -66,19 +66,22 @@ def _verificar_api_key_n8n(
 def _sum_ingresos(db, tenant_id, desde, hasta, categoria=None):
     """SUM de `transacciones_financieras` (tipo=ingreso) en un rango de fechas.
 
-    Excluye las transacciones que se pueden atribuir a una cuenta `es_prueba`:
-    la fuente de verdad es `metricas.sql_transaccion_real()`.
+    Con `categoria` DELEGA en `metricas.ingresos_categoria` (la definición única de
+    "ingresos de una categoría": excluye las cuentas `es_prueba` con
+    `sql_transaccion_real`). Sin categoría suma todos los ingresos reales del rango
+    (insumo del forecast, que necesita el total, no una categoría).
     """
-    q = db.query(func.coalesce(func.sum(TransaccionFinanciera.monto), 0)).filter(
+    if categoria:
+        return metricas.ingresos_categoria(db, tenant_id, desde, hasta, categoria)
+    return float(db.query(
+        func.coalesce(func.sum(TransaccionFinanciera.monto), 0)
+    ).filter(
         TransaccionFinanciera.tenant_id == tenant_id,
         TransaccionFinanciera.tipo == "ingreso",
         TransaccionFinanciera.fecha >= desde,
         TransaccionFinanciera.fecha <= hasta,
         text(metricas.sql_transaccion_real("transacciones_financieras")),
-    )
-    if categoria:
-        q = q.filter(TransaccionFinanciera.categoria == categoria)
-    return float(q.scalar() or 0)
+    ).scalar() or 0)
 
 
 def _sum_egresos(db, tenant_id, desde, hasta):
@@ -121,7 +124,12 @@ def _dias_inactividad(hoy, ultima, created_at):
     - Con asistencias  -> días desde la última asistencia real (como antes).
     - Sin asistencias  -> días desde `created_at` (riesgo bajo/normal si es nuevo).
     """
-    referencia = ultima or (created_at.date() if created_at else None)
+    # La referencia es el DÍA CHILENO del alta (`fecha_chile`), no `created_at.date()`:
+    # `created_at` es `timestamptz` y su `.date()` sale en la TZ del proceso (UTC en el
+    # servidor), así que un alta de las 21:00-23:59 CLT contaba un día menos de
+    # inactividad. Es la MISMA conversión que usa `kpis._dias_inactividad_por_alumno`
+    # (`dia_chile(usuarios.created_at)`).
+    referencia = ultima or fecha_chile(created_at)
     if referencia is None:
         return 0
     return max(0, (hoy - referencia).days)
@@ -156,6 +164,12 @@ def populate_daily_kpis(
 
     # Sólo planes COMERCIALES: el "Pase de regreso" da acceso pero no es un alumno de pago
     # (misma columna y mismo criterio que el BI y el ML: `shared.estados.sql_plan_comercial`).
+    # ⚠️ Cuenta MEMBRESÍAS (una por suscripción vigente), no alumnos distintos: un alumno con
+    # dos planes vigentes cuenta 2. Así está documentado en la UI (`detallesKpi`,
+    # `diario:alumnos_activos`), mientras el Dashboard y `/desglose/activos` cuentan alumnos
+    # (`dashboard_admin.listar_alumnos_activos`, que deduplica). Unificar la base cambia el
+    # significado de la tarjeta: queda PENDIENTE DE DECISIÓN (ver el reporte), por eso NO se
+    # toca acá.
     alumnos_activos = db.query(func.count(Suscripcion.id)).join(
         Plan, Suscripcion.plan_id == Plan.id
     ).join(
@@ -188,15 +202,31 @@ def populate_daily_kpis(
 
     asistentes = db.query(func.count(Reserva.id)).join(
         Clase, Reserva.clase_id == Clase.id
+    ).join(
+        Usuario, Usuario.id == Reserva.alumno_id
     ).filter(
         Reserva.tenant_id == tenant_id,
+        Usuario.tenant_id == tenant_id,
         Clase.fecha == objetivo,
         Reserva.asistio == True,  # noqa: E712
+        # Sólo ALUMNOS REALES: las cuentas de prueba/demostración (`es_prueba`) no
+        # pueden inflar los asistentes ni la ocupación del día (definición 1).
+        Usuario.rol == RolUsuario.alumno,
+        Usuario.es_prueba.is_(False),
         text(sql_clase_realizada("clases")),
     ).scalar() or 0
 
+    # Ocupación del día = asistentes REALES (alumnos, sin `es_prueba`) sobre el cupo
+    # ofrecido por las clases dictadas. Es la MISMA fórmula de
+    # `metricas_service.ocupacion_promedio` para un solo día.
     ocupacion = round((asistentes / cupo_total * 100), 2) if cupo_total else 0
 
+    # ⚠️ Criterio PROPIO del KPI diario: la ventana es la FECHA DE LA RESERVA
+    # (`reservas.fecha_reserva`), no la fecha de la clase. Está documentado así en la
+    # UI (`detallesKpi`: "reservas hechas ese día, sin importar para qué día de clase
+    # son"), mientras el BI mensual cuenta las confirmadas de las clases realizadas
+    # (`calcular_asistencia_mes`). Unificarlo cambia el significado de la tarjeta: queda
+    # PENDIENTE DE DECISIÓN (ver el reporte), por eso NO se toca acá.
     reservas_confirmadas = db.query(func.count(Reserva.id)).filter(
         Reserva.tenant_id == tenant_id,
         dia_chile(Reserva.fecha_reserva) == objetivo,
@@ -405,9 +435,12 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
         ).filter(
             Suscripcion.tenant_id == tenant_id,
             Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Usuario.es_prueba.is_(False),
-            Plan.precio_clp > 0,
+            # Definición ÚNICA de "membresía pagada" (`metricas_service`): rol alumno,
+            # usuario real, plan con precio > 0 y plan que NO es de prueba por nombre
+            # (`FRAGMENTOS_PLAN_PRUEBA`). Antes era `Plan.precio_clp > 0` a secas, así
+            # que un plan de prueba con precio simbólico (p. ej. "Prueba" a $1.500)
+            # contaba como compra y la conversión podía pasar de 100 %.
+            text(metricas.sql_membresia_comercial("usuarios", "planes")),
             Suscripcion.usuario_id.in_(ids_prueba_mes),
             dia_chile(Suscripcion.fecha_inicio) >= inicio,
             dia_chile(Suscripcion.fecha_inicio) <= fin,
@@ -505,9 +538,16 @@ def listar_cohorte_prueba(db, tenant_id, inicio, fin) -> dict:
     ).group_by(Suscripcion.usuario_id).all()
     convertidos = {uid for (uid,) in db.query(Suscripcion.usuario_id).join(
         Plan, Suscripcion.plan_id == Plan.id,
+    ).join(
+        Usuario, Usuario.id == Suscripcion.usuario_id,
     ).filter(
         Suscripcion.tenant_id == tenant_id,
-        Plan.precio_clp > 0,
+        Usuario.tenant_id == tenant_id,
+        # La MISMA definición de "membresía pagada" del embudo
+        # (`metricas_service.sql_membresia_comercial`): alumno real y plan que no es de
+        # prueba por nombre. Antes sólo miraba `Plan.precio_clp > 0`, así que el estado
+        # "Compró plan" podía marcarse por un plan de prueba con precio simbólico.
+        text(metricas.sql_membresia_comercial("usuarios", "planes")),
         Suscripcion.usuario_id.in_(ids_mes),
         dia_chile(Suscripcion.fecha_inicio) >= inicio,
         dia_chile(Suscripcion.fecha_inicio) <= fin,

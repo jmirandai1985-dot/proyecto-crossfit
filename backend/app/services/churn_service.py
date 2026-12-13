@@ -190,9 +190,15 @@ def _ultima_asistencia(db, tenant_id, usuario_id):
 
 
 def _dias_inactividad(db, tenant_id, usuario_id, created_at, hoy) -> int:
-    """Dias desde la ultima asistencia y, si nunca asistio, desde el alta (COALESCE)."""
+    """Dias desde la ultima asistencia y, si nunca asistio, desde el alta (COALESCE).
+
+    El alta se lleva a su DÍA DE CHILE (`fecha_chile`): `created_at` es `timestamptz` y su
+    `.date()` sale en la TZ del proceso (UTC), así que un alumno registrado entre las 21:00 y
+    las 23:59 CLT quedaba medido desde el día siguiente. Es la misma conversión que usa el
+    servido en vivo (`kpis._dias_inactividad_por_alumno` → `dia_chile(usuarios.created_at)`).
+    """
     ultima = _ultima_asistencia(db, tenant_id, usuario_id)
-    referencia = ultima or (created_at.date() if created_at else None)
+    referencia = ultima or fecha_chile(created_at)
     if referencia is None:
         return 0
     return max(0, (hoy - referencia).days)
