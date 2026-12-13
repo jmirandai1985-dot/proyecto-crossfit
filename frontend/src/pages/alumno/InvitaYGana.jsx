@@ -108,7 +108,7 @@ const InvitaYGana = () => {
     const compartir = async () => {
         if (!codigo || !activo) return;
 
-        const enlace = `${window.location.origin}/landing`;
+        const enlace = enlaceInvitacion(codigo, window.location.origin);
         const mensaje = textoCompartirReferido(codigo, enlace);
 
         try {
