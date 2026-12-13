@@ -27,9 +27,9 @@
 | `promociones_referidos_detectadas` | snapshot del premio + `periodo_cumplido` `'YYYY-MM'` + `estado` (`pendiente_confirmacion`/`confirmado`/`rechazado`) — `referidos.py:375` |
 | Detección (MOTOR VIEJO, DESPROGRAMADA) | job diario **23:55 CLT** `detectar_promociones_referidos` — `backend/app/services/scheduler.py:199`, servicio `promociones_referidos_service.py:175`. Desde el motor único de Tramos ya NO se agenda; el código queda dormido y reversible |
 | Confirmación admin | `POST /referidos/promociones-detectadas/{id}/confirmar` — `backend/app/api/v1/referidos.py:725`; aplica premio en `promociones_referidos_service.py:392` |
-| Cola unificada | pestaña **Premios** de `/admin/pendientes` (`PendientesPromocionesReferidos.jsx`) |
+| Cola unificada | pestaña **Premios** de `/admin/pendientes` (`PendientesPromocionesReferidos.jsx`, eliminado el 13/12/2026: el motor mensual de promociones se retiró) |
 | Crédito del invitador | `creditos_referido` (`porcentaje`, `estado`, `promocion_detectada_id`), se consume en la próxima compra (`referidos_service.py:517`) |
-| Pantalla de tramos | `GestionPromocionesReferidos.jsx` (Marketing → Referidos), con publicación en el carrusel (`ModalPublicarPromocion.jsx`, `POST /promociones/{id}/publicar`) |
+| Pantalla de tramos | `GestionPromocionesReferidos.jsx` (eliminado el 13/12/2026: el motor mensual de promociones se retiró) (Marketing → Referidos), con publicación en el carrusel (`ModalPublicarPromocion.jsx`, eliminado el 13/12/2026: el motor mensual de promociones se retiró; `POST /promociones/{id}/publicar`) |
 
 O sea: **el 80 % de la infraestructura ya está**, incluida la confirmación del
 admin, el snapshot del premio, la notificación y la publicación en el carrusel.
@@ -285,7 +285,7 @@ No expone datos de otros alumnos.
 **Dónde**: Marketing → Referidos, como **tercera pestaña** junto a
 "Configuración", "Promociones" (Fase 5) y "Tarjeta del carrusel". Componente
 nuevo `frontend/src/components/GestionTramosReferidos.jsx`, mismo lenguaje
-visual que `GestionPromocionesReferidos.jsx` (tabla + modal de alta/edición).
+visual que `GestionPromocionesReferidos.jsx` (tabla + modal de alta/edición) (eliminado el 13/12/2026: el motor mensual de promociones se retiró).
 
 Contenido:
 
@@ -297,7 +297,7 @@ Contenido:
    que el 1).
 3. **Vista previa de la escalera** tal como la lee el alumno en Invita y Gana.
 4. **Publicar en el carrusel** (ver 5): botón con el MISMO flujo de confirmación
-   de `ModalPublicarPromocion.jsx` — nunca publica solo.
+   de `ModalPublicarPromocion.jsx` (eliminado el 13/12/2026: el motor mensual de promociones se retiró) — nunca publica solo.
 5. **Selector de motor** (`motor_premios`): "Promociones por umbral (actual)" vs
    "Tramos por ciclo (nuevo)", con advertencia explícita de que al cambiar de
    motor los premios ya detectados conservan su snapshot.
@@ -402,7 +402,7 @@ Estas últimas van con datos propios y limpieza al final (patrón de
 | Esquemas Pydantic | `backend/app/schemas/referidos.py` |
 | Contador de Pendientes (misma pestaña Premios) | `backend/app/api/v1/admin.py` |
 | Pantalla "Tramos del invitador" | `frontend/src/components/GestionTramosReferidos.jsx` |
-| Cola de premios de tramo | `frontend/src/components/PendientesPromocionesReferidos.jsx` |
+| Cola de premios de tramo | `frontend/src/components/PendientesPromocionesReferidos.jsx` (eliminado el 13/12/2026: el motor mensual de promociones se retiró) |
 | "Tu ciclo" del alumno | `frontend/src/pages/alumno/InvitaYGana.jsx` |
 | Hooks de React Query | `frontend/src/hooks/queries.js` |
 

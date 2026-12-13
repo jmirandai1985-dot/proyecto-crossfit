@@ -40,7 +40,7 @@ quedó sin resolver.**
 
 | Módulo | Falla | Diagnóstico | Por qué no se tocó |
 | --- | --- | --- | --- |
-| `test_textos_tuteo` | `test_a2_no_queda_voseo_en_el_producto` | 13 textos en voseo ("Probá", "Completá", "Ingresá", "Guardá"...) en `AlumnoFichaCoach`, `BannerPerfilIncompleto`, `CampanaNotificaciones`, `HistorialAsistencia`, `Layout`, `ModalPublicarPromocion`, `TarjetaReferidosMarketing`, `Login` y `notificaciones.py` | es copy de producto: cambiar 13 mensajes requiere decisión de UX, no es un bug |
+| `test_textos_tuteo` | `test_a2_no_queda_voseo_en_el_producto` | 13 textos en voseo ("Probá", "Completá", "Ingresá", "Guardá"...) en `AlumnoFichaCoach`, `BannerPerfilIncompleto`, `CampanaNotificaciones`, `HistorialAsistencia`, `Layout`, `ModalPublicarPromocion` (eliminado el 13/12/2026: el motor mensual de promociones se retiró), `TarjetaReferidosMarketing`, `Login` y `notificaciones.py` | es copy de producto: cambiar 13 mensajes requiere decisión de UX, no es un bug |
 | `test_tdz_declaracion_antes_de_uso_front` | `test_b_...` | marca `historialAsistencia.js:350 usa 'i'`: **falso positivo** del detector (verificado contra `HEAD`: el archivo ya lo marcaba en la línea 310 antes de esta sesión) | tocar el detector es cambiar un guard; se prefiere documentarlo |
 | `test_react_query_bloque2a/2c` | 2 | `AsistenciaClases` y `DashboardCoach` todavía usan `useEffect(` para cargar datos (migración a hooks a medias) | refactor de front, fuera de estos 4 puntos |
 | `test_voucher_preview_sin_desenlace_front`, `test_activo_estado_unificacion` | 1 + 1 | guards de fuente que quedaron viejos respecto del código actual | idem |
