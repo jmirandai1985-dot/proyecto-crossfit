@@ -4,9 +4,7 @@
  * Cada tarjeta abre su panel DEBAJO de la fila de KPIs (no navega a Reportes ni
  * a otra pantalla). Los datos llegan ya calculados por el backend:
  *
- *  - Ingreso del mes  → `GET /admin/ingreso-mes` (pagos aprobados por día).
  *  - Membresías mes   → `GET /admin/membresias-mes` (ranking de planes pagados).
- *  - MRR              → `GET /admin/mrr` (membresías vigentes con créditos, por plan).
  *  - Ocupación        → `GET /admin/ocupacion-mes` (una fila por clase, misma
  *                       fórmula que la tarjeta: asistencias reales / cupo).
  *
@@ -17,23 +15,13 @@
 import React from 'react';
 import { useOcupacionMes } from '../../hooks/queries';
 import { mensajeError } from '../../services/queryClient';
-import { fmtFechaChile, fmtFechaCortaChile } from '../../utils/fecha';
-
-const TZ_CHILE = 'America/Santiago';
+import { fmtFechaCortaChile } from '../../utils/fecha';
 
 /** "$40.000" (o "—" si no hay número: nunca "$NaN"). */
 export const clp = (valor) => {
     const n = Number(valor);
     if (!Number.isFinite(n)) return '—';
     return `$${n.toLocaleString('es-CL')}`;
-};
-
-/** "01 oct" del día chileno de una fecha 'YYYY-MM-DD'. */
-const diaCorto = (fecha) => {
-    const fmt = new Intl.DateTimeFormat('es-CL', {
-        timeZone: TZ_CHILE, weekday: 'short', day: '2-digit', month: 'short',
-    }).format(new Date(`${String(fecha).slice(0, 10)}T12:00:00Z`));
-    return fmt.replace(/\./g, '').replace(',', '');
 };
 
 /** Envoltorio común: título, subtítulo y botón Cerrar (mismo look del panel). */
@@ -85,67 +73,6 @@ const VerTodo = ({ onClick, texto = 'Ver todo' }) => (
     </button>
 );
 
-// ── Ingreso del mes ─────────────────────────────────────────────────────────
-export function PanelIngresoMes({ resumen, cargando, error, onCerrar }) {
-    const dias = Array.isArray(resumen?.dias) ? resumen.dias : [];
-    return (
-        <PanelDetalle
-            id="dashboard-ingreso-mes"
-            titulo="Ingreso del mes · cobros aprobados"
-            subtitulo="Todos los planes y las ventas de Bazar, por día (America/Santiago). Fuente: pagos aprobados."
-            onCerrar={onCerrar}>
-            <EstadoCarga cargando={cargando} error={error}>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <KpiResumen label="Total del mes" valor={clp(resumen?.total_clp)}
-                        detalle={`${resumen?.cantidad ?? 0} cobros aprobados`} />
-                    <KpiResumen label="Membresías" valor={clp(resumen?.total_membresia_clp)} />
-                    <KpiResumen label="Bazar" valor={clp(resumen?.total_bazar_clp)} />
-                </div>
-                {dias.length === 0 ? (
-                    <p className="text-sm text-zinc-500">
-                        No hay días para mostrar en este mes.
-                    </p>
-                ) : (
-                    <div className="max-h-80 overflow-auto rounded-lg border border-zinc-800">
-                        <table className="w-full text-sm">
-                            <thead className="sticky top-0 bg-zinc-900">
-                                <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-500">
-                                    <th className="px-3 py-2">Día</th>
-                                    <th className="px-3 py-2 text-right">Cobros</th>
-                                    <th className="px-3 py-2 text-right">Total</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {dias.map((dia) => (
-                                    <tr key={dia.fecha}
-                                        className="border-t border-zinc-800/70">
-                                        <td className="px-3 py-2 text-zinc-300">
-                                            {diaCorto(dia.fecha)}
-                                        </td>
-                                        <td className="px-3 py-2 text-right text-zinc-400">
-                                            {dia.cantidad}
-                                        </td>
-                                        <td className={`px-3 py-2 text-right font-semibold ${dia.total_clp > 0 ? 'text-zinc-100' : 'text-zinc-600'}`}>
-                                            {clp(dia.total_clp)}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-                {Number(resumen?.cantidad || 0) === 0 && (
-                    <p className="text-sm text-zinc-500">
-                        Sin cobros aprobados este mes: no hay pagos aprobados en la
-                        tabla pagos (las ventas del Bazar también se cuentan desde ahí).
-                    </p>
-                )}
-            </EstadoCarga>
-        </PanelDetalle>
-    );
-}
-
-
 // ── Membresías del mes (ranking de planes pagados) ──────────────────────────
 export function PanelMembresiasMes({ ranking, cargando, error, onCerrar }) {
     const planes = Array.isArray(ranking?.planes) ? ranking.planes : [];
@@ -189,75 +116,6 @@ export function PanelMembresiasMes({ ranking, cargando, error, onCerrar }) {
                                 ))}
                             </tbody>
                         </table>
-                    </div>
-                )}
-            </EstadoCarga>
-        </PanelDetalle>
-    );
-}
-
-
-// ── MRR actual (corte de hoy) ──────────────────────────────────────────────
-export function PanelMrr({ mrr, cargando, error, onCerrar }) {
-    const planes = Array.isArray(mrr?.planes) ? mrr.planes : [];
-    // Compatibilidad: si el backend aún no manda `actual`, se usa el nivel raíz.
-    const actual = mrr?.actual || {
-        total_clp: mrr?.total_clp,
-        alumnos: mrr?.alumnos,
-        fecha_corte: mrr?.fecha,
-    };
-
-    return (
-        <PanelDetalle
-            id="dashboard-mrr"
-            titulo="MRR · corte de hoy"
-            subtitulo="Membresías de pago con fecha vigente hoy y créditos disponibles. Un plan por alumno, sin planes de prueba y sin prorrateo."
-            onCerrar={onCerrar}>
-            <EstadoCarga cargando={cargando} error={error}>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <KpiResumen label="MRR actual (hasta hoy)"
-                        valor={clp(actual?.total_clp)}
-                        detalle={`Corte: ${actual?.fecha_corte ? fmtFechaChile(actual.fecha_corte) : '—'} · ${actual?.alumnos ?? 0} alumnos`} />
-                    <KpiResumen label="Fecha de corte"
-                        valor={actual?.fecha_corte ? fmtFechaChile(actual.fecha_corte) : '—'}
-                        detalle={`${actual?.alumnos ?? 0} alumnos con plan vigente`} />
-                </div>
-                {planes.length === 0 ? (
-                    <p className="text-sm text-zinc-500">
-                        No hay membresías de pago vigentes con créditos disponibles hoy.
-                        Los planes de prueba (gratis o de precio simbólico) no cuentan
-                        para el MRR.
-                    </p>
-                ) : (
-                    <div className="space-y-2">
-                        <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-                            Detalle por plan · corte de hoy
-                        </p>
-                        <div className="rounded-lg border border-zinc-800 overflow-hidden">
-                            <table className="w-full text-sm">
-                                <thead className="bg-zinc-900">
-                                    <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-500">
-                                        <th className="px-3 py-2">Plan</th>
-                                        <th className="px-3 py-2 text-right">Alumnos</th>
-                                        <th className="px-3 py-2 text-right">Precio plan</th>
-                                        <th className="px-3 py-2 text-right">Total</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {planes.map((plan) => (
-                                        <tr key={plan.plan_id}
-                                            className="border-t border-zinc-800/70">
-                                            <td className="px-3 py-2 text-zinc-200">{plan.plan_nombre}</td>
-                                            <td className="px-3 py-2 text-right text-zinc-300">{plan.alumnos}</td>
-                                            <td className="px-3 py-2 text-right text-zinc-400">{clp(plan.precio_clp)}</td>
-                                            <td className="px-3 py-2 text-right font-semibold text-zinc-100">
-                                                {clp(plan.total_clp)}
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
                     </div>
                 )}
             </EstadoCarga>
@@ -414,66 +272,3 @@ export function PanelAlumnosActivos({ resumen, cargando, error, onCerrar, onVerT
         </PanelDetalle>
     );
 }
-
-
-
-// ── Ventas Bazar (lista resumida) ───────────────────────────────────────────
-export function PanelVentasBazar({ pagos, cargando, error, onCerrar, onVerTodo }) {
-    const todos = Array.isArray(pagos) ? pagos.filter((p) => p?.origen === 'bazar') : [];
-    const lista = [...todos]
-        .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')))
-        .slice(0, 10);
-    const total = todos.reduce((suma, pago) => suma + Number(pago.monto_clp || 0), 0);
-
-    return (
-        <PanelDetalle
-            id="dashboard-ventas-bazar"
-            titulo="Ventas Bazar"
-            subtitulo="Cobros aprobados del Bazar en el mes (tabla pagos). La lista muestra los últimos 10."
-            onCerrar={onCerrar}>
-            <EstadoCarga cargando={cargando} error={error}>
-                <KpiResumen label="Ventas del mes" valor={clp(total)}
-                    detalle={`${todos.length} pedidos cobrados`} />
-                {lista.length === 0 ? (
-                    <p className="text-sm text-zinc-500">
-                        Sin ventas del Bazar cobradas por Mercado Pago este mes.
-                    </p>
-                ) : (
-                    <div className="max-h-72 overflow-auto rounded-lg border border-zinc-800">
-                        <table className="w-full text-sm">
-                            <thead className="sticky top-0 bg-zinc-900">
-                                <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-500">
-                                    <th className="px-3 py-2">Fecha</th>
-                                    <th className="px-3 py-2">Alumno</th>
-                                    <th className="px-3 py-2">Producto</th>
-                                    <th className="px-3 py-2 text-right">Monto</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {lista.map((pago) => (
-                                    <tr key={pago.pago_id} className="border-t border-zinc-800/70">
-                                        <td className="px-3 py-2 text-zinc-400">
-                                            {fmtFechaCortaChile(pago.fecha)}
-                                            {pago.hora ? ` · ${pago.hora}` : ''}
-                                        </td>
-                                        <td className="px-3 py-2 text-zinc-200">
-                                            {pago.nombre || 'Alumno'}
-                                        </td>
-                                        <td className="px-3 py-2 text-zinc-300">
-                                            {pago.producto || pago.origen_detalle || 'Producto'}
-                                        </td>
-                                        <td className="px-3 py-2 text-right font-semibold text-zinc-100">
-                                            {clp(pago.monto_clp)}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-                <VerTodo onClick={onVerTodo} texto="Ver todos los pedidos" />
-            </EstadoCarga>
-        </PanelDetalle>
-    );
-}
-

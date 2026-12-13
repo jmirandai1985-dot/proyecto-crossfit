@@ -25,7 +25,6 @@
     "test:asistencia-dia": "node scripts/test-asistencia-dia.mjs",
     "test:reloj-clases": "node scripts/test-reloj-clases.mjs",
     "test:cajon-coach": "node scripts/test-cajon-coach.mjs",
-    "test:semana": "node scripts/test-semana-asistencia.mjs",
     "test:volver": "node scripts/test-boton-volver.mjs",
     "test:rutas-coach": "node scripts/test-rutas-coach.mjs",
     "test:whatsapp": "node scripts/test-whatsapp.mjs",

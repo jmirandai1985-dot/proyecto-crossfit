@@ -502,61 +502,6 @@
     color: var(--ub-red);
 }
 
-/* ── A3. La semana en curso: 7 celdas (letra + día, reservas y % de ocupación) ──
-   Entra sin scroll incluso en 360px (el `.col` llega a 430px con 16px de padding) y
-   cada celda supera los 44px de alto del objetivo táctil. */
-.ub-admin .week {
-    display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 4px;
-    margin: 2px 0 10px;
-}
-
-.ub-admin .week button {
-    display: grid;
-    justify-items: center;
-    gap: 1px;
-    min-height: 56px;
-    padding: 5px 0 6px;
-    border-radius: var(--ub-r-sm);
-    background: var(--ub-bg);
-    color: var(--ub-muted);          /* el día que NO se mira queda en gris */
-    line-height: 1.1;
-}
-
-/* HOY lleva el anillo aunque no esté elegido: ubica al admin dentro de la semana. */
-.ub-admin .week button.today {
-    box-shadow: inset 0 0 0 1.5px rgba(45, 212, 191, .45);
-}
-
-.ub-admin .week button.sel {
-    background: rgba(45, 212, 191, .16);
-    color: var(--ub-text);
-}
-
-.ub-admin .week .dw {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 3px;
-    font-size: 10.5px;
-    font-weight: 700;
-}
-
-.ub-admin .week .dw b {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ub-text);
-}
-
-.ub-admin .week .dc {
-    font-family: var(--ub-cond);
-    font-size: 17px;
-}
-
-.ub-admin .week button.sel .dc { color: var(--ub-teal); }
-
-.ub-admin .week .dp { font-size: 10px; }
-
 /* Otro día elegido (no HOY): "Viernes 12 · de consulta" + "Volver a hoy". */
 .ub-admin .day-head {
     display: flex;
@@ -726,32 +671,6 @@
 .ub-admin .bar i.mid { background: var(--ub-amber); }
 .ub-admin .bar i.low { background: var(--ub-blue); }
 
-.ub-admin .att-btn {
-    min-width: 76px;
-    height: 36px;
-    padding: 0 12px;
-    border-radius: var(--ub-r-md);
-    background: rgba(45, 212, 191, .16);
-    color: var(--ub-teal);
-    font-size: 13.5px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-}
-
-.ub-admin .att-btn.done {
-    background: var(--ub-surface2);
-    color: var(--ub-muted);
-}
-
-.ub-admin .att-btn svg {
-    width: 16px;
-    height: 16px;
-    stroke-width: 2.4;
-}
-
 /* ── Botones ────────────────────────────────────────────────────────────── */
 .ub-admin .btn {
     height: 46px;
@@ -844,26 +763,6 @@
 }
 
 .ub-admin .sheet-foot.una { grid-template-columns: 1fr; }
-
-.ub-admin .roll label {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-height: 50px;
-    border-top: 1px solid var(--ub-line);
-    font-size: 15px;
-    cursor: pointer;
-}
-
-.ub-admin .roll label:first-child {
-    border-top: 0;
-}
-
-.ub-admin .roll input {
-    width: 22px;
-    height: 22px;
-    accent-color: var(--ub-teal);
-}
 
 .ub-admin .close-x {
     width: 40px;
