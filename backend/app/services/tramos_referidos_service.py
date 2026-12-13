@@ -839,6 +839,12 @@ def progreso_actual(db: Session, *, tenant_id: int, usuario_id: int,
     Devuelve `ciclo = None` cuando el alumno no tiene un plan vigente: es la
     misma regla que aplica el motor (sin ciclo no se evalúa), y la pantalla lo
     explica en vez de inventar un ciclo de 30 días.
+
+    Además de la escalera y sus conteos, la pantalla necesita DOS datos de
+    lectura del box para explicar el premio de consuelo: si el programa está
+    encendido y el % configurado para quien invita. Se leen de la fila del
+    MISMO tenant del alumno autenticado; no se expone nada más de la
+    configuración.
     """
     momento = ahora or datetime.now(timezone.utc)
     hoy = fecha_chile(momento)
@@ -849,6 +855,17 @@ def progreso_actual(db: Session, *, tenant_id: int, usuario_id: int,
               .order_by(TramoReferido.umbral_referidos)
               .all())
     escalera = [serializar_tramo(tramo) for tramo in tramos]
+
+    config = (db.query(ConfiguracionReferidos)
+              .filter(ConfiguracionReferidos.tenant_id == tenant_id)
+              .first())
+    datos_config = {
+        "programa_activo": bool(config.activo) if config is not None else False,
+        "porcentaje_descuento_invitador": (
+            float(config.porcentaje_descuento_invitador)
+            if config is not None
+            and config.porcentaje_descuento_invitador is not None else 0.0),
+    }
 
     pendiente = (db.query(PremioTramoCiclo)
                  .filter(PremioTramoCiclo.tenant_id == tenant_id,
@@ -882,6 +899,7 @@ def progreso_actual(db: Session, *, tenant_id: int, usuario_id: int,
             "premio_pendiente_aplicar": pendiente is not None,
             "mensaje": ("Necesitas un plan vigente para que se evalúe tu "
                         "ciclo de referidos."),
+            **datos_config,
         }
 
     inicio = fecha_chile(suscripcion.fecha_inicio)
@@ -924,6 +942,7 @@ def progreso_actual(db: Session, *, tenant_id: int, usuario_id: int,
         "escalera": escalera,
         "premio_pendiente_aplicar": pendiente is not None,
         "mensaje": None,
+        **datos_config,
     }
 
 

@@ -525,3 +525,7 @@ class MiProgresoOut(BaseModel):
     escalera: list[TramoReferidoOut] = []
     premio_pendiente_aplicar: bool = False
     mensaje: str | None = None
+    # Solo lectura para que la pantalla del alumno explique la regla del
+    # invitador sin escribir el % a mano. Sale de la fila del MISMO tenant.
+    programa_activo: bool = False
+    porcentaje_descuento_invitador: float = 0.0

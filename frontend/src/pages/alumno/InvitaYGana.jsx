@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CheckCircle2, Info, Lock } from 'lucide-react';
 import Layout from '../../components/Layout';
 import BotonVolver from '../../components/BotonVolver';
 import InvitarPorCorreo from '../../components/InvitarPorCorreo';
@@ -7,8 +8,32 @@ import InvitarPorCorreo from '../../components/InvitarPorCorreo';
 // donde el código se ingresa.
 import CampoReferido from '../../components/CampoReferido';
 import { useMiCodigoReferido, useMiInvitacion, useMiProgresoReferidos } from '../../hooks/queries';
-import { copiarAlPortapapeles, textoCompartirReferido } from '../../utils/referidos';
+import {
+    copiarAlPortapapeles, formatearPorcentajeReferido, textoCompartirReferido,
+} from '../../utils/referidos';
+// Lógica PURA de "Tu ciclo de referidos" (contador, barra y estados del recuadro).
+import { partesFaltan, resumenCicloReferidos, textoMeta } from '../../utils/cicloReferidos';
 import { enlaceInvitacion } from '../../utils/origenAdquisicion';
+
+// Estilos del recuadro de lo asegurado (mismos bordes y radios de las tarjetas
+// de la pantalla; los colores son los de referencia del mockup aprobado).
+const CAJA_ASEGURADO = {
+    neutro: {
+        Icono: Info,
+        clase: 'border-gray-200 bg-gray-50 text-gray-700',
+        icono: 'text-gray-500',
+    },
+    asegurado: {
+        Icono: Lock,
+        clase: 'border-[#f26b21]/30 bg-[#f26b21]/10 text-gray-800',
+        icono: 'text-[#f26b21]',
+    },
+    premio: {
+        Icono: CheckCircle2,
+        clase: 'border-[#3fbf86]/40 bg-[#3fbf86]/10 text-gray-800',
+        icono: 'text-[#3fbf86]',
+    },
+};
 
 const fechaLarga = (valor) => {
     if (!valor) return '';
@@ -54,14 +79,29 @@ const InvitaYGana = () => {
     const activo = Boolean(data?.activo);
     const sinCodigo = isError && error?.response?.status === 404;
 
+    // "Tu ciclo": la escalera, el conteo y el % del invitador los entrega la API
+    // de ESTE alumno (su tenant). Acá sólo se decide qué mostrar.
+    const resumen = progreso?.ciclo ? resumenCicloReferidos({
+        referidos: progreso.referidos_convertidos,
+        escalera: progreso.escalera,
+        porcentajeInvitador: progreso.porcentaje_descuento_invitador,
+        programaActivo: progreso.programa_activo,
+    }) : null;
+    const cajaAsegurado = resumen && resumen.estado !== 'oculto'
+        ? CAJA_ASEGURADO[resumen.estado] : null;
+    const partes = resumen && !resumen.premioAlcanzado && resumen.faltan > 0
+        ? partesFaltan(resumen.faltan) : null;
+    const porcentajeInvitadorTexto = Number(progreso?.porcentaje_descuento_invitador) > 0
+        ? formatearPorcentajeReferido(progreso.porcentaje_descuento_invitador) : '';
+
     const copiar = async () => {
         if (!codigo || !activo) return;
         try {
             await copiarAlPortapapeles(codigo);
-            setAviso('✅ Código copiado al portapapeles.');
+            setAviso('Código copiado al portapapeles.');
         } catch (err) {
             console.error('Error copiando el código de referido:', err);
-            setAviso('❌ No pudimos copiar el código. Mantén presionado sobre él para copiarlo a mano.');
+            setAviso('No pudimos copiar el código. Mantén presionado sobre él para copiarlo a mano.');
         }
     };
 
@@ -74,15 +114,15 @@ const InvitaYGana = () => {
         try {
             if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
                 await navigator.share({ title: 'Invita y gana', text: mensaje });
-                setAviso('✅ Invitación compartida.');
+                setAviso('Invitación compartida.');
                 return;
             }
             await copiarAlPortapapeles(mensaje);
-            setAviso('✅ Tu navegador no permite compartir directo: copiamos la invitación para que la envíes.');
+            setAviso('Tu navegador no permite compartir directo: copiamos la invitación para que la envíes.');
         } catch (err) {
             if (err?.name === 'AbortError') return;
             console.error('Error compartiendo el código de referido:', err);
-            setAviso('❌ No pudimos abrir el menú de compartir. Copia el código y envíalo por tu cuenta.');
+            setAviso('No pudimos abrir el menú de compartir. Copia el código y envíalo por tu cuenta.');
         }
     };
 
@@ -105,10 +145,10 @@ const InvitaYGana = () => {
                 <div className="max-md:flex max-md:items-start max-md:gap-2">
                     <BotonVolver />
                     <div>
-                        <h1 className="text-3xl font-bold text-gray-900">🎁 Invita y gana</h1>
+                        <h1 className="text-3xl font-bold text-gray-900">Invita y gana</h1>
                         <p className="text-gray-600 mt-1">
-                            Comparte tu código con un amigo. Cuando compre su primer plan, ambos
-                            reciben el beneficio que definió tu box.
+                            Comparte tu código con un amigo. Tu amigo recibe su descuento en su primer
+                            pago y tú ganas un premio al cerrar tu ciclo, según cuántos amigos traigas.
                         </p>
                     </div>
                 </div>
@@ -262,80 +302,99 @@ const InvitaYGana = () => {
                 </div>
                 )}
 
-                {/* ── "Tu ciclo" (Parte C): progreso por CICLO de facturación ── */}
+                {/* ── "Tu ciclo": contador de referidos y premio del ciclo ── */}
                 {progreso && (progreso.ciclo || (progreso.escalera ?? []).length > 0) && (
                     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5"
                         data-testid="mi-ciclo-referidos">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                                <h2 className="text-base font-bold text-gray-900">Tu ciclo de referidos</h2>
-                                {progreso.ciclo ? (
-                                    <p className="text-sm text-gray-600 mt-1">
-                                        Del {fechaLarga(progreso.ciclo.inicio)} al {fechaLarga(progreso.ciclo.fin)}
-                                        {' · '}
-                                        {progreso.ciclo.dias_restantes === 0
-                                            ? 'cierra hoy'
-                                            : `quedan ${progreso.ciclo.dias_restantes} días`}
-                                    </p>
-                                ) : (
-                                    <p className="text-sm text-gray-600 mt-1">
-                                        {progreso.mensaje || 'Necesitas un plan vigente para que se evalúe tu ciclo.'}
+                        <h2 className="text-[20px] font-bold text-gray-900">Tu ciclo de referidos</h2>
+                        {progreso.ciclo ? (
+                            <p className="text-sm text-gray-600 mt-1">
+                                Del {fechaLarga(progreso.ciclo.inicio)} al {fechaLarga(progreso.ciclo.fin)}
+                                {' · '}
+                                {progreso.ciclo.dias_restantes === 0
+                                    ? 'cierra hoy'
+                                    : `quedan ${progreso.ciclo.dias_restantes} días`}
+                            </p>
+                        ) : (
+                            <p className="text-sm text-gray-600 mt-1">
+                                {progreso.mensaje || 'Necesitas un plan vigente para que se evalúe tu ciclo.'}
+                            </p>
+                        )}
+
+                        {resumen && resumen.meta > 0 && (
+                            <>
+                                <div className="mt-4 flex items-baseline gap-2">
+                                    <span className="text-[52px] font-bold leading-none tabular-nums text-gray-900">
+                                        {resumen.referidos}
+                                    </span>
+                                    <span className="text-[24px] font-medium text-[#a9a9b2]">
+                                        {textoMeta(resumen.meta)}
+                                    </span>
+                                </div>
+
+                                <div role="progressbar" aria-label="Referidos de tu ciclo"
+                                    aria-valuenow={resumen.llenos} aria-valuemin="0"
+                                    aria-valuemax={resumen.meta}
+                                    aria-valuetext={`${resumen.llenos} ${textoMeta(resumen.meta)}`}
+                                    className="mt-3">
+                                    {resumen.segmentada ? (
+                                        <div className="flex gap-1.5">
+                                            {Array.from({ length: resumen.segmentos }).map((_, indice) => (
+                                                <span key={indice}
+                                                    className={`h-[10px] flex-1 rounded-[6px] ${resumen.premioAlcanzado
+                                                        ? 'bg-[#3fbf86]'
+                                                        : indice < resumen.llenos
+                                                            ? 'bg-[#f26b21]'
+                                                            : 'bg-[#2c2c32]'}`} />
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <div className="h-[10px] w-full rounded-[6px] bg-[#2c2c32]">
+                                            <div className={`h-full rounded-[6px] ${resumen.premioAlcanzado
+                                                ? 'bg-[#3fbf86]' : 'bg-[#f26b21]'}`}
+                                                style={{ width: `${Math.round((resumen.llenos / resumen.meta) * 100)}%` }} />
+                                        </div>
+                                    )}
+                                </div>
+
+                                {cajaAsegurado && (
+                                    <div className={`mt-4 flex items-start gap-2.5 rounded-[14px] border p-3.5 text-sm ${cajaAsegurado.clase}`}>
+                                        <cajaAsegurado.Icono aria-hidden="true"
+                                            className={`mt-0.5 h-5 w-5 shrink-0 ${cajaAsegurado.icono}`} />
+                                        <p>
+                                            {resumen.estado === 'premio'
+                                                ? `Alcanzaste el premio mayor: ${resumen.premio.premio_texto}.`
+                                                : resumen.estado === 'neutro'
+                                                    ? `Con 1 referido ya ganas ${porcentajeInvitadorTexto} de descuento en tu siguiente ciclo.`
+                                                    : `Ya aseguras ${porcentajeInvitadorTexto} de descuento en tu siguiente ciclo.`}
+                                        </p>
+                                    </div>
+                                )}
+
+                                {resumen.premioAlcanzado && (
+                                    <p className="mt-3 text-[15px] text-gray-700">
+                                        El box confirma tu premio al cerrar el ciclo y lo aplica en tu siguiente ciclo.
                                     </p>
                                 )}
-                            </div>
-                            {progreso.ciclo && (
-                                <span title="Referidos convertidos en tu ciclo de facturación actual"
-                                    className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[12px] font-bold text-emerald-700">
-                                    {progreso.referidos_convertidos}
-                                    {progreso.referidos_convertidos === 1 ? ' referido' : ' referidos'} este ciclo
-                                </span>
-                            )}
-                        </div>
+                                {!resumen.premioAlcanzado && partes && resumen.siguiente && (
+                                    <p className="mt-3 text-[15px] text-gray-700">
+                                        Te {partes.verbo}{' '}
+                                        <strong>{partes.cantidad} {partes.sustantivo}</strong>{' '}
+                                        para ganar: {resumen.siguiente.premio_texto}.
+                                    </p>
+                                )}
 
-                        {(progreso.escalera ?? []).length > 0 && (
-                            <ul className="mt-4 space-y-1.5">
-                                {progreso.escalera.map((tramo) => {
-                                    const alcanzado = Boolean(progreso.tramo_alcanzado
-                                        && progreso.tramo_alcanzado.id === tramo.id);
-                                    return (
-                                        <li key={tramo.id}
-                                            className={`flex items-center justify-between rounded-lg border px-3 py-2 text-sm ${alcanzado
-                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                                : 'border-gray-200 text-gray-700'}`}>
-                                            <span>
-                                                {tramo.umbral_referidos}
-                                                {tramo.umbral_referidos === 1 ? ' referido' : ' referidos'}
-                                            </span>
-                                            <span className="font-semibold">
-                                                {alcanzado ? '✅ ' : ''}{tramo.premio_texto}
-                                            </span>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
+                                <p className="mt-2 text-[13px] text-gray-500">
+                                    {resumen.premioAlcanzado
+                                        ? 'Se entrega un solo premio por ciclo.'
+                                        : 'Se entrega un solo premio por ciclo, y se aplica en tu siguiente ciclo.'}
+                                </p>
+                            </>
                         )}
 
-                        {progreso.ciclo && progreso.siguiente_tramo && (
-                            <p className="mt-3 text-sm text-gray-700">
-                                Te {progreso.faltan_para_siguiente === 1 ? 'falta' : 'faltan'}{' '}
-                                <strong>{progreso.faltan_para_siguiente}</strong>{' '}
-                                {progreso.faltan_para_siguiente === 1 ? 'referido' : 'referidos'} para el
-                                premio de {progreso.siguiente_tramo.umbral_referidos}
-                                {' ('}{progreso.siguiente_tramo.premio_texto}{')'}.
-                            </p>
-                        )}
-
-                        {progreso.ciclo && progreso.tramo_alcanzado && !progreso.siguiente_tramo && (
-                            <p className="mt-3 text-sm text-emerald-700 font-semibold">
-                                ¡Alcanzaste el tramo más alto de la escalera!
-                            </p>
-                        )}
-
-                        {progreso.ciclo && !progreso.tramo_alcanzado
-                            && !progreso.siguiente_tramo
-                            && progreso.referidos_convertidos === 0 && (
-                            <p className="mt-3 text-sm text-gray-700">
-                                Aún no has referido a nadie este ciclo.
+                        {resumen && resumen.meta === 0 && (
+                            <p className="mt-3 text-sm text-gray-600">
+                                El box todavía no tiene premios configurados para este ciclo.
                             </p>
                         )}
 
@@ -371,15 +430,21 @@ const InvitaYGana = () => {
                             <span className="shrink-0 w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">3</span>
                             <span>
                                 Cuando el box confirma esa compra, tu amigo recibe su descuento y tú
-                                recibes un % de descuento para tu próxima compra (Crédito por Referido).
+                                sumas un referido en tu ciclo.
+                            </span>
+                        </li>
+                        <li className="flex gap-3">
+                            <span className="shrink-0 w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">4</span>
+                            <span>
+                                Al cerrar tu ciclo, el box te entrega un solo premio: el premio mayor si
+                                llegaste a los referidos que pide el box
+                                {porcentajeInvitadorTexto
+                                    ? `, o ${porcentajeInvitadorTexto} de descuento si trajiste al menos uno`
+                                    : ''}.
+                                Se aplica en tu siguiente ciclo.
                             </span>
                         </li>
                     </ol>
-                    <p className="text-xs text-gray-500 mt-4">
-                        Además, si en un mes alcanzas el umbral de referidos que fija el box, ganas la{' '}
-                        <strong>Promoción Mensual por Referidos</strong> (descuento, días, mes o
-                        créditos gratis). Los porcentajes y los premios los define el box.
-                    </p>
                 </div>
             </div>
         </Layout>
