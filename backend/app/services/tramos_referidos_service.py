@@ -3,10 +3,10 @@ Tramos del invitador (Parte C) — motor de premios por CICLO de facturación.
 
 QUÉ RESUELVE
 ------------
-La Fase 5 (`promociones_referidos_service`) paga por **mes calendario** y sus
-umbrales **no son excluyentes**: 3 referidos generan una fila por cada escalón
-alcanzado. Este motor paga por **ciclo de facturación del alumno** y UN solo
-premio por ciclo: el escalón MÁS ALTO alcanzado.
+El motor viejo de promociones por **mes calendario** (retirado el 13/12/2026)
+pagaba umbrales **no excluyentes**: 3 referidos generaban una fila por cada
+escalón alcanzado. Este motor paga por **ciclo de facturación del alumno** y UN
+solo premio por ciclo: el escalón MÁS ALTO alcanzado.
 
 REGLAS (aprobadas por el negocio)
 ---------------------------------
@@ -75,14 +75,12 @@ from app.models.referidos import (ConfiguracionReferidos, CreditoReferido,
 from app.models.suscripcion import Suscripcion
 from app.models.usuario import RolUsuario, Usuario
 from app.services.notificaciones_panel import notificar_admins_del_tenant
-from app.services.promociones_referidos_service import (
-    DIAS_PREMIO_MES_GRATIS, ErrorPromocion, _enviar_correos,
-    _suscripcion_a_extender, dias_de_extension, texto_premio)
 from app.utils.santiago import (fin_de_plan_chile, fecha_chile,
                                 inicio_del_dia_chile)
 
 __all__ = [
     "DIAS_EVALUACION_ATRAS",
+    "DIAS_PREMIO_MES_GRATIS",
     "TIPO_NOTIFICACION",
     "UMBRAL_CONSUELO",
     "ErrorPromocion",
@@ -90,6 +88,8 @@ __all__ = [
     "decidir_premio",
     "es_premio_consuelo",
     "ventana_efectiva",
+    "texto_premio",
+    "dias_de_extension",
     "texto_escalera",
     "advertencias_escalera",
     "motor_del_tenant",
@@ -109,6 +109,20 @@ DIAS_EVALUACION_ATRAS = 7
 
 # `notificaciones.tipo` es VARCHAR(20): entra con holgura.
 TIPO_NOTIFICACION = "tramo_referido"
+
+# "Mes gratis" son 30 días: el mes calendario siguiente puede tener 28/31, pero
+# el premio que se promete es un mes de entrenamiento, no un mes del calendario.
+DIAS_PREMIO_MES_GRATIS = 30
+
+
+class ErrorPromocion(Exception):
+    """Error de negocio con el status HTTP que el router debe devolver."""
+
+    def __init__(self, mensaje: str, status_code: int = 409):
+        super().__init__(mensaje)
+        self.mensaje = mensaje
+        self.status_code = status_code
+
 
 # Un premio de consuelo no tiene escalón: se guarda con `tramo_id = NULL` y
 # `umbral_referidos = 0` (la columna no tiene CHECK y los tramos exigen
@@ -235,6 +249,54 @@ def ventana_efectiva(inicio: date, fin: date,
     return inicio, fin
 
 
+# ── Texto y días del premio ──────────────────────────────────────────────────
+
+def _texto_decimal(valor) -> str:
+    """`Decimal('12.50') -> '12,5'` (sin ceros de más, coma chilena)."""
+    if valor is None:
+        return "0"
+    numero = Decimal(str(valor)).normalize()
+    texto = format(numero, "f")
+    return texto.replace(".", ",")
+
+
+def texto_premio(tipo, valor=None) -> str:
+    """Frase humana del premio, con la MISMA regla para panel y correo."""
+    tipo = getattr(tipo, "value", tipo)
+    if tipo == TipoPremio.mes_gratis.value:
+        return f"1 mes gratis ({DIAS_PREMIO_MES_GRATIS} días)"
+    if tipo == TipoPremio.dias_gratis.value:
+        dias = int(Decimal(str(valor or 0)))
+        return f"{dias} día{'s' if dias != 1 else ''} gratis"
+    if tipo == TipoPremio.descuento_extra.value:
+        return f"{_texto_decimal(valor)} % de descuento extra"
+    if tipo == TipoPremio.creditos_gratis.value:
+        creditos = int(Decimal(str(valor or 0)))
+        return f"{creditos} crédito{'s' if creditos != 1 else ''} gratis"
+    return "Premio de referidos"
+
+
+def dias_de_extension(tipo, valor=None) -> int:
+    """Días que extiende el premio (sólo `mes_gratis` / `dias_gratis`).
+
+    Es una función pura para poder probar el cálculo sin BD. Un `dias_gratis`
+    con valor inválido (>0 y entero) es un error de negocio: un premio que se
+    prometió no puede aplicarse como 0 días en silencio.
+    """
+    tipo = getattr(tipo, "value", tipo)
+    if tipo == TipoPremio.mes_gratis.value:
+        return DIAS_PREMIO_MES_GRATIS
+    if tipo != TipoPremio.dias_gratis.value:
+        raise ValueError(f"El premio {tipo!r} no extiende una suscripción.")
+
+    if valor is None:
+        raise ValueError("El premio de días gratis no tiene valor.")
+    dias = Decimal(str(valor))
+    if dias != dias.to_integral_value() or dias <= 0:
+        raise ValueError(f"Días gratis inválidos: {valor!r}.")
+    return int(dias)
+
+
 def texto_escalera(tramos: Iterable) -> list[str]:
     """La escalera como la lee el alumno: ``["1 referido = 15 % …", …]``.
 
@@ -284,10 +346,8 @@ def motor_del_tenant(db: Session, tenant_id: int) -> str:
     """El motor de premios CONFIGURADO para el box (`configuracion_referidos.motor_premios`).
 
     Lee la columna real (default `'promociones'` si el box todavía no tiene fila).
-    La leen el selector de motor del panel, el "Tu ciclo" del alumno y la
-    evaluación POR TENANT del job. (Antes estaba fijo en `'promociones'`, lo que
-    hacía que un box configurado en `'tramos'` viera el motor equivocado en el
-    panel; el job global igual evaluaba por la columna, pero el panel no.)
+    La leen el "Tu ciclo" del alumno y la evaluación POR TENANT del job. (Antes
+    estaba fijo en `'promociones'`; el job global igual evaluaba por la columna.)
     """
     valor = (db.query(ConfiguracionReferidos.motor_premios)
              .filter(ConfiguracionReferidos.tenant_id == tenant_id)
@@ -636,6 +696,41 @@ def _notificar(db: Session, premios: list[dict]) -> int:
     return avisos
 
 
+def _enviar_correos(detectadas: list[dict]) -> int:
+    """Correo/log a `notificaciones_enviadas` (best-effort, después del commit)."""
+    import logging
+
+    enviados = 0
+    try:
+        from app.services.email_service import (
+            enviar_email_promocion_referidos_admin)
+    except Exception as error:  # pragma: no cover
+        logging.getLogger("uvicorn").warning(
+            f"No se pudo importar el correo de promociones: {error}")
+        return 0
+
+    for detectada in detectadas:
+        try:
+            if enviar_email_promocion_referidos_admin(
+                    tenant_id=detectada["tenant_id"],
+                    alumno_nombre=detectada["alumno_nombre"],
+                    nombre_promocion=detectada["nombre_promocion"],
+                    umbral=detectada["umbral_referidos_convertidos"],
+                    premio_texto=detectada["premio_texto"],
+                    periodo=detectada["periodo_cumplido"],
+                    # Los premios de consuelo (motor de tramos) no "alcanzan un
+                    # umbral": el correo cambia el texto, el canal es el mismo.
+                    es_consuelo=bool(detectada.get("es_consuelo", False)),
+                    # Motor de tramos: el premio YA se aplicó (True) o quedó
+                    # guardado hasta que el alumno contrate (False). El motor viejo
+                    # no manda la clave y conserva su texto de siempre.
+                    aplicado=detectada.get("aplicado")):
+                enviados += 1
+        except Exception:  # pragma: no cover - un correo no corta el job  # nosec B112 - best-effort: un correo que falla no corta la campaña
+            continue
+    return enviados
+
+
 def evaluar_y_notificar(db: Session, *, tenant_id: Optional[int] = None,
                         ahora: Optional[datetime] = None,
                         dias_atras: Optional[int] = None) -> dict:
@@ -649,8 +744,8 @@ def evaluar_y_notificar(db: Session, *, tenant_id: Optional[int] = None,
     db.commit()
 
     avisos = _notificar(db, premios)
-    # `_enviar_correos` es la MISMA pieza de la Fase 5 (no hay un segundo
-    # redactor de correos al admin): el dict ya trae las claves que espera.
+    # El correo al admin sale por el único redactor del proyecto (venía del
+    # motor viejo y ahora vive en este módulo): el dict ya trae las claves.
     correos = _enviar_correos(premios)
     return {
         "premios": premios,
@@ -672,6 +767,24 @@ def _premio_del_tenant(db: Session, tenant_id: int, premio_id: int,
     if bloquear:
         consulta = consulta.with_for_update()
     return consulta.first()
+
+
+def _suscripcion_a_extender(db: Session, *, tenant_id: int, usuario_id: int,
+                            hoy: date):
+    """La suscripción activa que vence más tarde, BLOQUEADA para extenderla."""
+    return (
+        db.query(Suscripcion)
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == usuario_id,
+            Suscripcion.estado == "activo",
+            vigente_hoy(Suscripcion.fecha_expiracion,
+                        Suscripcion.fecha_inicio, hoy=hoy),
+        )
+        .order_by(Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc())
+        .with_for_update()
+        .first()
+    )
 
 
 def _porcentaje_del_premio(premio: PremioTramoCiclo) -> Decimal:
