@@ -6,7 +6,7 @@
 // errores de FastAPI/Pydantic y el montaje de la invitación por correo (054).
 import { readFileSync } from 'node:fs';
 import {
-    ETIQUETAS_ESTADO_DETECCION, LARGO_MAXIMO_CODIGO, MAX_CTA_TARJETA,
+    LARGO_MAXIMO_CODIGO, MAX_CTA_TARJETA,
     MAX_TEXTO_TARJETA, MAX_TITULO_TARJETA, TARJETA_REFERIDOS_POR_DEFECTO,
     TIPOS_PREMIO, etiquetaPremioCiclo, formatearPorcentajeReferido,
     formatearValorPremio, mensajeDeError, normalizarCodigoIngresado,
@@ -75,8 +75,6 @@ console.log('== 6. Promociones por volumen (Fase 5) ==');
 ok(TIPOS_PREMIO.length === 4 && TIPOS_PREMIO.some((t) => t.id === 'mes_gratis')
     && TIPOS_PREMIO.some((t) => t.id === 'creditos_gratis'),
     'el panel ofrece los 4 tipos de premio del backend');
-ok(ETIQUETAS_ESTADO_DETECCION.pendiente_confirmacion === 'Pendiente',
-    'traduce el estado pendiente_confirmacion');
 
 // Registro de premios por ciclo: SOLO dos estados visibles (no hay confirmación).
 ok(etiquetaPremioCiclo({ estado: 'confirmado', aplicado_en: '2026-12-01T12:00:00Z' })
@@ -307,9 +305,7 @@ ok(!/export function useConfirmarPremioTramo/.test(queries)
     'los hooks de confirmar/rechazar de premios de tramo ya no existen');
 ok(!/useCambiarMotorPremios/.test(gestionTramos) && !/Motor de premios/.test(gestionTramos),
     'la pantalla de tramos ya no ofrece cambiar de motor');
-ok(/promocionesReferidos:\s*\['referidos'/.test(queries)
-    && /promocionesDetectadas:/.test(queries)
-    && /invalidateQueries\(\{ queryKey: \['referidos'\] \}\)/.test(queries),
+ok(/invalidateQueries\(\{ queryKey: \['referidos'\] \}\)/.test(queries),
     'las mutaciones invalidan la familia [referidos]');
 ok(/miInvitacion:\s*\['referidos'/.test(queries)
     && /export function useMiInvitacion/.test(queries)

@@ -63,12 +63,6 @@ export const TIPOS_PREMIO = [
     },
 ];
 
-export const ETIQUETAS_ESTADO_DETECCION = {
-    pendiente_confirmacion: 'Pendiente',
-    confirmado: 'Confirmada',
-    rechazado: 'Rechazada',
-};
-
 /**
  * Estado legible de un premio POR CICLO en el registro (Marketing > Referidos).
  *
@@ -86,10 +80,6 @@ export function etiquetaPremioCiclo(premio) {
     if (datos.aplicado_en) return 'Aplicado';
     if (estado === 'confirmado') return 'Guardado hasta que contrate un plan';
     return 'Pendiente';
-}
-
-export function etiquetaTipoPremio(tipo) {
-    return TIPOS_PREMIO.find((opcion) => opcion.id === tipo)?.label || tipo || '—';
 }
 
 // Texto del premio con la misma idea que `texto_premio` del backend. La

@@ -111,9 +111,6 @@ export const claves = {
     // La misma clave la usan el Inicio del alumno y Marketing → Referidos: al
     // guardar, la invalidación de `['referidos']` refresca a los dos.
     tarjetaReferidos: ['referidos', 'tarjeta'],
-    promocionesReferidos: ['referidos', 'promociones'],
-    promocionesDetectadas: (estado) =>
-        ['referidos', 'promociones-detectadas', estado || 'pendiente_confirmacion'],
     // Parte C: escalera de tramos por ciclo. La misma familia `['referidos']`
     // para que un cambio de escalera refresque también la tarjeta del carrusel.
     tramosReferidos: ['referidos', 'tramos'],
@@ -3074,25 +3071,6 @@ export function useInvitarAlumno() {
         mutationFn: (correo) => api.post('/api/v1/referidos/invitaciones', { correo })
             .then((r) => r.data),
         onSuccess: () => qc.invalidateQueries({ queryKey: ['referidos'] }),
-    });
-}
-
-// ── Publicar una promoción en el carrusel (migración 056) ───────────────────
-// La tarjeta es un `avisos_marketing` VINCULADO a la promoción: publicar dos veces
-// EDITA la misma tarjeta (conserva el flyer y su `creado_en`), por eso el backend
-// responde 200 y no 201. Un solo botón sirve para "Publicar" y "Guardar cambios".
-export function usePublicarPromocionReferidos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: ({ promocionId, payload }) => api.post(
-            `/api/v1/referidos/promociones/${promocionId}/publicar`, payload,
-        ).then((r) => r.data),
-        onSuccess: () => {
-            // `['referidos']` = chip "Publicada" en la lista; `['marketing']` = la
-            // tarjeta aparece en Marketing y en el carrusel del alumno.
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['marketing'] });
-        },
     });
 }
 
