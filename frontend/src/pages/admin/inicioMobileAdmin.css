@@ -502,27 +502,6 @@
     color: var(--ub-red);
 }
 
-/* Otro día elegido (no HOY): "Viernes 12 · de consulta" + "Volver a hoy". */
-.ub-admin .day-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 2px 2px 6px;
-    font-size: 12.5px;
-    color: var(--ub-muted);
-}
-
-.ub-admin .day-head b { color: var(--ub-text); }
-
-/* "Volver a hoy" es el único control de la fila: se le agranda el área táctil a
-   44px con márgenes negativos para que la fila no crezca. */
-.ub-admin .day-head .link {
-    min-height: 44px;
-    margin: -6px 0;
-    padding: 0 8px;
-}
-
 /* ── A2. Chips de disciplina: MISMO control que "Clases disponibles" del alumno
    (`.ub-inicio .filtro` en inicioMobile.css), acá dentro de `.ub-admin` y con el
    acento teal de esta tarjeta. Fila con scroll horizontal, chips de ≥44px. ── */
@@ -577,16 +556,6 @@
     color: var(--ub-text);
 }
 
-.ub-admin .now-dot {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ub-teal);
-    margin-left: 6px;
-    vertical-align: middle;
-}
-
 /* A5.3. "ahora" al lado del punto: la franja que corresponde al reloj se explica con
    TEXTO visible (el `title=` no existe en táctil). Va chico y en teal, pegado al rótulo de
    la franja, así se lee como anotación y no como parte del nombre. */
@@ -597,14 +566,6 @@
     letter-spacing: .02em;
     color: var(--ub-teal);
     white-space: nowrap;
-}
-
-.ub-admin .slot-sum {
-    display: flex;
-    justify-content: space-between;
-    font-size: 12.5px;
-    color: var(--ub-muted);
-    margin: 2px 2px 4px;
 }
 
 .ub-admin .class {
