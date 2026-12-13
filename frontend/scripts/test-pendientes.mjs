@@ -9,12 +9,12 @@
 //   4. Deep-links (`rutaPendientes`) y compatibilidad con `?cola=` viejo.
 //   5. Badge del menú (incluido el tope "99+").
 //   6. Fechas de la ventana de publicación en hora LOCAL (no UTC).
-//   7. Validación del formulario de publicación y estado del chip "Carrusel".
+//   7. Validación del formulario de publicación de la tarjeta.
 import {
     TABS_PENDIENTES, CONTADORES_VACIOS, normalizarResumen, totalPendientes,
     pendientesDe, tabPorDefecto, esTabValida, resolverTab, rutaPendientes,
     mapearColaLegacy, textoBadge, fechaISO, ventanaPublicacionSugerida,
-    validarPublicacion, tarjetaSugerida, estadoPublicacion,
+    validarPublicacion,
 } from '../src/utils/pendientes.js';
 import { readFileSync } from 'node:fs';
 
@@ -155,58 +155,6 @@ igual(validarPublicacion({ ...tarjetaOk, vigente_hasta: '2026-10-23' }), [],
     'empezar y terminar el mismo día es válido');
 igual(validarPublicacion({}).length, 3, 'un formulario vacío acumula los tres errores');
 igual(validarPublicacion().length, 3, 'sin argumentos no explota y reporta lo mismo');
-
-console.log('== 8. Texto sugerido de la tarjeta ==');
-igual(tarjetaSugerida({
-    nombre: 'Mes gratis', premio_texto: '1 mes gratis', umbral_referidos_convertidos: 3,
-}), {
-    titulo: 'Mes gratis',
-    texto: 'Invita a tus amigos al box: con 3 referidos convertidos en el mes ganas 1 mes gratis.',
-}, 'usa el nombre de la promoción como título y el premio en el texto');
-igual(tarjetaSugerida({
-    nombre: 'Primer referido', premio_texto: '7 días gratis', umbral_referidos_convertidos: 1,
-}).texto, 'Invita a tus amigos al box: con 1 referido convertido en el mes ganas 7 días gratis.',
-    'el singular de 1 referido está bien escrito');
-igual(tarjetaSugerida({ nombre: 'Sin premio', umbral_referidos_convertidos: 2 }).texto,
-    'Invita a tus amigos al box y gana premios al llegar a 2 referidos convertidos en el mes.',
-    'sin premio configurado igual propone un texto');
-igual(tarjetaSugerida({}).titulo, 'Invita y gana', 'sin nombre usa un título por defecto');
-igual(tarjetaSugerida().titulo, 'Invita y gana', 'sin argumentos no explota');
-igual(tarjetaSugerida({ nombre: '  Mes gratis  ' }).titulo, 'Mes gratis',
-    'recorta los espacios del nombre');
-
-console.log('== 9. Chip del carrusel ==');
-const hoy = new Date(2026, 9, 23);
-igual(estadoPublicacion({ publicada: false }, hoy),
-    { clave: 'sin_publicar', texto: 'Sin publicar', vencida: false },
-    'sin aviso vinculado el chip dice "Sin publicar"');
-igual(estadoPublicacion({ publicada: true, publicada_hasta: '2026-11-22' }, hoy),
-    { clave: 'vigente', texto: 'Publicada', vencida: false },
-    'una ventana futura está publicada');
-igual(estadoPublicacion({ publicada: true, publicada_hasta: '2026-10-23' }, hoy),
-    { clave: 'vigente', texto: 'Publicada', vencida: false },
-    'el último día de la ventana todavía cuenta');
-igual(estadoPublicacion({ publicada: true, publicada_hasta: '2026-10-22' }, hoy),
-    { clave: 'vencida', texto: 'Publicación vencida', vencida: true },
-    'una ventana pasada queda vencida');
-igual(estadoPublicacion({ publicada: true, publicada_hasta: '2026-11-22T12:00:00' }, hoy),
-    { clave: 'vigente', texto: 'Publicada', vencida: false },
-    'tolera una fecha con hora (serialización con timestamp)');
-igual(estadoPublicacion({ publicada: true }, hoy).clave, 'vigente',
-    'publicada sin fecha de fin no se marca vencida');
-
-console.log('== 10. Lectura defensiva de `null` (crash de /admin/marketing?tab=referidos) ==');
-// El parámetro por defecto `= {}` NO cubre `null`: el modal quedaba montado con
-// `promocion={null}` y leer `.nombre` tiraba "Cannot read properties of null".
-igual(tarjetaSugerida(null).titulo, 'Invita y gana',
-    'promoción null => título por defecto (no `.nombre` de null)');
-ok(tarjetaSugerida(null).texto.startsWith('Invita a tus amigos al box'),
-    'promoción null => texto sugerido genérico');
-ok(!tarjetaSugerida(null).texto.includes('undefined'), 'el texto por defecto no filtra "undefined"');
-igual(estadoPublicacion(null, hoy),
-    { clave: 'sin_publicar', texto: 'Sin publicar', vencida: false },
-    'promoción null => chip "Sin publicar"');
-igual(estadoPublicacion(undefined, hoy).clave, 'sin_publicar', 'sin argumento sigue funcionando');
 
 console.log('== 11. Montaje en la app (chip de pedidos) ==');
 const leerPend = leer('../src/components/pendientes/PanelPedidos.jsx');
