@@ -556,18 +556,6 @@
     color: var(--ub-text);
 }
 
-/* A5.3. "ahora" al lado del punto: la franja que corresponde al reloj se explica con
-   TEXTO visible (el `title=` no existe en táctil). Va chico y en teal, pegado al rótulo de
-   la franja, así se lee como anotación y no como parte del nombre. */
-.ub-admin .now {
-    margin-left: 1px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: .02em;
-    color: var(--ub-teal);
-    white-space: nowrap;
-}
-
 .ub-admin .class {
     display: grid;
     grid-template-columns: 54px 1fr auto;
