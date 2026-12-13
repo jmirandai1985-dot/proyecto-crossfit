@@ -1443,8 +1443,10 @@ def enviar_email_promocion_referidos_admin(
         admin no confirma nada.
       * `aplicado=False`: el premio quedó GUARDADO (`aplicado_en = NULL`) y se
         aplicará solo cuando el alumno tenga un plan vigente.
-      * `aplicado=None`: motor viejo (promociones por volumen), que sí mantiene
-        su confirmación manual; conserva el texto de siempre.
+      * `aplicado=None`: valor histórico del motor mensual de promociones,
+        retirado el 13/12/2026. El backend ya no lo manda (tramos envía
+        True/False); el parámetro se conserva para no romper llamadas antiguas y
+        mantiene su texto.
 
     `es_consuelo=True` (motor de tramos): cerró su ciclo SIN alcanzar el premio
     mayor y le corresponde el descuento para quien invita. Ahí `umbral` llega con

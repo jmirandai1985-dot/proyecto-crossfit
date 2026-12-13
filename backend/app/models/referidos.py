@@ -363,10 +363,12 @@ class TarjetaReferidos(Base):
 # ── 5. Promociones por volumen (premios) ─────────────────────────────────────
 
 class PromocionReferidos(Base):
-    """Premio que el admin define al alcanzar N referidos convertidos.
+    """Tabla HISTÓRICA del motor mensual de promociones (retirado el 13/12/2026).
 
-    Ej. "3 referidos = mes gratis": `umbral_referidos_convertidos=3`,
-    `periodo='mensual'`, `tipo_premio='mes_gratis'`. `valor_premio` es NULL
+    Se conserva tal cual (columnas y datos) para no perder historia: el motor
+    vigente es el de TRAMOS por ciclo y ya no escribe acá. Ej. de fila:
+    "3 referidos = mes gratis" (`umbral_referidos_convertidos=3`,
+    `periodo='mensual'`, `tipo_premio='mes_gratis'`); `valor_premio` es NULL
     para `mes_gratis` y lleva días o porcentaje según el tipo.
     """
     __tablename__ = "promociones_referidos"
@@ -401,9 +403,12 @@ class PromocionReferidos(Base):
 # ── 6. Umbrales detectados (notificación + confirmación del admin) ───────────
 
 class PromocionReferidosDetectada(Base):
-    """Un alumno alcanzó el umbral de una promoción en un período.
+    """Tabla HISTÓRICA: umbral de la promoción mensual alcanzado por un alumno.
 
-    La Fase 5 detecta el cumplimiento y crea la fila en
+    El motor mensual se retiró el 13/12/2026 (solo vive el de TRAMOS): estas
+    filas son el registro de lo que detectó la Fase 5 y no se generan más.
+
+    La Fase 5 detectaba el cumplimiento y creaba la fila en
     `pendiente_confirmacion`, que dispara la notificación al admin (campana +
     correo). El admin la resuelve a `confirmado` (aplica el premio) o
     `rechazado` (no aplica nada). La UNIQUE (promoción, alumno, período) hace

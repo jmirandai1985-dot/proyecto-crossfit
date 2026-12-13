@@ -25,8 +25,8 @@
 | `configuracion_referidos` (1 fila por tenant) | `porcentaje_descuento_invitado`, `porcentaje_descuento_invitador`, `activo` — `backend/app/models/referidos.py:259` |
 | `promociones_referidos` | `umbral_referidos_convertidos`, `periodo` (`mensual`), `tipo_premio`, `valor_premio`, `activo` — `referidos.py:337` (migración 053) |
 | `promociones_referidos_detectadas` | snapshot del premio + `periodo_cumplido` `'YYYY-MM'` + `estado` (`pendiente_confirmacion`/`confirmado`/`rechazado`) — `referidos.py:375` |
-| Detección (MOTOR VIEJO, DESPROGRAMADA) | job diario **23:55 CLT** `detectar_promociones_referidos` — `backend/app/services/scheduler.py:199`, servicio `promociones_referidos_service.py:175`. Desde el motor único de Tramos ya NO se agenda; el código queda dormido y reversible |
-| Confirmación admin | `POST /referidos/promociones-detectadas/{id}/confirmar` — `backend/app/api/v1/referidos.py:725`; aplica premio en `promociones_referidos_service.py:392` |
+| Detección (MOTOR VIEJO, RETIRADO el 13/12/2026) | el job diario 23:55 CLT y su servicio (`promociones_referidos_service.py`) ya no existen: se borraron al quedar solo el motor de Tramos. Las tablas de arriba se conservan como histórico (sin cambios de esquema) |
+| Confirmación admin | la cola y sus rutas (`POST /referidos/promociones-detectadas/{id}/confirmar` y `.../rechazar`) se retiraron el 13/12/2026 junto con el motor mensual: hoy el admin no confirma nada |
 | Cola unificada | pestaña **Premios** de `/admin/pendientes` (`PendientesPromocionesReferidos.jsx`, eliminado el 13/12/2026: el motor mensual de promociones se retiró) |
 | Crédito del invitador | `creditos_referido` (`porcentaje`, `estado`, `promocion_detectada_id`), se consume en la próxima compra (`referidos_service.py:517`) |
 | Pantalla de tramos | `GestionPromocionesReferidos.jsx` (eliminado el 13/12/2026: el motor mensual de promociones se retiró) (Marketing → Referidos), con publicación en el carrusel (`ModalPublicarPromocion.jsx`, eliminado el 13/12/2026: el motor mensual de promociones se retiró; `POST /promociones/{id}/publicar`) |
@@ -37,7 +37,7 @@ Lo que falta es el **motor de evaluación**, y tiene dos desvíos fuertes:
 
 ### Desvío 1 — cuenta por mes calendario, no por ciclo del alumno
 
-`detectar_promociones` usa `periodo_de(momento)` → `'YYYY-MM'` y
+`detectar_promociones` (retirada el 13/12/2026) usaba `periodo_de(momento)` → `'YYYY-MM'` y
 `rango_periodo()` (día 1 al día 1 del mes siguiente). Un alumno que compró el 12
 de septiembre cierra su ciclo el 12 de octubre: sus referidos del 1–12 de octubre
 caen en dos "períodos" distintos y los del 13–31 caen en el ciclo siguiente. La
@@ -396,7 +396,7 @@ Estas últimas van con datos propios y limpieza al final (patrón de
 | Migración (tablas, `motor_premios`, 3.er origen del crédito, tarjeta) | `backend/alembic/versions/064_tramos_referido_ciclo.py` |
 | Modelos (`TramoReferido`, `PremioTramoCiclo`, `MotorPremios`) | `backend/app/models/referidos.py` |
 | Motor: evaluación por ciclo, confirmación, pendientes, progreso | `backend/app/services/tramos_referidos_service.py` |
-| Flag del motor en el motor de promociones (exclusividad) | `backend/app/services/promociones_referidos_service.py` |
+| Flag del motor (`motor_premios`) en la configuración del box | `backend/app/models/referidos.py` (columna conservada; el servicio del motor viejo se retiró el 13/12/2026) |
 | Job diario 00:20 CLT + aplicación de pendientes | `backend/app/services/scheduler.py` (`job_evaluar_tramos_referidos`) |
 | APIs admin + `mi-progreso` + publicar escalera | `backend/app/api/v1/referidos.py` |
 | Esquemas Pydantic | `backend/app/schemas/referidos.py` |

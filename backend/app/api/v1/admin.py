@@ -77,8 +77,8 @@ def resumen_pendientes(
     Ya NO hay contador de `premios`: los premios de referidos del invitador se
     aplican solos al cerrar su ciclo y el admin no confirma nada; su registro vive
     en Marketing -> Referidos. La cola vieja (`promociones_referidos_detectadas`)
-    tampoco se cuenta (su job está desprogramado y no se muestra en ninguna
-    pestaña).
+    tampoco se cuenta: el motor mensual de promociones se retiró el 13/12/2026
+    (solo queda el motor de tramos) y esa tabla es histórica.
 
     `total` es la suma: lo que el menú lateral muestra junto a "Pendientes".
     """
