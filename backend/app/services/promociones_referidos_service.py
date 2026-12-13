@@ -312,7 +312,10 @@ def _enviar_correos(detectadas: list[dict]) -> int:
                     nombre_promocion=detectada["nombre_promocion"],
                     umbral=detectada["umbral_referidos_convertidos"],
                     premio_texto=detectada["premio_texto"],
-                    periodo=detectada["periodo_cumplido"]):
+                    periodo=detectada["periodo_cumplido"],
+                    # Los premios de consuelo (motor de tramos) no "alcanzan un
+                    # umbral": el correo cambia el texto, el canal es el mismo.
+                    es_consuelo=bool(detectada.get("es_consuelo", False))):
                 enviados += 1
         except Exception:  # pragma: no cover - un correo no corta el job  # nosec B112 - best-effort: un correo que falla no corta la campaña
             continue

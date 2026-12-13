@@ -33,7 +33,10 @@ Fase 3b aplica el DINERO: `confirmar_compra` se llama en el punto donde la
 compra queda confirmada (aprobación de la solicitud o alta directa de la
 suscripción), convierte el referido `pendiente` y descuenta al invitado; al
 convertirse crea el `CreditoReferido` del invitador, que se consume UNA sola vez
-en SU próxima compra. Sin configuración activa no se convierte ni se descuenta.
+en SU próxima compra. Desde el motor de TRAMOS ese crédito inmediato está
+APAGADO (`paga_credito_inmediato`): el premio del invitador se evalúa al cerrar
+su ciclo y entrega uno solo (tramo o consuelo). El descuento del invitado no
+cambia. Sin configuración activa no se convierte ni se descuenta.
 Tampoco commitea: el llamador guarda suscripción, referido, crédito e ingreso en
 la misma transacción.
 
@@ -65,7 +68,7 @@ from app.models.plan import Plan
 from app.models.referidos import (CodigoReferido, ConfiguracionReferidos,
                                   CreditoReferido, EstadoCreditoReferido,
                                   EstadoInvitacion, EstadoReferido, Invitacion,
-                                  ReferidoAplicado)
+                                  MotorPremios, ReferidoAplicado)
 from app.models.suscripcion import Suscripcion
 from app.models.usuario import RolUsuario, Usuario
 
@@ -90,6 +93,7 @@ __all__ = [
     "motivo_codigo_invalido",
     "calcular_descuento_clp",
     "es_primera_compra_pagada",
+    "paga_credito_inmediato",
     "confirmar_compra",
     "datos_mi_codigo",
     "datos_referido_aplicado",
@@ -616,6 +620,23 @@ def previsualizar_compra(db: Session, *, tenant_id: int, usuario_id: int,
     }
 
 
+def paga_credito_inmediato(motor_premios) -> bool:
+    """¿El motor paga al INVITADOR en la misma compra del invitado?
+
+    El motor de TRAMOS (`'tramos'`) paga al cerrar el ciclo del invitador: el
+    premio del escalón más alto o, si no alcanza ninguno, el descuento de
+    consuelo. Uno solo, con confirmación del admin. Por eso el crédito
+    inmediato por cada referido (Fase 3b) queda APAGADO en ese motor.
+
+    El motor viejo (`'promociones'`, incluida una fila sin `motor_premios`)
+    conserva el pago inmediato para no cambiar el comportamiento de un box que
+    todavía no migró. Regla pura: no toca la base.
+    """
+    motor = str(getattr(motor_premios, "value", motor_premios)
+                or MotorPremios.promociones.value)
+    return motor != MotorPremios.tramos.value
+
+
 def confirmar_compra(db: Session, *, tenant_id: int, usuario_id: int,
                      precio_lista_clp, suscripcion_id: Optional[int] = None,
                      ahora: Optional[datetime] = None,
@@ -640,9 +661,11 @@ def confirmar_compra(db: Session, *, tenant_id: int, usuario_id: int,
     Reglas (Fase 3b):
       1. Sin configuración activa no se convierte ni se descuenta.
       2. Invitado: sólo en su PRIMERA compra de un plan PAGADO, con un referido
-         `pendiente`. La conversión ocurre aunque el porcentaje sea 0 (el
-         invitador gana su crédito por la conversión); el descuento usa
-         `porcentaje_descuento_invitado`.
+         `pendiente`. La conversión ocurre aunque el porcentaje sea 0; el
+         descuento usa `porcentaje_descuento_invitado` y NO depende del motor.
+         El crédito inmediato del invitador sólo existe con el motor viejo:
+         con `motor_premios = 'tramos'` su premio se evalúa al cerrar su ciclo
+         (escalón más alto o descuento de consuelo, ver `paga_credito_inmediato`).
       3. Invitador: su SIGUIENTE compra consume UN crédito `pendiente` (FIFO),
          una sola vez, y deja el monto en `descuento_aplicado_invitador`.
       4. No se apilan: si el alumno es invitado con primera compra Y además tiene
@@ -669,7 +692,9 @@ def confirmar_compra(db: Session, *, tenant_id: int, usuario_id: int,
         pct_invitador = Decimal(str(config.porcentaje_descuento_invitador
                                     if config.porcentaje_descuento_invitador is not None
                                     else 0))
-        if pct_invitador > 0:
+        # Con el motor de TRAMOS el invitador NO cobra por cada referido: su
+        # premio (tramo o consuelo, uno solo) se evalúa al cerrar su ciclo.
+        if pct_invitador > 0 and paga_credito_inmediato(config.motor_premios):
             credito_otorgado = CreditoReferido(
                 tenant_id=tenant_id,
                 usuario_id=referido.usuario_invitador_id,

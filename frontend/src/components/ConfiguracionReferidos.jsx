@@ -15,8 +15,8 @@ const CAMPOS = [
     },
     {
         key: 'invitador',
-        label: 'Crédito para quien invita',
-        ayuda: 'Se aplica una sola vez en su próxima compra, cuando el invitado compra.',
+        label: 'Descuento para quien invita',
+        ayuda: 'Se evalúa al cerrar su ciclo: si no alcanza el premio mayor de la escalera, recibe este porcentaje en su siguiente compra. Un premio por ciclo.',
     },
 ];
 
@@ -82,7 +82,7 @@ const ConfiguracionReferidos = () => {
 
         const confirmacion = [
             `Invitado: ${formatearPorcentajeReferido(invitado.valor)} de descuento`,
-            `Invitador: ${formatearPorcentajeReferido(invitador.valor)} de crédito`,
+            `Invitador: ${formatearPorcentajeReferido(invitador.valor)} de descuento`,
             `Programa: ${form.activo ? 'activo' : 'apagado'}`,
             '',
             '¿Guardar esta configuración de referidos?',
@@ -142,8 +142,9 @@ const ConfiguracionReferidos = () => {
             <div>
                 <h2 className="text-xl font-extrabold text-zinc-100">Referidos e invitaciones</h2>
                 <p className="text-sm text-zinc-400 mt-1">
-                    Define qué gana el invitado en su primera compra y qué crédito recibe quien
-                    lo invita. Los cambios se aplican al confirmar las compras.
+                    Define qué gana el invitado en su primera compra y qué descuento recibe
+                    quien lo invita cuando no alcanza el premio mayor de la escalera.
+                    Un solo premio por ciclo.
                 </p>
             </div>
 
@@ -174,7 +175,7 @@ const ConfiguracionReferidos = () => {
             <form onSubmit={enviar} className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                     <div>
-                        <h3 className="text-base font-extrabold text-zinc-100">Crédito por Referido</h3>
+                        <h3 className="text-base font-extrabold text-zinc-100">Descuento para quien invita</h3>
                         <p className="text-[12.5px] text-zinc-500 mt-1">
                             Entre 0 y 100, con hasta 2 decimales. Un 0 % deja el beneficio sin monto
                             pero mantiene el programa encendido.
@@ -236,7 +237,8 @@ const ConfiguracionReferidos = () => {
                     <p className="mt-1">
                         Quien invita recibe <strong className="text-orange-400">
                             {vistaInvitador.valido ? formatearPorcentajeReferido(vistaInvitador.valor) : '—'}
-                        </strong> de crédito para su próxima compra.
+                        </strong> de descuento en su siguiente ciclo si no alcanza el premio mayor
+                        de la escalera. Nunca se suma al premio del tramo: un solo premio por ciclo.
                     </p>
                     {!form.activo && (
                         <p className="mt-2 text-amber-400">
@@ -281,8 +283,10 @@ const ConfiguracionReferidos = () => {
                         <div className="border-t border-zinc-800 px-5 py-4 text-[13px] text-zinc-400">
                             <p>
                                 Al confirmar la compra de un invitado, el descuento se calcula sobre el precio
-                                de lista y queda registrado en el ingreso del box. El crédito del invitador se
-                                crea por separado y se usa una sola vez en su próxima compra.
+                                de lista y queda registrado en el ingreso del box. El beneficio de quien invita
+                                se resuelve al cerrar su ciclo de facturación: se otorga el premio del tramo más
+                                alto alcanzado o, si no alcanza ninguno, este porcentaje de descuento en su
+                                siguiente compra. Nunca se suman.
                             </p>
                             <p className="mt-2">
                                 Apagar el programa no borra las invitaciones ya registradas: evita aplicar

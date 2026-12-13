@@ -4,11 +4,11 @@ Descuentos de REFERIDOS (Fase 3b) — integración de DINERO contra la rama TEST
 Qué cubre, de punta a punta y con la app real (sin levantar servidor):
 
   * A invita, B valida el código y compra su PRIMER plan pagado: B paga el precio
-    de lista MENOS `porcentaje_descuento_invitado`, la fila queda `convertido` y
-    A gana un crédito `pendiente` con `porcentaje_descuento_invitador`.
-  * La SIGUIENTE compra de A cobra con el crédito, lo deja `usado` y guarda el
-    monto en `descuento_aplicado_invitador`; una compra posterior vuelve al
-    precio de lista (no se reusa).
+    de lista MENOS `porcentaje_descuento_invitado` y la fila queda `convertido`.
+    El descuento del invitado NO depende del motor de premios.
+  * Con el motor de TRAMOS (el único del producto) el invitador NO gana el
+    crédito inmediato por referido: su premio (tramo o descuento de consuelo, uno
+    solo) se evalúa al cerrar SU ciclo, así que su compra siguiente va a lista.
   * Lo mismo por el camino directo del admin (`POST /suscripciones`).
   * Configuración inactiva: no descuenta, no convierte y no otorga crédito.
   * Cliente que YA compró un plan pagado: validar el código y volver a comprar
@@ -99,7 +99,7 @@ def _configuracion_restaurada(db):
     db.rollback()
     original = db.execute(text(
         "SELECT porcentaje_descuento_invitado, porcentaje_descuento_invitador, "
-        "activo FROM configuracion_referidos WHERE tenant_id = :t"),
+        "activo, motor_premios FROM configuracion_referidos WHERE tenant_id = :t"),
         {"t": TENANT_ID}).first()
     yield
 
@@ -111,9 +111,9 @@ def _configuracion_restaurada(db):
             db.execute(text(
                 "INSERT INTO configuracion_referidos (tenant_id, "
                 "porcentaje_descuento_invitado, porcentaje_descuento_invitador, "
-                "activo) VALUES (:t, :i, :r, :a)"),
+                "activo, motor_premios) VALUES (:t, :i, :r, :a, :m)"),
                 {"t": TENANT_ID, "i": original[0], "r": original[1],
-                 "a": original[2]})
+                 "a": original[2], "m": original[3]})
         db.commit()
     except Exception as error:
         db.rollback()
@@ -255,6 +255,20 @@ def _configurar(cliente, admin_headers, *, activo=True,
     return respuesta.json()
 
 
+def _exigir_motor_tramos(db):
+    """Fija el box del test en el motor de TRAMOS (el único del producto).
+
+    Con `tramos` el invitador NO gana crédito al comprar el invitado: su premio
+    (tramo o consuelo, uno solo) se evalúa al cerrar su ciclo. La configuración
+    original —incluido el motor— se restaura al terminar el módulo.
+    """
+    db.rollback()
+    db.execute(text(
+        "UPDATE configuracion_referidos SET motor_premios = 'tramos' "
+        "WHERE tenant_id = :t"), {"t": TENANT_ID})
+    db.commit()
+
+
 def _solicitar(cliente, alumno, plan_id):
     return cliente.post(
         BASE_SOLICITUDES + "/solicitar",
@@ -341,7 +355,9 @@ def _suscripcion_pagada_id(db, usuario_id: int):
 def test_b1_flujo_completo_invitado_y_credito_del_invitador(
         cliente, db, admin_headers, escenario):
     _configurar(cliente, admin_headers, activo=True)
-    print(f"\n[CONFIG] invitado={PCT_INVITADO}% invitador={PCT_INVITADOR}% activo=True")
+    _exigir_motor_tramos(db)
+    print(f"\n[CONFIG] invitado={PCT_INVITADO}% invitador={PCT_INVITADOR}% "
+          "activo=True motor=tramos")
 
     a = _crear_usuario(cliente, admin_headers, escenario, "Invitador Fase 3b")
     b = _crear_usuario(cliente, admin_headers, escenario, "Invitado Fase 3b")
@@ -387,50 +403,26 @@ def test_b1_flujo_completo_invitado_y_credito_del_invitador(
     assert fila.descuento_aplicado_invitador is None
     assert fila.usuario_invitador_id == a["id"]
 
-    creditos_a = _creditos_de(db, a["id"])
-    assert len(creditos_a) == 1, "un referido convertido otorga UN crédito"
-    credito = creditos_a[0]
-    assert credito.estado == "pendiente"
-    assert credito.porcentaje == PCT_INVITADOR
-    assert credito.referido_aplicado_id == fila.id
-    assert credito.suscripcion_id is None
-    print(f"[A gana] credito_id={credito.id} {credito.porcentaje}% estado=pendiente")
+    # Con motor 'tramos' el invitador NO cobra por cada referido: su premio
+    # (tramo o consuelo, uno solo) se evalúa al cerrar su ciclo.
+    assert _creditos_de(db, a["id"]) == [], (
+        "el motor de tramos no debe crear el crédito inmediato del invitador")
+    print("[A] sin crédito inmediato (motor tramos)")
 
-    # ── La SIGUIENTE compra de A: 50.000 - 15% = 42.500 ──
+    # ── La SIGUIENTE compra de A va a PRECIO DE LISTA (no hay crédito) ──
     pedido_a = _solicitar(cliente, a, plan)
     assert pedido_a.status_code == 201, pedido_a.text
     aprobada_a = _aprobar(cliente, admin_headers, pedido_a.json()["id"])
     assert aprobada_a.status_code == 200, aprobada_a.text
     cobro_a = aprobada_a.json()
     assert cobro_a["precio_lista_clp"] == PRECIO_LISTA
-    assert cobro_a["precio_final_clp"] == PRECIO_LISTA - DESCUENTO_INVITADOR
-    assert cobro_a["descuento_referido_origen"] == "credito_invitador"
-    assert cobro_a["descuento_referido_pct"] == float(PCT_INVITADOR)
+    assert cobro_a["precio_final_clp"] == PRECIO_LISTA
+    assert cobro_a["descuento_referido_origen"] is None
 
     tx_a = _ultima_tx(db, a["id"])
-    assert tx_a.monto == PRECIO_LISTA - DESCUENTO_INVITADOR
-    print(f"[A cobra] lista={PRECIO_LISTA} descuento={DESCUENTO_INVITADOR} "
-          f"final={tx_a.monto}")
-
-    credito = _creditos_de(db, a["id"])[0]
-    assert credito.estado == "usado"
-    assert credito.fecha_usado is not None
-    assert credito.descuento_aplicado_clp == DESCUENTO_INVITADOR
-    assert credito.suscripcion_id == _suscripcion_pagada_id(db, a["id"])
-    fila = _referido_de(db, b["id"])
-    assert fila.descuento_aplicado_invitador == DESCUENTO_INVITADOR
-    print(f"[A credito] estado=usado descuento_clp={credito.descuento_aplicado_clp} "
-          f"referido.invitador={fila.descuento_aplicado_invitador}")
-
-    # ── El crédito NO se reusa: la compra siguiente de A vuelve a lista ──
-    pedido_a2 = _solicitar(cliente, a, plan)
-    assert pedido_a2.status_code == 201, pedido_a2.text
-    aprobada_a2 = _aprobar(cliente, admin_headers, pedido_a2.json()["id"])
-    assert aprobada_a2.status_code == 200, aprobada_a2.text
-    assert aprobada_a2.json()["precio_final_clp"] == PRECIO_LISTA
-    assert aprobada_a2.json()["descuento_referido_origen"] is None
-    assert _ultima_tx(db, a["id"]).monto == PRECIO_LISTA
-    print(f"[A segunda compra] final={PRECIO_LISTA} (crédito ya consumido)")
+    assert tx_a.monto == PRECIO_LISTA
+    assert _referido_de(db, b["id"]).descuento_aplicado_invitador is None
+    print(f"[A cobra] lista={PRECIO_LISTA} final={tx_a.monto} (sin crédito)")
 
     # ── Y el descuento del invitado tampoco se repite en B ──
     pedido_b2 = _solicitar(cliente, b, plan)
@@ -529,6 +521,7 @@ def test_b3_cliente_con_plan_pagado_no_dispara_el_descuento_del_invitado(
 def test_b4_compra_directa_del_admin_tambien_aplica_los_descuentos(
         cliente, db, admin_headers, escenario):
     _configurar(cliente, admin_headers, activo=True)
+    _exigir_motor_tramos(db)
 
     g = _crear_usuario(cliente, admin_headers, escenario, "Invitador Directo")
     h = _crear_usuario(cliente, admin_headers, escenario, "Invitado Directo")
@@ -546,27 +539,25 @@ def test_b4_compra_directa_del_admin_tambien_aplica_los_descuentos(
     assert tx_h.monto == PRECIO_LISTA - DESCUENTO_INVITADO
     assert _referido_de(db, h["id"]).estado == "convertido"
     print(f"\n[H compra directa] lista={PRECIO_LISTA} final={tx_h.monto}")
-    assert len(_creditos_de(db, g["id"])) == 1
+    # Motor 'tramos': el invitador no gana crédito al comprar el invitado.
+    assert _creditos_de(db, g["id"]) == [], (
+        "el motor de tramos no debe crear el crédito inmediato del invitador")
 
-    # G: su siguiente compra directa consume el crédito → 15% off.
+    # G: su compra directa va a precio de LISTA (no hay crédito).
     compra_g = _comprar_directo(cliente, admin_headers, g, plan)
     assert compra_g.status_code == 201, compra_g.text
     tx_g = _ultima_tx(db, g["id"])
-    assert tx_g.monto == PRECIO_LISTA - DESCUENTO_INVITADOR
-    credito = _creditos_de(db, g["id"])[0]
-    assert credito.estado == "usado"
-    assert credito.descuento_aplicado_clp == DESCUENTO_INVITADOR
-    assert credito.suscripcion_id == _suscripcion_pagada_id(db, g["id"])
-    assert _referido_de(db, h["id"]).descuento_aplicado_invitador == DESCUENTO_INVITADOR
-    print(f"[G compra directa] lista={PRECIO_LISTA} final={tx_g.monto}; "
-          "credito usado")
+    assert tx_g.monto == PRECIO_LISTA
+    assert _referido_de(db, h["id"]).descuento_aplicado_invitador is None
+    print(f"[G compra directa] lista={PRECIO_LISTA} final={tx_g.monto} "
+          "(sin crédito)")
 
-    # Y una compra directa posterior de G vuelve a lista... pero sobre OTRO plan:
+    # Y una compra directa posterior de G también va a lista, sobre OTRO plan:
     # `POST /suscripciones` responde 409 ante el mismo alumno + mismo plan dentro
     # de la ventana de idempotencia (10 min), así que repetir `plan` acá mediría
-    # la guarda de doble cobro en vez del reuso del crédito.
+    # la guarda de doble cobro.
     plan2 = _crear_plan(db, escenario)
     compra_g2 = _comprar_directo(cliente, admin_headers, g, plan2)
     assert compra_g2.status_code == 201, compra_g2.text
     assert _ultima_tx(db, g["id"]).monto == PRECIO_LISTA
-    print(f"[G tercera compra directa] final={PRECIO_LISTA} (sin reuso)")
+    print(f"[G segunda compra directa] final={PRECIO_LISTA} (sin descuento)")

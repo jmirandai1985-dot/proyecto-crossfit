@@ -17,10 +17,12 @@ const formatearFecha = (valor) => {
 /**
  * Cola de premios de TRAMO por ciclo (Parte C).
  *
- * El premio llega ya CONGELADO al cierre del ciclo del alumno (escalón más alto
- * alcanzado). Confirmar lo aplica: extiende la suscripción vigente o crea un
- * crédito. Si el alumno está entre planes NO es un error: queda confirmado y
- * "pendiente de aplicar" hasta que vuelva a tener plan (el job diario lo aplica).
+ * El premio llega ya CONGELADO al cierre del ciclo del alumno: el escalón más
+ * alto alcanzado o, si no alcanzó ninguno, el descuento de consuelo (un solo
+ * premio por ciclo, nunca los dos). Confirmar lo aplica: extiende la
+ * suscripción vigente o crea un crédito. Si el alumno está entre planes NO es
+ * un error: queda confirmado y "pendiente de aplicar" hasta que vuelva a tener
+ * plan (el job diario lo aplica).
  *
  * Vivía dentro de la pestaña "Promociones" (motor viejo). Al sacar ese motor de la
  * pantalla se extrajo acá para que la cola del motor de tramos siga visible.
@@ -44,7 +46,7 @@ const PremiosTramoCiclo = () => {
         const pregunta = esConfirmar
             ? `¿Confirmar "${fila.premio_texto}" para ${fila.alumno_nombre}?\n\n`
                 + 'El premio se aplica AHORA (o queda pendiente si no tiene plan vigente).'
-            : `¿Rechazar el premio de tramo de ${fila.alumno_nombre}?\n\n`
+            : `¿Rechazar el premio de ${fila.alumno_nombre}?\n\n`
                 + 'No se aplicará ningún premio.';
         if (!window.confirm(pregunta)) return;
 
@@ -80,8 +82,8 @@ const PremiosTramoCiclo = () => {
                     <h3 className="text-base font-extrabold text-zinc-100">Premios por ciclo</h3>
                     <p className="text-[12.5px] text-zinc-500 mt-1">
                         {verHistorial
-                            ? 'Historial de premios de tramo (escalera por ciclo de facturación).'
-                            : `${pendientes} premio(s) de tramo esperando tu confirmación.`}
+                            ? 'Historial de premios por ciclo: tramo alcanzado o descuento cuando no se alcanza.'
+                            : `${pendientes} premio(s) esperando tu confirmación.`}
                     </p>
                 </div>
                 <button
@@ -112,8 +114,8 @@ const PremiosTramoCiclo = () => {
             ) : premios.length === 0 ? (
                 <p className="rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-6 text-sm text-zinc-400">
                     {verHistorial
-                        ? 'Todavía no se detectó ningún premio de tramo en este box.'
-                        : 'No hay premios de tramo pendientes. Se detectan al cerrar el ciclo de cada alumno.'}
+                        ? 'Todavía no se detectó ningún premio por ciclo en este box.'
+                        : 'No hay premios por ciclo pendientes. Se detectan al cerrar el ciclo de cada alumno.'}
                 </p>
             ) : (
                 <div className="space-y-3">
@@ -129,7 +131,9 @@ const PremiosTramoCiclo = () => {
                                     </p>
                                     <p className="text-[13px] text-zinc-300 mt-1">
                                         {fila.referidos_convertidos} referido(s) en su ciclo
-                                        {' · '}tramo de {fila.umbral_referidos}
+                                        {fila.es_consuelo
+                                            ? ' · sin tramo alcanzado · descuento para su próxima compra'
+                                            : ` · tramo de ${fila.umbral_referidos}`}
                                         {' · '}{fila.ciclo_inicio} → {fila.ciclo_fin}
                                     </p>
                                 </div>

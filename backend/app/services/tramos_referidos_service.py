@@ -29,6 +29,12 @@ REGLAS (aprobadas por el negocio)
    `creditos_referido` (mismo camino que la Fase 3b/5, que consume un crédito
    por compra), así el premio del tramo y el crédito individual del referido son
    conceptos separados que se aplican de forma independiente.
+8. **Premio de consuelo** (regla cerrada con el negocio): si el alumno NO
+   alcanza ningún escalón pero trajo 1 o más referidos convertidos en su ciclo,
+   el programa está activo y `porcentaje_descuento_invitador > 0`, se crea UN
+   `descuento_extra` con ESE porcentaje (el mismo con 1 o 2 referidos: no es por
+   referido). Un ciclo entrega como máximo UN premio: el de tramo O el de
+   consuelo, nunca los dos (`UNIQUE (usuario_id, suscripcion_id)`).
 
 TRANSACCIONES
 -------------
@@ -69,8 +75,11 @@ from app.utils.santiago import (fin_de_plan_chile, fecha_chile,
 __all__ = [
     "DIAS_EVALUACION_ATRAS",
     "TIPO_NOTIFICACION",
+    "UMBRAL_CONSUELO",
     "ErrorPromocion",
     "umbral_mas_alto",
+    "decidir_premio",
+    "es_premio_consuelo",
     "ventana_efectiva",
     "texto_escalera",
     "advertencias_escalera",
@@ -91,6 +100,11 @@ DIAS_EVALUACION_ATRAS = 7
 
 # `notificaciones.tipo` es VARCHAR(20): entra con holgura.
 TIPO_NOTIFICACION = "tramo_referido"
+
+# Un premio de consuelo no tiene escalón: se guarda con `tramo_id = NULL` y
+# `umbral_referidos = 0` (la columna no tiene CHECK y los tramos exigen
+# umbral > 0, así que 0 identifica al consuelo sin columnas nuevas).
+UMBRAL_CONSUELO = 0
 
 # Nombre con el que se presenta el motor en la campana y el correo al admin.
 NOMBRE_MOTOR = "Tramos del invitador"
@@ -139,6 +153,64 @@ def umbral_mas_alto(convertidos: int, tramos: Iterable):
         if mejor is None or _umbral(tramo) > _umbral(mejor):
             mejor = tramo
     return mejor
+
+
+def _porcentaje_consuelo(valor) -> Decimal:
+    """El porcentaje configurado como Decimal > 0, o `Decimal(0)` si no sirve."""
+    try:
+        porcentaje = Decimal(str(valor if valor is not None else 0))
+    except (TypeError, ValueError, ArithmeticError):
+        return Decimal(0)
+    return porcentaje if porcentaje > 0 else Decimal(0)
+
+
+def decidir_premio(convertidos: int, tramos: Iterable, *,
+                   porcentaje_invitador=0, programa_activo: bool = True):
+    """Qué premio corresponde al cerrar el ciclo (regla pura, sin BD).
+
+    Un solo premio por ciclo, en este orden:
+      1. si alcanza algún escalón -> el MÁS ALTO alcanzado (`umbral_mas_alto`);
+      2. si no alcanza ninguno pero trajo 1 o más referidos, el programa está
+         activo y hay porcentaje -> UN `descuento_extra` de consuelo con ESE
+         porcentaje (el mismo con 1 o 2 referidos: no es por referido);
+      3. si no trajo referidos, el programa está apagado o el porcentaje es 0
+         -> nada.
+
+    Devuelve `{"origen": "tramo", "tramo": tramo}`,
+    `{"origen": "consuelo", "porcentaje": Decimal}` o `None`. Nunca las dos
+    ramas: el llamador escribe UNA fila por ciclo.
+    """
+    if int(convertidos) <= 0:
+        return None
+    tramo = umbral_mas_alto(convertidos, tramos)
+    if tramo is not None:
+        return {"origen": "tramo", "tramo": tramo}
+    if not programa_activo:
+        return None
+    porcentaje = _porcentaje_consuelo(porcentaje_invitador)
+    if porcentaje <= 0:
+        return None
+    return {"origen": "consuelo", "porcentaje": porcentaje}
+
+
+def es_premio_consuelo(premio) -> bool:
+    """¿La fila es un premio de consuelo (sin escalón)?
+
+    Se identifica con columnas EXISTENTES: `tramo_id` NULL y
+    `umbral_referidos <= 0`. Un premio de tramo cuyo escalón se borró también
+    queda sin `tramo_id`, pero conserva su umbral (> 0): no se confunde.
+    Acepta un ORM o un dict (los avisos viajan como dict).
+    """
+    def campo(nombre):
+        if isinstance(premio, dict):
+            return premio.get(nombre)
+        return getattr(premio, nombre, None)
+
+    try:
+        umbral = int(campo("umbral_referidos") or 0)
+    except (TypeError, ValueError):
+        return False
+    return campo("tramo_id") is None and umbral <= 0
 
 
 def ventana_efectiva(inicio: date, fin: date,
@@ -301,6 +373,19 @@ def _tramos_por_tenant(db: Session,
     return por_tenant
 
 
+def _configuraciones_por_tenant(db: Session,
+                               tenants: set[int]) -> dict[int, ConfiguracionReferidos]:
+    """La configuración de cada box: `activo` y `porcentaje_descuento_invitador`.
+
+    El consuelo depende de esos dos valores; se leen UNA vez para todos los
+    ciclos de la corrida (el job evalúa un puñado de tenants por día).
+    """
+    filas = (db.query(ConfiguracionReferidos)
+             .filter(ConfiguracionReferidos.tenant_id.in_(tenants))
+             .all())
+    return {int(config.tenant_id): config for config in filas}
+
+
 def _contar_convertidos(db: Session, *, usuario_id: int, desde: date,
                         hasta: date) -> int:
     """Referidos convertidos del invitador en la ventana `[desde, hasta)`.
@@ -333,6 +418,10 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
 
     Un ciclo sin ningún referido convertido **no escribe nada**: la cola del
     admin no se llena con filas de 0 referidos.
+
+    Cada ciclo entrega UN premio: el escalón más alto alcanzado o, si no
+    alcanza ninguno, el descuento de consuelo (`decidir_premio`). La regla vive
+    en una función pura y se prueba sin BD.
     """
     momento = ahora or datetime.now(timezone.utc)
     if tenant_id is not None:
@@ -345,9 +434,10 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
         return []
 
     tramos_por_tenant = _tramos_por_tenant(db, tenants)
+    configs = _configuraciones_por_tenant(db, tenants)
     if not tramos_por_tenant:
+        # Un box sin escalera sigue pagando el consuelo: no se corta la corrida.
         logger.info("[Tramos] ningún box con motor 'tramos' tiene escalera activa")
-        return []
 
     ciclos = _ciclos_cerrados(db, tenants, momento, _dias_atras(dias_atras))
     if not ciclos:
@@ -385,25 +475,45 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
         if convertidos <= 0:
             continue
 
-        tramo = umbral_mas_alto(convertidos, tramos_por_tenant.get(tenant, []))
-        if tramo is None:
+        config = configs.get(tenant)
+        decision = decidir_premio(
+            convertidos, tramos_por_tenant.get(tenant, []),
+            porcentaje_invitador=(config.porcentaje_descuento_invitador
+                                  if config is not None else 0),
+            programa_activo=bool(config is not None and config.activo))
+        if decision is None:
             continue
+
+        if decision["origen"] == "tramo":
+            tramo = decision["tramo"]
+            tramo_id = tramo.id
+            umbral_snapshot = int(tramo.umbral_referidos)
+            tipo_premio = tramo.tipo_premio
+            valor_premio = tramo.valor_premio
+            es_consuelo = False
+        else:
+            # Consuelo: sin escalón, un solo % congelado (no es por referido).
+            tramo_id = None
+            umbral_snapshot = UMBRAL_CONSUELO
+            tipo_premio = TipoPremio.descuento_extra
+            valor_premio = decision["porcentaje"]
+            es_consuelo = True
 
         premio_id = db.execute(
             insert(PremioTramoCiclo)
             .values(
                 tenant_id=tenant,
                 usuario_id=usuario_id,
-                tramo_id=tramo.id,
+                tramo_id=tramo_id,
                 suscripcion_id=ciclo.id,
                 ciclo_inicio=inicio,
                 ciclo_fin=fin_ventana,
                 referidos_convertidos=convertidos,
                 # Snapshot: lo que se confirme es lo ganado HOY, no lo que la
-                # escalera diga cuando el admin abra la pantalla.
-                umbral_referidos=int(tramo.umbral_referidos),
-                tipo_premio=tramo.tipo_premio,
-                valor_premio=tramo.valor_premio,
+                # escalera o la configuración digan al abrir la pantalla.
+                umbral_referidos=umbral_snapshot,
+                tipo_premio=tipo_premio,
+                valor_premio=valor_premio,
                 estado=EstadoPromocionDetectada.pendiente_confirmacion,
                 fecha_deteccion=momento,
             )
@@ -415,7 +525,7 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
             continue  # ya evaluado en otra corrida: idempotente
 
         alumno = alumnos.get(usuario_id)
-        premio_texto = texto_premio(tramo.tipo_premio, tramo.valor_premio)
+        premio_texto = texto_premio(tipo_premio, valor_premio)
         nuevos.append({
             "premio_id": int(premio_id),
             "tenant_id": tenant,
@@ -426,12 +536,15 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
             "ciclo_inicio": inicio,
             "ciclo_fin": fin_ventana,
             "referidos_convertidos": convertidos,
-            "umbral_referidos_convertidos": int(tramo.umbral_referidos),
-            "umbral_referidos": int(tramo.umbral_referidos),
-            "tipo_premio": str(getattr(tramo.tipo_premio, "value",
-                                       tramo.tipo_premio)),
-            "valor_premio": (float(tramo.valor_premio)
-                             if tramo.valor_premio is not None else None),
+            # En el correo al admin es "referidos convertidos": en el consuelo
+            # ese número es el real del ciclo (no hay umbral que mostrar).
+            "umbral_referidos_convertidos": (convertidos if es_consuelo
+                                             else umbral_snapshot),
+            "umbral_referidos": umbral_snapshot,
+            "es_consuelo": es_consuelo,
+            "tipo_premio": str(getattr(tipo_premio, "value", tipo_premio)),
+            "valor_premio": (float(valor_premio)
+                             if valor_premio is not None else None),
             "premio_texto": premio_texto,
             "nombre_promocion": NOMBRE_MOTOR,
             "periodo_cumplido": (f"{inicio.day:02d}/{inicio.month:02d} - "
@@ -444,6 +557,15 @@ def evaluar_ciclos(db: Session, *, tenant_id: Optional[int] = None,
 
 def _mensaje_notificacion(premio: dict) -> str:
     """Texto de la campana: quién, qué ciclo, cuántos y qué premio confirmar."""
+    if premio.get("es_consuelo"):
+        return (
+            f"🎁 {premio['alumno_nombre']} cerró su ciclo "
+            f"({premio['periodo_cumplido']}) con "
+            f"{premio['referidos_convertidos']} referido(s) convertido(s), sin "
+            f"alcanzar el premio mayor: le corresponde "
+            f"{premio['premio_texto']} en su próxima compra. Confirma el "
+            "premio en Marketing → Referidos → Premios."
+        )
     return (
         f"🎁 {premio['alumno_nombre']} cerró su ciclo "
         f"({premio['periodo_cumplido']}) con "
@@ -842,6 +964,8 @@ def serializar_premio(premio: PremioTramoCiclo,
         "valor_premio": (float(premio.valor_premio)
                          if premio.valor_premio is not None else None),
         "premio_texto": texto_premio(tipo, premio.valor_premio),
+        # Sin escalón (`tramo_id` NULL y umbral 0) = descuento de consuelo.
+        "es_consuelo": es_premio_consuelo(premio),
         "estado": str(getattr(premio.estado, "value", premio.estado)),
         "fecha_deteccion": premio.fecha_deteccion,
         "fecha_confirmacion": premio.fecha_confirmacion,

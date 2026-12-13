@@ -9,6 +9,7 @@ escalera: `umbral_mas_alto` (un solo premio, el más alto), `ventana_efectiva`
     cd backend && py -3.12 -m pytest tests/test_tramos_referidos_unit.py -q --noconftest
 """
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,8 @@ from app.schemas.referidos import TramoReferidoCreate  # noqa: E402
 from app.services.promociones_referidos_service import (  # noqa: E402
     DIAS_PREMIO_MES_GRATIS, dias_de_extension, texto_premio)
 from app.services.tramos_referidos_service import (  # noqa: E402
-    advertencias_escalera, texto_escalera, umbral_mas_alto, ventana_efectiva)
+    UMBRAL_CONSUELO, advertencias_escalera, decidir_premio,
+    es_premio_consuelo, texto_escalera, umbral_mas_alto, ventana_efectiva)
 from app.models.referidos import TipoPremio  # noqa: E402
 
 
@@ -144,3 +146,105 @@ def test_dias_de_extension():
         dias_de_extension("dias_gratis", 0)
     with pytest.raises(ValueError):
         dias_de_extension("descuento_extra", 20)
+
+
+# ── Premio de consuelo: un solo premio por ciclo (puro, sin BD) ─────────────
+
+def _escalera_3_y_5():
+    """Escalera mínima del producto: 3 = mes gratis, 5 = días gratis."""
+    return [
+        {"umbral_referidos": 3, "tipo_premio": "mes_gratis", "valor_premio": None},
+        {"umbral_referidos": 5, "tipo_premio": "dias_gratis", "valor_premio": 10},
+    ]
+
+
+def test_sin_referidos_no_hay_ningun_premio():
+    assert decidir_premio(0, _escalera_3_y_5(), porcentaje_invitador=20) is None
+
+
+def test_uno_y_dos_referidos_dan_consuelo_con_el_porcentaje_configurado():
+    for convertidos in (1, 2):
+        decision = decidir_premio(convertidos, _escalera_3_y_5(),
+                                  porcentaje_invitador=20)
+        assert decision is not None and decision["origen"] == "consuelo"
+        assert decision["porcentaje"] == 20
+        assert "tramo" not in decision, "el consuelo no trae escalón"
+
+
+def test_el_consuelo_usa_el_porcentaje_con_decimales():
+    decision = decidir_premio(2, _escalera_3_y_5(), porcentaje_invitador=12.5)
+    assert decision["origen"] == "consuelo"
+    assert decision["porcentaje"] == Decimal("12.5")
+
+
+def test_tres_referidos_dan_el_premio_de_tramo_y_no_consuelo():
+    decision = decidir_premio(3, _escalera_3_y_5(), porcentaje_invitador=20)
+    assert decision["origen"] == "tramo"
+    assert decision["tramo"]["umbral_referidos"] == 3
+    assert "porcentaje" not in decision, "el tramo no trae consuelo"
+
+
+def test_cinco_referidos_pagan_el_tramo_mas_alto():
+    decision = decidir_premio(5, _escalera_3_y_5(), porcentaje_invitador=20)
+    assert decision["origen"] == "tramo"
+    assert decision["tramo"]["umbral_referidos"] == 5
+
+
+def test_consuelo_con_porcentaje_cero_no_paga_nada():
+    for porcentaje in (0, 0.0, "0.00", None):
+        assert decidir_premio(2, _escalera_3_y_5(),
+                              porcentaje_invitador=porcentaje) is None
+
+
+def test_programa_inactivo_no_paga_consuelo_pero_si_tramo():
+    """La escalera no cambia; el apagado solo bloquea el consuelo."""
+    assert decidir_premio(2, _escalera_3_y_5(), porcentaje_invitador=20,
+                          programa_activo=False) is None
+    tramo = decidir_premio(3, _escalera_3_y_5(), porcentaje_invitador=20,
+                           programa_activo=False)
+    assert tramo["origen"] == "tramo"
+
+
+def test_nunca_dos_premios_en_la_misma_decision():
+    """La decisión tiene UNA sola rama: no hay tramo + consuelo juntos."""
+    for convertidos in (1, 2, 3, 5):
+        decision = decidir_premio(convertidos, _escalera_3_y_5(),
+                                  porcentaje_invitador=20)
+        claves = set(decision) - {"origen"}
+        assert claves in ({"tramo"}, {"porcentaje"}), (
+            f"con {convertidos} referidos la decisión trae dos premios: {claves}")
+
+
+def test_es_premio_consuelo_por_columnas_existentes():
+    assert es_premio_consuelo({"tramo_id": None,
+                               "umbral_referidos": UMBRAL_CONSUELO}) is True
+    # Escalón borrado (tramo_id SET NULL) pero con su umbral congelado: NO es consuelo.
+    assert es_premio_consuelo({"tramo_id": None, "umbral_referidos": 3}) is False
+    # Premio de tramo normal.
+    assert es_premio_consuelo({"tramo_id": 7, "umbral_referidos": 3}) is False
+    # Un consuelo con umbral 0 pero con escalón no existe: se descarta.
+    assert es_premio_consuelo({"tramo_id": 7, "umbral_referidos": 0}) is False
+
+
+def test_es_premio_consuelo_acepta_un_orm():
+    from types import SimpleNamespace
+
+    premio = SimpleNamespace(tramo_id=None, umbral_referidos=0)
+    assert es_premio_consuelo(premio) is True
+    premio.tramo_id = 4
+    assert es_premio_consuelo(premio) is False
+
+
+def test_mensaje_de_consuelo_no_dice_que_alcanzo_el_tramo():
+    from app.services.tramos_referidos_service import _mensaje_notificacion
+
+    consuelo = {"alumno_nombre": "Ana", "periodo_cumplido": "01/01 - 30/01",
+                "referidos_convertidos": 2, "es_consuelo": True,
+                "umbral_referidos": 0,
+                "premio_texto": "20 % de descuento extra"}
+    texto = _mensaje_notificacion(consuelo)
+    assert "sin alcanzar el premio mayor" in texto
+    assert "alcanzó el tramo" not in texto
+
+    tramo = dict(consuelo, es_consuelo=False, umbral_referidos=3)
+    assert "alcanzó el tramo de 3" in _mensaje_notificacion(tramo)

@@ -466,6 +466,9 @@ class PremioTramoOut(BaseModel):
     tipo_premio: str
     valor_premio: float | None = None
     premio_texto: str
+    # `True` = descuento de consuelo (sin escalón: `tramo_id` NULL, umbral 0):
+    # el alumno trajo 1+ referidos pero no alcanzó el premio mayor.
+    es_consuelo: bool = False
     estado: str
     fecha_deteccion: datetime
     fecha_confirmacion: datetime | None = None
