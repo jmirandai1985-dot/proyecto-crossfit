@@ -1031,6 +1031,22 @@ def eliminar_usuario(
             detail=f"Usuario con ID {usuario_id} no encontrado"
         )
 
+    # La baja NO se aplica sobre el propio admin ni sobre OTRO administrador:
+    # la lista de Alumnos incluye a los admins y esta pantalla no es la vía para
+    # retirar el acceso de un administrador (ni de uno mismo).
+    if usuario.id == current_user["usuario_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No puedes darte de baja a ti mismo.",
+        )
+    rol_del_usuario = (usuario.rol.value if hasattr(usuario.rol, "value")
+                       else str(usuario.rol))
+    if rol_del_usuario == RolUsuario.administrador.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Un administrador no se da de baja desde esta pantalla.",
+        )
+
     # Una baja NO se repite: ni otra llamada a MP ni otra auditoría.
     if _esta_dado_de_baja(usuario) or usuario.baja_programada_en is not None:
         raise HTTPException(
