@@ -16,7 +16,7 @@ from decimal import Decimal
 from pydantic import (BaseModel, ConfigDict, EmailStr, Field, field_validator,
                       model_validator)
 
-from app.models.referidos import PeriodoPromocion, TipoPremio
+from app.models.referidos import TipoPremio
 
 
 class ValidarCodigoRequest(BaseModel):
@@ -193,15 +193,15 @@ class TarjetaReferidosUpdate(BaseModel):
         return valor.strip() or None
 
 
-# ── Fase 5: promociones por volumen ──────────────────────────────────────────
+# ── Regla del valor del premio (la comparten tramos y la Fase 5 retirada) ────
 
 def _normalizar_valor_premio(tipo: TipoPremio,
                              valor: Decimal | None) -> Decimal | None:
     """Regla ÚNICA del valor del premio según su tipo.
 
-    La usan las promociones por umbral (Fase 5) y los tramos (Parte C): el
-    premio es el MISMO concepto en los dos motores y no puede validarse distinto
-    según la pantalla que lo creó.
+    La usan los tramos (Parte C). Nació con las promociones por umbral (Fase 5,
+    retirada el 13/12/2026): el premio es el MISMO concepto y no puede validarse
+    distinto según la pantalla que lo creó.
 
       * `mes_gratis`      → no usa valor (se normaliza a `None`: son 30 días);
       * `dias_gratis`     → entero > 0;
@@ -233,82 +233,12 @@ def _normalizar_valor_premio(tipo: TipoPremio,
     return valor
 
 
-class PromocionReferidosCreate(BaseModel):
-    """Cuerpo de `POST /referidos/promociones` (sólo admin).
-
-    `valor_premio` depende del tipo y se valida acá para que un valor
-    imposible nunca llegue a la BD:
-
-      * `mes_gratis`    → no usa valor (se normaliza a `None`; son 30 días);
-      * `dias_gratis`   → días enteros > 0;
-      * `descuento_extra` → porcentaje > 0 y <= 100, hasta 2 decimales.
-    """
-
-    nombre: str = Field(..., min_length=1, max_length=150)
-    umbral_referidos_convertidos: int = Field(..., ge=1, le=10_000)
-    periodo: PeriodoPromocion = PeriodoPromocion.mensual
-    tipo_premio: TipoPremio
-    valor_premio: Decimal | None = Field(None, ge=0, le=10_000)
-    activo: bool = True
-
-    model_config = ConfigDict(extra="forbid")
-
-    @field_validator("nombre")
-    @classmethod
-    def _nombre_no_vacio(cls, valor: str) -> str:
-        """`"   "` no es un nombre: se recorta antes del mínimo."""
-        limpio = valor.strip()
-        if not limpio:
-            raise ValueError("El nombre de la promoción no puede estar vacío.")
-        return limpio
-
-    @model_validator(mode="after")
-    def _validar_valor_premio(self):
-        """Normaliza/valida `valor_premio` según `tipo_premio`."""
-        self.valor_premio = _normalizar_valor_premio(self.tipo_premio,
-                                                     self.valor_premio)
-        return self
-
-
-class PromocionReferidosUpdate(PromocionReferidosCreate):
-    """Cuerpo de `PUT /referidos/promociones/{id}` (mismos campos que crear)."""
-
-
-class PromocionReferidosOut(BaseModel):
-    """Una promoción del box tal como la muestra el panel del admin."""
-
-    id: int
-    nombre: str
-    umbral_referidos_convertidos: int
-    periodo: str
-    tipo_premio: str
-    valor_premio: float | None
-    activo: bool
-    premio_texto: str
-    detecciones_pendientes: int = 0
-    # ── Publicación en el carrusel "Novedades del box" (migración 056) ──
-    # `publicada` = existe una tarjeta vinculada a esta promoción. NO dice si está
-    # vigente hoy: `publicada_hasta` es el último instante de la ventana y el
-    # front compara (el mismo criterio que el chip "Vigente/Vencido" de Marketing).
-    publicada: bool = False
-    aviso_id: int | None = None
-    publicada_desde: datetime | None = None
-    publicada_hasta: datetime | None = None
-    # Texto ACTUAL de la tarjeta publicada. El modal de publicación lo usa para
-    # abrirse con lo que el admin escribió la vez anterior: sin esto, "Guardar
-    # cambios" arrancaría con el texto sugerido y pisaría el que ya estaba.
-    publicada_titulo: str | None = None
-    publicada_texto: str | None = None
-    publicada_fijado_arriba: bool = False
-
-
 class PublicarPromocionRequest(BaseModel):
-    """Cuerpo de `POST /referidos/promociones/{id}/publicar` (sólo admin).
+    """Cuerpo de `POST /referidos/tramos/publicar` (sólo admin).
 
-    Es el texto de la TARJETA del carrusel, no la configuración de la promoción:
-    el premio y el umbral ya están congelados en la fila de `promociones_referidos`
-    y la tarjeta sólo los anuncia. `tipo` no viaja: el backend fija `promocion` y
-    el vínculo (`promocion_id`) sale de la URL.
+    Es el texto de la TARJETA del carrusel, no la configuración del premio: la
+    escalera y el vínculo (`escalera_tramos`) los fija el backend y la tarjeta
+    sólo anuncia los premios de los tramos activos.
     """
 
     titulo: str = Field(..., min_length=1, max_length=150)
@@ -336,58 +266,13 @@ class PublicarPromocionRequest(BaseModel):
         return self
 
 
-class PromocionDetectadaOut(BaseModel):
-    """Un umbral alcanzado, con el premio CONGELADO al momento de detectar."""
-
-    id: int
-    promocion_id: int
-    usuario_id: int
-    alumno_nombre: str
-    alumno_correo: str | None
-    periodo_cumplido: str
-    fecha_deteccion: datetime
-    estado: str
-    fecha_confirmacion: datetime | None
-    confirmado_por_usuario_id: int | None
-    nombre_promocion: str
-    umbral_referidos_convertidos: int
-    tipo_premio: str
-    valor_premio: float | None
-    premio_texto: str
-
-
-class ConfirmarPromocionOut(BaseModel):
-    """Resultado de confirmar un umbral: qué premio REAL se aplicó."""
-
-    status: str
-    mensaje: str
-    tipo_premio: str
-    premio_texto: str
-    suscripcion_id: int | None = None
-    fecha_expiracion_anterior: datetime | None = None
-    fecha_expiracion_nueva: datetime | None = None
-    dias_extendidos: int | None = None
-    credito_referido_id: int | None = None
-    porcentaje: float | None = None
-    creditos_otorgados: int | None = None
-    aviso: str | None = None
-
-
-class RechazarPromocionOut(BaseModel):
-    """Resultado de rechazar un umbral: no se aplica ningún premio."""
-
-    status: str
-    mensaje: str
-    estado: str
-
-
 # ── Parte C: tramos del invitador (escalera por ciclo) ──────────────────────
 
 class TramoReferidoCreate(BaseModel):
     """Cuerpo de `POST /referidos/tramos` (sólo admin).
 
-    `valor_premio` usa la MISMA regla que las promociones por umbral
-    (`_normalizar_valor_premio`): un premio imposible no llega a la BD.
+    `valor_premio` usa la MISMA regla del premio (`_normalizar_valor_premio`):
+    un premio imposible no llega a la BD.
     """
 
     umbral_referidos: int = Field(..., ge=1, le=10_000)
@@ -440,16 +325,6 @@ class EscaleraTramosOut(BaseModel):
     publicada_fijado_arriba: bool = False
 
 
-class MotorPremiosUpdate(BaseModel):
-    """Cuerpo de `PUT /referidos/tramos/motor` (sólo admin).
-
-    Cambiar de motor NO reescribe premios ya detectados: cada fila conserva su
-    snapshot. Lo único que cambia es cuál de los dos jobs evalúa.
-    """
-
-    motor_premios: str = Field(..., pattern="^(promociones|tramos)$")
-
-
 class PremioTramoOut(BaseModel):
     """Un premio ganado al cierre de un ciclo, con el premio CONGELADO."""
 
@@ -479,37 +354,6 @@ class PremioTramoOut(BaseModel):
     aplicado: bool = False
     # `True` = confirmado esperando que el alumno tenga un plan vigente.
     pendiente_de_aplicar: bool = False
-
-
-class ConfirmarPremioTramoOut(BaseModel):
-    """LEGADO: resultado de confirmar un premio de tramo.
-
-    Ya no se usa: no hay cola de confirmación y la ruta
-    `POST /referidos/tramos/premios/{id}/confirmar` se eliminó. Se conserva el
-    modelo por compatibilidad de contrato (reportado como candidato a eliminar).
-    """
-
-    status: str
-    mensaje: str
-    premio_id: int | None = None
-    tipo_premio: str
-    premio_texto: str
-    suscripcion_id: int | None = None
-    fecha_expiracion_anterior: datetime | None = None
-    fecha_expiracion_nueva: datetime | None = None
-    dias_extendidos: int | None = None
-    credito_referido_id: int | None = None
-    porcentaje: float | None = None
-    pendiente_de_aplicar: bool = False
-
-
-class RechazarPremioTramoOut(BaseModel):
-    """LEGADO: resultado de rechazar un premio de tramo (ruta eliminada)."""
-
-    status: str
-    mensaje: str
-    estado: str
-    premio_id: int | None = None
 
 
 class CicloAlumnoOut(BaseModel):

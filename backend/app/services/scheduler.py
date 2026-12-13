@@ -9,11 +9,10 @@ Además de las clases, agenda (sólo en la instancia LÍDER, con lock por job/d�
   · y la EVALUACIÓN DIARIA de los tramos de referidos (00:20 CLT, ver
     `job_evaluar_tramos_referidos`).
 
-El job VIEJO de promociones por mes calendario (`job_detectar_promociones_referidos`,
-23:55 CLT) ya NO se programa: el motor de premios del producto es el de TRAMOS por
-ciclo de facturación. Se dejó su función y su servicio dormidos (reversibles) para
-no tocar datos ni endpoints; programarlo junto a los tramos podía pagar DOS VECES
-los mismos referidos.
+El job VIEJO de promociones por mes calendario (23:55 CLT) se retiró el
+13/12/2026: el motor de premios del producto es el de TRAMOS por ciclo de
+facturación. Sus tablas se conservan (sin cambios de esquema), pero ya no hay job
+ni servicio que las detecte.
 """
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -140,14 +139,10 @@ LATIDO_MIN = 5
 
 # Los jobs de negocio: los programa SÓLO la líder. El latido (abajo) va aparte y se
 # agenda SIEMPRE, también en standby.
-# Eran 7; desde el 2026-10-16 son 8 (se sumó `reentrenar_churn`, el reentrenamiento
-# semanal del modelo de churn con la fuente real de asistencia).
-# Desde la Fase 5 de Referidos pasaron a 9 al sumarse `detectar_promociones_referidos`
-# (23:55 CLT). Ese job quedó DESPROGRAMADO: el motor de premios único es el de Tramos
-# por ciclo (evita el doble premio por los mismos referidos). Su función y su servicio
-# siguen en el código, dormidos y reversibles.
-# Hoy son 9: los 8 de siempre más `evaluar_tramos_referidos`, que corre todos los
-# días a las 00:20 CLT y aplica los premios de los ciclos cerrados.
+# Son 9: los 8 de siempre (el último, `reentrenar_churn`, desde el 2026-10-16) más
+# `evaluar_tramos_referidos`, que corre todos los días a las 00:20 CLT y aplica los
+# premios de los ciclos cerrados. Es el ÚNICO motor de referidos: el job viejo de
+# promociones por mes calendario (23:55 CLT) se retiró el 13/12/2026.
 IDS_NEGOCIO = ("generar_clases_diarias", "alerta_urgencia_renovacion",
                "alerta_renovacion", "alerta_inactividad", "alerta_ultimo_credito",
                "alerta_sin_creditos", "cierre_mes", "reentrenar_churn",
@@ -203,12 +198,9 @@ def _programar_jobs_de_negocio():
                CronTrigger(day_of_week="mon", hour=4, minute=30, timezone=tz),
                "reentrenar_churn",
                "Reentrena el churn semanalmente (asistencia real)", ahora)
-    # ── Promociones de referidos por volumen (Fase 5, 23:55 CLT) ──
-    # DESPROGRAMADO a propósito: el motor de premios del producto es el de Tramos
-    # por ciclo de facturación. Mantener ambos jobs vivos podía otorgar un premio
-    # duplicado por los mismos referidos. La función `job_detectar_promociones_referidos`
-    # y `promociones_referidos_service` quedan en el código, sin agendar (reversible).
     # ── Tramos de referidos (todos los días 00:20 CLT) ──
+    # Único motor de premios de referidos: el job viejo de promociones por volumen
+    # (23:55 CLT) se retiró el 13/12/2026 para no otorgar el premio dos veces.
     # Evalúa los ciclos cerrados y aplica los premios confirmados. El lock
     # (job, día) de `job_evaluar_tramos_referidos` evita duplicados entre
     # instancias; 00:20 no se pisa con cierre_mes ni generar_clases (00:05).
@@ -628,62 +620,6 @@ def _reentrenar_churn_impl():
     except Exception as e:
         db.rollback()
         logger.error(f"❌ [Scheduler] no se pudo reentrenar el churn: {e}", exc_info=True)
-        try:
-            import sentry_sdk
-            sentry_sdk.capture_exception(e)
-        except Exception as _exc:
-            logger.debug("[Scheduler] sentry_sdk no disponible: %s", _exc)
-        return None
-    finally:
-        db.close()
-
-
-async def job_detectar_promociones_referidos():
-    """Job diario 23:55 CLT: detecta umbrales de promociones de referidos.
-
-    DORMIDO: ya NO se agenda en `_programar_jobs_de_negocio`. El motor de premios
-    único del producto es el de Tramos por ciclo (`job_evaluar_tramos_referidos`);
-    este job se conserva (con su lock y su servicio) para poder reactivarlo sin
-    reescribir nada si el negocio lo pidiera.
-
-    El trabajo es bloqueante (consulta referidos convertidos y escribe avisos),
-    así que corre en un hilo aparte igual que las alertas. El lock (job, día)
-    evita que dos instancias detecten/notifiquen el mismo umbral; además la
-    inserción es idempotente por la UNIQUE (promoción, alumno, período).
-    """
-    from app.services.scheduler_lock import lock_de_job
-    with lock_de_job("detectar_promociones_referidos") as puede:
-        if not puede:
-            logger.info(
-                "🔒 [Scheduler] detectar_promociones_referidos ya lo tomó otra "
-                "instancia hoy; se omite")
-            return
-        return await to_thread.run_sync(_detectar_promociones_referidos_impl)
-
-
-def _detectar_promociones_referidos_impl():
-    """Cuerpo síncrono del job: detecta, commitea y avisa (best-effort)."""
-    from app.db.database import SessionLocal
-    from app.services import promociones_referidos_service as svc
-
-    db = SessionLocal()
-    try:
-        resultado = svc.detectar_y_notificar(db)
-        if resultado["nuevas"]:
-            logger.info(
-                "🎁 [Scheduler] promociones de referidos: "
-                f"{resultado['nuevas']} umbral(es) nuevo(s), "
-                f"{resultado['avisos_campana']} aviso(s) de campana, "
-                f"{resultado['correos']} correo(s)")
-        else:
-            logger.info(
-                "✅ [Scheduler] promociones de referidos: sin umbrales nuevos")
-        return resultado
-    except Exception as e:
-        db.rollback()
-        logger.error(
-            f"❌ [Scheduler] no se pudieron detectar promociones de referidos: "
-            f"{e}", exc_info=True)
         try:
             import sentry_sdk
             sentry_sdk.capture_exception(e)
