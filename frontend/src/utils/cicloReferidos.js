@@ -97,6 +97,9 @@ export function resumenCicloReferidos({ referidos, escalera,
     const siguiente = tramos.find((tramo) => tramo.umbral_referidos > n) || null;
     const faltan = premioAlcanzado || meta === 0 ? 0 : Math.max(meta - n, 0);
     const llenos = meta > 0 ? Math.min(n, meta) : 0;
+    // Contador VISIBLE: nunca supera la meta (5 referidos con meta 3 se ven
+    // "3 de 3"). El valor real `referidos` se conserva para los cálculos.
+    const referidosMostrados = meta > 0 ? Math.min(n, meta) : n;
     const porcentaje = Number(porcentajeInvitador) > 0
         ? Number(porcentajeInvitador) : 0;
 
@@ -108,6 +111,7 @@ export function resumenCicloReferidos({ referidos, escalera,
 
     return {
         referidos: n,
+        referidosMostrados,
         meta,
         llenos,
         premio,

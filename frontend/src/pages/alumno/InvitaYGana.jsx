@@ -325,7 +325,7 @@ const InvitaYGana = () => {
                             <>
                                 <div className="mt-4 flex items-baseline gap-2">
                                     <span className="text-[52px] font-bold leading-none tabular-nums text-gray-900">
-                                        {resumen.referidos}
+                                        {resumen.referidosMostrados}
                                     </span>
                                     <span className="text-[24px] font-medium text-[#a9a9b2]">
                                         {textoMeta(resumen.meta)}

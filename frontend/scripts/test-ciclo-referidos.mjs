@@ -68,6 +68,10 @@ const r5 = resumen({ referidos: 5 });
 ok(r5.meta === 3, '5 referidos: la meta es el tramo más alto');
 ok(r5.premio?.id === 10 && r5.estado === 'premio', '5 referidos: premio alcanzado');
 ok(r5.llenos === 3, '5 referidos: la barra no se pasa de la meta');
+ok(r5.referidos === 5, '5 referidos: el valor REAL no se toca (lo usan los cálculos)');
+ok(r5.referidosMostrados === 3, '5 referidos con meta 3: el contador muestra 3 de 3');
+ok(r3.referidosMostrados === 3 && r2.referidosMostrados === 2
+    && r0.referidosMostrados === 0, 'el contador visible nunca supera la meta');
 
 console.log('== 2. Escalera de VARIOS tramos (1 / 2 / 3) ==');
 const v0 = resumen({ referidos: 0, escalera: ESCALERA_TRES });
@@ -116,6 +120,8 @@ ok(textoMeta(3) === 'de 3 referidos', 'meta 3: denominador en plural');
 const vacia = resumen({ referidos: 1, escalera: [] });
 ok(vacia.meta === 0 && vacia.estado === 'oculto' && vacia.segmentos === 0,
     'sin escalera: no hay meta ni recuadro');
+ok(vacia.referidosMostrados === 1,
+    'sin escalera: el contador muestra los referidos reales sin romper');
 ok(metaDelCiclo(0, []) === 0, 'metaDelCiclo sin escalera = 0');
 ok(escalonAlcanzado(3, []) === null, 'escalonAlcanzado sin escalera = null');
 ok(tramosDeEscalera([
