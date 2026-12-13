@@ -3077,74 +3077,7 @@ export function useInvitarAlumno() {
     });
 }
 
-// ── Fase 5: promociones por volumen ─────────────────────────────────────────
-// Toda la familia `['referidos']` se invalida al crear/editar/borrar una
-// promoción o resolver un umbral: la configuración, la lista y las pendientes
-// se pintan desde el mismo backend y no queremos números viejos en ninguna.
-export function usePromocionesReferidos() {
-    return useQuery({
-        queryKey: claves.promocionesReferidos,
-        queryFn: async () => (await api.get('/api/v1/referidos/promociones')).data,
-        staleTime: 30_000,
-    });
-}
-
-export function useGuardarPromocionReferidos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: ({ id, payload }) => (id
-            ? api.put(`/api/v1/referidos/promociones/${id}`, payload)
-            : api.post('/api/v1/referidos/promociones', payload)).then((r) => r.data),
-        onSuccess: () => qc.invalidateQueries({ queryKey: ['referidos'] }),
-    });
-}
-
-export function useEliminarPromocionReferidos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (id) => api.delete(`/api/v1/referidos/promociones/${id}`)
-            .then((r) => r.data),
-        onSuccess: () => qc.invalidateQueries({ queryKey: ['referidos'] }),
-    });
-}
-
-export function usePromocionesDetectadas(estado = 'pendiente_confirmacion') {
-    return useQuery({
-        queryKey: claves.promocionesDetectadas(estado),
-        queryFn: async () => (await api.get('/api/v1/referidos/promociones-detectadas', {
-            params: { estado },
-        })).data,
-        staleTime: 15_000,
-    });
-}
-
-export function useConfirmarPromocionDetectada() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (id) => api.post(
-            `/api/v1/referidos/promociones-detectadas/${id}/confirmar`).then((r) => r.data),
-        // Motor viejo (Fase 5): su bandeja no está montada en ninguna pantalla y el
-        // job está desprogramado. Se invalida `['referidos']` por si se reusa.
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
-        },
-    });
-}
-
-export function useRechazarPromocionDetectada() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (id) => api.post(
-            `/api/v1/referidos/promociones-detectadas/${id}/rechazar`).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
-        },
-    });
-}
-
-// ── Publicar/despublicar una promoción en el carrusel (migración 056) ────────
+// ── Publicar una promoción en el carrusel (migración 056) ───────────────────
 // La tarjeta es un `avisos_marketing` VINCULADO a la promoción: publicar dos veces
 // EDITA la misma tarjeta (conserva el flyer y su `creado_en`), por eso el backend
 // responde 200 y no 201. Un solo botón sirve para "Publicar" y "Guardar cambios".
@@ -3157,18 +3090,6 @@ export function usePublicarPromocionReferidos() {
         onSuccess: () => {
             // `['referidos']` = chip "Publicada" en la lista; `['marketing']` = la
             // tarjeta aparece en Marketing y en el carrusel del alumno.
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['marketing'] });
-        },
-    });
-}
-
-export function useDespublicarPromocionReferidos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (promocionId) => api.delete(
-            `/api/v1/referidos/promociones/${promocionId}/publicar`).then((r) => r.data),
-        onSuccess: () => {
             qc.invalidateQueries({ queryKey: ['referidos'] });
             qc.invalidateQueries({ queryKey: ['marketing'] });
         },

@@ -249,8 +249,6 @@ const invitaGana = leer('../src/pages/alumno/InvitaYGana.jsx');
 const invitarCorreo = leer('../src/components/InvitarPorCorreo.jsx');
 const landing = leer('../src/pages/LandingPage.jsx');
 const configuracion = leer('../src/components/ConfiguracionReferidos.jsx');
-const gestion = leer('../src/components/GestionPromocionesReferidos.jsx');
-const pendientes = leer('../src/components/PendientesPromocionesReferidos.jsx');
 const queries = leer('../src/hooks/queries.js');
 
 ok(/InvitaYGana/.test(app) && /path="invita-y-gana"/.test(app),
@@ -295,9 +293,6 @@ ok(/extraerParametrosLanding/.test(landing) && /token_invitacion/.test(landing)
 // solos al cerrar el ciclo: el admin no confirma nada).
 const gestionTramos = leer('../src/components/GestionTramosReferidos.jsx');
 const premiosTramo = leer('../src/components/PremiosTramoCiclo.jsx');
-ok(!/<GestionPromocionesReferidos\s*\/>/.test(configuracion)
-    && !/<PendientesPromocionesReferidos\s*\/>/.test(configuracion),
-    'ConfiguracionReferidos ya NO monta el formulario ni la bandeja del motor viejo');
 ok(!/'promociones'/.test(configuracion) && !/Promoción Mensual por Referidos/.test(configuracion),
     'la sub-pestaña Promociones y el formulario mensual salieron de la pantalla');
 ok(/<PremiosTramoCiclo\s*\/>/.test(gestionTramos)
@@ -312,14 +307,6 @@ ok(!/export function useConfirmarPremioTramo/.test(queries)
     'los hooks de confirmar/rechazar de premios de tramo ya no existen');
 ok(!/useCambiarMotorPremios/.test(gestionTramos) && !/Motor de premios/.test(gestionTramos),
     'la pantalla de tramos ya no ofrece cambiar de motor');
-ok(/usePromocionesReferidos\s*\(/.test(gestion)
-    && /useGuardarPromocionReferidos\s*\(/.test(gestion)
-    && /useEliminarPromocionReferidos\s*\(/.test(gestion),
-    'la gestión usa los hooks de CRUD de promociones');
-ok(/usePromocionesDetectadas\s*\(/.test(pendientes)
-    && /useConfirmarPromocionDetectada\s*\(/.test(pendientes)
-    && /useRechazarPromocionDetectada\s*\(/.test(pendientes),
-    'la bandeja usa los hooks de detecciones');
 ok(/promocionesReferidos:\s*\['referidos'/.test(queries)
     && /promocionesDetectadas:/.test(queries)
     && /invalidateQueries\(\{ queryKey: \['referidos'\] \}\)/.test(queries),

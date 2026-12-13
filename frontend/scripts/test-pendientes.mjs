@@ -208,19 +208,14 @@ igual(estadoPublicacion(null, hoy),
     'promoción null => chip "Sin publicar"');
 igual(estadoPublicacion(undefined, hoy).clave, 'sin_publicar', 'sin argumento sigue funcionando');
 
-console.log('== 11. Montaje en la app (chip y modal) ==');
+console.log('== 11. Montaje en la app (chip de pedidos) ==');
 const leerPend = leer('../src/components/pendientes/PanelPedidos.jsx');
-const leerGestion = leer('../src/components/GestionPromocionesReferidos.jsx');
 ok(/urlPedidosPorEstado\('validado'\)/.test(leerPend),
     'el chip "Validados sin retirar" enlaza con el filtro en la URL');
 ok(/contarListosParaEntrega\s*\(/.test(leerPend),
     'el contador sale de la MISMA regla que la pantalla de entrega');
 ok(/🚚 Validados sin retirar/.test(leerPend) && /validadosQ\.isLoading/.test(leerPend),
     'el chip muestra el contador (y "…" mientras carga)');
-ok(/\{publicando && \(/.test(leerGestion)
-    && /promocion=\{publicando\}/.test(leerGestion)
-    && /onClose=\{\(\) => setPublicando\(null\)\}/.test(leerGestion),
-    'el modal de publicación sólo se monta con una promoción real');
 
 console.log('');
 if (fallos > 0) {
