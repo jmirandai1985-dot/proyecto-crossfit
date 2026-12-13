@@ -295,15 +295,25 @@ export function validarTarjetaReferidos(form = {}) {
  * Reglas (pedido del box):
  *  1. Sin configuración o con el programa apagado no se promete NADA: el
  *     backend no aplicaría ningún beneficio.
- *  2. Con 2+ promociones activas NO se nombra ningún premio: el alumno podría
- *     cumplir cualquiera y la tarjeta hablaría de una sola. Las promociones
- *     puntuales ya tienen su propia tarjeta publicada en el carrusel.
- *  3. Con UNA promoción activa sí se nombra (umbral + premio formateado).
+ *  2. No se nombran las promociones del motor VIEJO (Fase 5, por mes calendario):
+ *     su job está desprogramado y el motor vigente es la escalera de tramos. Si el
+ *     box tuviera promociones activas, la tarjeta no las anuncia porque no se pagan
+ *     (antes se nombraba la única activa y prometía un premio que el alumno no
+ *     recibiría).
+ *  3. Quien invita se evalúa al cerrar SU ciclo de facturación y recibe UN solo
+ *     premio: el tramo más alto alcanzado o, si no alcanza ninguno, el descuento de
+ *     "Descuento para quien invita". Por eso la frase del tramo es CONDICIONAL
+ *     ("cuando cierres tu ciclo con N referidos") y se nombra el tramo más alto de
+ *     la escalera, no uno cualquiera.
+ *  4. Sin tramos activos, la única frase del invitador es el descuento (si el admin
+ *     lo dejó en más de 0 %).
  *
- * Es una SUGERENCIA: el panel la carga en los campos y el admin la edita. Nunca
- * se guarda sola, así un texto no queda congelado cuando cambie la promo.
+ * Todos los números se leen de `configuracion_referidos` y de `tramos_referido`:
+ * acá no hay "20 %" ni "3" fijos. Es una SUGERENCIA: el panel la carga en los
+ * campos y el admin la edita. Nunca se guarda sola, así un texto no queda
+ * congelado cuando cambien la configuración o la escalera.
  */
-export function textoSugeridoTarjetaReferidos({ configuracion, promociones } = {}) {
+export function textoSugeridoTarjetaReferidos({ configuracion, tramos } = {}) {
     const porDefecto = { ...TARJETA_REFERIDOS_POR_DEFECTO };
 
     if (!configuracion?.configurada || configuracion.activo === false) {
@@ -311,8 +321,16 @@ export function textoSugeridoTarjetaReferidos({ configuracion, promociones } = {
     }
 
     const invitado = Number(configuracion.porcentaje_descuento_invitado ?? 0);
-    const activas = (Array.isArray(promociones) ? promociones : [])
-        .filter((promo) => promo && promo.activo !== false);
+    const invitador = Number(configuracion.porcentaje_descuento_invitador ?? 0);
+
+    // Tramos VIGENTES de la escalera, del más bajo al más alto. El premio que se
+    // anuncia es el MAYOR: es el que gana quien alcanza un tramo (nunca dos).
+    const activos = (Array.isArray(tramos) ? tramos : [])
+        .filter((tramo) => tramo && tramo.activo !== false)
+        .map((tramo) => ({ ...tramo, umbral: Number(tramo.umbral_referidos) }))
+        .filter((tramo) => Number.isFinite(tramo.umbral) && tramo.umbral > 0)
+        .sort((a, b) => a.umbral - b.umbral);
+    const mayor = activos.length ? activos[activos.length - 1] : null;
 
     const partes = [];
     if (Number.isFinite(invitado) && invitado > 0) {
@@ -322,20 +340,40 @@ export function textoSugeridoTarjetaReferidos({ configuracion, promociones } = {
         );
     }
 
-    if (activas.length === 1) {
-        const promo = activas[0];
-        const umbral = Number(promo.umbral_referidos_convertidos);
-        if (Number.isFinite(umbral) && umbral > 0) {
-            const premio = formatearValorPremio(promo.tipo_premio, promo.valor_premio);
-            partes.push(
-                `Y cuando llegues a ${umbral} ${umbral === 1 ? 'referido' : 'referidos'},`
-                + ` tú ganas ${premio}.`,
-            );
-        }
+    const tieneConsuelo = Number.isFinite(invitador) && invitador > 0;
+    const porcentajeInvitador = formatearPorcentajeReferido(invitador);
+    const fraseConsuelo = tieneConsuelo
+        ? `Si traes referidos y no alcanzas el tramo, recibes ${porcentajeInvitador}`
+            + ' de descuento en tu próxima compra.'
+        : '';
+
+    if (mayor) {
+        const premio = String(mayor.premio_texto || '').trim()
+            || formatearValorPremio(mayor.tipo_premio, mayor.valor_premio);
+        partes.push(
+            `Y tú, al cerrar tu ciclo de facturación con ${mayor.umbral}`
+            + ` ${mayor.umbral === 1 ? 'referido' : 'referidos'}, ganas ${premio}.`,
+        );
+        if (fraseConsuelo) partes.push(fraseConsuelo);
+    } else if (tieneConsuelo) {
+        partes.push(
+            `Y tú recibes ${porcentajeInvitador} de descuento en tu próxima compra`
+            + ' al cerrar tu ciclo con referidos.',
+        );
     }
 
     if (partes.length === 0) return porDefecto;
-    return { ...porDefecto, texto: partes.join(' ') };
+
+    // El texto viaja al campo `texto` (máx. `MAX_TEXTO_TARJETA`): si la frase del
+    // consuelo lo pasara, se deja la del tramo (la sugerencia nunca rompe el PUT).
+    let texto = partes.join(' ');
+    if (texto.length > MAX_TEXTO_TARJETA && fraseConsuelo && mayor) {
+        texto = partes.filter((parte) => parte !== fraseConsuelo).join(' ');
+    }
+    if (texto.length > MAX_TEXTO_TARJETA) {
+        texto = partes[0].slice(0, MAX_TEXTO_TARJETA);
+    }
+    return { ...porDefecto, texto };
 }
 
 // FastAPI devuelve `detail` como string (404/400 de negocio) o como lista de

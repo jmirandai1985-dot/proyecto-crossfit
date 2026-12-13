@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
     useConfiguracionReferidos, useGuardarTarjetaReferidos,
-    usePromocionesReferidos, useTarjetaReferidos,
+    useTarjetaReferidos, useTramosReferidos,
 } from '../hooks/queries';
 import { TIPO_REFERIDOS } from '../utils/avisosMarketing';
 import {
@@ -55,9 +55,10 @@ const TarjetaReferidosMarketing = () => {
     const tarjetaQuery = useTarjetaReferidos();
     const guardar = useGuardarTarjetaReferidos();
     // Los otros dos datos sólo alimentan "Usar texto sugerido": el texto depende
-    // de lo que el box REALMENTE ofrece (porcentaje del invitado y promociones).
+    // de lo que el box REALMENTE ofrece (porcentaje del invitado y la escalera de
+    // tramos vigente: el premio que gana quien invita).
     const configQuery = useConfiguracionReferidos();
-    const promosQuery = usePromocionesReferidos();
+    const tramosQuery = useTramosReferidos();
 
     const [form, setForm] = useState({
         titulo: TARJETA_REFERIDOS_POR_DEFECTO.titulo,
@@ -89,15 +90,17 @@ const TarjetaReferidosMarketing = () => {
         setMensaje(null);
     };
 
+    // Tramos VIGENTES de la escalera: el premio que gana quien invita (si llega al
+    // tramo más alto) y el descuento de consuelo salen de acá y de la configuración.
     const activas = useMemo(
-        () => (Array.isArray(promosQuery.data) ? promosQuery.data : [])
-            .filter((promo) => promo && promo.activo !== false),
-        [promosQuery.data]);
+        () => (tramosQuery.data?.tramos || [])
+            .filter((tramo) => tramo && tramo.activo !== false),
+        [tramosQuery.data]);
 
     const sugerir = () => {
         const sugerido = textoSugeridoTarjetaReferidos({
             configuracion: configQuery.data,
-            promociones: promosQuery.data,
+            tramos: tramosQuery.data?.tramos,
         });
         setForm((previo) => ({ ...previo, ...sugerido }));
         setErrores({});
@@ -296,10 +299,10 @@ const TarjetaReferidosMarketing = () => {
                             Restablecer
                         </button>
                     </div>
-                    {activas.length > 1 && (
+                    {activas.length > 0 && (
                         <p className="mt-2 text-[11.5px] text-amber-300/90">
-                            Hay {activas.length} promociones activas: el texto sugerido no nombra
-                            premios para no prometer uno solo.
+                            El texto sugerido nombra el tramo más alto de la escalera
+                            ({activas.length} tramo(s) activo(s)) y el descuento para quien invita.
                         </p>
                     )}
                 </div>

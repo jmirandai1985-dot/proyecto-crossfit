@@ -162,7 +162,9 @@ ok(larga.errores.titulo.includes(String(MAX_TITULO_TARJETA)),
 ok(validarTarjetaReferidos({ titulo: 'a'.repeat(MAX_TITULO_TARJETA) }).valido === true,
     'el máximo exacto se acepta');
 
-// "Usar texto sugerido" sólo promete lo que el box ofrece HOY.
+// "Usar texto sugerido" sólo promete lo que el box ofrece HOY. Regla vigente: quien
+// invita recibe UN premio por ciclo, el tramo MÁS ALTO alcanzado o —si no alcanza
+// ninguno— el descuento de "Descuento para quien invita".
 ok(textoSugeridoTarjetaReferidos().texto === TARJETA_REFERIDOS_POR_DEFECTO.texto
     && textoSugeridoTarjetaReferidos().titulo === TARJETA_REFERIDOS_POR_DEFECTO.titulo,
     'sin configuración sugiere el copy genérico');
@@ -170,32 +172,52 @@ ok(textoSugeridoTarjetaReferidos({ configuracion: { configurada: false } }).text
     === TARJETA_REFERIDOS_POR_DEFECTO.texto, 'programa sin configurar -> genérico');
 ok(textoSugeridoTarjetaReferidos({
     configuracion: { configurada: true, activo: false, porcentaje_descuento_invitado: 20 },
-    promociones: [{ activo: true, umbral_referidos_convertidos: 3, tipo_premio: 'mes_gratis' }],
+    tramos: [{ activo: true, umbral_referidos: 3, premio_texto: '1 mes gratis' }],
 }).texto === TARJETA_REFERIDOS_POR_DEFECTO.texto,
     'programa apagado -> genérico (no promete un premio que no se paga)');
 
-const activa = { configurada: true, activo: true, porcentaje_descuento_invitado: 20 };
-const sugerido = textoSugeridoTarjetaReferidos({
-    configuracion: activa,
-    promociones: [{ activo: true, umbral_referidos_convertidos: 3, tipo_premio: 'mes_gratis' }],
-});
-ok(sugerido.texto.includes('20 %'), 'nombra el porcentaje del invitado');
-ok(sugerido.texto.includes('3 referidos') && sugerido.texto.includes('mes gratis'),
-    'con UNA promo activa nombra el umbral y el premio');
+const activa = {
+    configurada: true, activo: true,
+    porcentaje_descuento_invitado: 15, porcentaje_descuento_invitador: 10,
+};
+const escala = [
+    { activo: true, umbral_referidos: 3, premio_texto: '1 mes gratis' },
+    { activo: true, umbral_referidos: 6, premio_texto: '2 meses gratis' },
+    { activo: false, umbral_referidos: 9, premio_texto: '3 meses gratis' },
+];
+const sugerido = textoSugeridoTarjetaReferidos({ configuracion: activa, tramos: escala });
+ok(sugerido.texto.includes('15 %'), 'nombra el % del INVITADO desde la configuración');
+ok(sugerido.texto.includes('6 referidos') && sugerido.texto.includes('2 meses gratis'),
+    'nombra el tramo MÁS ALTO vigente (ni el primero ni el apagado)');
+ok(!sugerido.texto.includes('1 mes gratis') && !sugerido.texto.includes('3 meses gratis'),
+    'no promete los otros tramos (un solo premio por ciclo)');
+ok(/no alcanzas el tramo/i.test(sugerido.texto) && sugerido.texto.includes('10 %'),
+    'si no alcanza el tramo, ofrece el descuento de quien invita');
+ok(sugerido.texto.length <= MAX_TEXTO_TARJETA, 'la sugerencia cabe en el máximo del PUT');
 ok(sugerido.titulo === TARJETA_REFERIDOS_POR_DEFECTO.titulo
     && sugerido.cta === TARJETA_REFERIDOS_POR_DEFECTO.cta,
     'el título y el botón siguen siendo los del sistema');
 
-const dosPromos = textoSugeridoTarjetaReferidos({
-    configuracion: activa,
-    promociones: [
-        { activo: true, umbral_referidos_convertidos: 3, tipo_premio: 'mes_gratis' },
-        { activo: true, umbral_referidos_convertidos: 5, tipo_premio: 'dias_gratis', valor_premio: 7 },
-    ],
+const sinTramos = textoSugeridoTarjetaReferidos({ configuracion: activa, tramos: [] });
+ok(sinTramos.texto.includes('15 %') && sinTramos.texto.includes('10 %'),
+    'sin tramos activos: invitado + descuento del invitador');
+ok(!/ganas /i.test(sinTramos.texto), 'sin tramos no promete un premio mayor');
+
+const sinConsuelo = textoSugeridoTarjetaReferidos({
+    configuracion: { ...activa, porcentaje_descuento_invitador: 0 },
+    tramos: escala,
 });
-ok(!dosPromos.texto.includes('mes gratis') && !dosPromos.texto.includes('días gratis'),
-    'con 2+ promos activas no nombra premios');
-ok(dosPromos.texto.includes('20 %'), 'pero sí conserva el porcentaje del invitado');
+ok(!/no alcanzas el tramo/i.test(sinConsuelo.texto),
+    'con el descuento del invitador en 0 no se promete consuelo');
+ok(sinConsuelo.texto.includes('6 referidos'), 'pero sí el tramo más alto');
+
+const promosViejas = textoSugeridoTarjetaReferidos({
+    configuracion: activa,
+    tramos: [],
+    promociones: [{ activo: true, umbral_referidos_convertidos: 3, tipo_premio: 'mes_gratis' }],
+});
+ok(!promosViejas.texto.includes('mes gratis'),
+    'las promociones del motor viejo no se prometen (su job está desprogramado)');
 
 // Un solo copy genérico: el panel, el carrusel (`COPY_REFERIDOS`) y el backend
 // (`TARJETA_REFERIDOS_*`) tienen que decir lo mismo, o "Restablecer" mentiría.
@@ -302,6 +324,9 @@ ok(/useTarjetaReferidos\s*\(/.test(tarjetaMarketing)
 ok(/validarTarjetaReferidos\s*\(/.test(tarjetaMarketing)
     && /textoSugeridoTarjetaReferidos\s*\(/.test(tarjetaMarketing),
     '... y valida con `validarTarjetaReferidos` (mismos máximos que el PUT)');
+ok(/useTramosReferidos\s*\(/.test(tarjetaMarketing)
+    && /tramos:\s*tramosQuery\.data\?\.tramos/.test(tarjetaMarketing),
+    'la sugerencia lee la escalera de tramos (el premio de quien invita)');
 ok(/data-testid="btn-guardar-tarjeta-referidos"/.test(tarjetaMarketing)
     && /data-testid="btn-restablecer-tarjeta-referidos"/.test(tarjetaMarketing)
     && /data-testid="btn-sugerir-tarjeta-referidos"/.test(tarjetaMarketing),
