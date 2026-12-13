@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import text as sql_text
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timedelta
 import calendar
 import io
 
@@ -16,36 +16,65 @@ from app.core.dependencies import get_current_admin
 # `no cancelada` = UNA lista compartida (`shared.estados`): el conteo de reservas
 # por disciplina del KPI de ocupación usa el mismo criterio que la app.
 from app.core.estados import lista_sql
+# Cancelaciones: la MISMA definición que la tarjeta de KPIs y su desglose
+# (`listar_cancelaciones` del BI), no una copia en Reportes.
+from app.api.v1.kpis_populate import listar_cancelaciones
+from app.services import alumnos_nuevos as alumnos_nuevos_svc
+from app.services import dashboard_admin as dashboard_svc
 from app.services import metricas_service as metricas
 from app.services.clases_service import sql_clase_realizada
-from app.utils.santiago import hoy_santiago
+from app.services.metricas_service import sql_membresia_comercial
+from app.utils.santiago import SANTIAGO, ahora_santiago, hoy_santiago
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-def _inicio_fin_mes(offset_meses=0):
-    """Retorna (inicio_mes, fin_mes) para el mes actual + offset_meses.
 
-    FIX S12b: la versión anterior usaba (day=28 + 4*offset).replace(day=1), que
-    para offsets -1..-5 colapsaba al MES ACTUAL (28-4=24, 28-8=20, ... siempre
-    dentro del mismo mes). Consecuencia: ingresos_mes_ant, historico_membresias
-    e historico_ingresos mostraban siempre el mes actual. Se reemplaza por
-    aritmética de meses (calendar-safe, no depende de la duración del mes).
+def _mes_desplazado(anio: int, mes: int, offset_meses: int) -> tuple[int, int]:
+    """(año, mes) desplazado `offset_meses` sin depender de la duración del mes."""
+    total = int(anio) * 12 + (int(mes) - 1) + int(offset_meses)
+    return total // 12, total % 12 + 1
+
+
+def _primer_dia_mes(offset_meses=0, ahora=None) -> date:
+    """Primer día (Chile) del mes actual + offset.
+
+    `ahora` se puede inyectar en los tests (default: ahora en Chile).
     """
-    ahora = datetime.now(timezone.utc)
-    # Primer día del MES ACTUAL
-    inicio_actual = ahora.replace(
-        day=1, hour=0, minute=0, second=0, microsecond=0)
-    # Desplazamiento en meses sin depender de la duración del mes
-    total_meses = inicio_actual.year * 12 + (inicio_actual.month - 1) + offset_meses
-    anio_obj = total_meses // 12
-    mes_obj = total_meses % 12 + 1
-    inicio = inicio_actual.replace(
-        year=anio_obj, month=mes_obj, day=1,
-        hour=0, minute=0, second=0, microsecond=0)
-    fin = (inicio + timedelta(days=32)).replace(day=1) - timedelta(seconds=1)
-    return inicio, fin
+    referencia = ahora or ahora_santiago()
+    anio, mes = _mes_desplazado(referencia.year, referencia.month, offset_meses)
+    return date(anio, mes, 1)
+
+
+def _primer_dia_mes_siguiente(offset_meses=0, ahora=None) -> date:
+    """Primer día (Chile) del mes SIGUIENTE al actual + offset (borde exclusivo)."""
+    referencia = ahora or ahora_santiago()
+    anio, mes = _mes_desplazado(referencia.year, referencia.month,
+                                int(offset_meses) + 1)
+    return date(anio, mes, 1)
+
+
+def _inicio_fin_mes(offset_meses=0, ahora=None):
+    """(inicio, fin) del mes actual + offset_meses, en America/Santiago.
+
+    Regla del sistema: TODOS los límites de mes son de CHILE (decisión 5). Antes
+    se armaban con la hora UTC del proceso, así que entre las 21:00 y las 23:59
+    CLT del último día del mes la fila ya caía en el mes siguiente.
+
+    - Las consultas por columna DATE de clases usan `.date()` de estos bordes.
+    - Las de `timestamptz` comparan contra el instante CON zona: mismo recorte y
+      sin depender de la TZ de la sesión de Postgres (UTC en Neon).
+
+    `fin` es el último instante del último día chileno (23:59:59.999999).
+    `ahora` se puede inyectar en los tests (default: ahora en Chile).
+    """
+    referencia = ahora or ahora_santiago()
+    anio, mes = _mes_desplazado(referencia.year, referencia.month, offset_meses)
+    anio_sig, mes_sig = _mes_desplazado(anio, mes, 1)
+    inicio = datetime(anio, mes, 1, tzinfo=SANTIAGO)
+    siguiente = datetime(anio_sig, mes_sig, 1, tzinfo=SANTIAGO)
+    return inicio, siguiente - timedelta(microseconds=1)
 
 
 def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
@@ -167,23 +196,33 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
 
 
 def _historico_membresias_6m(db: Session, tenant_id: int):
-    """Altas de suscripción de los últimos 6 meses en UNA consulta.
+    """Altas de MEMBRESÍA PAGADA de los últimos 6 meses en UNA consulta.
 
-    ANTES: 6 COUNT(*) (uno por mes). AHORA: un GROUP BY por mes con el mismo
-    rango total [inicio del mes -5, fin del mes actual]. Los meses sin filas se
-    rellenan con 0, igual que antes.
+    "Membresía" = plan con `precio_clp > 0`, de un alumno real (`rol='alumno'`,
+    `NOT es_prueba`, sin planes de prueba por nombre). Es la MISMA definición
+    que `suscripcionesMes` y `planesMasVendidos` (`sql_membresia_comercial`) y
+    la que usa el Dashboard para "Membresías del mes": las suscripciones
+    gratuitas (clase de prueba) NO cuentan como membresía.
+
+    El mes se agrupa en hora de CHILE (`AT TIME ZONE 'America/Santiago'`) y las
+    claves del dict son los primeros días de mes chilenos que devuelve
+    `_inicio_fin_mes`, así el gráfico y los bordes de mes no se corren.
     """
     desde, _ = _inicio_fin_mes(-5)
     _, hasta = _inicio_fin_mes(0)
-    filas = db.execute(sql_text("""
-        SELECT date_trunc('month', fecha_inicio AT TIME ZONE 'UTC')::date AS mes,
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+    filas = db.execute(sql_text(f"""
+        SELECT date_trunc('month', s.fecha_inicio AT TIME ZONE 'America/Santiago')::date AS mes,
                COUNT(*) AS membresias
-        FROM suscripciones
-        WHERE tenant_id = :tid
-          AND fecha_inicio >= :desde
-          AND fecha_inicio <= :hasta
+        FROM suscripciones s
+        JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+        JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
+        WHERE s.tenant_id = :tid
+          AND s.fecha_inicio >= :desde
+          AND s.fecha_inicio <= :hasta
+          AND {sql_membresia_comercial("u", "p")}
         GROUP BY 1
-    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).fetchall()
+    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
     por_mes = {r.mes: int(r.membresias or 0) for r in filas}
     hoy = hoy_santiago()
 
@@ -311,74 +350,42 @@ def obtener_reportes_analytics(
             detail="No tienes acceso a este tenant",
         )
     try:
-        ahora = datetime.now(timezone.utc)
-        mes_actual_num = ahora.month
-        anio_actual = ahora.year
+        # "Hoy" y TODOS los bordes de mes son de CHILE (decisión 5). Antes se
+        # tomaba la hora UTC del proceso: de noche el mes se corría.
+        hoy_chile = hoy_santiago()
 
         # --- PERIODOS ---
         inicio_mes, fin_mes = _inicio_fin_mes(0)
         inicio_mes_ant, fin_mes_ant = _inicio_fin_mes(-1)
+        # Borde EXCLUSIVO del mes (primer día del siguiente) para las funciones
+        # compartidas que usan rangos `[desde, hasta)` en días de Chile.
+        primer_dia_mes_siguiente = _primer_dia_mes_siguiente(0)
+
         # --- 1. ALUMNOS ACTIVOS ---
-        # Alumnos con rol='alumno' Y suscripcion activa vigente (fecha_expiracion >= hoy)
-        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-        alumnos_activos = db.execute(sql_text(f"""
-            SELECT COUNT(DISTINCT u.id)
-            FROM usuarios u
-            JOIN suscripciones s ON u.id = s.usuario_id
-            WHERE u.tenant_id = :tid
-              AND u.rol = 'alumno'
-              AND u.estado = 'activo'
-              AND {metricas.sql_usuario_real("u")}
-              AND s.estado = 'activo'
-              AND s.fecha_expiracion >= (now() AT TIME ZONE 'America/Santiago')::date
-        """), {"tid": tenant_id}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+        # Definición COMPARTIDA con el Dashboard y /kpis/churn:
+        # `dashboard_admin.listar_alumnos_activos` (rol alumno, estado activo, no
+        # es_prueba y suscripción vigente HOY en día chileno; un alumno cuenta una
+        # sola vez aunque tenga varias suscripciones). Acá NO se reescribe el SQL.
+        alumnos_activos = dashboard_svc.listar_alumnos_activos(
+            db, tenant_id, limite=1, hoy=hoy_chile)["total"]
 
         # --- 2. NUEVOS ALUMNOS ESTE MES ---
-        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-        nuevos_alumnos_mes = db.execute(sql_text(f"""
-            SELECT COUNT(*) FROM usuarios u
-            WHERE u.tenant_id = :tid
-              AND u.rol = 'alumno'
-              AND {metricas.sql_usuario_real("u")}
-              AND u.created_at >= :inicio
-              AND u.created_at <= :fin
-        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+        # Definición COMPARTIDA (`alumnos_nuevos.contar_alumnos_nuevos`): rol
+        # alumno, `NOT es_prueba` y día CHILENO de `created_at` en `[desde, hasta)`.
+        nuevos_alumnos_mes = alumnos_nuevos_svc.contar_alumnos_nuevos(
+            db, tenant_id, inicio_mes.date(), primer_dia_mes_siguiente)
 
         # --- 3. CANCELACIONES ESTE MES ---
-        # Suscripciones que expiraron o se cancelaron este mes
-        # OJO con el nombre: esto cuenta VENCIMIENTOS (estado='vencido' con
-        # fecha_expiracion dentro del mes), no cancelaciones explicitas (ese
-        # estado no existe en la base). La UI lo rotula "Planes Vencidos (Mes)".
-        # El MES es el de CHILE (día chileno de la fecha, igual que el resto del
-        # backend): comparar contra los bordes UTC del mes mandaba el plan que
-        # vence el último día a las 23:59:59 de Chile al mes siguiente.
-        # UNA sola consulta: estas filas son a la vez el DETALLE de la tarjeta
-        # "Planes Vencidos (Mes)" y la fuente del número (`cancelaciones_mes` =
-        # len(filas)). Al compartir el WHERE, la tarjeta y la tabla no pueden
-        # discrepar ni en el último día del mes, y el endpoint ahorra un COUNT.
-        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-        planes_vencidos_rows = db.execute(sql_text(f"""
-            SELECT u.nombre AS alumno_nombre, u.correo, p.nombre AS plan_nombre,
-                   p.precio_clp, s.fecha_expiracion
-            FROM suscripciones s
-            JOIN usuarios u ON u.id = s.usuario_id
-            JOIN planes p ON p.id = s.plan_id
-            WHERE s.tenant_id = :tid
-              AND s.estado = 'vencido'
-              AND {metricas.sql_usuario_real("u")}
-              AND (s.fecha_expiracion AT TIME ZONE 'America/Santiago')::date >= :inicio_d
-              AND (s.fecha_expiracion AT TIME ZONE 'America/Santiago')::date <= :fin_d
-            ORDER BY s.fecha_expiracion DESC, u.nombre ASC
-        """), {"tid": tenant_id, "inicio_d": inicio_mes.date(),  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
-               "fin_d": fin_mes.date()}).fetchall()
-        planes_vencidos_mes = [{
-            "alumno_nombre": r.alumno_nombre,
-            "correo": r.correo,
-            "plan_nombre": r.plan_nombre,
-            "precio_clp": int(r.precio_clp or 0),
-            "fecha_expiracion": str(r.fecha_expiracion)[:10] if r.fecha_expiracion else None,
-        } for r in planes_vencidos_rows]
-        cancelaciones_mes = len(planes_vencidos_mes)
+        # Misma cifra y desglose que la tarjeta "Cancelaciones" de KPIs y su
+        # endpoint `/kpis/desglose/cancelaciones`: `listar_cancelaciones` cuenta
+        # RESERVAS CANCELADAS de clases YA REALIZADAS, de alumnos reales
+        # (`rol='alumno'`, `NOT es_prueba`). Se retiró el viejo "Planes Vencidos":
+        # contaba vencimientos (incluidos quienes renovaron) y no era una
+        # cancelación. Ventana: del día 1 al día de HOY (Chile), igual que
+        # `/kpis/mes-en-curso` (`calcular_actividad_mes`).
+        cancelaciones_detalle = listar_cancelaciones(
+            db, tenant_id, inicio_mes.date(), min(fin_mes.date(), hoy_chile))
+        cancelaciones_mes = len(cancelaciones_detalle)
 
         # --- 4. RETENCION (cohorte) ---
         # Definicion COMPARTIDA con el BI (metricas_service.retencion_cohorte):
@@ -387,19 +394,18 @@ def obtener_reportes_analytics(
         # retencion (el numerador incluia a los alumnos nuevos) y por eso un box
         # que crece daba mas de 100%: el caso reportado del 7600%.
         retencion, base_retencion = metricas.retencion_ultimos_30_dias(
-            db, tenant_id, ahora.date())
+            db, tenant_id, hoy_chile)
 
         # --- 5. MRR (INGRESOS MENSUALES RECURRENTES) ---
         # Definicion COMPARTIDA con el BI: metricas_service.mrr (precio de lista
         # de los planes con suscripcion activa vigente en la fecha).
-        mrr = metricas.mrr(db, tenant_id, ahora.date())
+        mrr = metricas.mrr(db, tenant_id, hoy_chile)
 
         # --- 6. INGRESOS DEL MES (neto) ---
         # Definicion COMPARTIDA con el BI: metricas_service.ingresos_netos.
         # La comparación MoM usa el MISMO TRAMO: del día 1 al día de hoy del mes
         # actual, contra del día 1 al mismo día del mes anterior (si el mes
         # anterior tiene menos días, se corta en su último día).
-        hoy_chile = hoy_santiago()
         fin_tramo_actual = min(fin_mes.date(), hoy_chile)
         dia_ant = min(hoy_chile.day, calendar.monthrange(
             inicio_mes_ant.year, inicio_mes_ant.month)[1])
@@ -483,6 +489,9 @@ def obtener_reportes_analytics(
             db, tenant_id, inicio_mes.date(), fin_mes.date())
 
         # --- 12. CLASES POR COACH ESTE MES ---
+        # Misma definición que `clasesImpartidas` y que "Clases ejecutadas" del
+        # Mensual: `sql_clase_realizada` (ya ocurrió en hora de Chile y no está
+        # cancelada). Antes contaba también las clases FUTURAS del mes.
         clases_por_coach = []
         coach_rows = db.execute(sql_text("""
             SELECT u.id, u.nombre, COUNT(c.id) as total_clases
@@ -492,6 +501,8 @@ def obtener_reportes_analytics(
               AND c.fecha >= :inicio_d
               AND c.fecha <= :fin_d
               AND c.coach_id IS NOT NULL
+              AND """ + sql_clase_realizada("c") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+              """
             GROUP BY u.id, u.nombre
             ORDER BY total_clases DESC
         """), {"tid": tenant_id, "inicio_d": inicio_mes.date(), "fin_d": fin_mes.date()}).fetchall()
@@ -510,18 +521,24 @@ def obtener_reportes_analytics(
               AND created_at <= :fin
         """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).scalar() or 0
 
-        # --- 14. SUSCRIPCIONES DEL MES (detalle por alumno/plan/fecha) ---
+        # --- 14. MEMBRESÍAS PAGADAS DEL MES (detalle por alumno/plan/fecha) ---
+        # Definición ÚNICA (`sql_membresia_comercial`): plan con precio > 0, de un
+        # alumno real (rol alumno, no es_prueba) y sin planes de prueba por nombre.
+        # Las suscripciones GRATUITAS (clase de prueba) ya no se listan: no son
+        # membresías. Debe coincidir con "Membresías del mes" del Dashboard.
         suscripciones_mes = []
-        sub_rows = db.execute(sql_text("""
+        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+        sub_rows = db.execute(sql_text(f"""
             SELECT u.nombre AS alumno_nombre, p.nombre AS plan_nombre, s.fecha_inicio
             FROM suscripciones s
-            JOIN usuarios u ON s.usuario_id = u.id
-            JOIN planes p ON s.plan_id = p.id
+            JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+            JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
             WHERE s.tenant_id = :tid
+              AND {sql_membresia_comercial("u", "p")}
               AND s.fecha_inicio >= :inicio
               AND s.fecha_inicio <= :fin
             ORDER BY s.fecha_inicio DESC
-        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()
+        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
         for r in sub_rows:
             suscripciones_mes.append({
                 "alumno_nombre": r.alumno_nombre,
@@ -530,26 +547,21 @@ def obtener_reportes_analytics(
             })
 
         # --- 14b. RANKING DE PLANES DEL MES ---
-        # Mismo criterio de "compra" que el detalle de Convertidos: plan con precio
-        # (> 0). Así el ranking no cuenta pruebas ni regalos como planes vendidos.
-        # Una sola consulta agrupada; el porcentaje se calcula sobre las altas
-        # comerciales del mes, no sobre `totalSuscripcionesMes` (que incluye pruebas).
-        plan_rows = db.execute(sql_text("""
+        # Misma definición de membresía que el detalle (`sql_membresia_comercial`),
+        # así el total del ranking y el listado del modal cuadran. El porcentaje
+        # se calcula sobre las altas comerciales del mes.
+        plan_rows = db.execute(sql_text(f"""
             SELECT p.nombre AS plan_nombre, COUNT(*) AS altas
             FROM suscripciones s
-            JOIN usuarios u ON u.id = s.usuario_id
-            JOIN planes p ON p.id = s.plan_id
+            JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+            JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
             WHERE s.tenant_id = :tid
-              AND u.tenant_id = :tid
-              AND u.rol = 'alumno'
-              AND p.tenant_id = :tid
-              AND p.precio_clp IS NOT NULL
-              AND p.precio_clp > 0
+              AND {sql_membresia_comercial("u", "p")}
               AND s.fecha_inicio >= :inicio
               AND s.fecha_inicio <= :fin
             GROUP BY p.nombre
             ORDER BY altas DESC, p.nombre ASC
-        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()
+        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
         total_altas_comerciales = sum(r.altas or 0 for r in plan_rows)
         planes_mas_vendidos = [{
             "plan_nombre": r.plan_nombre,
@@ -570,19 +582,27 @@ def obtener_reportes_analytics(
 
         # --- RESPUESTA COMPLETA ---
         result = {
-            # Suscripciones del mes (detalle para modal)
+            # Membresías PAGADAS del mes (detalle para el modal). Cambio de
+            # significado (decisión 4): antes traía TODAS las suscripciones,
+            # incluidas las gratuitas de clase de prueba. Hoy sólo membresías
+            # pagadas de alumnos reales.
             "suscripcionesMes": suscripciones_mes,
             "totalSuscripcionesMes": len(suscripciones_mes),
-            # Ranking de planes comerciales (precio > 0) del mes. No incluye
-            # pruebas/regalos: la suma de `altas` puede ser menor a
-            # `totalSuscripcionesMes`.
+            # Ranking de planes de membresía del mes (misma definición que el
+            # detalle): la suma de `altas` es `totalSuscripcionesMes`.
             "planesMasVendidos": planes_mas_vendidos,
             # Membresía / Clientes
             "alumnosActivos": alumnos_activos,
             "nuevosAlumnosMes": nuevos_alumnos_mes,
+            # Cancelaciones: MISMA cifra y desglose que KPIs
+            # (`listar_cancelaciones`). `cancelacionesMes` sigue con el mismo
+            # nombre, pero ahora son reservas canceladas de clases realizadas,
+            # no planes vencidos.
             "cancelacionesMes": cancelaciones_mes,
-            # Detalle de la tarjeta "Planes Vencidos (Mes)" (mismas filas del COUNT).
-            "planesVencidosMes": planes_vencidos_mes,
+            "cancelacionesDetalle": cancelaciones_detalle,
+            # Compatibilidad: la clave vieja se conserva VACÍA para un cliente
+            # viejo que aún la lea; el detalle real vive en `cancelacionesDetalle`.
+            "planesVencidosMes": [],
             "retencion": retencion,  # None si la base no alcanza el minimo
             "tieneDatosRetencion": retencion is not None,
             # Transparencia: base usada y umbral, para explicar el "sin dato".

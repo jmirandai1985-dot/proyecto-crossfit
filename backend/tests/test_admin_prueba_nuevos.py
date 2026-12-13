@@ -199,8 +199,11 @@ def test_d1_el_listado_usa_los_bordes_de_mes_de_reportes():
 def test_d2_el_kpi_del_panel_cuenta_lo_mismo():
     reportes = _fuente("backend/app/api/v1/reportes.py")
     assert "nuevosAlumnosMes" in reportes
-    assert "SELECT COUNT(*) FROM usuarios" in reportes
-    assert "created_at >= :inicio" in reportes
+    # Decisión 2026-12: el conteo ya NO se reescribe en Reportes; usa la función
+    # compartida de "alumno nuevo" (rol alumno, no es_prueba, día chileno).
+    assert "alumnos_nuevos_svc.contar_alumnos_nuevos(" in reportes
+    assert "SELECT COUNT(*) FROM usuarios" not in reportes
+    assert "u.created_at >= :inicio" not in reportes
 
 
 # ── E. La asistencia de la prueba (y el banner del escritorio intacto) ────────

@@ -292,9 +292,10 @@ def test_el_endpoint_hace_a_lo_mas_24_consultas(db_test):
     # + 1 de la migración 066 (`metricas.reservas_sin_tope`: el conteo de las
     # disciplinas de acceso libre, que NO entra al denominador de ocupación)
     # + 2 del presupuesto ampliado por decisión del 2026-11-26 (sin optimizar el
-    # endpoint ahora). El detalle de "Planes Vencidos" no sumó: reemplazó al COUNT de
-    # `cancelacionesMes` (mismo WHERE). Si la base no alcanza el mínimo de
-    # retención, `retencion_cohorte` corta antes y son menos: el tope sigue en 24.
+    # endpoint ahora). El detalle de "Cancelaciones" no sumó consultas: reemplazó
+    # a la lista de "Planes Vencidos" (ahora usa `listar_cancelaciones`). Si la
+    # base no alcanza el mínimo de retención, `retencion_cohorte` corta antes y
+    # son menos: el tope sigue en 24.
     assert len(consultas) <= 24, (
         f"El endpoint ejecutó {len(consultas)} consultas (máximo 24).\n"
         + "\n\n".join(consultas)
@@ -406,6 +407,14 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
 
 
 def test_los_tres_bloques_devuelven_exactamente_lo_mismo_que_antes(db_test):
+    """Paridad de los helpers optimizados contra su implementación anterior.
+
+    OJO: `historicoMembresias` cambió de DEFINICIÓN por decisión de negocio
+    (2026-12): ahora sólo cuenta MEMBRESÍAS PAGADAS de alumnos reales (plan con
+    `precio_clp > 0`, sin cuentas de prueba y sin planes de prueba por nombre).
+    El contraste se hace contra esa definición, no contra el COUNT de todas las
+    suscripciones (que incluía las gratuitas de clase de prueba).
+    """
     reportes = _reportes()
     tenant_id = _tenant_con_clases(db_test)
 
@@ -420,7 +429,7 @@ def test_los_tres_bloques_devuelven_exactamente_lo_mismo_que_antes(db_test):
     assert datos["ocupacionPorDisciplina"] == _legacy_ocupacion(
         db_test, tenant_id, inicio, fin)
 
-    # 2. Membresías: 6 COUNT por mes (el código anterior).
+    # 2. Membresías PAGADAS: 6 COUNT por mes con la definición nueva.
     from sqlalchemy import text
 
     from app.utils.santiago import hoy_santiago
@@ -429,10 +438,19 @@ def test_los_tres_bloques_devuelven_exactamente_lo_mismo_que_antes(db_test):
     for i in range(5, -1, -1):
         ini, fin_mes = reportes._inicio_fin_mes(-i)
         cantidad = db_test.execute(text("""
-            SELECT COUNT(*) FROM suscripciones
-            WHERE tenant_id = :tid
-              AND fecha_inicio >= :ini
-              AND fecha_inicio <= :fin
+            SELECT COUNT(*) FROM suscripciones s
+            JOIN usuarios u ON u.id = s.usuario_id
+            JOIN planes p ON p.id = s.plan_id
+            WHERE s.tenant_id = :tid
+              AND u.tenant_id = :tid
+              AND p.tenant_id = :tid
+              AND u.rol = 'alumno' AND NOT u.es_prueba
+              AND p.precio_clp IS NOT NULL AND p.precio_clp > 0
+              AND LOWER(p.nombre) NOT LIKE '%prueba%'
+              AND LOWER(p.nombre) NOT LIKE '%test%'
+              AND LOWER(p.nombre) NOT LIKE '%trial%'
+              AND s.fecha_inicio >= :ini
+              AND s.fecha_inicio <= :fin
         """), {"tid": tenant_id, "ini": ini, "fin": fin_mes}).scalar() or 0
         esperado_membresias.append({
             "mes": f"{reportes.MESES[ini.month - 1]} {ini.year}",

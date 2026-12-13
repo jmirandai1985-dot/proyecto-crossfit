@@ -81,7 +81,11 @@ const SECCION_IDS = {
     movimientos: 'detalle-movimientos',
     disciplinas: 'resumen-disciplinas',
     coaches: 'clases-coach',
-    vencidos: 'planes-vencidos',
+    // "Cancelaciones" reemplaza a la vieja tarjeta "Planes Vencidos". Se
+    // conserva la clave `vencidos` para que un enlace viejo con
+    // `?seccion=vencidos` siga aterrizando en el detalle correcto.
+    cancelaciones: 'cancelaciones-mes',
+    vencidos: 'cancelaciones-mes',
 };
 
 const Reportes = () => {
@@ -206,8 +210,10 @@ const Reportes = () => {
     // `null` con cero altas comerciales: la tarjeta muestra "sin altas", no 0.
     const planTop = rankingPlanes[0] || null;
     const totalAltasRanking = rankingPlanes.reduce((acc, p) => acc + (p.altas || 0), 0);
-    // Detalle de la tarjeta "Planes Vencidos (Mes)" (mismas filas del COUNT).
-    const planesVencidos = reportData?.planesVencidosMes || [];
+    // Detalle de la tarjeta "Cancelaciones (mes)": mismas filas que el COUNT
+    // `cancelacionesMes` y que el desglose de KPIs (`/kpis/desglose/cancelaciones`).
+    // Cada fila: { fecha, alumno, disciplina }.
+    const cancelacionesDetalle = reportData?.cancelacionesDetalle || [];
 
     // ── Membresías del mes: filtro y orden EN MEMORIA ────────────────────────
     // `/reportes/` ya manda TODAS las suscripciones del mes (`suscripcionesMes`, 263
@@ -392,7 +398,7 @@ const Reportes = () => {
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium">Clases Impartidas</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.clasesImpartidas || 0}</p>
-                                <p className="text-xs text-zinc-400 mt-2">Este mes — Clic para ver por coach</p>
+                                <p className="text-xs text-zinc-400 mt-2">Clases ya realizadas este mes — Clic para ver por coach</p>
                             </div>
                             <span className="text-2xl">📅</span>
                         </div>
@@ -473,7 +479,7 @@ const Reportes = () => {
                     </div>
                 </div>
 
-                {/* Nuevos Alumnos / Planes Vencidos / MRR / Plan más vendido */}
+                {/* Nuevos Alumnos / Cancelaciones / MRR / Ventas Bazar y Retención */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     <button type="button"
                         onClick={() => navigate('/admin/alumnos-prueba')}
@@ -485,14 +491,13 @@ const Reportes = () => {
                         <span className="text-2xl">✨</span>
                     </button>
                     <button type="button"
-                        onClick={() => irASeccion('vencidos')}
-                        title="Ver los planes vencidos de este mes"
+                        onClick={() => irASeccion('cancelaciones')}
+                        title="Ver las cancelaciones del mes"
                         className="w-full rounded-lg bg-zinc-900 p-4 text-left shadow border-l-4 border-red-500 transition hover:shadow-md hover:border-red-400 cursor-pointer">
                         <p className="text-zinc-400 text-sm font-medium"
-                            title="Suscripciones con estado=vencido cuya fecha_expiracion cayo en este mes. NO son cancelaciones explicitas: ese estado no existe en la base.">Planes Vencidos (Mes)</p>
+                            title="Reservas canceladas de clases ya realizadas este mes, de alumnos reales (sin cuentas de prueba). Misma definición y desglose que KPIs.">Cancelaciones (mes)</p>
                         <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.cancelacionesMes || 0}</p>
                         <p className="text-[11px] text-zinc-500 mt-2">Clic para ver el detalle</p>
-                        <span className="text-2xl">📉</span>
                     </button>
                     <button type="button"
                         onClick={() => navigate('/admin/planes')}
@@ -574,24 +579,25 @@ const Reportes = () => {
                     </button>
                 </div>
 
-                {/* Detalle de Planes Vencidos (Mes): respalda la tarjeta del mismo
-                    nombre. Mismas filas que el COUNT `cancelacionesMes`. */}
-                <div id="planes-vencidos"
-                    className={`bg-zinc-900 rounded-lg shadow overflow-hidden${seccionActiva === 'vencidos' ? ' ring-2 ring-red-500/60' : ''}`}>
+                {/* Detalle de Cancelaciones (mes): respalda la tarjeta del mismo
+                    nombre. Mismas filas que el COUNT `cancelacionesMes` y que el
+                    desglose de KPIs (`/kpis/desglose/cancelaciones`). */}
+                <div id="cancelaciones-mes"
+                    className={`bg-zinc-900 rounded-lg shadow overflow-hidden${seccionActiva === 'cancelaciones' || seccionActiva === 'vencidos' ? ' ring-2 ring-red-500/60' : ''}`}>
                     <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
                         <div>
-                            <h2 className="text-lg font-bold text-zinc-100">📉 Planes vencidos del mes</h2>
+                            <h2 className="text-lg font-bold text-zinc-100">Cancelaciones del mes</h2>
                             <p className="text-xs text-zinc-500 mt-0.5">
-                                Suscripciones con estado vencido y fecha de expiración dentro del mes
+                                Reservas canceladas de clases ya realizadas, de alumnos reales (sin cuentas de prueba)
                             </p>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-zinc-400">
-                            {planesVencidos.length} vencimiento{planesVencidos.length === 1 ? '' : 's'}
+                            {cancelacionesDetalle.length} cancelación{cancelacionesDetalle.length === 1 ? '' : 'es'}
                         </span>
                     </div>
-                    {planesVencidos.length === 0 ? (
+                    {cancelacionesDetalle.length === 0 ? (
                         <p className="px-6 py-8 text-center text-sm text-zinc-500">
-                            No hay planes vencidos este mes.
+                            No hay cancelaciones este mes.
                         </p>
                     ) : (
                         <div className="overflow-x-auto">
@@ -599,22 +605,17 @@ const Reportes = () => {
                                 <thead className="bg-zinc-800 text-zinc-300">
                                     <tr>
                                         <th className="px-6 py-3 text-left text-sm font-medium">Alumno</th>
-                                        <th className="px-6 py-3 text-left text-sm font-medium">Plan</th>
-                                        <th className="px-6 py-3 text-left text-sm font-medium">Precio</th>
-                                        <th className="px-6 py-3 text-left text-sm font-medium">Venció</th>
+                                        <th className="px-6 py-3 text-left text-sm font-medium">Disciplina</th>
+                                        <th className="px-6 py-3 text-left text-sm font-medium">Fecha</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-800">
-                                    {planesVencidos.map((p, index) => (
-                                        <tr key={`${p.alumno_nombre}-${p.plan_nombre}-${p.fecha_expiracion}-${index}`}
+                                    {cancelacionesDetalle.map((c, index) => (
+                                        <tr key={`${c.alumno}-${c.disciplina}-${c.fecha}-${index}`}
                                             className={index % 2 === 0 ? 'bg-zinc-900' : 'bg-zinc-800/50'}>
-                                            <td className="px-6 py-3">
-                                                <p className="text-sm font-medium text-zinc-100">{p.alumno_nombre}</p>
-                                                <p className="text-xs text-zinc-500">{p.correo}</p>
-                                            </td>
-                                            <td className="px-6 py-3 text-sm text-zinc-300">{p.plan_nombre || '—'}</td>
-                                            <td className="px-6 py-3 text-sm text-zinc-300">{formatCLP(p.precio_clp || 0)}</td>
-                                            <td className="px-6 py-3 text-sm text-zinc-300">{p.fecha_expiracion || '—'}</td>
+                                            <td className="px-6 py-3 text-sm font-medium text-zinc-100">{c.alumno || '—'}</td>
+                                            <td className="px-6 py-3 text-sm text-zinc-300">{c.disciplina || '—'}</td>
+                                            <td className="px-6 py-3 text-sm text-zinc-300">{c.fecha || '—'}</td>
                                         </tr>
                                     ))}
                                 </tbody>
@@ -629,7 +630,7 @@ const Reportes = () => {
                         <div>
                             <h2 className="text-lg font-bold text-zinc-100">🏆 Ranking de planes del mes</h2>
                             <p className="text-xs text-zinc-500 mt-0.5">
-                                Altas de planes comerciales (precio &gt; 0) este mes
+                                Altas de membresías pagadas del mes (sin cuentas de prueba ni planes de prueba)
                             </p>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-zinc-400">
@@ -685,12 +686,12 @@ const Reportes = () => {
                         <div>
                             <h2 className="text-lg font-bold text-zinc-100">📦 Membresías del mes</h2>
                             <p className="text-xs text-zinc-500 mt-0.5">
-                                Cada suscripción iniciada este mes, con su alumno, plan y fecha
+                                Membresías pagadas del mes (sin cuentas de prueba), con su alumno, plan y fecha
                             </p>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-zinc-400"
                             data-testid="membresias-contador">
-                            {totalMembresiasMes} suscripción{totalMembresiasMes === 1 ? '' : 'es'}
+                            {totalMembresiasMes} membresía{totalMembresiasMes === 1 ? '' : 's'}
                             {membresiasVisibles.length !== totalMembresiasMes
                                 && ` · ${membresiasVisibles.length} con los filtros`}
                         </span>
@@ -731,7 +732,7 @@ const Reportes = () => {
                     </div>
                     {totalMembresiasMes === 0 ? (
                         <p className="px-6 py-8 text-center text-sm text-zinc-500">
-                            No hay membresías vendidas este mes.
+                            No hay membresías pagadas este mes.
                         </p>
                     ) : membresiasVisibles.length === 0 ? (
                         <div className="px-6 py-8 text-center text-sm text-zinc-500"
@@ -826,6 +827,9 @@ const Reportes = () => {
                         className={`bg-zinc-900 rounded-lg shadow overflow-hidden${seccionActiva === 'coaches' ? ' ring-2 ring-purple-500/60' : ''}`}>
                         <div className="px-6 py-4 border-b border-zinc-800">
                             <h2 className="text-lg font-bold text-zinc-100">👨‍🏫 Clases por Coach (Mes)</h2>
+                            <p className="text-xs text-zinc-500 mt-0.5">
+                                Solo clases ya realizadas este mes (misma definición que Clases Impartidas)
+                            </p>
                         </div>
                         <div className="p-6">
                             {(reportData?.clasesPorCoach || []).length > 0 ? (

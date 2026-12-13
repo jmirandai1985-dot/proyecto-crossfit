@@ -51,6 +51,10 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
 from app.models.usuario import Usuario
 from app.services.clases_service import sql_clase_realizada
+# "Plan de prueba" y "membresía comercial": UNA sola definición compartida con
+# Reportes (`metricas_service`). Antes cada módulo tenía su copia de la lista.
+from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
+                                           es_plan_de_prueba)
 from app.services.pagos_del_dia import (
     CONCEPTO_BAZAR,
     CONCEPTO_MEMBRESIA,
@@ -76,22 +80,10 @@ ESTADO_APROBADO = "aprobado"
 MAX_PAGOS_MES = 2000
 
 # ── Planes que NO son membresías ────────────────────────────────────────────
-# El plan de prueba (gratis o con un precio simbólico, p. ej. $1.500) es una
-# CLASE de prueba: no es una venta recurrente y no puede inflar el MRR ni el
-# ranking de membresías. No hay un flag dedicado en `planes` (`es_comercial`
-# sigue en True para "Prueba" y `primera_clase_tomada` no se usa), así que la
-# marca disponible es el NOMBRE. Se excluye cualquier plan cuyo nombre contenga
-# "prueba", "test" o "trial" (sin distinguir mayúsculas).
-FRAGMENTOS_PLAN_PRUEBA = ("prueba", "test", "trial")
-
-
-def es_plan_de_prueba(nombre) -> bool:
-    """¿El nombre del plan corresponde a una clase de prueba (no a una membresía)?
-
-    Se usa en el ranking y en el MRR, tanto en SQL como al agregar en Python.
-    """
-    texto = str(nombre or "").strip().lower()
-    return any(fragmento in texto for fragmento in FRAGMENTOS_PLAN_PRUEBA)
+# La lista y el predicado de "plan de prueba" viven en `metricas_service` (única
+# fuente, compartida con Reportes): acá sólo se usa para el ranking y el MRR.
+# `FRAGMENTOS_PLAN_PRUEBA` y `es_plan_de_prueba` se importan arriba y se
+# reexportan para los consumidores que ya los usaban desde este módulo.
 
 
 def _no_es_plan_prueba(columna):

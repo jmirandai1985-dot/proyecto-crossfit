@@ -94,6 +94,70 @@ def sql_transaccion_real(alias_tx: str = "t") -> str:
     )
 
 
+# ── Membresía PAGADA de un alumno real (definición única) ────────────────────
+# Un plan de prueba (gratis o con precio simbólico, p. ej. $1.500) NO es una
+# membresía: no es una venta recurrente. No hay un flag dedicado en `planes`
+# (`es_comercial` sigue en True para "Prueba"), así que la marca disponible es el
+# NOMBRE. Misma lista que usa el Dashboard (`dashboard_admin`, que la importa de
+# acá): el ranking de "Membresías del mes" y Reportes no pueden divergir.
+FRAGMENTOS_PLAN_PRUEBA = ("prueba", "test", "trial")
+
+
+def es_plan_de_prueba(nombre) -> bool:
+    """¿El nombre del plan corresponde a una clase de prueba (no a una membresía)?"""
+    texto = str(nombre or "").strip().lower()
+    return any(fragmento in texto for fragmento in FRAGMENTOS_PLAN_PRUEBA)
+
+
+def sql_plan_no_prueba(alias_plan: str = "p") -> str:
+    """Predicado SQL: el nombre del plan NO contiene una marca de prueba.
+
+    `alias_plan` es una constante del código (p. ej. "p", "p2"), nunca texto de
+    un request.
+    """
+    return " AND ".join(
+        f"LOWER({alias_plan}.nombre) NOT LIKE '%{fragmento}%'"
+        for fragmento in FRAGMENTOS_PLAN_PRUEBA
+    )
+
+
+def es_membresia_comercial(precio_clp, es_prueba, rol, plan_nombre) -> bool:
+    """Regla LEGIBLE de "membresía pagada de un alumno real" (el espejo Python
+    de `sql_membresia_comercial`).
+
+    Queda fuera: un plan sin precio (clase de prueba gratis), una cuenta
+    `es_prueba`, un rol que no sea `alumno` y un plan de prueba por nombre.
+    """
+    try:
+        precio = int(precio_clp or 0)
+    except (TypeError, ValueError):
+        precio = 0
+    rol_normalizado = getattr(rol, "value", rol)
+    return (precio > 0
+            and es_prueba is not True
+            and rol_normalizado == "alumno"
+            and not es_plan_de_prueba(plan_nombre))
+
+
+def sql_membresia_comercial(alias_usuario: str = "u",
+                            alias_plan: str = "p") -> str:
+    """Predicado SQL de "la suscripción es una MEMBRESÍA PAGADA de un alumno real".
+
+    Se combina con el filtro de fechas (mes de Chile) y con `tenant_id` en cada
+    tabla que haga el llamador. Es el espejo de `es_membresia_comercial`.
+
+    ⚠️ Los alias se interpolan en el SQL: son constantes del código, nunca texto
+    de un request.
+    """
+    return (
+        f"{alias_usuario}.rol = 'alumno'"
+        f" AND {sql_usuario_real(alias_usuario)}"
+        f" AND {alias_plan}.precio_clp IS NOT NULL"
+        f" AND {alias_plan}.precio_clp > 0"
+        f" AND {sql_plan_no_prueba(alias_plan)}"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
 def _vigente_sql(param_fecha):
     """Predicado SQL (alias u = usuarios): alumno con suscripcion VIGENTE en la
     fecha del parametro indicado (:desde, :hasta, ...).
