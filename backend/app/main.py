@@ -221,7 +221,7 @@ async def debug_db_url():
     raise HTTPException(status_code=404, detail="Not found")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health_check():
     """Liveness puro: confirma que el PROCESO responde, sin tocar la BD.
 
