@@ -22,9 +22,15 @@ export const DESTINOS = {
     // a la pestaña que corresponde: los registros de alumno nuevo viven en `registros`.
     solicitud_registro: { path: '/admin/pendientes?tab=registros', label: 'Pendientes · Registros' },
     solicitud_prueba_clase: { path: '/admin/pendientes?tab=registros', label: 'Pendientes · Registros' },
-    // Premio de referidos (umbral alcanzado): la notificación `promo_referido` de
-    // `promociones_referidos_service` no tenía destino y la fila quedaba muerta.
-    promo_referido: { path: '/admin/pendientes?tab=premios', label: 'Pendientes · Premios' },
+    // Premio de referidos: los premios del invitador se aplican SOLOS al cerrar
+    // su ciclo (no hay nada que confirmar). El registro vive en Marketing ->
+    // Referidos, "Premios por ciclo". `promo_referido` es del motor viejo (su job
+    // está desprogramado): se conserva el destino por el historial ya enviado.
+    promo_referido: { path: '/admin/marketing?tab=referidos', label: 'Marketing · Premios por ciclo' },
+    // Premio POR CICLO del motor vigente (`tramos_referidos_service`): la campana
+    // avisa al admin cuando el premio YA se aplicó (o quedó guardado hasta que el
+    // alumno contrate un plan). Abre el registro de solo lectura.
+    tramo_referido: { path: '/admin/marketing?tab=referidos', label: 'Marketing · Premios por ciclo' },
     // Pago ONLINE de un plan (campana del admin, services/pagos.py): la tabla
     // de Notificaciones Enviadas también navega al listado de cobros del día.
     plan_pagado_online: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
@@ -64,6 +70,7 @@ export const ETIQUETAS = {
     // Premio de referidos (umbral alcanzado). Se listaba en la tabla con el slug crudo
     // porque faltaba acá y en DESTINOS.
     promo_referido: 'Premio de referidos',
+    tramo_referido: 'Premio por ciclo de referidos',
     plan_pagado_online: 'Pago online de plan',
     confirmacion_pedido: 'Confirmación de pedido (bazar)',
     pedido_nuevo: 'Pedido nuevo (bazar)',

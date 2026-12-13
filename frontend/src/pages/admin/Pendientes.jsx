@@ -9,7 +9,6 @@ import {
 import PanelSolicitudes from '../../components/pendientes/PanelSolicitudes';
 import PanelPedidos from '../../components/pendientes/PanelPedidos';
 import PanelRegistros from '../../components/pendientes/PanelRegistros';
-import PanelPremios from '../../components/pendientes/PanelPremios';
 
 /**
  * Pantalla unificada "Pendientes" del admin (Tanda 4).
@@ -19,8 +18,13 @@ import PanelPremios from '../../components/pendientes/PanelPremios';
  *   · `/admin/pedidos`            → pedidos del Bazar sin validar
  *   · Configuración → Referidos   → premios por umbral de referidos
  * El admin tenía que acordarse de mirar las tres, y los badges de cada pantalla
- * contaban cosas distintas. Acá hay UNA pantalla con cuatro pestañas y UN endpoint
+ * contaban cosas distintas. Acá hay UNA pantalla con tres pestañas y UN endpoint
  * de contadores (`GET /admin/pendientes/resumen`).
+ *
+ * La pestaña de PREMIOS se eliminó: los premios de referidos del invitador se
+ * aplican solos al cerrar su ciclo (el admin no confirma nada). Su registro vive
+ * en Marketing → Referidos, y un `?tab=premios` viejo cae en la pestaña por
+ * defecto (`resolverTab`).
  *
  * Decisiones que importan:
  *   · Cada pestaña monta SÓLO su panel y ese panel pide SÓLO su endpoint: entrar a
@@ -141,7 +145,6 @@ const Pendientes = () => {
                     {tabActivo === 'solicitudes' && <PanelSolicitudes />}
                     {tabActivo === 'pedidos' && <PanelPedidos />}
                     {tabActivo === 'registros' && <PanelRegistros />}
-                    {tabActivo === 'premios' && <PanelPremios />}
                 </div>
             </div>
         </Layout>

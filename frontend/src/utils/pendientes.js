@@ -8,15 +8,19 @@
 // (registros + solicitudes en `/admin/alumnos-pendientes`, pedidos en
 // `/admin/pedidos`, premios en Configuración → Referidos). El admin tenía que
 // acordarse de cuál mirar y los badges no coincidían entre sí. Ahora hay UNA
-// pantalla con cuatro pestañas y UN endpoint de contadores
+// pantalla con tres pestañas y UN endpoint de contadores
 // (`GET /admin/pendientes/resumen`), que son las MISMAS tablas que alimentan las
 // listas: si el badge dijera 3 y la lista mostrara 2, nadie confiaría en el badge.
+//
+// La pestaña "Premios" se ELIMINÓ: los premios de referidos del invitador se
+// aplican SOLOS al cerrar su ciclo y el admin no confirma nada. Su registro vive
+// en Marketing → Referidos. Un `?tab=premios` viejo cae en la pestaña por
+// defecto (`resolverTab`), sin romper.
 
 // Orden de las pestañas = orden en que el admin las trabaja: primero lo que el
 // alumno está esperando para ENTRAR (su comprobante de plan), después lo que
-// espera para llevarse algo (Bazar), después el alta de alumnos y al final el
-// premio de referidos (que no bloquea a nadie). `cola` es el nombre del contador
-// en el resumen; `key` es el valor de `?tab=`.
+// espera para llevarse algo (Bazar) y al final el alta de alumnos. `cola` es el
+// nombre del contador en el resumen; `key` es el valor de `?tab=`.
 export const TABS_PENDIENTES = [
     {
         key: 'solicitudes', cola: 'solicitudes', icono: '🧾', label: 'Solicitudes',
@@ -30,16 +34,12 @@ export const TABS_PENDIENTES = [
         key: 'registros', cola: 'registros', icono: '📝', label: 'Registros',
         descripcion: 'Alumnos nuevos que se registraron solos y esperan activación',
     },
-    {
-        key: 'premios', cola: 'premios', icono: '🎁', label: 'Premios',
-        descripcion: 'Alumnos que alcanzaron el umbral de una promoción de referidos',
-    },
 ];
 
-// Los cuatro contadores + `total`. En cero, SIN red: es el valor mientras carga
+// Los tres contadores + `total`. En cero, SIN red: es el valor mientras carga
 // la primera respuesta (un badge vacío es mejor que un badge con "...").
 export const CONTADORES_VACIOS = {
-    solicitudes: 0, pedidos: 0, registros: 0, premios: 0, total: 0,
+    solicitudes: 0, pedidos: 0, registros: 0, total: 0,
 };
 
 // ── Lectura defensiva del resumen ────────────────────────────────────────────
@@ -106,7 +106,8 @@ const COLA_A_TAB = {
     solicitudes: 'solicitudes',
     registros: 'registros',
     pedidos: 'pedidos',
-    premios: 'premios',
+    // `premios` ya no es una pestaña: la cola de confirmación se eliminó (los
+    // premios se aplican solos). El fallback de abajo la manda a 'solicitudes'.
 };
 
 export function mapearColaLegacy(cola) {

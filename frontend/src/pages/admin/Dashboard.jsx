@@ -351,7 +351,6 @@ const AdminDashboard = () => {
         { clave: 'registros', label: 'registro', plural: 'registros' },
         { clave: 'solicitudes', label: 'solicitud de plan', plural: 'solicitudes de plan' },
         { clave: 'pedidos', label: 'pedido', plural: 'pedidos' },
-        { clave: 'premios', label: 'premio', plural: 'premios' },
     ].map(({ clave, label, plural }) => ({
         clave,
         texto: `${resumen[clave]} ${resumen[clave] === 1 ? label : plural}`,

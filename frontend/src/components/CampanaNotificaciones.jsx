@@ -61,6 +61,9 @@ const ETIQUETAS_TIPO = {
     plan_pagado_online: 'Pago online de plan',
     // Alta de alumno por autoservicio (alumnos.py -> admins del box).
     alumno_nuevo: 'Alumno nuevo',
+    // Premio por ciclo de referidos (services/tramos_referidos_service.py): la
+    // campana avisa al admin al cerrar el ciclo del alumno.
+    tramo_referido: 'Premio por ciclo de referidos',
     // Cobertura de emergencia: un coach cubrió una clase que no era suya
     // (core/dependencies.py -> admins del box).
     emergencia: 'Cobertura de emergencia',
@@ -107,6 +110,9 @@ const DESTINOS_TIPO = {
     suscripcion_pausada: '/alumno/solicitar-plan',
     // Alta de alumno: los que se registraron solos esperan activación en Registros.
     alumno_nuevo: '/admin/pendientes?tab=registros',
+    // Premio por ciclo de referidos (services/tramos_referidos_service.py): la
+    // campana avisa al admin cuando el premio ya se aplicó (o quedó guardado).
+    tramo_referido: '/admin/marketing?tab=referidos',
     // Cobertura de emergencia: la grilla de Supervisión (marca "emergencia").
     emergencia: '/admin/supervision-clases',
     // Datos bancarios del box: la pantalla que los edita (sólo admin).
@@ -139,6 +145,7 @@ const ROLES_POR_TIPO = {
     susc_cancelada: ['alumno'],
     suscripcion_pausada: ['alumno'],
     alumno_nuevo: ['administrador', 'admin'],
+    tramo_referido: ['administrador', 'admin'],
     emergencia: ['administrador', 'admin'],
     config_bancaria: ['administrador', 'admin'],
     clase_asignada: ['coach'],
