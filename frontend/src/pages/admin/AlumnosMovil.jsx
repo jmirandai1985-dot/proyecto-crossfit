@@ -31,7 +31,7 @@ import './alumnosMovil.css';
  */
 const AlumnosMovil = ({
     alumnos, suscripciones, planes,
-    onVoucher, onVerFicha, onEditar, onEliminar,
+    onVoucher, onVerFicha, onEditar, onEliminar, puedeDarDeBaja,
 }) => {
     const [abierta, setAbierta] = useState(null);
 
@@ -132,12 +132,14 @@ const AlumnosMovil = ({
                                         data-testid={`btn-editar-movil-${alumno.id}`}>
                                         <Pencil aria-hidden="true" /> Editar
                                     </button>
-                                    <button type="button" className="ub-alu-btn eliminar"
-                                        onClick={() => onEliminar(alumno)}
-                                        aria-label={`Eliminar a ${resumen.nombre}`}
-                                        data-testid={`btn-eliminar-movil-${alumno.id}`}>
-                                        <Trash2 aria-hidden="true" /> Eliminar
-                                    </button>
+                                    {(!puedeDarDeBaja || puedeDarDeBaja(alumno)) && (
+                                        <button type="button" className="ub-alu-btn eliminar"
+                                            onClick={() => onEliminar(alumno)}
+                                            aria-label={`Dar de baja a ${resumen.nombre}`}
+                                            data-testid={`btn-eliminar-movil-${alumno.id}`}>
+                                            <Trash2 aria-hidden="true" /> Dar de baja
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         )}

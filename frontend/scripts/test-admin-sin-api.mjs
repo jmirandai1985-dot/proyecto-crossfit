@@ -82,15 +82,14 @@ const queries = leer('../src/hooks/queries.js');
 for (const hook of [
     'useStatsDashboard', 'useTransaccionesFinanzas', 'useCrearTransaccionFinanzas',
     'useDescargarReporteVentas', 'useGuardarUsuario', 'useEliminarProducto',
-    // A5.1: el padrón de alumnos y el comprobante de pago.
-    'useAlumnosPaginados', 'useSuscripcionesActivas', 'useSuscripcionesAlumno',
-    'useBeneficiosAlumno', 'useCrearSuscripcion',
+    // A5.1: el padrón de alumnos.
+    'useAlumnosPaginados', 'useSuscripcionesActivas',
 ]) {
     ok(new RegExp(`export function ${hook}\\b`).test(queries), `queries.js exporta ${hook}`);
 }
 ok(/transaccionesFinanzas:/.test(queries), 'queries.js declara la clave transaccionesFinanzas');
 for (const clave of [
-    'alumnosPaginados:', 'suscripcionesActivas:', 'suscripcionesAlumno:', 'beneficiosAlumno:',
+    'alumnosPaginados:', 'suscripcionesActivas:',
 ]) {
     ok(new RegExp(clave).test(queries), `queries.js declara la clave ${clave.replace(':', '')}`);
 }

@@ -135,7 +135,7 @@ const ACCIONES_MOVIL = [
     { label: 'Voucher', testid: 'btn-voucher-movil-' },
     { label: 'Ver ficha', testid: 'btn-ficha-movil-' },
     { label: 'Editar', testid: 'btn-editar-movil-' },
-    { label: 'Eliminar', testid: 'btn-eliminar-movil-' },
+    { label: 'Dar de baja', testid: 'btn-eliminar-movil-' },
 ];
 for (const accion of ACCIONES_MOVIL) {
     ok(new RegExp(`/>\\s*${accion.label}\\s*</`).test(jsx), `la tarjeta ofrece la acción "${accion.label}" (igual que la tabla)`);
@@ -194,11 +194,13 @@ for (const clave of new Set([...jsx.matchAll(/detalle\.(\w+)/g)].map((m) => m[1]
 // renombrada se vería recién al tocar una acción).
 for (const prop of [
     'alumnos', 'suscripciones', 'planes',
-    'onVoucher', 'onVerFicha', 'onEditar', 'onEliminar',
+    'onVoucher', 'onVerFicha', 'onEditar', 'onEliminar', 'puedeDarDeBaja',
 ]) {
     ok(jsx.includes(prop), `el componente declara la prop ${prop}`);
     ok(pagina.includes(`${prop}=`), `la pantalla pasa ${prop}`);
 }
+// La baja no se ofrece para un admin ni para la fila del propio usuario logueado.
+ok(jsx.includes('puedeDarDeBaja(alumno)'), 'la tarjeta consulta si la baja está permitida');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);

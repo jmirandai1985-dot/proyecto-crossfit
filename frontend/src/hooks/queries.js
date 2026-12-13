@@ -260,9 +260,9 @@ export const claves = {
     // `usuario_id`, no el nombre). Cuelga de `['usuarios']`, igual que el padrón.
     alumnosRecurrente: ['usuarios', 'alumnos', 'recurrente'],
     // Suscripciones ACTIVAS del box (`GET /suscripciones?estado=activo`): de acá salen
-    // la columna "Plan Activo", los créditos de cada fila y el "¿ya tiene plan?" del
-    // comprobante. Familia propia `['suscripciones']` (distinta de `['membresia']`,
-    // que es la puerta del propio alumno).
+    // la columna "Plan Activo" y los créditos de cada fila. Familia propia
+    // `['suscripciones']` (distinta de `['membresia']`, que es la puerta del propio
+    // alumno).
     suscripcionesActivas: ['suscripciones', 'activas'],
     // Suscripciones CON COBRO AUTOMÁTICO del box
     // (`GET /suscripciones?recurrente=true`): alimenta la pestaña "Pago recurrente".
@@ -272,11 +272,6 @@ export const claves = {
     // periodo) y sigue siendo recurrente. La invalidación por prefijo
     // `['suscripciones']` (cancelar, editar, alta) la refresca igual.
     suscripcionesRecurrentes: ['suscripciones', 'recurrentes'],
-    // Las de UN alumno: la consulta que hace el comprobante al abrirse.
-    suscripcionesAlumno: (usuarioId) => ['suscripciones', 'alumno', usuarioId],
-    // Descuento vigente del alumno y precio final de cada plan (lo calcula el backend).
-    // Cuelga de `['beneficios']`, la familia que ya usa `useMisBeneficios`.
-    beneficiosAlumno: (alumnoId, planIds) => ['beneficios', 'alumno', alumnoId, planIds],
     // ── Suspensión de plan (supervisión y suspensión por salud, ambas del admin) ──
     // FAMILIA del listado y del resumen de la pantalla Suspensiones: es el prefijo que
     // se invalida cuando se crea o se cancela una suspensión por salud (la fila nueva
@@ -2759,59 +2754,6 @@ export function useSuscripcionesRecurrentes() {
     });
 }
 
-// Suscripciones de UN alumno: alimenta el aviso "ya tiene un plan vigente" del
-// comprobante, que se consulta al ABRIR el modal (una suscripción pudo crearse desde la
-// app mientras el admin miraba otra pantalla). Por eso SIN `staleTime`: cada apertura
-// vuelve a preguntar, y el modal se desmonta al cerrarse.
-export function useSuscripcionesAlumno(usuarioId) {
-    return useQuery({
-        queryKey: claves.suscripcionesAlumno(usuarioId),
-        queryFn: async () => (await api.get('/api/v1/suscripciones', {
-            params: { usuario_id: usuarioId, estado: 'activo' },
-        })).data || [],
-        staleTime: 0,
-        enabled: Boolean(usuarioId),
-    });
-}
-
-// Beneficios del alumno (`GET /beneficios/alumno/{id}?plan_ids=`): el descuento vigente
-// y el precio final de cada plan, calculados por el BACKEND. El comprobante los usa para
-// avisar antes de asignar y para precargar lo que hay que cobrar.
-// Sin alumno o sin planes en el catálogo la consulta no sale (el modal simplemente no
-// muestra el aviso: no se cae la aprobación).
-export function useBeneficiosAlumno(alumnoId, planIds) {
-    return useQuery({
-        queryKey: claves.beneficiosAlumno(alumnoId, planIds),
-        queryFn: async () => (await api.get(`/api/v1/beneficios/alumno/${alumnoId}`, {
-            params: { plan_ids: planIds },
-        })).data || null,
-        // El descuento no cambia mientras el admin elige el plan (igual que `useMisBeneficios`).
-        staleTime: 300_000,
-        enabled: Boolean(alumnoId && planIds),
-    });
-}
-
-// Aprobación de un comprobante: crea la suscripción del alumno. El payload lo arma la
-// pantalla tal cual lo mandaba antes (inicio/expiracion con `sumarDiasInstante`).
-// Invalida la lista de activas (el padrón pasa a mostrar el plan nuevo al instante:
-// antes esa columna quedaba vieja hasta recargar), `['membresia']` (los créditos de esa
-// puerta) y `['reportes']` (un plan nuevo mueve el MRR y el ingreso del reporte, que son
-// las tarjetas del Dashboard: mismo criterio que `useCrearTransaccionFinanzas`).
-// NO invalida `['suscripciones','alumno',…]` a propósito: el aviso de "plan vigente" es
-// la foto del momento en que se abrió el comprobante; refrescarlo en medio de la
-// aprobación haría parpadear el aviso justo antes de cerrarse solo.
-export function useCrearSuscripcion() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (payload) => api.post('/api/v1/suscripciones', payload).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: claves.suscripcionesActivas });
-            qc.invalidateQueries({ queryKey: ['membresia'] });
-            qc.invalidateQueries({ queryKey: ['reportes'] });
-        },
-    });
-}
-
 // "Cargar plan existente": da de alta un plan que el alumno YA tenia en BoxMagic
 // (la plata ya se cobro alla). NO registra ningun cobro ni ingreso. Solo funciona
 // si el alumno NO tiene un plan vigente (el backend responde 409 si lo tiene).
@@ -2832,28 +2774,6 @@ export function useCargarPlanExistente() {
             qc.invalidateQueries({ queryKey: claves.membresia });
             qc.invalidateQueries({ queryKey: ['reportes'] });
             qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
-        },
-    });
-}
-
-// Edición manual de una suscripción EXISTENTE (plan / vencimiento / créditos).
-// `PUT /suscripciones/{id}`: el backend saca el tenant del token y sólo toca los
-// campos que vengan. `id` va fuera del payload para que la pantalla pueda mandar
-// el resto tal cual lo arma el formulario.
-// Invalida el prefijo `['suscripciones']` COMPLETO (a diferencia del alta): la fila
-// editada puede ser la que alimenta "Plan Activo" del padrón, el aviso de plan
-// vigente del comprobante y la puerta de créditos del alumno (`['membresia']`), y
-// las tres tienen que ver el valor nuevo de una vez. `['reportes']` porque el
-// vencimiento mueve las tarjetas de renovación del Dashboard.
-export function useEditarSuscripcion() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: ({ id, ...payload }) =>
-            api.put(`/api/v1/suscripciones/${id}`, payload).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['suscripciones'] });
-            qc.invalidateQueries({ queryKey: ['membresia'] });
-            qc.invalidateQueries({ queryKey: ['reportes'] });
         },
     });
 }

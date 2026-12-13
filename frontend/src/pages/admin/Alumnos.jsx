@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 // Ficha unificada del alumno (11 pestañas, buscador rápido, arriba de la tabla): es el
 // ÚNICO punto de entrada a la ficha desde el padrón. El modal `AlumnoFichaModal` quedó
 // sólo para Fidelización.
@@ -14,22 +14,23 @@ import AlumnosMovil from './AlumnosMovil';
 // alumno conserva su acceso). Vive en su propio componente para no seguir inflando
 // esta pantalla.
 import PagoRecurrentePanel from '../../components/PagoRecurrentePanel';
-import { fmtFechaChile, sumarDiasInstante, toChileFechaStr } from '../../utils/fecha';
+import ModalMotivoRechazo from '../../components/pendientes/ModalMotivoRechazo';
+import { fmtFechaChile } from '../../utils/fecha';
 // El comprobante del alumno se pide al endpoint AUTENTICADO (blob): /static/uploads/...
 // se sirve sin token, así que no se puede abrir por URL pública.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 import {
-    SIN_DATOS, useAlumnosPaginados, useBeneficiosAlumno, useCrearSuscripcion,
-    useDesactivarUsuario, useEditarSuscripcion, useGuardarUsuario, usePlanesActivos,
-    useSolicitudesPlanAlumno, useSuscripcionesActivas, useSuscripcionesAlumno,
+    SIN_DATOS, useAlumnosPaginados, useAprobarSolicitud, useDesactivarUsuario,
+    useGuardarUsuario, usePlanesActivos, useRechazarSolicitud,
+    useSolicitudesPlanAlumno, useSuscripcionesActivas,
 } from '../../hooks/queries';
 // Las reglas del padrón (¿la suscripción está vigente HOY?, badge del estado, params del
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
-    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan, paginaFueraDeRango,
-    paginaValida, rangoMostrado, solicitudConComprobante, suscripcionDeAlumno,
-    suscripcionVigente,
+    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan,
+    paginaFueraDeRango, paginaValida, rangoMostrado, solicitudConComprobante,
+    suscripcionDeAlumno,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
 import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
@@ -40,10 +41,6 @@ import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
 // servidor (no filtra la página actual en el cliente).
 const ESTADOS_PADRON = new Set(['activo', 'pendiente_activacion', 'rechazado', 'baja']);
 
-// Mensaje de éxito de la edición de suscripción. La clase (verde/rojo) se elige por
-// este texto: los errores llegan del backend (`detail`) y nunca coinciden.
-const MSG_EDICION_OK = 'Suscripción actualizada.';
-
 // Feedback de la BAJA (soft delete). El texto de error NO afirma que falló: la baja
 // se commitea antes de la auditoría, así que un 500 puede llegar con la baja YA
 // aplicada (ver `handleDelete`).
@@ -51,7 +48,7 @@ const MSG_BAJA_OK = 'Alumno dado de baja';
 const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
 
 // Pestañas superiores de la pantalla. La baja de un alumno NO tiene pestaña propia:
-// se hace desde "Alumnos" → Eliminar. (La pestaña "Dar de baja alumno" era un
+// se hace desde "Alumnos" → Dar de baja. (La pestaña "Dar de baja alumno" era un
 // placeholder vacío y se retiró.)
 const PESTANAS_TODAS = [
     { id: 'alumnos', texto: 'Alumnos' },
@@ -64,7 +61,7 @@ const PESTANAS = PESTANAS_TODAS.filter(
 );
 
 const Alumnos = () => {
-    const { tenant_id } = useAuth();
+    const { tenant_id, usuario_id } = useAuth();
     // Refresco manual del padrón cuando la respuesta de la baja es dudosa (error).
     const qc = useQueryClient();
     const [searchTerm, setSearchTerm] = useState('');
@@ -81,26 +78,10 @@ const Alumnos = () => {
     const [showModal, setShowModal] = useState(false);
     const [showVoucherModal, setShowVoucherModal] = useState(false);
     const [selectedAlumnoVoucher, setSelectedAlumnoVoucher] = useState(null);
-    // Plan VIGENTE del alumno (si lo tiene) cuando se abre el comprobante: el
-    // modal lo muestra y exige confirmación antes de crear una SEGUNDA
-    // suscripción activa sobre la que ya tiene.
-    const [planVigenteAlumno, setPlanVigenteAlumno] = useState(null);
-    const [confirmarDuplicado, setConfirmarDuplicado] = useState(false);
-    const [planSeleccionado, setPlanSeleccionado] = useState('');
-    const [mensajeAprobacion, setMensajeAprobacion] = useState('');
-    // La "Aprobación manual" está PLEGADA por defecto cuando el alumno ya subió un
-    // comprobante pendiente: ese pago se aprueba en Admin → Pendientes, que activa el
-    // plan y avisa al alumno. A mano sólo queda para el pago que llegó por fuera de la
-    // app, así que el panel se abre con un clic explícito (`mostrarAprobacionManual`).
-    const [mostrarAprobacionManual, setMostrarAprobacionManual] = useState(false);
-    // ── Edición de la suscripción ACTIVA (se hace en el mismo modal del comprobante) ──
-    // "Aprobar Pago" CREA una suscripción; este panel EDITA la que el alumno ya tiene
-    // (plan / vencimiento / créditos) sin darla de baja y volver a crearla.
-    const [editandoSuscripcion, setEditandoSuscripcion] = useState(false);
-    const [formEdicion, setFormEdicion] = useState({
-        plan_id: '', fecha_expiracion: '', creditos_totales: '', creditos_disponibles: '',
-    });
-    const [mensajeEdicion, setMensajeEdicion] = useState('');
+    // Resultado de la última acción sobre el comprobante (aprobar o rechazar).
+    const [mensajeSolicitud, setMensajeSolicitud] = useState('');
+    // Ventana de motivo del rechazo: el MISMO componente de las colas de Pendientes.
+    const [rechazoAbierto, setRechazoAbierto] = useState(false);
     // Resultado de la última baja ("Alumno dado de baja" / "Revisa la lista…").
     const [mensajeBaja, setMensajeBaja] = useState('');
     // Pestaña activa: "alumnos" (el padrón de siempre) | "recurrente" | "baja".
@@ -113,8 +94,6 @@ const Alumnos = () => {
     // y el deep-link `?alumno_id=`.
     const [alumnoConsultaId, setAlumnoConsultaId] = useState(null);
     const [searchParams, setSearchParams] = useSearchParams();
-    // Navegación interna del panel (p. ej. aprobar un pago en Pendientes).
-    const navigate = useNavigate();
     // Filtro por estado que llega desde el Dashboard. Se valida: un valor
     // desconocido en la URL no se manda al backend (allí no filtra nada).
     const estadoSolicitado = searchParams.get('estado');
@@ -160,27 +139,6 @@ const Alumnos = () => {
     const { data: suscripcionesData } = useSuscripcionesActivas();
     const suscripciones = suscripcionesData ?? SIN_DATOS;
 
-    // ─── F2: el estado de beneficios del alumno que se está aprobando ──
-    // Trae el descuento vigente y el precio final de cada plan (lo calcula el backend): el panel
-    // avisa ANTES de asignar y precarga lo que hay que cobrar.
-    const planIds = planes.map((p) => p.id).join(',');
-    const { data: beneficioData } = useBeneficiosAlumno(selectedAlumnoVoucher?.id, planIds);
-    const beneficioAlumno = beneficioData ?? null;
-
-    // Suscripciones del alumno del comprobante: alimenta el aviso de plan ya vigente.
-    const { data: suscripcionesAlumnoData } = useSuscripcionesAlumno(selectedAlumnoVoucher?.id);
-
-    // La suscripción ACTIVA (vigente HOY, la que vence más tarde) del alumno del
-    // comprobante: la usan el aviso de "ya tiene un plan vigente" y el panel de
-    // edición. Sin alumno abierto, `suscripcionesAlumnoData` es undefined => null.
-    const suscripcionActivaAlumno = useMemo(
-        () => suscripcionVigente(suscripcionesAlumnoData),
-        [suscripcionesAlumnoData],
-    );
-    // Alta automática de Mercado Pago: el webhook reescribe la fila, así que la
-    // edición manual queda BLOQUEADA (el backend devuelve 409 si se intenta igual).
-    const suscripcionVinculadaMp = Boolean(suscripcionActivaAlumno?.mp_preapproval_id);
-
     // ── Comprobante REAL del alumno (modal "Voucher" del padrón) ────────────────
     // Antes este modal pintaba un comprobante INVENTADO (TXN y monto fijos) y un
     // selector de plan: el admin creía estar revisando el pago sin haber visto ningún
@@ -192,13 +150,9 @@ const Alumnos = () => {
         () => solicitudConComprobante(solicitudesPlanQ.data ?? SIN_DATOS),
         [solicitudesPlanQ.data],
     );
-    // ¿El alumno ya subió un comprobante que está esperando revisión? Entonces la
-    // aprobación NO se hace acá a mano: `/admin/pendientes?tab=solicitudes` es el
-    // camino que activa el plan, registra quién aprobó y le avisa al alumno. Este
-    // modal sólo deja la aprobación manual detrás de un clic explícito (pago por
-    // fuera de la app) para no crear suscripciones duplicadas sin querer.
-    const haySolicitudPendiente = solicitudComprobante?.estado === 'pending';
-    const aprobacionManualVisible = !haySolicitudPendiente || mostrarAprobacionManual;
+    // ¿El comprobante está esperando revisión? Sólo entonces se ofrece aprobar o
+    // rechazar; después queda en modo lectura con el estado final.
+    const solicitudPendiente = solicitudComprobante?.estado === 'pending';
     const {
         preview: comprobantePreview,
         descargando: descargandoComprobante,
@@ -217,9 +171,10 @@ const Alumnos = () => {
     // sola: ya no hace falta el `await fetchAlumnos()` que remataba cada acción.
     const guardarUsuario = useGuardarUsuario();
     const desactivarUsuario = useDesactivarUsuario();
-    const crearSuscripcion = useCrearSuscripcion();
-    // Edición manual de la suscripción existente (plan / vencimiento / créditos).
-    const editarSuscripcion = useEditarSuscripcion();
+    // Mismo camino que Admin -> Pendientes: aprobar activa el plan, registra quién
+    // aprobó y avisa al alumno; rechazar guarda el motivo que ve en su panel.
+    const aprobarSolicitud = useAprobarSolicitud();
+    const rechazarSolicitud = useRechazarSolicitud();
 
     // Ref del <tbody> de la tabla: sirve para scrollear hasta la FILA del alumno cuya
     // ficha se abre (deep-link `?alumno_id=` o "Ver ficha"/nombre de la fila).
@@ -277,29 +232,6 @@ const Alumnos = () => {
         setPagina(paginaValida(pagina, datos.total, porPagina));
     }, [datos, pagina, porPagina]);
 
-    // ¿El alumno del comprobante ya tiene un plan ACTIVO? Se consulta al ABRIR el modal (no
-    // al aprobar) para avisar y pedir confirmación antes de crear una SEGUNDA suscripción
-    // activa sobre una vigente (doble cobro / doble plan). Best-effort: si la consulta falla
-    // no se setea nada y el modal sigue igual (no se bloquea la aprobación).
-    useEffect(() => {
-        if (!selectedAlumnoVoucher || !suscripcionActivaAlumno) return;
-        setPlanVigenteAlumno({
-            plan_nombre: nombrePlan(planes, suscripcionActivaAlumno.plan_id),
-            fecha_expiracion: suscripcionActivaAlumno.fecha_expiracion,
-        });
-    }, [suscripcionActivaAlumno, selectedAlumnoVoucher, planes]);
-
-    /** Plan elegido en la aprobación del pago (o `undefined`). */
-    const planElegido = planes.find((p) => p.id === parseInt(planSeleccionado));
-
-    /** Plan elegido en la EDICIÓN: define si los créditos aplican (ilimitado = no). */
-    const planEdicion = planes.find((p) => p.id === parseInt(formEdicion.plan_id));
-    const edicionIlimitada = Boolean(planEdicion?.es_ilimitado);
-
-    /** Desglose del descuento para un plan (o `null`): lo calcula el backend. */
-    const precioConBeneficio = (plan) =>
-        beneficioAlumno?.precios?.[String(plan?.id)] || null;
-
     // La busqueda y el total los resuelve el backend (server-side): el tramo que muestra el
     // pie lo calcula `rangoMostrado` (misma fórmula de siempre, cubierta por `test:alumnos`).
     const { totalPaginas, desde, hasta } = rangoMostrado({
@@ -346,82 +278,52 @@ const Alumnos = () => {
 
     const openVoucherModal = (alumno) => {
         setSelectedAlumnoVoucher(alumno);
-        setPlanSeleccionado('');
-        setMensajeAprobacion('');
+        setMensajeSolicitud('');
         setAvisoComprobante('');
-        setPlanVigenteAlumno(null);
-        setConfirmarDuplicado(false);
-        setMostrarAprobacionManual(false);
-        setEditandoSuscripcion(false);
-        setMensajeEdicion('');
+        setRechazoAbierto(false);
         setShowVoucherModal(true);
-        // El "¿ya tiene un plan ACTIVO?" lo resuelve la consulta `useSuscripcionesAlumno`
-        // (arranca al quedar puesto `selectedAlumnoVoucher`) y lo aplica el efecto de
-        // arriba, que además deja el aviso listo antes de que el admin pueda aprobar.
-        // El COMPROBANTE lo resuelve `useSolicitudesPlanAlumno` (mismo disparador).
+        // El COMPROBANTE lo resuelve `useSolicitudesPlanAlumno` (arranca al quedar
+        // puesto `selectedAlumnoVoucher`).
     };
 
     const closeVoucherModal = () => {
         setShowVoucherModal(false);
         setSelectedAlumnoVoucher(null);
-        setPlanVigenteAlumno(null);
-        setConfirmarDuplicado(false);
-        setMostrarAprobacionManual(false);
+        setMensajeSolicitud('');
         setAvisoComprobante('');
-        setEditandoSuscripcion(false);
-        setMensajeEdicion('');
+        setRechazoAbierto(false);
     };
 
-    // ── Edición de la suscripción activa ────────────────────────────────────────
-    // Se precarga con lo que HOY tiene la suscripción: el admin cambia sólo lo que
-    // necesita y el backend audita los campos que REALMENTE cambian.
-    const abrirEdicionSuscripcion = () => {
-        if (!suscripcionActivaAlumno) return;
-        setFormEdicion({
-            plan_id: String(suscripcionActivaAlumno.plan_id ?? ''),
-            // 'YYYY-MM-DD' del día CHILENO de vencimiento (el input no acepta otra cosa).
-            fecha_expiracion: toChileFechaStr(suscripcionActivaAlumno.fecha_expiracion),
-            creditos_totales: suscripcionActivaAlumno.creditos_totales ?? '',
-            creditos_disponibles: suscripcionActivaAlumno.creditos_disponibles ?? '',
-        });
-        setMensajeEdicion('');
-        setEditandoSuscripcion(true);
-    };
-
-    const cancelarEdicionSuscripcion = () => {
-        setEditandoSuscripcion(false);
-        setMensajeEdicion('');
-    };
-
-    const guardarEdicionSuscripcion = async () => {
-        if (!suscripcionActivaAlumno) return;
-        if (!formEdicion.plan_id) {
-            setMensajeEdicion('Debes seleccionar un plan.');
-            return;
-        }
-        if (!formEdicion.fecha_expiracion) {
-            setMensajeEdicion('Debes indicar la fecha de vencimiento.');
-            return;
-        }
-        // Plan ilimitado: los créditos no aplican (NULL, igual que en el alta).
-        const aEntero = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
-        setMensajeEdicion('');
+    // ── Aprobar / rechazar el comprobante ───────────────────────────────────────
+    // Mismo camino que Admin -> Pendientes (`useAprobarSolicitud` /
+    // `useRechazarSolicitud`): los hooks invalidan `['solicitudes']`, así que el
+    // modal pasa solo al estado de lectura con el resultado.
+    const aprobarComprobante = async () => {
+        if (!solicitudComprobante) return;
+        setMensajeSolicitud('');
         try {
-            await editarSuscripcion.mutateAsync({
-                id: suscripcionActivaAlumno.id,
-                plan_id: parseInt(formEdicion.plan_id),
-                // 'YYYY-MM-DD': el backend lo guarda a las 23:59:59 de ese día de Chile.
-                fecha_expiracion: formEdicion.fecha_expiracion,
-                creditos_totales: edicionIlimitada
-                    ? null : aEntero(formEdicion.creditos_totales),
-                creditos_disponibles: edicionIlimitada
-                    ? null : aEntero(formEdicion.creditos_disponibles),
-            });
-            setEditandoSuscripcion(false);
-            setMensajeEdicion(MSG_EDICION_OK);
+            const resultado = await aprobarSolicitud.mutateAsync(solicitudComprobante.id);
+            setMensajeSolicitud(resultado?.estado === 'en_cola'
+                ? `Solicitud #${solicitudComprobante.id} aprobada. El plan quedó en cola: se activa cuando termine el plan actual.`
+                : `Solicitud #${solicitudComprobante.id} aprobada. Plan activado y alumno notificado.`);
         } catch (error) {
-            setMensajeEdicion(error?.response?.data?.detail
-                || 'No se pudo actualizar la suscripción.');
+            setMensajeSolicitud(error?.response?.data?.detail
+                || 'No se pudo aprobar la solicitud. Intenta nuevamente.');
+        }
+    };
+
+    const rechazarComprobante = async (motivo) => {
+        if (!solicitudComprobante) return;
+        setMensajeSolicitud('');
+        try {
+            await rechazarSolicitud.mutateAsync({ id: solicitudComprobante.id, motivo });
+            setRechazoAbierto(false);
+            setMensajeSolicitud(`Solicitud #${solicitudComprobante.id} rechazada.`);
+        } catch (error) {
+            // La ventana de motivo queda abierta con lo escrito (mismo criterio que
+            // PanelSolicitudes).
+            setMensajeSolicitud(error?.response?.data?.detail
+                || 'No se pudo rechazar la solicitud. Intenta nuevamente.');
         }
     };
 
@@ -462,8 +364,15 @@ const Alumnos = () => {
         }
     };
 
+    // El admin logueado y los administradores no se dan de baja desde el padrón: la
+    // fila no muestra el botón (el backend igual responde 403).
+    const puedeDarDeBaja = (alumno) => (
+        Number(alumno?.id) !== Number(usuario_id) && alumno?.rol !== 'administrador'
+    );
+
+    // La baja es LÓGICA: no borra filas; retira el acceso y conserva el historial.
     const handleDelete = async (alumno) => {
-        if (!window.confirm(`¿Estás seguro de eliminar a ${alumno.nombre}?`)) return;
+        if (!window.confirm(`¿Dar de baja a ${alumno.nombre}? Perderá el acceso. Su historial se conserva.`)) return;
         setMensajeBaja('');
         try {
             // La baja invalida `['usuarios']`: el servidor vuelve a mandar el padrón y con
@@ -473,7 +382,7 @@ const Alumnos = () => {
             // 204 sin cuerpo = baja aplicada. Antes la fila desaparecía sin decir nada.
             setMensajeBaja(MSG_BAJA_OK);
         } catch (error) {
-            console.error('Error al eliminar alumno:', error);
+            console.error('Error al dar de baja al alumno:', error);
             // La baja es lógica y se commitea ANTES de la auditoría: un error acá puede
             // llegar con el alumno YA dado de baja. No se afirma que falló; se refresca
             // el padrón para que la lista diga la verdad.
@@ -642,6 +551,7 @@ const Alumnos = () => {
                             onVerFicha={(alumno) => setAlumnoConsultaId(alumno.id)}
                             onEditar={(alumno) => openModal(alumno)}
                             onEliminar={handleDelete}
+                            puedeDarDeBaja={puedeDarDeBaja}
                         />
                         {alumnoConsultaId && (
                             <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-900">
@@ -729,7 +639,7 @@ const Alumnos = () => {
                                                     onClick={() => openVoucherModal(alumno)}
                                                     className="px-3 py-1 text-purple-600 hover:bg-purple-50 rounded transition-colors text-xs font-medium"
                                                 >
-                                                    📄 Voucher
+                                                    Voucher
                                                 </button>
                                                 <button
                                                     onClick={() => setAlumnoConsultaId(alumnoConsultaId === alumno.id ? null : alumno.id)}
@@ -756,12 +666,15 @@ const Alumnos = () => {
                                                 >
                                                     Editar
                                                 </button>
-                                                <button
-                                                    onClick={() => handleDelete(alumno)}
-                                                    className="px-3 py-1 text-red-600 hover:bg-red-50 rounded transition-colors text-xs font-medium"
-                                                >
-                                                    Eliminar
-                                                </button>
+                                                {puedeDarDeBaja(alumno) && (
+                                                    <button
+                                                        onClick={() => handleDelete(alumno)}
+                                                        aria-label={`Dar de baja a ${alumno.nombre}`}
+                                                        className="px-3 py-1 text-red-600 hover:bg-red-50 rounded transition-colors text-xs font-medium"
+                                                    >
+                                                        Dar de baja
+                                                    </button>
+                                                )}
                                             </td>
                                         </tr>
                                         {alumnoConsultaId === alumno.id && (
@@ -1026,335 +939,97 @@ const Alumnos = () => {
                                                     className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-sm font-medium transition-colors"
                                                     data-testid="descargar-comprobante"
                                                 >
-                                                    {descargandoComprobante ? 'Descargando…' : '⬇ Descargar comprobante'}
+                                                    {descargandoComprobante ? 'Descargando…' : 'Descargar comprobante'}
                                                 </button>
                                             </div>
                                             {avisoComprobante && (
                                                 <p className="px-4 pb-3 text-xs text-red-400"
                                                     data-testid="error-descarga-comprobante">
-                                                    ⚠️ {avisoComprobante}
+                                                    {avisoComprobante}
                                                 </p>
                                             )}
                                         </>
                                     )}
                                 </div>
 
-                                {/* ── SUSCRIPCIÓN ACTUAL: editar plan/vencimiento/créditos ──
-                                    "Aprobar Pago" CREA otra suscripción; esto EDITA la que
-                                    el alumno ya tiene (sin darla de baja y volver a crearla).
-                                    Una suscripción de pago automático de Mercado Pago no se
-                                    toca desde acá: el webhook de MP la reescribiría. */}
-                                {suscripcionActivaAlumno && (
+                                {/* ── Revisar y aprobar/rechazar (solo con comprobante pendiente) ──
+                                    El admin NO elige el plan: el alumno ya lo eligió en su
+                                    solicitud. Aprobar usa el MISMO camino que Admin -> Pendientes
+                                    (activa el plan, registra quién aprobó y avisa al alumno). */}
+                                {solicitudComprobante && (
                                     <div className="border-t border-zinc-800 pt-4 space-y-3"
-                                        data-testid="panel-editar-suscripcion">
-                                        <div>
-                                            <h3 className="text-sm font-semibold text-zinc-200">
-                                                Suscripción actual
-                                            </h3>
-                                            <p className="text-xs text-zinc-500 mt-1">
-                                                <span className="font-medium text-zinc-300">
-                                                    {nombrePlan(planes, suscripcionActivaAlumno.plan_id)}
-                                                </span>
-                                                {' · '}vence el{' '}
-                                                {fmtFechaChile(suscripcionActivaAlumno.fecha_expiracion)}
-                                                {' · '}
-                                                {suscripcionActivaAlumno.creditos_disponibles == null
-                                                    ? 'créditos ilimitados'
-                                                    : `${suscripcionActivaAlumno.creditos_disponibles} de ${suscripcionActivaAlumno.creditos_totales} créditos`}
-                                            </p>
-                                        </div>
-
-                                        {!editandoSuscripcion && (
-                                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                                                <button
-                                                    type="button"
-                                                    onClick={abrirEdicionSuscripcion}
-                                                    disabled={suscripcionVinculadaMp}
-                                                    title={suscripcionVinculadaMp
-                                                        ? 'Vinculada a Mercado Pago, no editable'
-                                                        : 'Editar plan, vencimiento y créditos'}
-                                                    data-testid="abrir-edicion-suscripcion"
-                                                    className="rounded-lg border border-orange-500/60 px-4 py-2 text-sm font-bold uppercase tracking-wide text-orange-400 transition-colors hover:bg-orange-500/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-                                                >
-                                                    Editar Suscripción
-                                                </button>
-                                                {suscripcionVinculadaMp && (
-                                                    <p className="text-[11px] text-zinc-500">
-                                                        Vinculada a Mercado Pago, no editable.
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-
-                                        {editandoSuscripcion && (
-                                            <div className="space-y-3" data-testid="form-editar-suscripcion">
+                                        data-testid="acciones-solicitud">
+                                        {solicitudPendiente ? (
+                                            <>
                                                 <div>
-                                                    <label className="block text-xs text-zinc-500 mb-1">Plan</label>
-                                                    <select
-                                                        value={formEdicion.plan_id}
-                                                        onChange={(e) => setFormEdicion({ ...formEdicion, plan_id: e.target.value })}
-                                                        data-testid="edicion-plan"
-                                                        className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                    >
-                                                        <option value="">-- Elige un plan --</option>
-                                                        {planes.map((p) => (
-                                                            <option key={p.id} value={p.id}>
-                                                                {p.nombre} — ${p.precio_clp?.toLocaleString('es-CL')} / {p.duracion_dias} días
-                                                            </option>
-                                                        ))}
-                                                    </select>
-                                                </div>
-                                                <div>
-                                                    <label className="block text-xs text-zinc-500 mb-1">Vence el</label>
-                                                    <input
-                                                        type="date"
-                                                        value={formEdicion.fecha_expiracion}
-                                                        onChange={(e) => setFormEdicion({ ...formEdicion, fecha_expiracion: e.target.value })}
-                                                        data-testid="edicion-fecha-expiracion"
-                                                        className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                    />
-                                                </div>
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                    <div>
-                                                        <label className="block text-xs text-zinc-500 mb-1">Créditos totales</label>
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            value={formEdicion.creditos_totales}
-                                                            onChange={(e) => setFormEdicion({ ...formEdicion, creditos_totales: e.target.value })}
-                                                            disabled={edicionIlimitada}
-                                                            placeholder={edicionIlimitada ? 'No aplica (ilimitado)' : 'Ej. 20'}
-                                                            data-testid="edicion-creditos-totales"
-                                                            className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                        />
-                                                    </div>
-                                                    <div>
-                                                        <label className="block text-xs text-zinc-500 mb-1">Créditos disponibles</label>
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            value={formEdicion.creditos_disponibles}
-                                                            onChange={(e) => setFormEdicion({ ...formEdicion, creditos_disponibles: e.target.value })}
-                                                            disabled={edicionIlimitada}
-                                                            placeholder={edicionIlimitada ? 'No aplica (ilimitado)' : 'Ej. 12'}
-                                                            data-testid="edicion-creditos-disponibles"
-                                                            className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                        />
-                                                    </div>
-                                                </div>
-                                                {edicionIlimitada && (
-                                                    <p className="text-[11px] text-zinc-500">
-                                                        El plan elegido es ilimitado: los créditos se guardan vacíos.
+                                                    <h3 className="text-sm font-semibold text-zinc-200">
+                                                        Revisar el comprobante
+                                                    </h3>
+                                                    <p className="text-xs text-zinc-500 mt-1">
+                                                        Aprobar activa el plan que el alumno ya eligió y le
+                                                        avisa. Rechazar pide un motivo, que el alumno verá en
+                                                        su panel.
                                                     </p>
-                                                )}
-                                                <div className="flex flex-wrap gap-3 pt-1">
+                                                </div>
+                                                <div className="flex flex-wrap gap-3">
                                                     <button
                                                         type="button"
-                                                        onClick={cancelarEdicionSuscripcion}
-                                                        className="px-4 py-2 rounded-lg border border-zinc-700 text-sm font-medium text-zinc-300 transition-colors hover:bg-zinc-800"
+                                                        onClick={() => setRechazoAbierto(true)}
+                                                        disabled={rechazarSolicitud.isPending}
+                                                        data-testid="rechazar-solicitud"
+                                                        className="px-4 py-2 rounded-lg border border-red-500/40 text-red-300 hover:bg-red-500/10 text-sm font-semibold transition-colors disabled:opacity-50"
                                                     >
-                                                        Cancelar
+                                                        Rechazar
                                                     </button>
                                                     <button
                                                         type="button"
-                                                        onClick={guardarEdicionSuscripcion}
-                                                        disabled={editarSuscripcion.isPending}
-                                                        data-testid="guardar-edicion-suscripcion"
-                                                        className="px-4 py-2 rounded-lg bg-orange-500 text-sm font-bold uppercase tracking-wide text-white transition-colors hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
+                                                        onClick={aprobarComprobante}
+                                                        disabled={aprobarSolicitud.isPending}
+                                                        data-testid="aprobar-solicitud"
+                                                        className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-semibold transition-colors disabled:opacity-50"
                                                     >
-                                                        {editarSuscripcion.isPending ? 'Guardando...' : 'Guardar cambios'}
+                                                        {aprobarSolicitud.isPending ? 'Aprobando…' : 'Aprobar plan'}
                                                     </button>
                                                 </div>
+                                            </>
+                                        ) : (
+                                            <div>
+                                                <h3 className="text-sm font-semibold text-zinc-200">
+                                                    Solicitud revisada
+                                                </h3>
+                                                <p className="text-xs text-zinc-500 mt-1"
+                                                    data-testid="solicitud-solo-lectura">
+                                                    Esta solicitud ya no está pendiente: el modal queda en
+                                                    solo lectura.
+                                                </p>
                                             </div>
                                         )}
-
-                                        {mensajeEdicion && (
-                                            <p className={`text-sm font-medium ${mensajeEdicion === MSG_EDICION_OK ? 'text-green-500' : 'text-red-400'}`}
-                                                data-testid="mensaje-edicion-suscripcion">
-                                                {mensajeEdicion}
+                                        {mensajeSolicitud && (
+                                            <p className="text-sm font-medium text-zinc-200"
+                                                role="status" data-testid="mensaje-solicitud">
+                                                {mensajeSolicitud}
                                             </p>
                                         )}
                                     </div>
                                 )}
 
-                                {/* ── ¿Comprobante pendiente? Primero Pendientes ──────
-                                    Si el alumno ya subió un comprobante esperando revisión,
-                                    el camino correcto es /admin/pendientes?tab=solicitudes:
-                                    ahí se activa el plan, queda quién aprobó y se le avisa
-                                    al alumno. La aprobación manual esconde sus controles
-                                    detrás de un clic para no crear una SEGUNDA
-                                    suscripción por error (el bug: se aprobaba a mano algo
-                                    que ya estaba esperando en Pendientes). */}
-                                {!aprobacionManualVisible && (
-                                    <div className="border-t border-zinc-800 pt-4 space-y-3"
-                                        data-testid="aviso-solicitud-pendiente">
-                                        <div>
-                                            <h3 className="text-sm font-semibold text-teal-300">
-                                                ✅ Este pago se aprueba desde Pendientes
-                                            </h3>
-                                            <p className="text-xs text-zinc-400 mt-1">
-                                                <span className="font-medium text-zinc-200">
-                                                    {selectedAlumnoVoucher?.nombre}
-                                                </span>{' '}
-                                                subió el comprobante
-                                                {solicitudComprobante?.plan_nombre && (
-                                                    <>
-                                                        {' '}del plan{' '}
-                                                        <span className="font-medium text-zinc-200">
-                                                            {solicitudComprobante.plan_nombre}
-                                                        </span>
-                                                    </>
-                                                )}{' '}
-                                                y está esperando revisión. Aprobarlo ahí activa el
-                                                plan y le avisa al alumno.
-                                            </p>
-                                        </div>
-                                        <div className="flex flex-col gap-2 sm:flex-row">
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    closeVoucherModal();
-                                                    navigate('/admin/pendientes?tab=solicitudes');
-                                                }}
-                                                data-testid="ir-a-pendientes"
-                                                className="rounded-lg bg-teal-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-700"
-                                            >
-                                                Ir a Pendientes →
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setMostrarAprobacionManual(true)}
-                                                data-testid="abrir-aprobacion-manual"
-                                                className="rounded-lg border border-zinc-700 px-3 py-2 text-sm font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-                                            >
-                                                El pago llegó por fuera de la app
-                                            </button>
-                                        </div>
-                                        <p className="text-[11px] text-zinc-500">
-                                            La aprobación manual crea la suscripción sin registro de
-                                            revisión: usala sólo si el alumno pagó sin subir la solicitud.
-                                        </p>
-                                    </div>
-                                )}
-
-                                {/* ── Aprobación MANUAL (crear la suscripción a mano) ──
-                                    El camino normal es aprobar el comprobante en Admin →
-                                    Pendientes de revisión (activa el plan y avisa al alumno).
-                                    Esto queda para el pago que llegó por fuera de la app. */}
-                                {aprobacionManualVisible && (
-                                <>
-                                <div className="border-t border-zinc-800 pt-4 space-y-4"
-                                    data-testid="aprobacion-manual">
-                                    <div>
-                                        <h3 className="text-sm font-semibold text-zinc-200">Aprobación manual</h3>
-                                        <p className="text-xs text-zinc-500 mt-1">
-                                            Sólo si el alumno pagó sin subir la solicitud: acá se crea
-                                            la suscripción a mano.
-                                        </p>
-                                    </div>
-                                {planVigenteAlumno && (
-                                    <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-4 text-sm text-amber-200"
-                                        data-testid="aviso-plan-vigente">
-                                        ⚠️ Este alumno ya tiene el plan{' '}
-                                        <span className="font-bold">{planVigenteAlumno.plan_nombre}</span>{' '}
-                                        vigente hasta el {fmtFechaChile(planVigenteAlumno.fecha_expiracion)}.
-                                        <p className="text-xs mt-1 text-amber-300/80">
-                                            ¿Crear otro de todas formas? Se creará una SEGUNDA suscripción
-                                            activa sobre la que ya tiene.
-                                        </p>
-                                        <label className="mt-3 flex items-center gap-2 cursor-pointer text-amber-100">
-                                            <input
-                                                type="checkbox"
-                                                checked={confirmarDuplicado}
-                                                onChange={(e) => setConfirmarDuplicado(e.target.checked)}
-                                                data-testid="confirmar-plan-duplicado"
-                                            />
-                                            Sí, crear una nueva suscripción de todas formas
-                                        </label>
-                                    </div>
-                                )}
-                                <div>
-                                    <label className="block text-sm font-medium text-zinc-300 mb-1">Seleccionar Plan</label>
-                                    <select value={planSeleccionado} onChange={(e) => setPlanSeleccionado(e.target.value)} className="w-full px-3 py-2 border border-zinc-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500">
-                                        <option value="">-- Elige un plan --</option>
-                                        {planes.map((p) => (
-                                            <option key={p.id} value={p.id}>{p.nombre} — ${p.precio_clp?.toLocaleString('es-CL')} / {p.duracion_dias} días</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                {planElegido && (
-                                    <p className="text-sm text-zinc-300" data-testid="precio-precargado">
-                                        Precio a cobrar:{' '}
-                                        <span className="font-bold text-white">
-                                            ${(precioConBeneficio(planElegido)?.precio_final_clp
-                                                ?? planElegido.precio_clp ?? 0).toLocaleString('es-CL')}
-                                        </span>
-                                        {precioConBeneficio(planElegido) && (
-                                            <span className="ml-2 text-xs text-zinc-500 line-through">
-                                                ${(planElegido.precio_clp || 0).toLocaleString('es-CL')}
-                                            </span>
-                                        )}
-                                    </p>
-                                )}
-                                {beneficioAlumno?.descuento_pct && (
-                                    <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-3 text-sm text-amber-200"
-                                        data-testid="aviso-beneficio-alumno">
-                                        🎁 Este alumno tiene un −{beneficioAlumno.descuento_pct} % de
-                                        descuento vigente hasta el {fmtFechaChile(beneficioAlumno.descuento_hasta)}.
-                                        <span className="block text-xs mt-1 text-amber-300/80">
-                                            El descuento lo aplica el sistema cuando él solicita su plan
-                                            desde la app: acá se muestra para cobrar el precio correcto.
-                                        </span>
-                                    </div>
-                                )}
-                                </div>
-                                {mensajeAprobacion && (
-                                    <p className={`text-sm font-medium ${mensajeAprobacion.startsWith('✅') ? 'text-green-700' : 'text-red-600'}`}>
-                                        {mensajeAprobacion}
-                                    </p>
-                                )}
-                                <div className="flex gap-3 pt-4">
-                                    <button onClick={closeVoucherModal} className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium">Cerrar</button>
-                                    <button
-                                        disabled={crearSuscripcion.isPending || (planVigenteAlumno && !confirmarDuplicado)}
-                                        onClick={async () => {
-                                            if (!planSeleccionado) { setMensajeAprobacion('Debes seleccionar un plan antes de aprobar.'); return; }
-                                            if (planVigenteAlumno && !confirmarDuplicado) { setMensajeAprobacion('El alumno ya tiene un plan vigente: marca la confirmación para crear otra suscripción.'); return; }
-                                            setMensajeAprobacion('');
-                                            try {
-                                                const plan = planes.find((p) => p.id === parseInt(planSeleccionado));
-                                                // Duracion exacta desde el instante del alta: el vencimiento cae el mismo
-                                                // dia chileno N dias despues (sin aritmetica de calendario del navegador).
-                                                const fechaInicio = new Date();
-                                                const fechaExpiracion = sumarDiasInstante(fechaInicio, plan?.duracion_dias || 30);
-                                                await crearSuscripcion.mutateAsync({
-                                                    tenant_id: tenant_id,
-                                                    usuario_id: selectedAlumnoVoucher.id,
-                                                    plan_id: parseInt(planSeleccionado),
-                                                    fecha_inicio: fechaInicio.toISOString(),
-                                                    fecha_expiracion: fechaExpiracion.toISOString(),
-                                                    estado: 'activo',
-                                                    creditos_totales: plan?.es_ilimitado ? null : (plan?.creditos || null),
-                                                    creditos_disponibles: plan?.es_ilimitado ? null : (plan?.creditos || null),
-                                                });
-                                                setMensajeAprobacion('✅ Suscripción creada correctamente.');
-                                                setTimeout(() => closeVoucherModal(), 1500);
-                                            } catch (error) {
-                                                console.error('Error al crear suscripción:', error);
-                                                setMensajeAprobacion('Error al crear la suscripción. Intenta nuevamente.');
-                                            }
-                                        }}
-                                        className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                                    >
-                                        {crearSuscripcion.isPending ? 'Aprobando...' : 'Aprobar Pago'}
-                                    </button>
-                                </div>
-                                </>
-                                )}
                             </div>
                         </div>
                     </div>
                 )}
+
+                {/* Rechazo: el MISMO modal de motivo que usan las colas de Pendientes. */}
+                {rechazoAbierto && solicitudComprobante && (
+                    <ModalMotivoRechazo
+                        titulo="Rechazar solicitud"
+                        contexto={`Solicitud #${solicitudComprobante.id} de ${selectedAlumnoVoucher?.nombre || 'el alumno'} para el plan ${solicitudComprobante.plan_nombre || 'elegido'}.`}
+                        ayuda="El alumno verá el motivo en su panel y podrá volver a enviar el comprobante."
+                        enviando={rechazarSolicitud.isPending}
+                        onConfirmar={rechazarComprobante}
+                        onCancelar={() => setRechazoAbierto(false)}
+                    />
+                )}
+
             </div>
 
         </Layout>

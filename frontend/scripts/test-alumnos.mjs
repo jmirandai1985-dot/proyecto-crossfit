@@ -166,26 +166,30 @@ eq(estadoSolicitudPlan('raro'), { texto: 'raro', clase: 'text-zinc-400' },
     'un estado desconocido se muestra tal cual (no rompe el modal)');
 eq(estadoSolicitudPlan(null), { texto: 'Sin estado', clase: 'text-zinc-400' }, 'estado nulo -> "Sin estado"');
 
-console.log('\n== 10. Modal "Voucher": con comprobante pendiente se aprueba en Pendientes ==');
+console.log('\n== 10. Modal "Voucher": solo revisa el comprobante y aprueba o rechaza ==');
 // El repo no tiene jsdom: se fija el CONTRATO del componente real (`Alumnos.jsx`).
 const alumnosSrc = readFileSync(new URL('../src/pages/admin/Alumnos.jsx', import.meta.url), 'utf8');
-ok(/const haySolicitudPendiente = solicitudComprobante\?\.estado === 'pending'/.test(alumnosSrc),
-    'el modal detecta la solicitud PENDIENTE (la que `solicitudConComprobante` prioriza)');
-ok(/const aprobacionManualVisible = !haySolicitudPendiente \|\| mostrarAprobacionManual/.test(alumnosSrc),
-    'sin comprobante pendiente la aprobación manual sigue a la vista');
-ok(/\{!aprobacionManualVisible && \(/.test(alumnosSrc)
-    && /data-testid="aviso-solicitud-pendiente"/.test(alumnosSrc),
-    'con comprobante pendiente el modal avisa antes de ofrecer la carga manual');
-ok(alumnosSrc.includes('/admin/pendientes?tab=solicitudes'),
-    'el aviso manda a la cola de Solicitudes (ahí se activa el plan y se avisa al alumno)');
-ok(/data-testid="ir-a-pendientes"/.test(alumnosSrc)
-    && /data-testid="abrir-aprobacion-manual"/.test(alumnosSrc),
-    'hay dos salidas explícitas: ir a Pendientes o forzar la aprobación manual');
-ok(/\{aprobacionManualVisible && \(/.test(alumnosSrc)
-    && /data-testid="aprobacion-manual"/.test(alumnosSrc),
-    'el selector de plan y "Aprobar Pago" quedan detrás de ese clic');
-eq((alumnosSrc.match(/setMostrarAprobacionManual\(false\)/g) || []).length, 2,
-    'al abrir y al cerrar el modal el panel manual vuelve a plegarse');
+ok(/const solicitudPendiente = solicitudComprobante\?\.estado === 'pending'/.test(alumnosSrc),
+    'el modal sabe si el comprobante sigue PENDIENTE');
+ok(alumnosSrc.includes('useAprobarSolicitud') && alumnosSrc.includes('useRechazarSolicitud'),
+    'aprueba y rechaza con los MISMOS hooks de Admin -> Pendientes');
+ok(/data-testid="aprobar-solicitud"/.test(alumnosSrc)
+    && /data-testid="rechazar-solicitud"/.test(alumnosSrc),
+    'existen los botones "Aprobar plan" y "Rechazar"');
+ok(/\{solicitudPendiente \? \(/.test(alumnosSrc),
+    'Aprobar/Rechazar solo se ofrecen con la solicitud pendiente');
+ok(/data-testid="solicitud-solo-lectura"/.test(alumnosSrc),
+    'aprobada o rechazada, el modal queda en solo lectura');
+ok(alumnosSrc.includes('<ModalMotivoRechazo'),
+    'el rechazo pide el motivo con el modal compartido de Pendientes');
+ok(/data-testid="mensaje-solicitud"/.test(alumnosSrc),
+    'el modal muestra el resultado de aprobar o rechazar');
+// Lo que SALIÓ del modal: la decisión es SOLO revisar el comprobante del alumno.
+for (const eliminado of ['aprobacion-manual', 'confirmar-plan-duplicado',
+    'aviso-plan-vigente', 'aviso-beneficio-alumno', 'panel-editar-suscripcion',
+    'Seleccionar Plan', 'Aprobar Pago']) {
+    ok(!alumnosSrc.includes(eliminado), `el modal ya no ofrece "${eliminado}"`);
+}
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 
