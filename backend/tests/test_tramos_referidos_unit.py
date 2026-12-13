@@ -128,6 +128,28 @@ def test_descuento_extra_entre_0_01_y_100():
                                 valor_premio=malo)
 
 
+def test_creditos_gratis_ya_no_se_ofrece_al_crear_tramo():
+    """El motor no aplica créditos: el tipo se rechaza con un mensaje claro."""
+    with pytest.raises(ValidationError) as error:
+        TramoReferidoCreate(umbral_referidos=1, tipo_premio="creditos_gratis",
+                            valor_premio=5)
+    assert "ya no se ofrece" in str(error.value)
+    # También sin valor: el rechazo no depende de los campos restantes.
+    with pytest.raises(ValidationError):
+        TramoReferidoCreate(umbral_referidos=1, tipo_premio="creditos_gratis")
+
+
+def test_los_tres_tipos_vigentes_siguen_validos():
+    assert TramoReferidoCreate(
+        umbral_referidos=1, tipo_premio="mes_gratis").valor_premio is None
+    assert TramoReferidoCreate(
+        umbral_referidos=1, tipo_premio="dias_gratis",
+        valor_premio=7).valor_premio == 7
+    assert float(TramoReferidoCreate(
+        umbral_referidos=1, tipo_premio="descuento_extra",
+        valor_premio="12.5").valor_premio) == 12.5
+
+
 # ── Texto del premio por tipo ───────────────────────────────────────────────
 
 def test_texto_premio_por_tipo():

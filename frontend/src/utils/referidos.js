@@ -54,14 +54,12 @@ export const TIPOS_PREMIO = [
         pideValor: true,
         unidad: '%',
     },
-    {
-        id: 'creditos_gratis',
-        label: 'Créditos gratis',
-        ayuda: 'Suma los créditos que indiques al plan vigente del alumno.',
-        pideValor: true,
-        unidad: 'créditos',
-    },
 ];
+
+// `creditos_gratis` ya no se ofrece al crear/editar un tramo: el motor solo
+// aplica mes_gratis/dias_gratis y cualquier otro tipo terminaría como % de
+// descuento. Se conserva su texto en `formatearValorPremio` (y la validación
+// heredada) para poder mostrar datos históricos.
 
 /**
  * Estado legible de un premio POR CICLO en el registro (Marketing > Referidos).

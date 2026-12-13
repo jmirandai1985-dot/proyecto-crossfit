@@ -205,9 +205,15 @@ def _normalizar_valor_premio(tipo: TipoPremio,
 
       * `mes_gratis`      → no usa valor (se normaliza a `None`: son 30 días);
       * `dias_gratis`     → entero > 0;
-      * `descuento_extra` → porcentaje > 0 y <= 100, hasta 2 decimales;
-      * `creditos_gratis` → entero > 0 (créditos a sumar al plan vigente).
+      * `descuento_extra` → porcentaje > 0 y <= 100, hasta 2 decimales.
+
+    `creditos_gratis` ya NO se acepta: el motor de tramos no lo aplica (caería
+    como % de descuento). Solo queda en el enum para leer filas históricas.
     """
+    if tipo == TipoPremio.creditos_gratis:
+        raise ValueError(
+            "Este tipo de premio ya no se ofrece. Usa mes gratis, días gratis "
+            "o descuento extra.")
     if tipo == TipoPremio.mes_gratis:
         return None
     if valor is None:
@@ -225,11 +231,6 @@ def _normalizar_valor_premio(tipo: TipoPremio,
             raise ValueError(
                 "El descuento extra debe ser un porcentaje mayor que 0 "
                 "y hasta 100.")
-    elif tipo == TipoPremio.creditos_gratis:
-        if valor != valor.to_integral_value():
-            raise ValueError("Los créditos gratis deben ser un número entero.")
-        if valor <= 0:
-            raise ValueError("Los créditos gratis deben ser mayores que 0.")
     return valor
 
 

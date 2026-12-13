@@ -71,10 +71,13 @@ ok(mensajeDeError({ response: { data: { detail: [] } } }, 'Fallback') === 'Fallb
 ok(mensajeDeError({ message: 'Network Error' }, 'Fallback') === 'Fallback',
     'no filtra mensajes técnicos en inglés');
 
-console.log('== 6. Promociones por volumen (Fase 5) ==');
-ok(TIPOS_PREMIO.length === 4 && TIPOS_PREMIO.some((t) => t.id === 'mes_gratis')
-    && TIPOS_PREMIO.some((t) => t.id === 'creditos_gratis'),
-    'el panel ofrece los 4 tipos de premio del backend');
+console.log('== 6. Tipos de premio del tramo ==');
+ok(TIPOS_PREMIO.length === 3
+    && ['mes_gratis', 'dias_gratis', 'descuento_extra']
+        .every((id) => TIPOS_PREMIO.some((t) => t.id === id)),
+    'el selector ofrece los 3 tipos que el motor aplica');
+ok(!TIPOS_PREMIO.some((t) => t.id === 'creditos_gratis'),
+    'creditos_gratis ya no se ofrece al crear o editar un tramo');
 
 // Registro de premios por ciclo: SOLO dos estados visibles (no hay confirmación).
 ok(etiquetaPremioCiclo({ estado: 'confirmado', aplicado_en: '2026-12-01T12:00:00Z' })
