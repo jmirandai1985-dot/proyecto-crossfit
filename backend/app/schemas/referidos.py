@@ -474,12 +474,20 @@ class PremioTramoOut(BaseModel):
     fecha_confirmacion: datetime | None = None
     confirmado_por_usuario_id: int | None = None
     aplicado_en: datetime | None = None
+    # `True` = el premio ya se aplicó (extendió el plan o creó el crédito). Se
+    # aplica SOLO al cerrar el ciclo; el admin no confirma nada.
+    aplicado: bool = False
     # `True` = confirmado esperando que el alumno tenga un plan vigente.
     pendiente_de_aplicar: bool = False
 
 
 class ConfirmarPremioTramoOut(BaseModel):
-    """Resultado de confirmar un premio de tramo."""
+    """LEGADO: resultado de confirmar un premio de tramo.
+
+    Ya no se usa: no hay cola de confirmación y la ruta
+    `POST /referidos/tramos/premios/{id}/confirmar` se eliminó. Se conserva el
+    modelo por compatibilidad de contrato (reportado como candidato a eliminar).
+    """
 
     status: str
     mensaje: str
@@ -496,7 +504,7 @@ class ConfirmarPremioTramoOut(BaseModel):
 
 
 class RechazarPremioTramoOut(BaseModel):
-    """Resultado de rechazar un premio de tramo."""
+    """LEGADO: resultado de rechazar un premio de tramo (ruta eliminada)."""
 
     status: str
     mensaje: str

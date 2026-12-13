@@ -22,9 +22,7 @@ from app.models.disciplina import Disciplina
 # el badge dijera 3 y la lista mostrara 2, el admin dejaría de confiar en el badge.
 from app.models.pedido import Pedido
 from app.models.solicitud_plan import SolicitudPlan
-from app.models.referidos import (EstadoPromocionDetectada, PremioTramoCiclo,
-                                  PromocionReferidos,
-                                  PromocionReferidosDetectada, ReferidoAplicado)
+from app.models.referidos import ReferidoAplicado
 from app.utils.santiago import SANTIAGO, fecha_chile, hoy_santiago
 # Bordes del mes del KPI "alumnos nuevos": UNA sola definición (la de reportes).
 from app.api.v1.reportes import _inicio_fin_mes
@@ -67,16 +65,20 @@ def resumen_pendientes(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Contadores de las CUATRO colas de `/admin/pendientes`.
+    """Contadores de las TRES colas de `/admin/pendientes`.
 
     Es una sola llamada para los badges (pestañas, menú lateral, campana y
-    Dashboard): cuatro `COUNT` indexados en el box del token, sin traer filas.
+    Dashboard): tres `COUNT` indexados en el box del token, sin traer filas.
 
       * `solicitudes` → solicitudes de plan CON comprobante esperando revisión (`pending`);
       * `pedidos`     → pedidos del Bazar con comprobante sin validar;
-      * `registros`   → alumnos en `pendiente_activacion`;
-      * `premios`     → premios de referidos por confirmar (premio ganado):
-                        umbrales de la Fase 5 **y** tramos por ciclo (064).
+      * `registros`   → alumnos en `pendiente_activacion`.
+
+    Ya NO hay contador de `premios`: los premios de referidos del invitador se
+    aplican solos al cerrar su ciclo y el admin no confirma nada; su registro vive
+    en Marketing -> Referidos. La cola vieja (`promociones_referidos_detectadas`)
+    tampoco se cuenta (su job está desprogramado y no se muestra en ninguna
+    pestaña).
 
     `total` es la suma: lo que el menú lateral muestra junto a "Pendientes".
     """
@@ -108,35 +110,13 @@ def resumen_pendientes(
         Usuario.tenant_id == tenant_id,
     ).scalar() or 0
 
-    premios = (
-        db.query(func.count(PromocionReferidosDetectada.id))
-        .join(PromocionReferidos,
-              PromocionReferidos.id == PromocionReferidosDetectada.promocion_id)
-        .filter(
-            PromocionReferidos.tenant_id == tenant_id,
-            PromocionReferidosDetectada.estado
-            == EstadoPromocionDetectada.pendiente_confirmacion,
-        )
-        .scalar() or 0
-    )
-
-    # Tramos del invitador (Parte C): el admin ve UN solo contador de premios.
-    # La pestaña Premios muestra las dos fuentes y el badge no puede mentir.
-    premios_tramos = (
-        db.query(func.count(PremioTramoCiclo.id))
-        .filter(
-            PremioTramoCiclo.tenant_id == tenant_id,
-            PremioTramoCiclo.estado
-            == EstadoPromocionDetectada.pendiente_confirmacion,
-        )
-        .scalar() or 0
-    )
-
+    # La cola de PREMIOS se eliminó: los premios de referidos del invitador se
+    # aplican solos al cerrar su ciclo y no hay nada que confirmar. El registro
+    # vive en Marketing -> Referidos (no suma pendientes).
     contadores = {
         "solicitudes": int(solicitudes),
         "pedidos": int(pedidos),
         "registros": int(registros),
-        "premios": int(premios) + int(premios_tramos),
     }
     return {**contadores, "total": sum(contadores.values())}
 

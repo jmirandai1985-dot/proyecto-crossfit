@@ -78,7 +78,6 @@ from app.models.suscripcion import Suscripcion
 from app.schemas.aviso_marketing import AvisoMarketingOut
 from app.schemas.referidos import (ConfiguracionReferidosOut,
                                    ConfiguracionReferidosUpdate,
-                                   ConfirmarPremioTramoOut,
                                    ConfirmarPromocionOut, EscaleraTramosOut,
                                    InvitarAlumnoRequest,
                                    InvitacionEnviadaOut, MiCodigoOut,
@@ -89,7 +88,6 @@ from app.schemas.referidos import (ConfiguracionReferidosOut,
                                    PromocionReferidosOut,
                                    PromocionReferidosUpdate,
                                    PublicarPromocionRequest,
-                                   RechazarPremioTramoOut,
                                    RechazarPromocionOut, TramoReferidoCreate,
                                    TramoReferidoOut, TramoReferidoUpdate,
                                    ValidarCodigoOut, ValidarCodigoRequest,
@@ -1205,11 +1203,17 @@ def eliminar_tramo(
 
 @router.get("/tramos/premios", response_model=list[PremioTramoOut])
 def listar_premios_tramo(
-    estado: str = "pendiente_confirmacion",
+    estado: str = "todas",
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Premios de tramo del box. `estado=todas` incluye el historial."""
+    """REGISTRO de premios por ciclo del box (solo lectura).
+
+    El admin ya NO confirma ni rechaza: los premios se aplican solos al cerrar el
+    ciclo del alumno. Por eso el default es `todas` (el registro completo):
+    `estado=pendiente_confirmacion` sólo devuelve filas históricas que quedaron
+    de la cola vieja.
+    """
     tenant_id = current_user["tenant_id"]
     consulta = (
         db.query(PremioTramoCiclo, Usuario)
@@ -1231,55 +1235,6 @@ def listar_premios_tramo(
     return [tramos_svc.serializar_premio(premio, alumno)
             for premio, alumno in filas]
 
-
-@router.post("/tramos/premios/{premio_id}/confirmar",
-             response_model=ConfirmarPremioTramoOut)
-def confirmar_premio_tramo(
-    premio_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_admin),
-):
-    """Confirma el premio del ciclo y lo APLICA con el premio congelado.
-
-    Si el alumno no tiene plan vigente NO es un error: el premio queda
-    confirmado y pendiente de aplicar (ver `aplicado_en` / `pendiente_de_aplicar`).
-    """
-    try:
-        resultado = tramos_svc.confirmar_premio(
-            db,
-            tenant_id=current_user["tenant_id"],
-            premio_id=premio_id,
-            admin_id=current_user["usuario_id"],
-        )
-        db.commit()
-        return resultado
-    except tramos_svc.ErrorPromocion as error:
-        db.rollback()
-        raise HTTPException(status_code=error.status_code,
-                            detail=error.mensaje)
-
-
-@router.post("/tramos/premios/{premio_id}/rechazar",
-             response_model=RechazarPremioTramoOut)
-def rechazar_premio_tramo(
-    premio_id: int,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_admin),
-):
-    """Rechaza el premio de tramo sin aplicar nada."""
-    try:
-        resultado = tramos_svc.rechazar_premio(
-            db,
-            tenant_id=current_user["tenant_id"],
-            premio_id=premio_id,
-            admin_id=current_user["usuario_id"],
-        )
-        db.commit()
-        return resultado
-    except tramos_svc.ErrorPromocion as error:
-        db.rollback()
-        raise HTTPException(status_code=error.status_code,
-                            detail=error.mensaje)
 
 
 # ── Progreso del alumno en su ciclo ("Tu ciclo" en Invita y Gana) ───────────
