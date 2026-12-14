@@ -13,7 +13,10 @@ revertirla desde el box abriría una discusión de asistencia. La presencia sin 
 del walk-in (`sin_cargo`) tampoco se deshace por acá: esa reserva se creó ya presente
 y quitarla dejaría una reserva con aforo cobrado (se gestiona desde Reservas).
 """
+from datetime import datetime, timedelta
 from typing import Optional
+
+from app.utils.santiago import SANTIAGO
 
 VIA_QR = "qr_alumno"
 VIA_SIN_CARGO = "sin_cargo"
@@ -63,3 +66,65 @@ def etiqueta_via(via: Optional[str]) -> str:
     if via == VIA_SIN_CARGO:
         return "sin cargo"
     return "manual"
+
+
+# ── Ventana del check-in por QR del alumno ───────────────────────────────────
+# Reglas PURAS (sin BD ni FastAPI) para poder probar los bordes horarios aislados.
+QR_VENTANA_DIA_MIN = 24 * 60
+
+
+def dias_margen_qr(minutos: int) -> int:
+    """Días calendario a cada lado del día actual que hay que consultar.
+
+    La ventana previa (p. ej. 120 min) puede caer en el día calendario anterior
+    a la clase (una clase a las 00:30 abre a las 22:30 del día anterior) o, al
+    escanear después de medianoche, la clase puede ser del día anterior. Se
+    deriva de la constante para que no quede un margen viejo si se amplía.
+    """
+    minutos = max(0, int(minutos))
+    return max(1, (minutos + QR_VENTANA_DIA_MIN - 1) // QR_VENTANA_DIA_MIN)
+
+
+def texto_ventana_previa(minutos: int) -> str:
+    """Texto legible de la ventana previa para el mensaje al alumno."""
+    minutos = max(0, int(minutos))
+    if minutos > 0 and minutos % 60 == 0:
+        horas = minutos // 60
+        return "1 hora" if horas == 1 else f"{horas} horas"
+    return f"{minutos} minutos"
+
+
+def en_ventana_qr(clase, ahora, ventana_previa_min: int) -> bool:
+    """True si `ahora` cae en `[hora_inicio - ventana_previa_min, hora_fin)`.
+
+    La aritmética es de reloj de pared en America/Santiago (igual que el resto
+    del módulo de asistencia): en los dos días de cambio de hora la ventana
+    puede diferir 1 h respecto de una ventana de duración absoluta.
+    """
+    ini = (datetime.combine(clase.fecha, clase.hora_inicio, SANTIAGO)
+           - timedelta(minutes=ventana_previa_min))
+    fin = datetime.combine(clase.fecha, clase.hora_fin, SANTIAGO)
+    return ini <= ahora < fin
+
+
+def elegir_reserva_qr(en_ventana):
+    """Elige UNA reserva entre los candidatos ya filtrados por `en_ventana_qr`.
+
+    Recibe `[(reserva, clase), ...]` y devuelve `(elegida, ids_ambiguos)`:
+      * sin candidatos -> `(None, [])`;
+      * uno o varios con distinta `hora_inicio` -> el de menor `hora_inicio`
+        (orden `(hora_inicio, hora_fin, reserva.id)`), `ids_ambiguos=[]`;
+      * empate en la menor `hora_inicio` -> `(None, ids ordenados de los
+        empatados)`: dos clases a la misma hora no se adivinan.
+    """
+    if not en_ventana:
+        return None, []
+    ordenados = sorted(
+        en_ventana,
+        key=lambda par: (par[1].hora_inicio, par[1].hora_fin, par[0].id),
+    )
+    menor_inicio = ordenados[0][1].hora_inicio
+    empatadas = [par for par in ordenados if par[1].hora_inicio == menor_inicio]
+    if len(empatadas) > 1:
+        return None, sorted(par[0].id for par in empatadas)
+    return ordenados[0], []

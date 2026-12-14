@@ -22,7 +22,7 @@ eliminado en 2026-10) ahora lo dispara APScheduler
 
 Seguridad: tenant_id SIEMPRE del token JWT (patrón del resto de la API).
 """
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, update
@@ -44,11 +44,14 @@ from app.models.tenant import Tenant
 from app.models.usuario import Usuario, RolUsuario
 from app.models.disciplina import Disciplina
 from app.models.plan import Plan
-from app.utils.santiago import ahora_santiago, hoy_santiago, SANTIAGO
+from app.utils.santiago import ahora_santiago, hoy_santiago
 from app.schemas.asistencia import (ConfirmarAsistenciaRequest,
                                     PresenteSinReservaRequest)
 from app.services import asistencia_service as svc
-from app.services.asistencia_reglas import puede_desmarcar
+from app.services.asistencia_reglas import (
+    dias_margen_qr, elegir_reserva_qr, en_ventana_qr, puede_desmarcar,
+    texto_ventana_previa,
+)
 # `estado_clase` = estado de la clase (realizada/en curso/…) y `condicion_mis_clases` = la
 # definición ÚNICA de "esta clase es del coach" (las 3 vías), compartida con /clases?coach_id=.
 from app.services.clases_service import (
@@ -978,10 +981,12 @@ def mis_hitos(
 
 
 # ── Alumno: check-in por QR (autoescaneo) ────────────────────────────────────
-# Ventana confirmada: el alumno puede marcar desde 60 MINUTOS ANTES del inicio
-# de su clase hasta que esta termina (America/Santiago). No se crea reserva de
-# emergencia si no tiene una en curso; coach/admin siguen como respaldo.
-QR_VENTANA_PREVIA_MIN = 60
+# Ventana confirmada: el alumno puede marcar desde QR_VENTANA_PREVIA_MIN minutos
+# antes del inicio de su clase hasta que esta termina (America/Santiago). No se
+# crea reserva de emergencia si no tiene una en ventana; coach/admin siguen como
+# respaldo.
+QR_VENTANA_PREVIA_MIN = 120
+QR_VENTANA_PREVIA_TEXTO = texto_ventana_previa(QR_VENTANA_PREVIA_MIN)
 RESERVA_ESTADOS_CHECKIN = ("confirmada", "completada")
 
 
@@ -998,12 +1003,14 @@ def qr_checkin_alumno(
 
     - Requiere JWT con rol 'alumno'. El public_id debe pertenecer al tenant
       del token (403 si es de otro box). public_id inexistente → 404 genérico.
-    - Busca la reserva EN CURSO del alumno (hora_inicio - 60 min <= ahora
-      < hora_fin, America/Santiago).
-        * Exactamente 1 sin marcar → marca con asistencia_via='qr_alumno'.
-        * Más de 1 en curso → 'ambiguo' (no marca; hablar con el coach).
-        * 1 ya marcada     → 'ya_marcado' (idempotente, no re-escribe).
-        * 0 en curso       → 'sin_reserva' (NO crea reserva de emergencia).
+    - Busca la reserva EN VENTANA del alumno (hora_inicio - QR_VENTANA_PREVIA_MIN
+      <= ahora < hora_fin, America/Santiago). Si hay varias en ventana elige la
+      de menor hora_inicio (orden hora_inicio, hora_fin, reserva.id); sólo si
+      empatan en hora_inicio responde 'ambiguo' sin marcar.
+        * 1 elegida sin marcar → marca con asistencia_via='qr_alumno'.
+        * Empate en hora_inicio → 'ambiguo' (no marca; hablar con el coach).
+        * 1 ya marcada          → 'ya_marcado' (idempotente, no re-escribe).
+        * 0 en ventana          → 'sin_reserva' (NO crea reserva de emergencia).
     - NO toca créditos (el token ya se descontó al reservar).
     """
     rol = current_user.get("rol", "")
@@ -1028,10 +1035,12 @@ def qr_checkin_alumno(
 
     ahora = ahora_santiago()
     hoy = ahora.date()
-    # La ventana de -60 min puede caer en el día calendario anterior a la clase,
-    # así que se buscan clases del alumno desde ayer hasta mañana.
-    desde = hoy - timedelta(days=1)
-    hasta = hoy + timedelta(days=1)
+    # La ventana previa puede caer en el día calendario anterior a la clase
+    # (p. ej. clase 00:30 -> abre 22:30 del día anterior), así que el margen de
+    # días se deriva de la constante: con 120 min es 1 día a cada lado.
+    margen_dias = timedelta(days=dias_margen_qr(QR_VENTANA_PREVIA_MIN))
+    desde = hoy - margen_dias
+    hasta = hoy + margen_dias
 
     filas = (
         db.query(Reserva, Clase)
@@ -1047,24 +1056,22 @@ def qr_checkin_alumno(
         .all()
     )
 
-    def _en_ventana(r: Reserva, c: Clase) -> bool:
-        ini = (datetime.combine(c.fecha, c.hora_inicio, SANTIAGO)
-               - timedelta(minutes=QR_VENTANA_PREVIA_MIN))
-        fin = datetime.combine(c.fecha, c.hora_fin, SANTIAGO)
-        return ini <= ahora < fin
+    en_ventana = [
+        (r, c) for r, c in filas
+        if en_ventana_qr(c, ahora, QR_VENTANA_PREVIA_MIN)
+    ]
+    elegida, ambiguos = elegir_reserva_qr(en_ventana)
 
-    en_curso = [(r, c) for r, c in filas if _en_ventana(r, c)]
-
-    if len(en_curso) > 1:
+    if ambiguos:
         return {
             "estado": "ambiguo",
-            "mensaje": "Tienes más de una clase en curso ahora. "
+            "mensaje": "Tienes más de una reserva en tu ventana de check-in. "
                        "Habla con tu coach para registrar la correcta.",
-            "reserva_ids": [r.id for r, _ in en_curso],
+            "reserva_ids": ambiguos,
         }
 
-    if len(en_curso) == 1:
-        r, c = en_curso[0]
+    if elegida is not None:
+        r, c = elegida
         # Créditos/tokens que le quedan tras el check-in. El token ya se descontó
         # al RESERVAR; acá sólo se LEE el saldo vigente (no se toca). Misma "mejor"
         # suscripción que `POST /reservas` y `GET /planes/membresia-activa`.
@@ -1095,7 +1102,7 @@ def qr_checkin_alumno(
             background_tasks, tenant.id, current_user["usuario_id"])
         return {
             "estado": "ok",
-            "mensaje": "✅ Asistencia registrada. ¡Buen entrenamiento!",
+            "mensaje": "Asistencia registrada. ¡Buen entrenamiento!",
             "reserva_id": r.id,
             "disciplina": c.disciplina_id,
             "creditos": creditos,
@@ -1104,6 +1111,10 @@ def qr_checkin_alumno(
 
     return {
         "estado": "sin_reserva",
-        "mensaje": "No tienes reserva para este horario, habla con tu coach.",
+        "mensaje": (
+            f"No tienes una reserva en tu ventana de check-in (desde "
+            f"{QR_VENTANA_PREVIA_TEXTO} antes del inicio hasta que termine "
+            "la clase). Habla con tu coach."
+        ),
     }
 
