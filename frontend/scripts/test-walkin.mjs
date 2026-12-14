@@ -1,24 +1,27 @@
-// Test aislado del walk-in del coach ("+ Agregar alumno sin reserva").
+// Test aislado del walk-in del staff ("+ Agregar alumno sin reserva").
 //   Ejecutar:  node scripts/test-walkin.mjs   (npm run test:walkin)
 //
 // POR QUÉ EXISTE: el botón toca DINERO (¿se le descuenta el crédito al alumno o no?) y
-// PERMISOS (un coach agregando gente a una clase). Nada de eso lo nota un test de lógica,
-// así que quedan fijadas las piezas que pueden volver a romperse sin que nadie se entere:
+// PERMISOS (un coach o admin agregando gente a una clase). Nada de eso lo nota un test de
+// lógica, así que quedan fijadas las piezas que pueden volver a romperse sin que nadie se
+// entere:
 //   1. el modal NO reimplementa dinero: con `puede_reservar` usa los endpoints que ya
 //      existen (reserva del staff + marcado);
 //   2. sin créditos usa el endpoint de presencia sin cargo (`/sin-reserva`);
 //   3. la rama la decide el BACKEND (`puede_reservar`), nunca un mensaje de error;
-//   4. `AsistenciaClases` sólo muestra el botón con la prop opcional, y SÓLO el coach la
-//      pasa (el admin queda igual);
-//   5. los endpoints del backend existen, con el candado de dinero (409) y el
-//      `tokens_gastados = 0` del camino sin cargo.
+//   4. `AsistenciaClases` sólo muestra el botón con la prop opcional (la usa el coach); el
+//      admin ofrece el walk-in desde su pantalla única de Asistencia;
+//   5. los endpoints del backend existen, con el candado de dinero (409), el
+//      `tokens_gastados = 0` del camino sin cargo y el guard que autoriza coach/admin.
 import { readFileSync, readdirSync } from 'node:fs';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const MODAL = leer('../src/components/ModalAgregarSinReserva.jsx');
 const ASIST = leer('../src/components/AsistenciaClases.jsx');
 const DASH = leer('../src/pages/coach/DashboardCoach.jsx');
+const ADMIN_ASIST = leer('../src/pages/admin/Asistencia.jsx');
 const API = leer('../../backend/app/api/v1/asistencia.py');
+const DEPS = leer('../../backend/app/core/dependencies.py');
 
 let fallos = 0;
 const eq = (obtenido, esperado, msg) => {
@@ -51,23 +54,32 @@ ok(/if \(alumno\.puede_reservar\)/.test(MODAL), 'la bifurcación mira `puede_res
 eq(/status === 409|response\?\.status/.test(MODAL), false,
     'no se adivina la rama leyendo el status de un error');
 
-console.log('== 4. Prop opcional en AsistenciaClases (el walk-in sigue sólo en el coach) ==');
+console.log('== 4. Prop opcional en AsistenciaClases (el admin tiene su walk-in propio) ==');
 ok(/const AsistenciaClases = \(\{\s*variant = 'light', franjas = false, permitirSinReserva = false,\s*permitirFiltroDisciplina = false,\s*\} = \{\}\)/.test(ASIST),
     'la prop arranca en false (DOM idéntico para quien no la pasa)');
 ok(/permitirSinReserva && \(/.test(ASIST), 'el botón "+ Agregar alumno sin reserva" está detrás de la prop');
 ok(/permitirSinReserva && modalSinReserva && claseSeleccionada && \(/.test(ASIST),
     'el modal sólo se monta con la prop');
 ok(/<AsistenciaClases franjas permitirSinReserva \/>/.test(DASH),
-    'el panel del coach la pasa; el admin no pide walk-in');
+    'el panel del coach pide el walk-in a AsistenciaClases (prop opt-in)');
+// 29e51827: la Asistencia del admin es pantalla única y ya no monta AsistenciaClases;
+// conserva su botón "+ Agregar alumno sin reserva" y el MISMO ModalAgregarSinReserva.
+ok(ADMIN_ASIST.includes('+ Agregar alumno sin reserva')
+    && ADMIN_ASIST.includes('<ModalAgregarSinReserva'),
+    'el admin ofrece el walk-in desde la pantalla única de Asistencia');
 
 const fuentes = (url) => readdirSync(url, { withFileTypes: true }).flatMap((e) =>
     (e.isDirectory() ? fuentes(new URL(e.name + '/', url)) : [new URL(e.name, url)]));
-const CON_ASISTENCIA = fuentes(new URL('../src/', import.meta.url))
+const CON_WALKIN = fuentes(new URL('../src/', import.meta.url))
     .filter((u) => /\.(jsx|js)$/.test(u.pathname))
     .map((u) => readFileSync(u, 'utf8'))
-    .filter((txt) => txt.includes('<AsistenciaClases'));
-eq(CON_ASISTENCIA.filter((txt) => txt.includes('permitirSinReserva')).length, 2,
-    'DOS pantallas piden el walk-in: el coach y el admin (Punto 3: el backend ya autoriza a los dos)');
+    .filter((txt) => txt.includes('<ModalAgregarSinReserva'));
+eq(CON_WALKIN.length, 3,
+    'el modal de walk-in se monta en 3 lugares: Asistencia y Resumen del coach, y Asistencia del admin');
+ok(DASH.includes('permitirSinReserva') && ADMIN_ASIST.includes('<ModalAgregarSinReserva'),
+    'DOS roles piden el walk-in: el coach y el admin');
+ok(DEPS.includes('not in ["coach", "admin", "administrador"]'),
+    'el backend autoriza a los dos roles (get_current_coach)');
 
 console.log('== 5. Backend: endpoints y candados ==');
 ok(API.includes('@router.post("/clases/{clase_id}/sin-reserva"'),

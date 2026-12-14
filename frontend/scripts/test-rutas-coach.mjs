@@ -54,9 +54,11 @@ const RUTAS_COACH = [...bloque.matchAll(/path="([^"]+)"\s+element=\{<(\w+)\s*\/>
 for (const ruta of RETIRADAS) {
     ok(!RUTAS_COACH.includes(ruta), `/coach/${ruta} ya no existe como <Route>`);
 }
-eq(RUTAS_COACH.length, 2, `el panel del coach queda con 2 rutas (vistas: ${RUTAS_COACH.join(', ')})`);
-ok(RUTAS_COACH.includes('dashboard') && RUTAS_COACH.includes('entregar-pedido'),
-    'las 2 que quedan son las que el menú ofrece (gestion-clases se retiró entera)');
+// 1e70f717 sumó `/coach/alumnos-prueba` (panel compartido con el admin).
+eq(RUTAS_COACH.length, 3, `el panel del coach queda con 3 rutas (vistas: ${RUTAS_COACH.join(', ')})`);
+ok(RUTAS_COACH.includes('dashboard') && RUTAS_COACH.includes('entregar-pedido')
+    && RUTAS_COACH.includes('alumnos-prueba'),
+    'las 3 que quedan son dashboard, entregar-pedido y alumnos-prueba (gestion-clases se retiró entera)');
 
 
 // ── 2. Nadie vuelve a enlazarlas (menú, link, navigate) ─────────────────────

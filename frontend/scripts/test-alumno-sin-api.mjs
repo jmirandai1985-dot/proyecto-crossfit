@@ -103,8 +103,10 @@ for (const n of PANTALLAS) {
 }
 ok(hooksUsados.size > 0, `se leyeron los hooks de ${conHooks.length} pantallas`);
 for (const [hook, donde] of [...hooksUsados].sort()) {
-    ok(new RegExp(`export function ${hook}\\b`).test(queries),
-        `queries.js exporta ${hook} (usado por ${donde.length} pantalla/s)`);
+    // Puede ser un hook (`export function`) o un valor compartido (`export const`), como
+    // `claves` que importa PagoResultado.jsx para invalidar/leer queryKeys.
+    const existe = new RegExp(`export (?:function ${hook}\\b|const ${hook}\\s*=)`).test(queries);
+    ok(existe, `queries.js exporta ${hook} (usado por ${donde.length} pantalla/s)`);
 }
 // Todo el alumno pasa por la caché compartida, salvo la excepción declarada arriba.
 const sinHooks = PANTALLAS.filter((n) => !conHooks.includes(n));

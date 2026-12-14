@@ -35,7 +35,9 @@ const eq = (obtenido, esperado, msg) => {
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const dashboard = leer('../src/pages/admin/Dashboard.jsx');
 const inicio = dashboard.indexOf('{/* MODAL MEMBRESÍAS DEL MES');
-const fin = dashboard.indexOf('{/* MODAL DETALLE CLASE', inicio);
+// El modal "Detalle clase" se retiró (29e51827); el bloque de Membresías ahora cierra
+// justo antes del modal de rechazo.
+const fin = dashboard.indexOf('{/* MODAL RECHAZO */}', inicio);
 ok(inicio >= 0 && fin > inicio, 'se encuentra el bloque del modal en el Dashboard');
 const modal = inicio >= 0 && fin > inicio ? dashboard.slice(inicio, fin) : '';
 
@@ -198,7 +200,8 @@ ok(/membresiasVisibles\.length !== totalMembresiasMes/.test(tarjeta),
     'la cabecera avisa cuántas quedan con los filtros');
 ok(/Ninguna membresía coincide con los filtros\./.test(tarjeta)
     && /Limpiar filtros/.test(tarjeta), 'si no queda nada ofrece limpiar los filtros');
-ok(/totalMembresiasMes === 0 \?/.test(tarjeta) && /No hay membresías vendidas este mes\./.test(tarjeta),
+// 4c913583 alineó Reportes a "membresía pagada" (misma definición que KPIs/Dashboard).
+ok(/totalMembresiasMes === 0 \?/.test(tarjeta) && /No hay membresías pagadas este mes\./.test(tarjeta),
     'un mes sin ventas tiene su propio mensaje (no "no coincide")');
 ok(/membresias: 'membresias-mes'/.test(reportes),
     'la sección se puede enlazar con ?seccion=membresias');

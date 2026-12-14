@@ -163,7 +163,8 @@ ok(fuente.includes('Alcanzaste el premio mayor'), 'texto del premio alcanzado');
 ok(fuente.includes('Se entrega un solo premio por ciclo'),
     'nota de un solo premio por ciclo');
 ok(fuente.includes('sumas un referido en tu ciclo'), 'paso 3 de "Cómo funciona"');
-ok(fuente.includes('Al cerrar tu ciclo, el box te entrega un solo premio'),
+ok(fuente.includes('Al cerrar tu ciclo recibes automáticamente un solo premio')
+    && fuente.includes('Se aplica solo en tu siguiente ciclo.'),
     'paso 4 de "Cómo funciona"');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));

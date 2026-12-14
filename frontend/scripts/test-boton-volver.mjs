@@ -12,8 +12,8 @@
 //   5. COBERTURA (auditoría Bloque 2): toda pantalla del alumno que cuelga de una
 //      ruta —menos la raíz, el Inicio— monta la flecha, y la raíz no la monta
 //   6. la misma regla en el panel del COACH (auditoría Bloque 2): sus pantallas menos
-//      el Dashboard del coach, que es la raíz del rol. Eran 5, son 2 desde que Pizarra y
-//      Generar Clases (Bloque 5) y Gestión de Clases (Panel 0) se retiraron: ya no tienen ruta
+//      el Dashboard del coach, que es la raíz del rol. Eran 5; quedaron 3 con alumnos-prueba
+//      (1e70f717) después de retirar Pizarra/Generar Clases (Bloque 5) y Gestión de Clases
 //   7. (Bloque 6) la flecha se ve en TODOS los anchos: el className del botón ya no lleva
 //      `md:hidden` (hasta acá sólo existía en <768px, así que en escritorio no había ningún
 //      clic para volver). Y la RAÍZ del coach —su Dashboard— la monta igual, con el respaldo
@@ -94,7 +94,7 @@ const LAZY = new Map(
         .map((m) => [m[1], conExtension(m[2])]),
 );
 
-// Rutas hijas de `/alumno/*` (el bloque es plano: 12 pantallas y un comodín que
+// Rutas hijas de `/alumno/*` (el bloque es plano: 15 pantallas y un comodín que
 // redirige al Inicio). Se corta en el `</Route>` que cierra el bloque.
 const abre = APP.indexOf('path="/alumno/*"');
 const bloque = abre === -1 ? '' : APP.slice(abre, APP.indexOf('</Route>', abre));
@@ -108,7 +108,7 @@ const inicio = leer('../src/config/roles.js').match(/alumno:\s*'([^']+)'/);
 eq(inicio?.[1], INICIO_ALUMNO, 'roles.js apunta el inicio del alumno a /alumno/dashboard');
 const RUTA_RAIZ = (inicio?.[1] || '').split('/').filter(Boolean).pop() || '';
 
-ok(RUTAS_ALUMNO.length === 12, `App.jsx tiene las 12 pantallas del alumno (vistas: ${RUTAS_ALUMNO.length})`);
+ok(RUTAS_ALUMNO.length === 15, `App.jsx tiene las 15 pantallas del alumno (vistas: ${RUTAS_ALUMNO.length})`);
 ok(RUTAS_ALUMNO.every((r) => r.ruta && r.archivo), 'cada ruta del alumno apunta a una pantalla lazy conocida');
 ok(RUTAS_ALUMNO.some((r) => r.ruta === RUTA_RAIZ), `la raíz (${RUTA_RAIZ}) es una de las rutas del alumno`);
 
@@ -124,7 +124,8 @@ for (const { ruta, archivo } of RUTAS_ALUMNO) {
         src = '';
     }
     const importa = /from\s+['"][^'"]*components\/BotonVolver['"]/.test(src);
-    const dibuja = /<BotonVolver\s*\/>/.test(src);
+    // Acepta `<BotonVolver />` y también con `fallback` propio (AgendarReserva, MisWods).
+    const dibuja = /<BotonVolver\b[^>]*\/>/.test(src);
     ok(!!src, `${nombre}: el import lazy de App.jsx apunta a un archivo existente`);
     if (ruta === RUTA_RAIZ) {
         ok(!dibuja && !importa, `${nombre}: es la RAÍZ (${ruta}) y NO lleva flecha Volver`);
@@ -164,11 +165,17 @@ const inicioCoach = leer('../src/config/roles.js').match(/coach:\s*'([^']+)'/);
 eq(inicioCoach?.[1], INICIO_COACH, 'roles.js apunta el inicio del coach a /coach/dashboard');
 const RUTA_RAIZ_COACH = (inicioCoach?.[1] || '').split('/').filter(Boolean).pop() || '';
 
-ok(RUTAS_COACH.length === 2,
-    `App.jsx tiene las 2 pantallas del coach (vistas: ${RUTAS_COACH.length}; Bloque 5: Pizarra y `
-    + 'Generar Clases; Panel 0: Gestión de Clases se retiró por completo)');
+ok(RUTAS_COACH.length === 3,
+    `App.jsx tiene las 3 pantallas del coach (vistas: ${RUTAS_COACH.length}; Bloque 5: Pizarra y `
+    + 'Generar Clases; Panel 0: Gestión de Clases se retiró por completo; 1e70f717 suma alumnos-prueba)');
 ok(RUTAS_COACH.every((r) => r.ruta && r.archivo), 'cada ruta del coach apunta a una pantalla lazy conocida');
 ok(RUTAS_COACH.some((r) => r.ruta === RUTA_RAIZ_COACH), `la raíz (${RUTA_RAIZ_COACH}) es una de las rutas del coach`);
+
+// 1e70f717: la ruta nueva `/coach/alumnos-prueba` reusa el panel compartido del admin,
+// que ya trae su flecha "Volver" (aria-label="Volver") y la conecta al Inicio del coach.
+const PANEL_PRUEBA = leer('../src/components/PanelAlumnosPrueba.jsx');
+ok(/aria-label="Volver"/.test(PANEL_PRUEBA),
+    'PanelAlumnosPrueba: su flecha Volver tiene nombre accesible');
 
 for (const { ruta, archivo } of RUTAS_COACH) {
     const nombre = archivo.replace('pages/coach/', '');
@@ -181,10 +188,12 @@ for (const { ruta, archivo } of RUTAS_COACH) {
     const importa = /from\s+['"][^'"]*components\/BotonVolver['"]/.test(src);
     // La flecha del coach cae a SU Inicio, no al del alumno.
     const dibuja = /<BotonVolver\s+fallback="\/coach\/dashboard"\s*\/>/.test(src);
+    const usaPanel = /<PanelAlumnosPrueba\b[\s\S]{0,400}onVolver=\{\(\) => navigate\('\/coach\/dashboard'\)\}/.test(src);
     ok(!!src, `coach/${nombre}: el import lazy de App.jsx apunta a un archivo existente`);
     // Bloque 6: la MISMA flecha va en TODAS las pantallas del coach, incluida su raíz.
-    ok(importa, `coach/${nombre}: importa BotonVolver desde components/`);
-    ok(dibuja, `coach/${nombre}: dibuja <BotonVolver fallback="/coach/dashboard" />`);
+    // La pantalla que delega en PanelAlumnosPrueba usa la flecha de ese panel compartido.
+    ok(importa || usaPanel, `coach/${nombre}: importa BotonVolver desde components/ (o la flecha del panel compartido)`);
+    ok(dibuja || usaPanel, `coach/${nombre}: dibuja <BotonVolver fallback="/coach/dashboard" /> (o la flecha del panel)`);
     if (ruta === RUTA_RAIZ_COACH) {
         ok(!/fallback="\/alumno\/dashboard"/.test(src),
             `coach/${nombre}: es la RAÍZ (${ruta}) y su respaldo es su propio Inicio, no el del alumno`);

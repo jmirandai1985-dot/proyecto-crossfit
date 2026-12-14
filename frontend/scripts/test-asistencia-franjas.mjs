@@ -116,8 +116,14 @@ ok(/activeTab === 'asistencia' && \([\s\S]{0,400}<AsistenciaClases franjas permi
 eq((DASH.match(/<AsistenciaClases/g) || []).length, 1,
     'la pestaña Asistencia se monta UNA vez en el dashboard del coach');
 const ADMIN = leer('../src/pages/admin/Asistencia.jsx');
-ok(/<AsistenciaClases variant="dark" permitirFiltroDisciplina permitirSinReserva \/>/.test(ADMIN),
-    'el admin monta el componente con el filtro por disciplina y el walk-in');
+// 29e51827 reescribió la Asistencia del admin como pantalla única: ya no monta
+// `AsistenciaClases`; usa `FiltroDisciplinas`, su botón de walk-in y el modal compartido.
+ok(/import FiltroDisciplinas from '\.\.\/\.\.\/components\/asistencia\/FiltroDisciplinas'/.test(ADMIN)
+    && /<FiltroDisciplinas[\s\S]{0,200}disciplinas=\{disciplinas\}[\s\S]{0,200}valor=\{disciplinaEfectiva\}[\s\S]{0,200}onChange=\{setDisciplina\}/.test(ADMIN),
+    'el admin monta la pantalla única con el filtro por disciplina');
+ok(ADMIN.includes('+ Agregar alumno sin reserva')
+    && ADMIN.includes('<ModalAgregarSinReserva'),
+    'el admin conserva el walk-in ("+ Agregar alumno sin reserva")');
 eq(/franjas/.test(ADMIN), false, 'el admin NO pide franjas: su pantalla no cambia');
 
 // ── 5. Dedup del +10: la copia local se fue (Bloque 6) ──────────────────────

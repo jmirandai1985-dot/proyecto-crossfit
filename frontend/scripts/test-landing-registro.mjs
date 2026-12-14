@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 
 const PANTALLA = readFileSync(
     new URL('../src/pages/LandingPage.jsx', import.meta.url), 'utf8');
+const ORIGEN = readFileSync(
+    new URL('../src/utils/origenAdquisicion.js', import.meta.url), 'utf8');
 
 let fallos = 0;
 const ok = (cond, msg) => {
@@ -85,8 +87,12 @@ ok(PANTALLA.includes('data-testid="landing-form"')
 console.log('== 4. Lógica del POST intacta ==');
 ok(PANTALLA.includes("axios.post('/api/v1/alumnos/registro/alumno-nuevo'"),
     'pega al MISMO endpoint de alta');
-ok(/useSearchParams/.test(PANTALLA) && /searchParams\.get\('inv'\)/.test(PANTALLA),
-    'sigue leyendo ?inv=<token>');
+// efa5ea30: inv/ref/origen/campana se leen con el util puro `extraerParametrosLanding`.
+ok(/useSearchParams/.test(PANTALLA)
+    && PANTALLA.includes('extraerParametrosLanding(searchParams)')
+    && PANTALLA.includes('const tokenInvitacion = parametros.inv')
+    && ORIGEN.includes("get('inv')"),
+    'sigue leyendo ?inv=<token> (vía extraerParametrosLanding)');
 ok(PANTALLA.includes('payload.token_invitacion = tokenInvitacion'),
     'manda token_invitacion solo cuando vino en el link');
 ok(PANTALLA.includes('/^\\d{7,8}-[\\dkK]$/'),

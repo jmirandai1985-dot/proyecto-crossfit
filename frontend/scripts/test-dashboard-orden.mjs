@@ -29,7 +29,9 @@ const entre = (desde, hasta) => {
 // ── 1. Los cuatro bloques, en el orden de prioridad pedido ────────────────────
 console.log('1. Orden de los bloques');
 const operativa = pos('aria-labelledby="dashboard-operativa"');
-const clases = pos('id="clases-hoy"');
+// 29e51827: la lista grande de "Clases de hoy" se retiró; queda la tarjeta de Hoy,
+// que enlaza a la pantalla única /admin/asistencia (donde se marca y se deshace).
+const clases = pos('data-testid="kpi-grafico-clases-escritorio"');
 const solicitudes = pos('id="solicitudes-pendientes"');
 const negocio = pos('aria-labelledby="dashboard-negocio"');
 const retencion = pos('aria-labelledby="dashboard-retencion"');
@@ -39,20 +41,26 @@ ok(operativa >= 0, 'existe el bloque Operativa de hoy');
 ok(negocio > operativa, 'Finanzas y negocio va después de Operativa');
 ok(retencion > negocio, 'Retención y fidelización va después de Finanzas');
 ok(conversion > retencion, 'Conversión y prospectos va al final');
-ok(clases > operativa && clases < negocio,
-    'el detalle de Clases de hoy vive dentro de Operativa (antes de Finanzas)');
+ok(clases >= 0 && clases < negocio,
+    'la tarjeta de Clases de hoy vive en Hoy (antes de Finanzas) y el detalle va a Asistencia');
+ok(dashboard.slice(Math.max(0, clases - 400), clases + 1200).includes("navigate('/admin/asistencia')"),
+    'la tarjeta de Clases de hoy abre la pantalla única de Asistencia');
+ok(!dashboard.includes('id="clases-hoy"'),
+    'la sección duplicada de Clases de hoy ya no está en el Dashboard');
 ok(solicitudes > clases && solicitudes < negocio,
-    'la cola de Solicitudes vive dentro de Operativa y después de Clases');
+    'la cola de Solicitudes queda después de Clases y antes de Finanzas');
 
-// ── 2. Operativa: Clases → Solicitudes → Ocupación ───────────────────────────
+// ── 2. Operativa: la cola de Solicitudes (única tarjeta del bloque) ──────────
 console.log('2. Bloque Operativa');
 const bloqueOperativa = entre('aria-labelledby="dashboard-operativa"', 'aria-labelledby="dashboard-negocio"');
 const enOperativa = (texto) => bloqueOperativa.indexOf(texto);
-ok(enOperativa('Clases de Hoy') >= 0
-    && enOperativa('Solicitudes Pendientes') > enOperativa('Clases de Hoy'),
-    'Clases de Hoy aparece antes que Solicitudes Pendientes');
-ok(bloqueOperativa.includes('grid grid-cols-1 sm:grid-cols-2 gap-4'),
-    'el grid operativo usa 1/2 columnas (sin la fila única de 6 del layout viejo)');
+ok(enOperativa('Solicitudes Pendientes') >= 0,
+    'Operativa conserva la cola de Solicitudes Pendientes');
+ok(enOperativa('Clases de Hoy') < 0,
+    'Operativa ya no repite Clases de Hoy (vive en la tarjeta de Hoy / pantalla de Asistencia)');
+ok(bloqueOperativa.includes('grid grid-cols-1 gap-4')
+    && !bloqueOperativa.includes('grid grid-cols-1 sm:grid-cols-2 gap-4'),
+    'Operativa quedó en una sola columna (sin la fila Clases + Solicitudes)');
 
 // ── 3. Finanzas: Alumnos → Membresías → Ingreso → Bazar ──────────────────────
 console.log('3. Bloque Finanzas y negocio');

@@ -4,6 +4,7 @@
 // Es una regla de FIDELIZACIÓN (tope de lo que un beneficio puede regalar sobre el próximo plan),
 // así que se edita junto a los beneficios que la usan. La API/columna NO cambian
 // (`PUT /configuracion` con `beneficio_descuento_max_pct`), sólo se movió la UI.
+// 309c2837 lo llevó al modal por alumno (`BeneficioModal`), que abre Fidelización.
 import { readFileSync } from 'node:fs';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -19,7 +20,7 @@ const ok = (cond, msg) => {
 };
 
 const configuracion = leer('../src/pages/admin/Configuracion.jsx');
-const beneficios = leer('../src/components/BeneficiosPanel.jsx');
+const modal = leer('../src/components/BeneficioModal.jsx');
 const fidelizacion = leer('../src/pages/admin/Fidelizacion.jsx');
 const backend = leer('../../backend/app/api/v1/configuracion.py');
 
@@ -31,20 +32,22 @@ ok(!configuracion.includes('config-descuento-max'),
 
 console.log('== 2. Fidelización → Beneficios lo edita ==');
 ok(fidelizacion.includes('<BeneficiosPanel'), 'Fidelización monta el panel de Beneficios');
-ok(beneficios.includes("useConfiguracionBancaria"), 'lee la config con el hook compartido');
-ok(beneficios.includes('useGuardarConfiguracion'), 'guarda con el hook compartido');
-ok(beneficios.includes('beneficio_descuento_max_pct'),
+ok(fidelizacion.includes('<BeneficioModal'),
+    'Fidelización abre el modal del alumno (donde vive el tope)');
+ok(modal.includes('useConfiguracionBancaria'), 'lee la config con el hook compartido');
+ok(modal.includes('useGuardarConfiguracion'), 'guarda con el hook compartido');
+ok(modal.includes('beneficio_descuento_max_pct'),
     'usa el MISMO campo de la API');
-ok(beneficios.includes('data-testid="beneficios-tope-descuento"'), 'tiene su bloque propio');
-ok(beneficios.includes('data-testid="beneficios-descuento-max"'), 'tiene el input del tope');
-ok(beneficios.includes('data-testid="beneficios-guardar-tope"'), 'tiene botón de guardar');
-ok(beneficios.includes('pct < 0 || pct > 100'),
+ok(modal.includes('data-testid="beneficio-tope-box"'), 'tiene su bloque propio');
+ok(modal.includes('data-testid="beneficio-tope-input"'), 'tiene el input del tope');
+ok(modal.includes('data-testid="beneficio-tope-guardar"'), 'tiene botón de guardar');
+ok(modal.includes('pct < 0 || pct > 100'),
     'valida el rango 0..100 antes de mandar');
-ok(beneficios.includes('Number.isInteger(pct)'),
+ok(modal.includes('Number.isInteger(pct)'),
     'rechaza decimales (el backend espera un entero)');
-ok(beneficios.includes('mutateAsync({ beneficio_descuento_max_pct: pct })'),
+ok(modal.includes('mutateAsync({ beneficio_descuento_max_pct: pct })'),
     'manda SOLO el tope (no pisa el resto de la configuración)');
-ok(beneficios.includes('topeRellenado'), 'rellena una sola vez (no pisa lo que se escribe)');
+ok(modal.includes('topeRellenado'), 'rellena una sola vez (no pisa lo que se escribe)');
 
 console.log('== 3. El contrato del backend queda igual ==');
 ok(backend.includes('beneficio_descuento_max_pct'), 'la API sigue exponiendo el campo');

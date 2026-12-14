@@ -173,7 +173,12 @@ ok(ADMIN_HISTORIAL.includes('<Layout>'),
     'y vive dentro del Layout del panel (pestaña propia, no apilada)');
 ok(!/import\s+HistorialAsistencia/.test(ADMIN) && !/<HistorialAsistencia\s*\/>/.test(ADMIN),
     'la página Asistencia ya NO apila el historial (se separó en su pestaña)');
-ok(ADMIN.includes('<AsistenciaClases variant="dark" permitirFiltroDisciplina permitirSinReserva />'),
+// 29e51827 reescribió la Asistencia del admin como pantalla única: ya no monta
+// `AsistenciaClases`; usa `FiltroDisciplinas`, su botón de walk-in y el modal compartido.
+ok(/import FiltroDisciplinas from '\.\.\/\.\.\/components\/asistencia\/FiltroDisciplinas'/.test(ADMIN)
+    && /<FiltroDisciplinas[\s\S]{0,200}disciplinas=\{disciplinas\}[\s\S]{0,200}valor=\{disciplinaEfectiva\}[\s\S]{0,200}onChange=\{setDisciplina\}/.test(ADMIN)
+    && ADMIN.includes('+ Agregar alumno sin reserva')
+    && ADMIN.includes('<ModalAgregarSinReserva'),
     'el admin monta Asistencia con el filtro por disciplina y "+ Agregar alumno sin reserva"');
 const itemHistorialAdmin = MENU_BY_ROL.administrador.find((i) => i.path === '/admin/historial');
 ok(itemHistorialAdmin && itemHistorialAdmin.label === 'Historial',
