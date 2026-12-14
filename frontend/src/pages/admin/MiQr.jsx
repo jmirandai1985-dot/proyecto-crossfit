@@ -34,7 +34,7 @@ const MiQr = () => {
                 <div>
                     <h1 className="text-3xl font-bold text-zinc-100">Mi QR de Asistencia</h1>
                     <p className="text-zinc-400 mt-1">
-                        QR fijo del box: el alumno lo escanea y se marca solo si tiene una reserva en curso.
+                        QR fijo del box: el alumno lo escanea y se marca solo si tiene una reserva en la ventana de check-in.
                     </p>
                 </div>
 

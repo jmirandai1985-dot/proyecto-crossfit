@@ -45,18 +45,18 @@ const AsistenciaQr = () => {
                 const r = await api.post(`/api/v1/asistencia/qr/${publicId || ''}/check-in`);
                 const d = r.data || {};
                 if (d.estado === 'ok') {
-                    setVista({ tipo: 'ok', titulo: '✅ ¡Asistencia registrada!', mensaje: d.mensaje || 'Buen entrenamiento.', creditos: d.creditos, ilimitado: d.ilimitado });
+                    setVista({ tipo: 'ok', titulo: '¡Asistencia registrada!', mensaje: d.mensaje || 'Buen entrenamiento.', creditos: d.creditos, ilimitado: d.ilimitado });
                 } else if (d.estado === 'ya_marcado') {
-                    setVista({ tipo: 'ok', titulo: '🔄 Ya estabas registrado', mensaje: d.mensaje || 'Tu asistencia a esta clase ya estaba marcada.', creditos: d.creditos, ilimitado: d.ilimitado });
+                    setVista({ tipo: 'ok', titulo: 'Ya estabas registrado', mensaje: d.mensaje || 'Tu asistencia a esta clase ya estaba marcada.', creditos: d.creditos, ilimitado: d.ilimitado });
                 } else if (d.estado === 'ambiguo') {
-                    setVista({ tipo: 'amb', titulo: '⚠️ Más de una clase en curso', mensaje: d.mensaje || 'Habla con tu coach para registrar la clase correcta.' });
+                    setVista({ tipo: 'amb', titulo: 'Más de una reserva en tu ventana de check-in', mensaje: d.mensaje || 'Habla con tu coach para registrar la reserva correcta.' });
                 } else {
-                    setVista({ tipo: 'sin', titulo: '😕 No tienes reserva en este horario', mensaje: d.mensaje || 'Habla con tu coach.' });
+                    setVista({ tipo: 'sin', titulo: 'No tienes reserva en este horario', mensaje: d.mensaje || 'Habla con tu coach.' });
                 }
             } catch (e) {
                 const det = e.response?.data?.detail
                     || (e.response?.status === 403 ? 'Este QR no corresponde a tu box.' : 'No pudimos registrar tu asistencia. Intentalo de nuevo.');
-                setVista({ tipo: 'error', titulo: '❌ Error', mensaje: det });
+                setVista({ tipo: 'error', titulo: 'Error', mensaje: det });
             }
         };
 

@@ -173,7 +173,7 @@ const MisReservas = () => {
                         <div>
                             <p className="font-bold text-zinc-100">Marca tu asistencia con el QR del box</p>
                             <p className="text-sm text-zinc-400 mt-0.5">
-                                Escanea el código en recepción para registrar tu ingreso a la clase en curso.
+                                Escanea el código en recepción para registrar tu ingreso a tu clase; puedes hacerlo antes del inicio y hasta que termine.
                             </p>
                         </div>
                     </div>
