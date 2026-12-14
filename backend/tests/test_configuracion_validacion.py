@@ -101,12 +101,23 @@ class _Consulta:
         return list(self.filas)
 
 
+class _SavepointFalso:
+    """SAVEPOINT mínimo de `registrar_auditoria`: `commit()`/`rollback()` no hacen nada."""
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
 class _SesionFalsa:
     """Session mínima: filtra por modelo, guarda lo que se agrega y no abre ninguna BD.
 
     `execute` devuelve el usuario que pide el token (así `get_current_user` respeta el
     `tenant_id` del JWT) y `query(ConfiguracionNegocio)` devuelve la fila que ya se guardó
     en este test (o ninguna), que es lo que la BD hace entre un request y el siguiente.
+    `begin_nested()` emula el savepoint que usa `registrar_auditoria` para su INSERT.
     """
 
     def __init__(self, admins=ADMINS_DEL_BOX):
@@ -132,6 +143,9 @@ class _SesionFalsa:
         self.consultas.append((modelo, consulta))
         return consulta
 
+    def begin_nested(self):
+        return _SavepointFalso()
+
     def add(self, obj):
         self.agregadas.append(obj)
         if isinstance(obj, ConfiguracionNegocio):
@@ -145,7 +159,8 @@ class _SesionFalsa:
 
     def refresh(self, obj):
         # `updated_at` lo pone la BD (server_default + onupdate): acá se simula.
-        obj.updated_at = datetime.now(timezone.utc)
+        if isinstance(obj, ConfiguracionNegocio):
+            obj.updated_at = datetime.now(timezone.utc)
         return obj
 
     def rollback(self):
