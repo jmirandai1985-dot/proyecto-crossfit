@@ -4,11 +4,13 @@ import './barraDiscos.css';
 /**
  * Barra olímpica de discos (SVG) para la tarjeta "Tu plan" del Inicio móvil.
  *
- * UN DISCO = UNA CLASE (o un grupo cuando el plan supera MAX_DISCOS). `totalDiscos` y
+ * UN DISCO = UNA CLASE (o un grupo cuando el plan supera los 24 discos). `totalDiscos` y
  * `usados` llegan resueltos desde `utils/barraDiscos.js` (`discosPlan`/`discosIlimitado`);
  * acá sólo se dibuja. Los discos se cargan desde la punta (x=14) hacia el centro, con el
  * más interno (i=0) más alto. Los usados salen de afuera hacia adentro alternando lados y
- * empezando por el DERECHO (paso 2r+1 derecho / 2r+2 izquierdo; presente si paso > usados).
+ * empezando por el DERECHO (con total impar el externo derecho no existe y se omite).
+ * Máximo 24 discos: con más clases se agrupan en un mismo disco. El plan ilimitado usa
+ * un ciclo fijo de 16 discos (una clase = un disco).
  */
 const CY = 46;
 const X_PUNTA = 14;
