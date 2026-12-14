@@ -13,12 +13,15 @@ Qué fija este archivo (sin BD, sin sklearn y sin correo):
   B. El lock manda: libre → reentrena; tomado por otra instancia → no hace nada.
   C. El cuerpo persiste con `guardar_modelo` + commit, devuelve el resumen y, si el
      entrenamiento falla, NO propaga (rollback + `None`): un churn roto no puede tumbar
-     el scheduler.
+     el scheduler. Si el motivo es `DatosInsuficientes` (pocos alumnos o una sola clase)
+     devuelve `None` con un WARNING y SIN Sentry; cualquier otro error sigue yendo a Sentry.
 
     py -3.12 -m pytest tests/test_scheduler_reentrenar_churn.py -q --noconftest
 """
 import asyncio
+import logging
 import sys
+import types
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -108,6 +111,14 @@ def _doblar_entrenamiento(monkeypatch, *, error=False):
     return db, vistos
 
 
+def _sentry_falso(monkeypatch):
+    """Doble de `sentry_sdk`: registra los `capture_exception` sin enviar nada."""
+    capturados = []
+    modulo = types.SimpleNamespace(capture_exception=lambda error: capturados.append(error))
+    monkeypatch.setitem(sys.modules, "sentry_sdk", modulo)
+    return capturados
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # A. Registro y agenda del job
 # ══════════════════════════════════════════════════════════════════════════════
@@ -193,4 +204,45 @@ def test_impl_no_propaga_si_el_entrenamiento_falla(monkeypatch):
 
     assert (db.commits, db.rollbacks, db.closes) == (0, 1, 1)
     assert vistos["guardado"] is None
+
+
+def test_impl_con_datos_insuficientes_no_manda_a_sentry_y_loguea_warning(monkeypatch, caplog):
+    """`DatosInsuficientes` es un caso esperado: rollback + WARNING, sin ERROR y sin Sentry."""
+    db = _DBFalso()
+    monkeypatch.setattr(database, "SessionLocal", lambda: db)
+    capturados = _sentry_falso(monkeypatch)
+    mensaje = "1 alumnos y 1 abandonados a la fecha de corte; se necesitan >= 30 y ambas clases"
+
+    def fake_entrenar(_db, tenant_id):
+        raise ml_entrenar.DatosInsuficientes(mensaje)
+
+    monkeypatch.setattr(ml_entrenar, "entrenar_churn", fake_entrenar)
+
+    with caplog.at_level(logging.WARNING, logger="uvicorn.scheduler"):
+        res = sch._reentrenar_churn_impl()
+
+    assert res is None
+    assert (db.commits, db.rollbacks, db.closes) == (0, 1, 1)
+    assert capturados == [], "pocos alumnos es un caso esperado: no va a Sentry"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("churn no reentrenado" in m and mensaje in m for m in avisos), avisos
+
+
+def test_impl_con_otro_error_sigue_mandando_a_sentry(monkeypatch, caplog):
+    """Un error NO esperado mantiene el camino de siempre: rollback, ERROR y Sentry."""
+    db, vistos = _doblar_entrenamiento(monkeypatch, error=True)
+    capturados = _sentry_falso(monkeypatch)
+
+    with caplog.at_level(logging.WARNING, logger="uvicorn.scheduler"):
+        assert sch._reentrenar_churn_impl() is None
+
+    assert (db.commits, db.rollbacks, db.closes) == (0, 1, 1)
+    assert vistos["guardado"] is None
+    assert len(capturados) == 1
+    assert isinstance(capturados[0], ValueError)
+    assert not isinstance(capturados[0], ml_entrenar.DatosInsuficientes)
+    assert any(r.levelno == logging.ERROR
+               and "no se pudo reentrenar el churn" in r.getMessage()
+               for r in caplog.records)
 

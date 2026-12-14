@@ -41,6 +41,14 @@ DIAS_HORIZONTE = 30
 # Cross-validation: sólo para REPORTAR métricas más estables (media ± std).
 # El modelo que se persiste es el del split único de abajo, no se reentrena.
 CV_FOLDS = 5
+# Mínimo de alumnos para entrenar el churn: por debajo de esto el dataset no tiene con qué hacer
+# un train/test honesto (con 1 alumno y test_size=0.3 el train queda vacío y sklearn revienta).
+# Es un caso ESPERADO en un box que recién arranca, no un error de la aplicación.
+MIN_ALUMNOS_ENTRENAR = 30
+
+
+class DatosInsuficientes(ValueError):
+    """No hay alumnos o clases suficientes para entrenar churn (caso esperado, no un error)."""
 
 
 def entrenar_churn(db, tenant_id, fecha_ref=None,
@@ -137,6 +145,15 @@ def entrenar_churn(db, tenant_id, fecha_ref=None,
     n_aband = int(df["abandonado"].sum())
     X = df[features.FEATURE_COLS]
     y = df["abandonado"].astype(int)
+
+    # Con muy pocos alumnos (o una sola clase) no hay dataset para partir en train/test:
+    # `train_test_split` con n_samples=1 y test_size=0.3 falla con el train vacío. Es un caso
+    # ESPERADO en un box que recién arranca, así que se levanta una excepción propia que el
+    # scheduler trata como aviso (no como error) y el endpoint manual sigue mapeando a 409.
+    if len(df) < MIN_ALUMNOS_ENTRENAR or y.nunique() < 2:
+        raise DatosInsuficientes(
+            f"{len(df)} alumnos y {n_aband} abandonados a la fecha de corte; "
+            f"se necesitan >= {MIN_ALUMNOS_ENTRENAR} y ambas clases")
 
     # Estratificar sólo si hay suficientes casos de cada clase.
     estratificar = y if (y.nunique() > 1 and y.value_counts().min() >= 2) else None

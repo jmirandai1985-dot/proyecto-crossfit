@@ -597,9 +597,12 @@ def _reentrenar_churn_impl():
 
     Devuelve el resumen del entrenamiento, o `None` si falló. Nunca propaga: un
     reentrenamiento roto no puede tumbar el scheduler ni los correos del día.
+
+    Si el box todavía tiene pocos alumnos (`DatosInsuficientes`) se loguea un WARNING y se
+    devuelve `None` SIN Sentry: es un caso esperado, no un error de la aplicación.
     """
     from app.db.database import SessionLocal
-    from ml.entrenar import entrenar_churn
+    from ml.entrenar import DatosInsuficientes, entrenar_churn
     from ml.persistencia import guardar_modelo
 
     db = SessionLocal()
@@ -617,6 +620,12 @@ def _reentrenar_churn_impl():
             f"persistido={persistido['fecha_entrenamiento']}")
         return {"n_alumnos": meta["n_alumnos"], "n_abandonados": meta["n_abandonados"],
                 "metricas_test": m, "persistido": persistido}
+    except DatosInsuficientes as e:
+        # Pocos alumnos / una sola clase: el modelo anterior sigue vigente. No es un error
+        # de la app, así que no se manda a Sentry (antes generaba una alerta cada lunes).
+        db.rollback()
+        logger.warning("[Scheduler] churn no reentrenado: %s", e)
+        return None
     except Exception as e:
         db.rollback()
         logger.error(f"❌ [Scheduler] no se pudo reentrenar el churn: {e}", exc_info=True)
