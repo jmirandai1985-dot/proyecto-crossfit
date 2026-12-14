@@ -25,6 +25,11 @@ import GrillaReservaClasesMobile from '../../components/GrillaReservaClasesMobil
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
 // Banner de estado del plan: qué vence primero (fecha/clases) + plan en cola.
 import { textoBannerPlan } from '../../utils/bannerPlan';
+// Barra olímpica de discos: pares a dibujar según el tipo de plan y aviso de renovación.
+import BarraDiscos from '../../components/BarraDiscos';
+import {
+    debeMostrarRenovar, levantamientosCompletos, paresConClases, paresIlimitado,
+} from '../../utils/barraDiscos';
 // Estilos del "Inicio" móvil (mockup urban-box-inicio-pulido-1), acotados a
 // `.ub-inicio`. Se construye por bloques; este archivo crece bloque a bloque.
 import './inicioMobile.css';
@@ -268,11 +273,32 @@ const InicioMobile = ({
         : diasRestantes > 1 ? `Quedan ${diasRestantes} días`
             : diasRestantes === 1 ? 'Queda 1 día'
                 : 'Vence hoy';
-    // Puntos = créditos restantes (tope 20, como el mockup). Ilimitado no lleva.
-    const dotsN = (!ilimitado && creditos > 0) ? Math.min(creditos, 20) : 0;
+    // ── Barra olímpica de discos ──
+    // Con clases se SACAN discos según lo que queda; en ilimitado se AGREGAN discos por
+    // cada 2 clases asistidas (16 = barra llena). Sin plan activo no hay barra.
+    const clasesAsistidas = activa && ilimitado ? (Number(membresia?.clases_asistidas) || 0) : 0;
+    const etiquetaCupo = ilimitado && activa ? 'Clases tomadas' : 'Clases restantes';
+    const numeroGrande = ilimitado && activa ? String(clasesAsistidas) : creditosTxt;
+    const paresDiscos = !activa ? 0
+        : ilimitado ? paresIlimitado(clasesAsistidas)
+            : paresConClases(membresia?.clases_totales, membresia?.clases_disponibles);
+    const totalesClases = Number(membresia?.clases_totales);
+    const totalBarra = Number.isFinite(totalesClases) && totalesClases > 0
+        ? totalesClases
+        : creditos;
+    const ariaBarra = ilimitado && activa
+        ? `${clasesAsistidas} ${clasesAsistidas === 1 ? 'clase tomada' : 'clases tomadas'}`
+        : `${creditosTxt} de ${totalBarra} ${totalBarra === 1 ? 'clase restante' : 'clases restantes'}`;
+    const levantamientos = ilimitado && activa ? levantamientosCompletos(clasesAsistidas) : 0;
     // Banner de estado del plan: qué vence primero (fecha o clases) y si el
     // próximo plan ya está pagado y en cola. `null` = sin plan activo.
     const banner = textoBannerPlan(membresia);
+    // El aviso de renovación sólo aparece con pocas clases o pocos días; con plan en
+    // cola (`asegurado`) se muestra siempre, con candado en vez del botón Renovar.
+    const mostrarBanner = Boolean(banner) && (
+        banner.asegurado
+        || debeMostrarRenovar({ ilimitado, clases: creditos, dias: diasRestantes })
+    );
 
     // ── Bloque "Mis marcas" ──
     const marcaFuerza = (nivelFuerza?.top_rms || [])[0] || null;
@@ -483,33 +509,42 @@ const InicioMobile = ({
                 {/* -- Plan y creditos -- */}
                 <section className="card sec" aria-label="Plan y créditos">
                     <div className="ph">
-                        <div>
-                            <small>Clases restantes</small>
-                            <div className="cnum">{creditosTxt}</div>
+                        <div className="ph-izq">
+                            <div className="ph-etiq">
+                                <small>{etiquetaCupo}</small>
+                                {plan && <span className="pill plan">{plan}</span>}
+                            </div>
+                            <div className="cnum">{numeroGrande}</div>
                         </div>
                         <div className="pr">
-                            {plan && <span className="pill plan">{plan}</span>}
                             <span className="exp">{expTexto}</span>
                             <span className="exp2">{exp2Texto}</span>
                         </div>
                     </div>
-                    {dotsN > 0 && (
-                        <div className="dots" aria-hidden="true">
-                            {Array.from({ length: dotsN }).map((_, i) => <i key={i} />)}
-                        </div>
+                    {activa && (
+                        <BarraDiscos pares={paresDiscos} ariaLabel={ariaBarra} />
                     )}
                     <p className="pace">
                         {!activa
                             ? 'Sin plan activo: activa uno para volver a reservar.'
                             : ilimitado
-                                ? 'Plan ilimitado: reserva las clases que quieras.'
+                                ? (
+                                    <>
+                                        Cada clase suma un disco. Al llenar la barra, cuenta un levantamiento completo.
+                                        {levantamientos > 0 && (
+                                            <span className="levantamientos">
+                                                Levantamientos completos: <b>{levantamientos}</b>
+                                            </span>
+                                        )}
+                                    </>
+                                )
                                 : creditos <= 0
                                     ? 'Sin clases. Renueva tu plan para reservar.'
                                     : diasRestantes < 7
                                         ? 'Quedan pocos días: usa las clases que puedas.'
                                         : <>Para usarlos todos, necesitas unas <b>{porSemana} clases por semana</b>.</>}
                     </p>
-                    {banner && (
+                    {mostrarBanner && (
                         <div className={`ctx${banner.asegurado ? ' asegurado' : ''}`}>
                             <div>
                                 <b>{banner.titulo}</b>

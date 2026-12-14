@@ -1,0 +1,43 @@
+/* Barra olímpica de discos (SVG) de la tarjeta "Clases restantes" del Inicio móvil.
+   El repo no tiene variables CSS para estos grises del mockup, así que viven acá. */
+.bd {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin: 14px 0 12px;
+}
+
+.bd-barra {
+    fill: #6b6f7c;
+}
+
+.bd-manguito {
+    fill: #8a8e9b;
+}
+
+.bd-tope {
+    fill: #a9adb9;
+}
+
+.bd-disco {
+    transition: opacity .45s ease;
+}
+
+.bd-disco.presente {
+    fill: #c9ccd6;
+    stroke: #0a0a0d;
+    stroke-width: 1;
+}
+
+.bd-disco.ausente {
+    fill: none;
+    stroke: #3a3d4b;
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bd-disco {
+        transition: none;
+    }
+}

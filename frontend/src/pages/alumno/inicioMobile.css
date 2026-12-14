@@ -800,24 +800,49 @@
     height: 20px;
 }
 
-/* ── Plan y créditos ── */
+/* ── Plan y créditos (tarjeta con barra olímpica de discos) ── */
 .ub-inicio .ph {
     display: flex;
     justify-content: space-between;
-    align-items: flex-end;
+    align-items: flex-start;
+    flex-wrap: wrap;
     gap: 10px;
 }
 
+.ub-inicio .ph-izq {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ub-inicio .ph-etiq {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 2px;
+}
+
 .ub-inicio .ph small {
-    font-size: 14px;
+    font-family: var(--ub-cond);
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1;
     color: var(--ub-muted);
+}
+
+.ub-inicio .ph .pill.plan {
+    font-family: var(--ub-cond);
+    font-size: 17px;
+    font-weight: 700;
 }
 
 .ub-inicio .cnum {
     font-family: var(--ub-cond);
     font-weight: 800;
-    font-size: 52px;
-    line-height: .95;
+    /* 112-140px con clamp: no desborda en 360px de ancho */
+    font-size: clamp(112px, 30vw, 140px);
+    line-height: .82;
+    letter-spacing: -2.5px;
 }
 
 .ub-inicio .pr {
@@ -826,40 +851,46 @@
     align-items: flex-end;
     gap: 4px;
     text-align: right;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 .ub-inicio .exp {
-    font-size: 14.5px;
-    font-weight: 600;
+    font-family: var(--ub-cond);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.05;
+    color: var(--ub-text);
 }
 
 .ub-inicio .exp2 {
-    font-size: 13.5px;
-    color: var(--ub-muted);
-}
-
-.ub-inicio .dots {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 14px 0 12px;
-}
-
-.ub-inicio .dots i {
-    width: 17px;
-    height: 17px;
-    border-radius: 50%;
-    background: radial-gradient(circle, var(--ub-panel) 0 3px, var(--ub-orange) 3.6px);
+    font-family: var(--ub-cond);
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.05;
+    color: var(--ub-orange);
 }
 
 .ub-inicio .pace {
-    font-size: 14.5px;
+    font-size: 16.5px;
     color: var(--ub-muted);
-    line-height: 1.35;
+    line-height: 1.4;
 }
 
 .ub-inicio .pace b {
     color: var(--ub-text);
+}
+
+.ub-inicio .pace .levantamientos {
+    display: block;
+    margin-top: 4px;
+}
+
+.ub-inicio .pace .levantamientos b {
+    color: var(--ub-orange);
+    font-weight: 700;
 }
 
 /* Renovación (Espacio B del mockup): pocos créditos o pocos días */
