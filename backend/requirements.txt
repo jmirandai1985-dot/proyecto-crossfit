@@ -12,11 +12,11 @@ alembic==1.13.1
 psycopg2-binary==2.9.9  # Driver PostgreSQL (compatible con Neon)
 
 # Autenticación y Seguridad
-python-jose[cryptography]==3.3.0  # JWT
+python-jose[cryptography]==3.5.0  # JWT
 passlib[argon2]==1.7.4  # Hash de passwords con argon2
 bcrypt==4.1.2  # Dependencia real de passlib (schemes=["bcrypt"]) — pin explícito
                 # para builds reproducibles (llegaba como transitiva no declarada).
-python-multipart==0.0.6  # Para recibir form-data (vouchers)
+python-multipart==0.0.31  # Para recibir form-data (vouchers)
 
 # Validación y Serialización
 pydantic==2.5.3
@@ -65,7 +65,7 @@ mercadopago==3.6.0
 sentry-sdk==2.68.0
 
 # CORS y Middleware
-python-dotenv==1.0.0  # Cargar variables desde .env
+python-dotenv==1.2.2  # Cargar variables desde .env
 
 # Desarrollo y Testing (opcional, comentar en producción)
 pytest==7.4.4
