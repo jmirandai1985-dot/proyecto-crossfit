@@ -101,7 +101,7 @@ def entrenar_churn(db, tenant_id, fecha_ref=None,
     # ── X: features AS-OF a la fecha de corte (no ven nada posterior) ──
     df = features.build_features(db, tenant_id, fecha_corte)
     if df.empty:
-        raise ValueError("no hay alumnos (rol=alumno) en el tenant")
+        raise DatosInsuficientes("no hay alumnos (rol=alumno) en el tenant")
     ids = df["usuario_id"].tolist()
 
     # ── y: EVENTO FUTURO en la ventana (fecha_corte, fecha_ref] ──

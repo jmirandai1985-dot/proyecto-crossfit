@@ -6,6 +6,7 @@ Con pocos alumnos (o una sola clase) el split train/test no se puede hacer:
 `train_test_split` con n_samples=1 y test_size=0.3 tira "the resulting train set will be empty".
 Es un caso ESPERADO en un box que recién arranca, así que `entrenar_churn` levanta
 `DatosInsuficientes` (subclase de ValueError) ANTES del split:
+  * con 0 alumnos (features vacías);
   * con 1 alumno;
   * con >= MIN_ALUMNOS_ENTRENAR alumnos pero todas las etiquetas de una sola clase;
   * el endpoint manual conserva su contrato 409 ("Datos insuficientes: ...") porque
@@ -86,6 +87,18 @@ def _preparar(monkeypatch, df, *, activos=()):
 def test_min_alumnos_es_una_constante_visible():
     assert ml_entrenar.MIN_ALUMNOS_ENTRENAR == 30
     assert issubclass(ml_entrenar.DatosInsuficientes, ValueError)
+
+
+def test_con_df_vacio_lanza_datos_insuficientes(monkeypatch):
+    """Sin alumnos en el tenant el box recién arranca: DatosInsuficientes, no ValueError genérico."""
+    db = _preparar(monkeypatch, _df(0))
+
+    with pytest.raises(ml_entrenar.DatosInsuficientes) as err:
+        ml_entrenar.entrenar_churn(db, 1, fecha_ref=date(2026, 12, 14))
+
+    assert str(err.value) == "no hay alumnos (rol=alumno) en el tenant"
+    assert ml._clasificar_error(err.value) == (
+        409, "Datos insuficientes: no hay alumnos (rol=alumno) en el tenant")
 
 
 def test_con_un_alumno_lanza_datos_insuficientes(monkeypatch):
