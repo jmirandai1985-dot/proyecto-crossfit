@@ -2,14 +2,13 @@
 
 Qué fija este archivo
 ---------------------
-La tarjeta "Clases restantes / Clases tomadas" del Inicio móvil necesita, para el plan
-ILIMITADO, cuántas clases asistió el alumno desde el día de inicio de su suscripción:
+La tarjeta "Tu plan" del Inicio móvil muestra "Asististe a" para CUALQUIER plan activo:
+cuántas clases asistió el alumno desde el día de inicio de su suscripción.
 
-  * plan ilimitado activo -> cantidad de reservas propias con `asistio=True` cuya clase cae
-    entre el día chileno de `fecha_inicio` y hoy (inclusive), acotada por `tenant_id` y
-    `alumno_id` (join `Reserva -> Clase` por `clase_id`);
-  * plan con clases -> 0 (no se consulta: la tarjeta usa los créditos disponibles);
-  * sin plan activo -> 0 (rama temprana).
+  * plan activo (con clases o ilimitado) -> cantidad de reservas propias con `asistio=True`
+    cuya clase cae entre el día chileno de `fecha_inicio` y hoy (inclusive), acotada por
+    `tenant_id` y `alumno_id` (join `Reserva -> Clase` por `clase_id`);
+  * sin plan activo -> 0 (rama temprana, no se consulta).
 
 Los dobles capturan la consulta y compilan el SQL con dialecto PostgreSQL: sin BD ni red.
 
@@ -61,7 +60,7 @@ class _ConsultaConteo:
 
 
 class _DBConteo:
-    """Sesión mínima para `_clases_asistidas_ilimitado`."""
+    """Sesión mínima para `_clases_asistidas_plan`."""
 
     def __init__(self, total=0):
         self.total = total
@@ -78,13 +77,13 @@ def _sql(expr):
                             compile_kwargs={"literal_binds": True}))
 
 
-def test_ilimitado_cuenta_asistencias_desde_el_dia_chileno_de_inicio_hasta_hoy():
+def test_cualquier_plan_cuenta_asistencias_desde_el_dia_chileno_de_inicio_hasta_hoy():
     """Ventana del día chileno de `fecha_inicio` a hoy, propio alumno y tenant, `asistio=True`."""
     db = _DBConteo(total=7)
     # 2026-12-01 02:00 UTC = 2026-11-30 23:00 en Chile: el día de inicio es el 30/11.
     fecha_inicio = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
 
-    total = planes._clases_asistidas_ilimitado(
+    total = planes._clases_asistidas_plan(
         db, TENANT, ALUMNO, fecha_inicio, hasta=date(2026, 12, 15))
 
     assert total == 7
@@ -107,11 +106,11 @@ def test_ilimitado_cuenta_asistencias_desde_el_dia_chileno_de_inicio_hasta_hoy()
 def test_sin_fecha_inicio_o_ventana_invertida_devuelve_cero_sin_consultar():
     db = _DBConteo(total=9)
 
-    assert planes._clases_asistidas_ilimitado(db, TENANT, ALUMNO, None) == 0
+    assert planes._clases_asistidas_plan(db, TENANT, ALUMNO, None) == 0
     assert db.ultima is None
 
     fecha_inicio = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
-    assert planes._clases_asistidas_ilimitado(
+    assert planes._clases_asistidas_plan(
         db, TENANT, ALUMNO, fecha_inicio, hasta=date(2026, 12, 1)) == 0
     assert db.ultima is None
 
@@ -147,7 +146,7 @@ class _DBEndpoint:
 
 
 def _no_debe_calcular(*args, **kwargs):
-    raise AssertionError("con clases / sin plan no se calcula clases_asistidas")
+    raise AssertionError("sin plan activo no se calcula clases_asistidas")
 
 
 def test_endpoint_ilimitado_devuelve_clases_asistidas_y_conserva_los_demas_campos(monkeypatch):
@@ -163,7 +162,7 @@ def test_endpoint_ilimitado_devuelve_clases_asistidas_y_conserva_los_demas_campo
         llamadas.append((db_, tenant_id, alumno_id, inicio))
         return 5
 
-    monkeypatch.setattr(planes, "_clases_asistidas_ilimitado", _contar)
+    monkeypatch.setattr(planes, "_clases_asistidas_plan", _contar)
 
     body = planes.obtener_membresia_activa(
         db=db, current_user={"tenant_id": TENANT, "usuario_id": ALUMNO})
@@ -183,26 +182,39 @@ def test_endpoint_ilimitado_devuelve_clases_asistidas_y_conserva_los_demas_campo
     }
 
 
-def test_endpoint_con_clases_devuelve_cero_y_no_calcula_asistencias(monkeypatch):
+def test_endpoint_con_clases_tambien_calcula_clases_asistidas(monkeypatch):
+    """"Asististe a" del plan con clases sale del mismo contador que el ilimitado."""
+    fecha_inicio = ahora_santiago() - timedelta(days=5)
     suscripcion = SimpleNamespace(
-        plan_id=2, fecha_inicio=ahora_santiago() - timedelta(days=5),
+        plan_id=2, fecha_inicio=fecha_inicio,
         creditos_disponibles=4, creditos_totales=8,
         fecha_expiracion=ahora_santiago() + timedelta(days=20))
     plan = SimpleNamespace(nombre="Mensual 8 clases", es_ilimitado=False)
-    monkeypatch.setattr(planes, "_clases_asistidas_ilimitado", _no_debe_calcular)
+    db = _DBEndpoint(suscripcion=suscripcion, plan=plan)
+    llamadas = []
+
+    def _contar(db_, tenant_id, alumno_id, inicio):
+        llamadas.append((db_, tenant_id, alumno_id, inicio))
+        return 3
+
+    monkeypatch.setattr(planes, "_clases_asistidas_plan", _contar)
 
     body = planes.obtener_membresia_activa(
-        db=_DBEndpoint(suscripcion=suscripcion, plan=plan),
-        current_user={"tenant_id": TENANT, "usuario_id": ALUMNO})
+        db=db, current_user={"tenant_id": TENANT, "usuario_id": ALUMNO})
 
-    assert body["clases_asistidas"] == 0
+    assert body["clases_asistidas"] == 3
+    assert llamadas == [(db, TENANT, ALUMNO, fecha_inicio)]
     assert body["es_ilimitado"] is False
     assert body["clases_disponibles"] == 4
     assert body["clases_totales"] == 8
+    assert set(body) == {
+        "activa", "plan_nombre", "dias_restantes", "clases_disponibles", "clases_totales",
+        "es_ilimitado", "fecha_vencimiento", "plan_en_cola", "clases_asistidas",
+    }
 
 
 def test_endpoint_sin_plan_activo_devuelve_clases_asistidas_en_cero(monkeypatch):
-    monkeypatch.setattr(planes, "_clases_asistidas_ilimitado", _no_debe_calcular)
+    monkeypatch.setattr(planes, "_clases_asistidas_plan", _no_debe_calcular)
 
     body = planes.obtener_membresia_activa(
         db=_DBEndpoint(), current_user={"tenant_id": TENANT, "usuario_id": ALUMNO})

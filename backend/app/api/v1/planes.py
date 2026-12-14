@@ -170,14 +170,14 @@ def listar_planes(
     return query.offset(skip).limit(limit).all()
 
 
-def _clases_asistidas_ilimitado(db: Session, tenant_id: int, alumno_id: int,
-                                fecha_inicio, hasta=None) -> int:
+def _clases_asistidas_plan(db: Session, tenant_id: int, alumno_id: int,
+                           fecha_inicio, hasta=None) -> int:
     """Clases asistidas del alumno desde el día chileno de `fecha_inicio` hasta hoy.
 
-    Alimenta "Clases tomadas" del plan ilimitado: reservas propias con
+    Sirve a CUALQUIER plan activo (con clases o ilimitado): reservas propias con
     `asistio=True` cuya clase cae entre el día de inicio de la suscripción (día
     de Chile, TZ America/Santiago) y hoy inclusive. La consulta queda acotada
-    por `tenant_id` y `alumno_id`. Los planes con clases no usan este contador.
+    por `tenant_id` y `alumno_id`.
     """
     desde = fecha_chile(fecha_inicio)
     if desde is None:
@@ -246,11 +246,9 @@ def obtener_membresia_activa(
     # 0 = vence HOY (día de vencimiento inclusive) y sin fecha = 0: nunca negativo.
     dias_restantes = dias_para_vencer(suscripcion.fecha_expiracion) or 0
     es_ilimitado = plan.es_ilimitado if plan else False
-    # Con clases el contador no se calcula (la tarjeta usa los créditos disponibles).
-    clases_asistidas = (
-        _clases_asistidas_ilimitado(db, tenant_id, alumno_id, suscripcion.fecha_inicio)
-        if es_ilimitado else 0
-    )
+    # "Asististe a": vale para CUALQUIER plan activo (con clases o ilimitado).
+    clases_asistidas = _clases_asistidas_plan(
+        db, tenant_id, alumno_id, suscripcion.fecha_inicio)
 
     return {
         "activa": True,
