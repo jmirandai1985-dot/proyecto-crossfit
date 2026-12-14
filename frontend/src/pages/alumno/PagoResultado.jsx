@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
+import BotonVolver from '../../components/BotonVolver';
 import { claves, useCancelarPago, usePago } from '../../hooks/queries';
 
 /**
@@ -119,6 +120,9 @@ const PagoResultado = () => {
     return (
         <Layout>
             <div className="max-w-lg mx-auto py-10 px-4">
+                <div className="mb-3">
+                    <BotonVolver />
+                </div>
                 <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8 text-center">
                     {pagoQ.isPending && (
                         <>
