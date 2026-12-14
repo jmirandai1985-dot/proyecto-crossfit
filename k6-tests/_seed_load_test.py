@@ -571,7 +571,7 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     log(f"  suscripciones: {len(alumnos)} (plan {plan['id']})")
 
     # ── 3) Clase de HOY con reservas en la ventana del QR (G1) ──
-    # Ventana del backend: [hora_inicio - 60 min, hora_fin). Se siembra la clase
+    # Ventana del backend: [hora_inicio - 120 min, hora_fin). Se siembra la clase
     # empezada hace 10 min, así el check-in cae dentro con margen.
     ini_t = (ahora - timedelta(minutes=10)).time().replace(second=0, microsecond=0)
     fin_dt = ahora + timedelta(minutes=50)
@@ -638,20 +638,20 @@ def sembrar(db, *, tenant: dict, plan: dict, mov_f1: int, mov_g1: int,
     # verificador que corra segundo falla según el orden. Con clase propia los dos
     # flujos quedan independientes y G7 se puede repetir (el batch es idempotente).
     #
-    # ⚠️ Además la ventana del QR es `[hora_inicio - 60 min, hora_fin)`: si la
+    # Además la ventana del QR es `[hora_inicio - 120 min, hora_fin)`: si la
     # clase de G7 tuviera el MISMO horario (lo tenía) y los mismos 500 alumnos,
     # el check-in de TODOS respondería `ambiguo` y G1 no marcaría a nadie. Por
-    # eso G7 termina unos minutos ANTES de que arranque esa ventana: el coach
-    # igual puede marcar (el backend exige el mismo DÍA, no la hora) y el QR ve
-    # una sola clase en curso. De madrugada (fin - 65 min cae ayer) se usa una
-    # clase que empieza después de que la ventana del QR se cierre.
+    # eso la clase de G7 queda FUERA de la ventana del QR: en el día normal
+    # termina unos minutos antes del seed (el coach igual puede marcar porque
+    # el backend exige el mismo DÍA, no la hora); de madrugada, el fin - 65 min
+    # cae ayer, así que se usa una clase que empieza más de 120 min después.
     ini_g7_dt = ahora - timedelta(minutes=65)
     fin_g7_dt = ahora - timedelta(minutes=5)
     if ini_g7_dt.date() != hoy:
-        # Madrugada: una clase que EMPIEZA después de que la ventana del QR se
-        # cierre (la ventana arranca 60 min antes y termina +50 min).
-        ini_g7_dt = ahora + timedelta(minutes=75)
-        fin_g7_dt = ahora + timedelta(minutes=135)
+        # Madrugada: la ventana arranca 120 min antes; con inicio +125 min a la
+        # hora del seed todavía no abrió y G7 no compite con la clase del QR.
+        ini_g7_dt = ahora + timedelta(minutes=125)
+        fin_g7_dt = ahora + timedelta(minutes=185)
     ini_g7_t = ini_g7_dt.time().replace(second=0, microsecond=0)
     fin_g7_t = fin_g7_dt.time().replace(second=0, microsecond=0)
     # Horario propio de G7: la clase de hoy ya usa el horario base para esa fecha

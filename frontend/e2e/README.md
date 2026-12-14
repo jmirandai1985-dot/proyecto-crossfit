@@ -173,8 +173,8 @@ botón “Pagar” queda deshabilitado en “Revisa tu pago”). No se simula el
 ### Nota sobre "marcar asistencia"
 
 El check-in por QR del alumno (`POST /api/v1/asistencia/qr/{publicId}/check-in`)
-sólo marca cuando la clase está **en curso** (ventana de -60 min hasta el fin), por
-lo que no es determinístico para un test automatizado. Por eso el E2E marca la
+sólo marca cuando la clase está en su ventana de check-in (de -120 min hasta el fin),
+por lo que no es determinístico para un test automatizado. Por eso el E2E marca la
 asistencia con el endpoint que ya usa el panel de Asistencia
 (`PUT /api/v1/reservas/{id}/asistencia` con el admin), que es el mismo flujo de
 check-in del staff sin depender de la hora de ejecución.

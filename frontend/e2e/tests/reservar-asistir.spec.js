@@ -147,8 +147,8 @@ async function elegirFilaReservable(request, auth) {
 // Flujo: alumno reserva una clase disponible (UI), confirma que aparece en
 // "Mis reservas" y se le marca la asistencia con el endpoint de check-in que ya
 // usa el panel de Asistencia (staff). Se usa ese endpoint (en vez del QR del
-// alumno) porque el check-in por QR sólo marca cuando la clase está "en curso"
-// (-60 min a fin) y no es determinístico para un test automatizado.
+// alumno) porque el check-in por QR sólo marca cuando la clase está en su
+// ventana de check-in (-120 min a fin) y no es determinístico para un test automatizado.
 test('alumno reserva clase, la ve en Mis reservas y se le marca asistencia', async ({ page, request, playwright }) => {
   const { alumno, admin } = creds();
 
