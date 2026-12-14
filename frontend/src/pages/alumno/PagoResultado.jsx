@@ -8,7 +8,7 @@ import { claves, useCancelarPago, usePago } from '../../hooks/queries';
 /**
  * Retorno de Mercado Pago Checkout Pro.
  *
- * ⚠️ Esta pantalla NO activa nada: el plan o el pedido los activa el WEBHOOK.
+ * Esta pantalla NO activa nada: el plan o el pedido los activa el WEBHOOK.
  * Acá sólo se le pregunta al backend (`GET /pagos/{id}`) hasta que el estado
  * esté resuelto, porque el webhook puede tardar de 1 a 30 segundos. Si el alumno
  * cierra el navegador sin llegar acá, el pago se aplica igual.
@@ -26,42 +26,34 @@ import { claves, useCancelarPago, usePago } from '../../hooks/queries';
  */
 const MENSAJES = {
     iniciado: {
-        icono: '💳',
         titulo: 'Pago no iniciado',
         detalle: 'Todavía no recibimos ningún aviso de Mercado Pago. Puedes cancelar este intento y volver a intentarlo.',
     },
     aprobado: {
-        icono: '✅',
         titulo: '¡Pago aprobado!',
         detalle: 'Mercado Pago confirmó el cobro. Tu compra ya quedó aplicada.',
     },
     pendiente: {
-        icono: '⏳',
         titulo: 'Pago pendiente',
         detalle: 'Mercado Pago todavía está procesando el pago. Te avisaremos cuando se confirme.',
     },
     en_proceso: {
-        icono: '⏳',
         titulo: 'Pago en revisión',
         detalle: 'Mercado Pago está revisando el pago. Suele resolverse en minutos.',
     },
     rechazado: {
-        icono: '❌',
         titulo: 'El pago no se completó',
         detalle: 'Mercado Pago rechazó el cobro. Puedes intentarlo otra vez con otro medio.',
     },
     cancelado: {
-        icono: '❌',
         titulo: 'Pago cancelado',
         detalle: 'El pago se canceló y no se cobró nada.',
     },
     reembolsado: {
-        icono: '↩️',
         titulo: 'Pago reembolsado',
         detalle: 'Mercado Pago devolvió el dinero. Si tienes dudas, habla con el box.',
     },
     expirado: {
-        icono: '⌛',
         titulo: 'El pago venció',
         detalle: 'Pasó demasiado tiempo sin completarse. Puedes volver a intentarlo.',
     },
@@ -133,7 +125,6 @@ const PagoResultado = () => {
 
                     {pagoQ.isError && (
                         <>
-                            <div className="text-5xl mb-3">⚠️</div>
                             <h1 className="text-xl font-bold text-gray-800 mb-2">
                                 No pudimos consultar el pago
                             </h1>
@@ -146,7 +137,6 @@ const PagoResultado = () => {
 
                     {pago && (
                         <>
-                            <div className="text-6xl mb-4">{info?.icono || '💳'}</div>
                             <h1 className="text-2xl font-bold text-gray-800 mb-2">
                                 {info?.titulo || 'Estado del pago'}
                             </h1>
