@@ -109,14 +109,16 @@ ok(/\.cm-tarjeta\.cm-producto \.cm-abrir\s*\{/.test(CSS_CARRUSEL),
     'el botón de la tarjeta conserva el layout de foto + texto');
 
 console.log('== 6. El texto visible dice "clases", nunca "créditos" ==');
-ok(INICIO.includes('Clases restantes'),
-    'la tarjeta de cupo dice "Clases restantes"');
-ok(!INICIO.includes('<small>Créditos restantes</small>'),
+ok(INICIO.includes('Tu plan'), 'la tarjeta se titula "Tu plan"');
+ok(INICIO.includes('Asististe a') && INICIO.includes('Te quedan') && INICIO.includes('Del plan'),
+    'los recuadros usan "Asististe a", "Te quedan" y "Del plan"');
+ok(INICIO.includes('Vence el') && INICIO.includes('Quedan'),
+    'los recuadros de plazo usan "Vence el" y "Quedan"');
+ok(INICIO.includes('clases'), 'la unidad visible dice "clases"');
+ok(!INICIO.includes('Créditos restantes') && !INICIO.includes('Créditos Restantes'),
     'ya no queda el rótulo visible "Créditos restantes"');
-ok(INICIO.includes('Sin clases. Renueva tu plan para reservar.'),
-    'sin cupo avisa "Sin clases. Renueva..."');
-ok(INICIO.includes('Quedan pocos días: usa las clases que puedas.'),
-    'pocos días avisa "usa las clases que puedas"');
+ok(INICIO.includes('Sin plan activo: activa uno para volver a reservar.'),
+    'sin plan avisa "Sin plan activo: activa uno..."');
 ok(!INICIO.includes('usa los créditos'), 'ya no queda "usa los créditos" visible');
 ok(!INICIO.includes('Sin créditos.'), 'ya no queda "Sin créditos" visible');
 

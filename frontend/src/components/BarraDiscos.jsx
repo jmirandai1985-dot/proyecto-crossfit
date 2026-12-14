@@ -1,81 +1,74 @@
+import { discosBarra } from '../utils/barraDiscos';
 import './barraDiscos.css';
 
 /**
- * Barra olímpica de discos (SVG) para la tarjeta "Clases restantes" del Inicio móvil.
+ * Barra olímpica de discos (SVG) para la tarjeta "Tu plan" del Inicio móvil.
  *
- * `pares` (0..8) dice cuántos pares de discos están puestos: 0 = barra vacía (todos los
- * discos como contorno punteado), 8 = barra llena. Presentacional: no calcula nada; los
- * pares los resuelve `utils/barraDiscos.js` y el texto accesible llega por `ariaLabel`.
+ * UN DISCO = UNA CLASE (o un grupo cuando el plan supera MAX_DISCOS). `totalDiscos` y
+ * `usados` llegan resueltos desde `utils/barraDiscos.js` (`discosPlan`/`discosIlimitado`);
+ * acá sólo se dibuja. Los discos se cargan desde la punta (x=14) hacia el centro, con el
+ * más interno (i=0) más alto. Los usados salen de afuera hacia adentro alternando lados y
+ * empezando por el DERECHO (paso 2r+1 derecho / 2r+2 izquierdo; presente si paso > usados).
  */
-const CX = 160;
-const CY = 35;
-const PARES_DIBUJADOS = 8;
-const ALTURAS = [56, 56, 50, 50, 44, 38, 32, 28];
-const ANCHOS = [8, 8, 7, 7, 6, 6, 5, 5];
+const CY = 46;
+const X_PUNTA = 14;
+const SEPARACION = 1.4;
 
-// 8 pares de discos de adentro hacia afuera. `off` parte en 44 y avanza con cada par;
-// los topes (collars) van en la posición final.
-const { DISCOS, OFF_TOPE } = (() => {
-    let off = 44;
-    const discos = ALTURAS.map((altura, i) => {
-        const ancho = ANCHOS[i];
-        const disco = {
-            altura,
-            ancho,
-            xIzq: CX - off - ancho,
-            xDer: CX + off,
-            y: CY - altura / 2,
-        };
-        off += ancho + 1.5;
-        return disco;
-    });
-    return { DISCOS: discos, OFF_TOPE: off };
-})();
+const BarraDiscos = ({ totalDiscos = 0, usados = 0, ariaLabel = '' }) => {
+    const total = Math.max(0, Math.floor(Number(totalDiscos) || 0));
+    const fuera = Math.max(0, Math.min(total, Math.floor(Number(usados) || 0)));
+    const porLado = Math.ceil(total / 2);
+    const wd = porLado > 0 ? Math.min(9.2, 92 / porLado - 1.4) : 0;
+    const discos = discosBarra(total, fuera);
+    const xInternoIzq = porLado > 0 ? X_PUNTA + (porLado - 1) * (wd + SEPARACION) : 0;
+    const xTopeIzq = xInternoIzq + wd;
+    const xTopeDer = 320 - xInternoIzq - wd - 5;
 
-const Disco = ({ disco, lado, presente }) => (
-    <>
-        <rect
-            className="bd-disco ausente"
-            x={lado === 'izq' ? disco.xIzq : disco.xDer}
-            y={disco.y}
-            width={disco.ancho}
-            height={disco.altura}
-            rx="2"
-            strokeDasharray="3 3"
-            style={{ opacity: presente ? 0 : 1 }}
-        />
-        <rect
-            className="bd-disco presente"
-            x={lado === 'izq' ? disco.xIzq : disco.xDer}
-            y={disco.y}
-            width={disco.ancho}
-            height={disco.altura}
-            rx="2"
-            style={{ opacity: presente ? 1 : 0 }}
-        />
-    </>
-);
-
-const BarraDiscos = ({ pares = 0, ariaLabel = '' }) => {
-    const presentes = Math.max(0, Math.min(PARES_DIBUJADOS, Math.floor(Number(pares) || 0)));
     return (
-        <svg className="bd" viewBox="0 0 320 70" width="100%" role="img" aria-label={ariaLabel}>
+        <svg className="bd" viewBox="0 0 320 90" width="100%" role="img" aria-label={ariaLabel}>
             {/* Barra y manguitos */}
-            <rect className="bd-barra" x="6" y={CY - 2.5} width="308" height="5" rx="2" />
-            <rect className="bd-manguito" x={CX - 96} y={CY - 4} width="56" height="8" rx="2" />
-            <rect className="bd-manguito" x={CX + 40} y={CY - 4} width="56" height="8" rx="2" />
+            <rect className="bd-barra" x="6" y={CY - 3} width="308" height="6" rx="3" />
+            <rect className="bd-manguito" x="10" y={CY - 5} width="98" height="10" rx="3" />
+            <rect className="bd-manguito" x="212" y={CY - 5} width="98" height="10" rx="3" />
 
-            {/* 8 pares de discos: se dibujan los dos estados y se alterna la opacidad */}
-            {DISCOS.map((disco, i) => (
-                <g key={i}>
-                    <Disco disco={disco} lado="izq" presente={i < presentes} />
-                    <Disco disco={disco} lado="der" presente={i < presentes} />
-                </g>
-            ))}
+            {/* Discos: se dibujan los dos estados y se alterna la opacidad */}
+            {discos.map((disco) => {
+                const alto = Math.max(40, 76 - disco.i * 5);
+                const xBase = X_PUNTA + (porLado - 1 - disco.i) * (wd + SEPARACION);
+                const x = disco.lado === 'izq' ? xBase : 320 - xBase - wd;
+                const y = CY - alto / 2;
+                return (
+                    <g key={`${disco.lado}-${disco.i}`}>
+                        <rect
+                            className="bd-disco usado"
+                            x={x + 0.75}
+                            y={y + 0.75}
+                            width={Math.max(0, wd - 1.5)}
+                            height={Math.max(0, alto - 1.5)}
+                            rx="2"
+                            strokeDasharray="3 2.5"
+                            style={{ opacity: disco.presente ? 0 : 1 }}
+                        />
+                        <rect
+                            className="bd-disco presente"
+                            x={x}
+                            y={y}
+                            width={wd}
+                            height={alto}
+                            rx="2"
+                            style={{ opacity: disco.presente ? 1 : 0 }}
+                        />
+                    </g>
+                );
+            })}
 
-            {/* Topes al final de la barra */}
-            <rect className="bd-tope" x={CX - OFF_TOPE - 4} y={CY - 9} width="4" height="18" rx="1.5" />
-            <rect className="bd-tope" x={CX + OFF_TOPE} y={CY - 9} width="4" height="18" rx="1.5" />
+            {/* Topes (collars) pegados al disco más interno de cada lado */}
+            {porLado > 0 && (
+                <>
+                    <rect className="bd-tope" x={xTopeIzq} y={CY - 12} width="5" height="24" rx="2" />
+                    <rect className="bd-tope" x={xTopeDer} y={CY - 12} width="5" height="24" rx="2" />
+                </>
+            )}
         </svg>
     );
 };

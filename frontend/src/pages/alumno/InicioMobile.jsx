@@ -28,7 +28,8 @@ import { textoBannerPlan } from '../../utils/bannerPlan';
 // Barra olímpica de discos: pares a dibujar según el tipo de plan y aviso de renovación.
 import BarraDiscos from '../../components/BarraDiscos';
 import {
-    debeMostrarRenovar, levantamientosCompletos, paresConClases, paresIlimitado,
+    CLASES_POR_BARRA_ILIMITADO, debeMostrarRenovar, discosIlimitado, discosPlan,
+    levantamientosCompletos, paraElProximo,
 } from '../../utils/barraDiscos';
 // Estilos del "Inicio" móvil (mockup urban-box-inicio-pulido-1), acotados a
 // `.ub-inicio`. Se construye por bloques; este archivo crece bloque a bloque.
@@ -258,7 +259,7 @@ const InicioMobile = ({
         ? `Racha de ${racha} ${racha === 1 ? 'mes' : 'meses'} consecutivos al 100%`
         : 'Completa un mes al 100% para iniciar tu racha';
 
-    // ── Bloque "Plan y créditos" ──
+    // ── Tarjeta "Tu plan" ──
     // El rótulo del cupo es FUENTE ÚNICA (utils/rotuloCreditos.js): "∞" con plan
     // ilimitado y "—" si el cupo no está cargado (la fila puede venir en NULL: así
     // están las suscripciones ilimitadas de PROD). Nunca un 0 inventado, porque
@@ -266,30 +267,25 @@ const InicioMobile = ({
     // (el endpoint devuelve 0, no NULL, cuando no hay suscripción vigente).
     const creditosTxt = rotuloCreditos(ilimitado, activa ? membresia?.clases_disponibles : 0);
     const venceFmt = fechaLargaCortaChile(membresia?.fecha_vencimiento);
-    const expTexto = !activa ? 'Sin plan activo'
-        : diasRestantes > 0 ? (venceFmt ? `Vence el ${venceFmt}` : 'Plan activo')
-            : 'Vence hoy';
-    const exp2Texto = !activa ? 'Renuévalo para reservar'
-        : diasRestantes > 1 ? `Quedan ${diasRestantes} días`
-            : diasRestantes === 1 ? 'Queda 1 día'
-                : 'Vence hoy';
-    // ── Barra olímpica de discos ──
-    // Con clases se SACAN discos según lo que queda; en ilimitado se AGREGAN discos por
-    // cada 2 clases asistidas (16 = barra llena). Sin plan activo no hay barra.
-    const clasesAsistidas = activa && ilimitado ? (Number(membresia?.clases_asistidas) || 0) : 0;
-    const etiquetaCupo = ilimitado && activa ? 'Clases tomadas' : 'Clases restantes';
-    const numeroGrande = ilimitado && activa ? String(clasesAsistidas) : creditosTxt;
-    const paresDiscos = !activa ? 0
-        : ilimitado ? paresIlimitado(clasesAsistidas)
-            : paresConClases(membresia?.clases_totales, membresia?.clases_disponibles);
-    const totalesClases = Number(membresia?.clases_totales);
-    const totalBarra = Number.isFinite(totalesClases) && totalesClases > 0
-        ? totalesClases
-        : creditos;
-    const ariaBarra = ilimitado && activa
-        ? `${clasesAsistidas} ${clasesAsistidas === 1 ? 'clase tomada' : 'clases tomadas'}`
-        : `${creditosTxt} de ${totalBarra} ${totalBarra === 1 ? 'clase restante' : 'clases restantes'}`;
+    // Barra de discos (UN DISCO = UNA CLASE): con clases se usa el total/restantes del
+    // plan; en ilimitado la barra fija de 16 se carga con cada clase asistida.
+    const clasesAsistidas = activa ? (Number(membresia?.clases_asistidas) || 0) : 0;
+    const discos = !activa
+        ? { total: 0, usados: 0, agrupa: 1 }
+        : ilimitado
+            ? discosIlimitado(clasesAsistidas)
+            : discosPlan(membresia?.clases_totales, membresia?.clases_disponibles);
+    const discosLlenos = Math.max(0, discos.total - discos.usados);
     const levantamientos = ilimitado && activa ? levantamientosCompletos(clasesAsistidas) : 0;
+    const proximo = ilimitado && activa ? paraElProximo(clasesAsistidas) : 0;
+    const delPlan = membresia?.clases_totales != null
+        ? membresia.clases_totales
+        : (membresia?.clases_disponibles ?? 0);
+    const plazoTexto = diasRestantes > 1 ? `${diasRestantes} días`
+        : diasRestantes === 1 ? '1 día' : 'Hoy';
+    const ariaBarra = ilimitado && activa
+        ? `Barra cargada con ${discosLlenos} de ${CLASES_POR_BARRA_ILIMITADO} discos`
+        : `Te quedan ${creditosTxt} de ${delPlan} clases: ${discosLlenos} discos llenos y ${discos.usados} usados`;
     // Banner de estado del plan: qué vence primero (fecha o clases) y si el
     // próximo plan ya está pagado y en cola. `null` = sin plan activo.
     const banner = textoBannerPlan(membresia);
@@ -506,60 +502,100 @@ const InicioMobile = ({
                     </div>
                 </section>
 
-                {/* -- Plan y creditos -- */}
-                <section className="card sec" aria-label="Plan y créditos">
-                    <div className="ph">
-                        <div className="ph-izq">
-                            <div className="ph-etiq">
-                                <small>{etiquetaCupo}</small>
-                                {plan && <span className="pill plan">{plan}</span>}
-                            </div>
-                            <div className="cnum">{numeroGrande}</div>
-                        </div>
-                        <div className="pr">
-                            <span className="exp">{expTexto}</span>
-                            <span className="exp2">{exp2Texto}</span>
-                        </div>
+                {/* -- Tu plan: barra de discos + recuadros de datos -- */}
+                <section className="card sec" aria-label="Tu plan">
+                    <div className="plan-head">
+                        <h2 className="plan-titulo">Tu plan</h2>
+                        {plan && <span className="pill plan">{plan}</span>}
                     </div>
-                    {activa && (
-                        <BarraDiscos pares={paresDiscos} ariaLabel={ariaBarra} />
-                    )}
-                    <p className="pace">
-                        {!activa
-                            ? 'Sin plan activo: activa uno para volver a reservar.'
-                            : ilimitado
-                                ? (
-                                    <>
-                                        Cada clase suma un disco. Al llenar la barra, cuenta un levantamiento completo.
-                                        {levantamientos > 0 && (
-                                            <span className="levantamientos">
-                                                Levantamientos completos: <b>{levantamientos}</b>
-                                            </span>
-                                        )}
-                                    </>
-                                )
-                                : creditos <= 0
-                                    ? 'Sin clases. Renueva tu plan para reservar.'
-                                    : diasRestantes < 7
-                                        ? 'Quedan pocos días: usa las clases que puedas.'
-                                        : <>Para usarlos todos, necesitas unas <b>{porSemana} clases por semana</b>.</>}
-                    </p>
-                    {mostrarBanner && (
-                        <div className={`ctx${banner.asegurado ? ' asegurado' : ''}`}>
-                            <div>
-                                <b>{banner.titulo}</b>
-                                <span>{banner.detalle}</span>
+                    {!activa ? (
+                        <p className="plan-sin">Sin plan activo: activa uno para volver a reservar.</p>
+                    ) : (
+                        <>
+                            <div className="plan-discos">
+                                <BarraDiscos
+                                    totalDiscos={discos.total}
+                                    usados={discos.usados}
+                                    ariaLabel={ariaBarra}
+                                />
+                                <div className="plan-piso" aria-hidden="true" />
+                                <div className="plan-leyenda">
+                                    <span className="plan-muestra">
+                                        <i className="muestra llena" aria-hidden="true" />
+                                        {ilimitado ? 'Cargado' : 'Disponible'}
+                                    </span>
+                                    <span className="plan-muestra">
+                                        <i className="muestra usada" aria-hidden="true" />
+                                        {ilimitado ? 'Por cargar' : 'Usada'}
+                                    </span>
+                                </div>
                             </div>
-                            {banner.asegurado ? (
-                                <span className="ctx-seguro"
-                                    title="Tu siguiente plan está asegurado"
-                                    aria-label="Tu siguiente plan está asegurado">
-                                    <Icono nombre="lock" />
-                                </span>
-                            ) : (
-                                <button type="button" onClick={() => navigate('/alumno/solicitar-plan')}>Renovar</button>
+                            <div className="plan-grid plan-grid-3">
+                                <div className="plan-box">
+                                    <span className="plan-box-rot">Asististe a</span>
+                                    <b className="plan-box-num">{clasesAsistidas}</b>
+                                    <span className="plan-box-unidad">clases</span>
+                                </div>
+                                {ilimitado ? (
+                                    <>
+                                        <div className="plan-box destacado">
+                                            <span className="plan-box-rot">Levantamientos</span>
+                                            <b className="plan-box-num">{levantamientos}</b>
+                                            <span className="plan-box-unidad">completos</span>
+                                        </div>
+                                        <div className="plan-box">
+                                            <span className="plan-box-rot">Para el próximo</span>
+                                            {proximo === 0 ? (
+                                                <b className="plan-box-num texto">Barra llena</b>
+                                            ) : (
+                                                <b className="plan-box-num">{proximo}</b>
+                                            )}
+                                            <span className="plan-box-unidad">clases</span>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="plan-box destacado">
+                                            <span className="plan-box-rot">Te quedan</span>
+                                            <b className="plan-box-num">{creditosTxt}</b>
+                                            <span className="plan-box-unidad">clases</span>
+                                        </div>
+                                        <div className="plan-box">
+                                            <span className="plan-box-rot">Del plan</span>
+                                            <b className="plan-box-num">{delPlan}</b>
+                                            <span className="plan-box-unidad">clases</span>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                            <div className="plan-grid plan-grid-2">
+                                <div className="plan-box">
+                                    <span className="plan-box-rot">Vence el</span>
+                                    <b className="plan-box-num">{venceFmt || '—'}</b>
+                                </div>
+                                <div className="plan-box destacado">
+                                    <span className="plan-box-rot">Quedan</span>
+                                    <b className="plan-box-num">{plazoTexto}</b>
+                                </div>
+                            </div>
+                            {mostrarBanner && (
+                                <div className={`ctx${banner.asegurado ? ' asegurado' : ''}`}>
+                                    <div>
+                                        <b>{banner.titulo}</b>
+                                        <span>{banner.detalle}</span>
+                                    </div>
+                                    {banner.asegurado ? (
+                                        <span className="ctx-seguro"
+                                            title="Tu siguiente plan está asegurado"
+                                            aria-label="Tu siguiente plan está asegurado">
+                                            <Icono nombre="lock" />
+                                        </span>
+                                    ) : (
+                                        <button type="button" onClick={() => navigate('/alumno/solicitar-plan')}>Renovar</button>
+                                    )}
+                                </div>
                             )}
-                        </div>
+                        </>
                     )}
                 </section>
 

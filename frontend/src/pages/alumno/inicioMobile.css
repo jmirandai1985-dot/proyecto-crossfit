@@ -800,97 +800,159 @@
     height: 20px;
 }
 
-/* ── Plan y créditos (tarjeta con barra olímpica de discos) ── */
-.ub-inicio .ph {
+/* ── "Tu plan": barra de discos + recuadros de datos ── */
+.ub-inicio .plan-head {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: flex-start;
-    flex-wrap: wrap;
     gap: 10px;
 }
 
-.ub-inicio .ph-izq {
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.ub-inicio .ph-etiq {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 2px;
-}
-
-.ub-inicio .ph small {
+.ub-inicio .plan-titulo {
     font-family: var(--ub-cond);
     font-size: 26px;
     font-weight: 700;
     line-height: 1;
-    color: var(--ub-muted);
+    color: var(--ub-text);
 }
 
-.ub-inicio .ph .pill.plan {
+.ub-inicio .plan-head .pill.plan {
     font-family: var(--ub-cond);
     font-size: 17px;
     font-weight: 700;
 }
 
-.ub-inicio .cnum {
-    font-family: var(--ub-cond);
-    font-weight: 800;
-    /* 112-140px con clamp: no desborda en 360px de ancho */
-    font-size: clamp(112px, 30vw, 140px);
-    line-height: .82;
-    letter-spacing: -2.5px;
-}
-
-.ub-inicio .pr {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 4px;
-    text-align: right;
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-}
-
-.ub-inicio .exp {
-    font-family: var(--ub-cond);
-    font-size: 28px;
-    font-weight: 700;
-    line-height: 1.05;
-    color: var(--ub-text);
-}
-
-.ub-inicio .exp2 {
-    font-family: var(--ub-cond);
-    font-size: 24px;
-    font-weight: 700;
-    line-height: 1.05;
-    color: var(--ub-orange);
-}
-
-.ub-inicio .pace {
+.ub-inicio .plan-sin {
+    margin-top: 16px;
     font-size: 16.5px;
     color: var(--ub-muted);
     line-height: 1.4;
 }
 
-.ub-inicio .pace b {
+.ub-inicio .plan-discos {
+    margin-top: 18px;
+    padding: 20px 14px 16px;
+    background: #101116;
+    border: 1px solid #2a2c34;
+    border-radius: 20px;
+}
+
+.ub-inicio .plan-piso {
+    height: 3px;
+    margin: 10px 6px 0;
+    background: #2a2c34;
+    border-radius: 2px;
+}
+
+.ub-inicio .plan-leyenda {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    margin-top: 12px;
+    font-size: 15px;
+    font-weight: 600;
     color: var(--ub-text);
 }
 
-.ub-inicio .pace .levantamientos {
-    display: block;
-    margin-top: 4px;
+.ub-inicio .plan-muestra {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
 }
 
-.ub-inicio .pace .levantamientos b {
-    color: var(--ub-orange);
+.ub-inicio .muestra {
+    display: inline-block;
+    width: 18px;
+    height: 9px;
+    border-radius: 2px;
+    flex: none;
+}
+
+.ub-inicio .muestra.llena {
+    background: var(--ub-orange, #ea7a2f);
+    border: 1px solid #101116;
+}
+
+.ub-inicio .muestra.usada {
+    background: #0d0e12;
+    border: 1.5px dashed #aab0bf;
+}
+
+.ub-inicio .plan-grid {
+    display: grid;
+    gap: 12px;
+}
+
+.ub-inicio .plan-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-top: 22px;
+}
+
+.ub-inicio .plan-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 12px;
+}
+
+.ub-inicio .plan-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    min-width: 0;
+    padding: 14px 4px 13px;
+    background: #16171d;
+    border: 1px solid #2a2c34;
+    border-radius: 16px;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.ub-inicio .plan-box.destacado {
+    border-color: var(--ub-orange, #ea7a2f);
+}
+
+.ub-inicio .plan-box-rot {
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.15;
+    color: #a3a6b1;
+}
+
+.ub-inicio .plan-box-num {
+    margin: 6px 0 4px;
+    font-family: var(--ub-cond);
+    font-weight: 800;
+    /* 52px con clamp: a 360px los tres recuadros no desbordan ni parten el número */
+    font-size: clamp(40px, 12vw, 52px);
+    line-height: .85;
+    color: var(--ub-text);
+    white-space: nowrap;
+}
+
+.ub-inicio .plan-box.destacado .plan-box-num {
+    color: var(--ub-orange, #ea7a2f);
+}
+
+.ub-inicio .plan-box-num.texto {
+    font-size: clamp(18px, 5.6vw, 24px);
+    line-height: 1.05;
+    white-space: normal;
+}
+
+.ub-inicio .plan-box-unidad {
+    font-family: var(--ub-cond);
+    font-size: 22px;
     font-weight: 700;
+    line-height: 1;
+    color: #a3a6b1;
+}
+
+.ub-inicio .plan-grid-2 .plan-box-num {
+    margin: 6px 0 2px;
+    font-size: clamp(24px, 8vw, 34px);
+    line-height: 1.05;
+    white-space: normal;
 }
 
 /* Renovación (Espacio B del mockup): pocos créditos o pocos días */
