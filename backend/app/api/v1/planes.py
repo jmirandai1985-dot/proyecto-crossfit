@@ -3,6 +3,7 @@ Router de endpoints para gestión de Planes
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import Literal, Optional
 
@@ -10,7 +11,7 @@ from app.db.database import get_db
 from app.models.plan import Plan
 from app.core.dependencies import get_current_admin, get_current_user
 from app.core.estados import vigente_hoy   # vigencia por DÍA CHILENO (no por instante)
-from app.utils.santiago import dias_para_vencer
+from app.utils.santiago import dias_para_vencer, fecha_chile, hoy_santiago
 # Auditoría 1.1: un choque de UNIQUE/FK/CHECK es un 400/409 del cliente, no un 500.
 from app.utils.db_commit import commit_o_4xx
 
@@ -169,6 +170,36 @@ def listar_planes(
     return query.offset(skip).limit(limit).all()
 
 
+def _clases_asistidas_ilimitado(db: Session, tenant_id: int, alumno_id: int,
+                                fecha_inicio, hasta=None) -> int:
+    """Clases asistidas del alumno desde el día chileno de `fecha_inicio` hasta hoy.
+
+    Alimenta "Clases tomadas" del plan ilimitado: reservas propias con
+    `asistio=True` cuya clase cae entre el día de inicio de la suscripción (día
+    de Chile, TZ America/Santiago) y hoy inclusive. La consulta queda acotada
+    por `tenant_id` y `alumno_id`. Los planes con clases no usan este contador.
+    """
+    desde = fecha_chile(fecha_inicio)
+    if desde is None:
+        return 0
+    hoy = hasta or hoy_santiago()
+    if hoy < desde:
+        return 0
+    from app.models.clase import Clase
+    from app.models.reserva import Reserva
+
+    return int(db.query(func.count(Reserva.id)).join(
+        Clase, Clase.id == Reserva.clase_id
+    ).filter(
+        Reserva.tenant_id == tenant_id,
+        Reserva.alumno_id == alumno_id,
+        Reserva.asistio.is_(True),
+        Clase.tenant_id == tenant_id,
+        Clase.fecha >= desde,
+        Clase.fecha <= hoy,
+    ).scalar() or 0)
+
+
 @router.get("/membresia-activa")
 def obtener_membresia_activa(
     tenant_id: Optional[int] = None,
@@ -209,11 +240,17 @@ def obtener_membresia_activa(
     ).order_by(Suscripcion.creditos_disponibles.desc().nulls_last(), Suscripcion.fecha_expiracion.desc()).first()
 
     if not suscripcion:
-        return {"activa": False, "plan_nombre": None, "dias_restantes": 0, "clases_disponibles": 0, "clases_totales": None, "es_ilimitado": False, "fecha_vencimiento": None, "plan_en_cola": plan_en_cola}
+        return {"activa": False, "plan_nombre": None, "dias_restantes": 0, "clases_disponibles": 0, "clases_totales": None, "es_ilimitado": False, "fecha_vencimiento": None, "plan_en_cola": plan_en_cola, "clases_asistidas": 0}
 
     plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
     # 0 = vence HOY (día de vencimiento inclusive) y sin fecha = 0: nunca negativo.
     dias_restantes = dias_para_vencer(suscripcion.fecha_expiracion) or 0
+    es_ilimitado = plan.es_ilimitado if plan else False
+    # Con clases el contador no se calcula (la tarjeta usa los créditos disponibles).
+    clases_asistidas = (
+        _clases_asistidas_ilimitado(db, tenant_id, alumno_id, suscripcion.fecha_inicio)
+        if es_ilimitado else 0
+    )
 
     return {
         "activa": True,
@@ -221,9 +258,10 @@ def obtener_membresia_activa(
         "dias_restantes": dias_restantes,
         "clases_disponibles": suscripcion.creditos_disponibles if hasattr(suscripcion, 'creditos_disponibles') else 0,
         "clases_totales": suscripcion.creditos_totales if hasattr(suscripcion, 'creditos_totales') else None,
-        "es_ilimitado": plan.es_ilimitado if plan else False,
+        "es_ilimitado": es_ilimitado,
         "fecha_vencimiento": suscripcion.fecha_expiracion,
         "plan_en_cola": plan_en_cola,
+        "clases_asistidas": clases_asistidas,
     }
 
 
