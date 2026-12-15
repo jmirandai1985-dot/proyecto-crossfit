@@ -7,9 +7,14 @@ import frame4 from '../assets/splash/frame4-final.jpg';
 import '../styles/splashGorila.css';
 
 const FRAMES = [frame0, frame1, frame2, frame3, frame4];
-const DURACION_FRAME_MS = 550;
-const HOLD_FINAL_MS = 1100;
-const FADE_MS = 400;
+// Total 1800 ms con 5 frames: 4 * 250 + 500 + 300.
+const DURACION_FRAME_MS = 250;
+const HOLD_FINAL_MS = 500;
+const FADE_MS = 300;
+// Con prefers-reduced-motion se acorta tambien el JS (total objetivo ~700 ms):
+// se salta directo al frame final y se mantiene el fade de 300 ms.
+const REDUCED_HOLD_MS = 400;
+const REDUCED_TOTAL_MS = 700;
 
 export default function SplashGorila({ onFinish }) {
   const [frameActual, setFrameActual] = useState(0);
@@ -22,6 +27,18 @@ export default function SplashGorila({ onFinish }) {
 
   useEffect(() => {
     const timers = [];
+    const menosMovimiento = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (menosMovimiento) {
+      setFrameActual(FRAMES.length - 1);
+      setMostrarTexto(true);
+      timers.push(setTimeout(() => setFadeOut(true), REDUCED_HOLD_MS));
+      timers.push(setTimeout(() => onFinishRef.current(), REDUCED_TOTAL_MS));
+      return () => timers.forEach(clearTimeout);
+    }
+
     FRAMES.forEach((_, i) => {
       if (i === 0) return;
       timers.push(
