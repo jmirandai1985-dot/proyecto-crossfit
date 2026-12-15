@@ -249,7 +249,12 @@ def test_el_alta_del_admin_asigna_antes_del_commit_y_solo_al_alumno():
                      "def crear_usuario(")
     assert "if usuario_data.rol == RolUsuario.alumno:" in bloque
     assert "asignar_codigo_referido(db, db_usuario)" in bloque
-    assert bloque.index("asignar_codigo_referido(db") < bloque.index("db.commit()")
+    pos = bloque.index("asignar_codigo_referido(db")
+    assert "db.commit()" in bloque[pos:], "debe haber un commit despues de asignar el codigo"
+    inicio_rama = bloque.rfind("if usuario_data.rol == RolUsuario.alumno:", 0, pos)
+    assert inicio_rama != -1
+    assert "db.commit()" not in bloque[inicio_rama:pos], (
+        "no debe haber un commit entre la condicion de alumno y asignar_codigo_referido")
     assert "db.rollback()" in bloque
     assert "HTTP_500_INTERNAL_SERVER_ERROR" in bloque
 
