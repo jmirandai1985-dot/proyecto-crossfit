@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Activity, Box, ClipboardList, Dumbbell, Trophy } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import ModalClase from '../../components/ModalClase';
 import { useClasesAdmin, useDisciplinas, useEliminarClase, SIN_DATOS } from '../../hooks/queries';
+import { esInsignia, normalizarDisciplina } from '../../utils/disciplinas';
 
 const TURNOS = [
     { id: 'am', label: '🌅 Turno AM', desde: 7, hasta: 11 },
@@ -10,7 +12,14 @@ const TURNOS = [
     { id: 'pm', label: '🌆 Turno Tarde/Noche', desde: 18, hasta: 23 },
 ];
 
-const ICONS = { 'CrossFit': '🏋️', 'Open Box': '🥊', 'Musculación': '💪', 'Levantamiento Olímpico': '🏆' };
+// Iconos por disciplina (claves normalizadas: no dependen de tildes ni mayusculas).
+const ICONS = {
+    'crossfit': Activity,
+    'open box': Box,
+    'musculacion': Dumbbell,
+    'levantamiento olimpico': Trophy,
+};
+const ICON_DEFAULT = ClipboardList;
 
 function parseHora(h) {
     if (!h) return -1;
@@ -182,6 +191,7 @@ const Clases = () => {
                             <div className="p-8 text-center text-zinc-500">No hay clases programadas con los filtros actuales</div>
                         ) : Object.entries(clasesPorDisc).sort((a, b) => parseInt(a[0]) - parseInt(b[0])).map(([discId, discClases]) => {
                             const disc = discMap[discId] || { nombre: `#${discId}` };
+                            const IconoDisc = ICONS[normalizarDisciplina(disc.nombre)] || ICON_DEFAULT;
                             const isExp = discExpanded.has(parseInt(discId));
                             const total = discClases.length;
                             return (
@@ -190,7 +200,7 @@ const Clases = () => {
                                     <button onClick={() => toggleDisc(parseInt(discId))}
                                         className="w-full flex items-center justify-between px-6 py-4 hover:bg-zinc-800/50 transition-colors text-left">
                                         <div className="flex items-center gap-2">
-                                            <span className="text-lg">{ICONS[disc.nombre] || '📋'}</span>
+                                            <IconoDisc className="w-5 h-5 text-zinc-400 shrink-0" aria-hidden="true" />
                                             <span className="font-bold text-zinc-100">{disc.nombre}</span>
                                             <span className="text-xs text-zinc-400 bg-zinc-800 px-2 py-0.5 rounded-full">{total}</span>
                                         </div>
@@ -255,8 +265,8 @@ const Clases = () => {
                                                                                                     </div>
                                                                                                     <div className="text-xs text-zinc-400 mt-1">{c.fecha || '—'}</div>
                                                                                                     <div className="text-xs mt-1">
-                                                                                                        <span className={`px-2 py-0.5 rounded text-xs font-medium ${!c.coach_nombre ? (c.disciplina_nombre === 'CrossFit' ? 'bg-red-100 text-red-800' : 'bg-zinc-800 text-zinc-400') : 'bg-green-100 text-green-800'}`}>
-                                                                                                            {c.coach_nombre || (c.disciplina_nombre === 'CrossFit' ? '⚠️ Pendiente' : 'Sin asignar')}
+                                                                                                        <span className={`px-2 py-0.5 rounded text-xs font-medium ${!c.coach_nombre ? (esInsignia(c.disciplina_nombre) ? 'bg-red-100 text-red-800' : 'bg-zinc-800 text-zinc-400') : 'bg-green-100 text-green-800'}`}>
+                                                                                                            {c.coach_nombre || (esInsignia(c.disciplina_nombre) ? 'Pendiente' : 'Sin asignar')}
                                                                                                         </span>
                                                                                                     </div>
                                                                                                 </div>

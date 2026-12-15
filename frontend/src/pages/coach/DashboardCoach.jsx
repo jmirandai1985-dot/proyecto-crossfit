@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
+import { normalizarDisciplina } from '../../utils/disciplinas';
 import {
     SIN_DATOS, useAccionClase, useAlumnosDeCoach, useAlumnosEnPrueba,
     useAvisosMarketingVigentes,
@@ -214,18 +215,18 @@ const DashboardCoach = () => {
     };
 
     // ---- Terminología dinámica por disciplina ----
+    // Claves normalizadas (sin tildes, minúsculas): el nombre real de la BD
+    // puede venir con distinta capitalización.
     const TERMINO_POR_DISCIPLINA = {
-        'CrossFit': 'WOD',
-        'Gap': 'WOD',
-        'Levantamiento Olímpico': 'WOD',
-        'Musculación': 'Entrenamiento',
-        'Musculacion': 'Entrenamiento',
-        'Open Box': 'Entrenamiento',
+        'crossfit': 'WOD',
+        'gap': 'WOD',
+        'levantamiento olimpico': 'WOD',
+        'musculacion': 'Entrenamiento',
+        'open box': 'Entrenamiento',
     };
     const getTerminoDisciplina = (nombre) => {
         if (!nombre) return 'WOD';
-        const nombreLower = nombre.trim();
-        return TERMINO_POR_DISCIPLINA[nombreLower] || 'WOD';
+        return TERMINO_POR_DISCIPLINA[normalizarDisciplina(nombre)] || 'WOD';
     };
 
     // ---- Helper: Fechas ----

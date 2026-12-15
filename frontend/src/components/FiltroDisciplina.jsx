@@ -16,7 +16,8 @@
  * fila normal de chips (wraps, sin el scroll horizontal forzado de mobile); el Inicio
  * móvil entero sigue pintándose bajo <768px.
  */
-import { DISCIPLINA_INSIGNIA, TODAS, hayQueFiltrar, ordenarChips } from '../utils/filtroDisciplina';
+import { TODAS, hayQueFiltrar, ordenarChips } from '../utils/filtroDisciplina';
+import { esInsignia } from '../utils/disciplinas';
 
 // Las dos pieles del mismo control. `claro` = panel del alumno (Tailwind);
 // `ub` = Inicio móvil (clases `ub-*` definidas en pages/alumno/inicioMobile.css).
@@ -52,7 +53,7 @@ const FiltroDisciplina = ({
         <div className={piel.contenedor} data-testid={testid}>
             {ordenarChips(disciplinas).map((disciplina) => {
                 const activo = valor === disciplina;
-                const insignia = disciplina === DISCIPLINA_INSIGNIA;
+                const insignia = esInsignia(disciplina);
                 const clases = insignia
                     ? [piel.boton, piel.insignia]
                     : [piel.boton, activo ? piel.activo : piel.inactivo];

@@ -35,7 +35,7 @@ def ocupacion_hoy(
         LEFT JOIN usuarios u ON c.coach_id = u.id
         WHERE c.fecha = :hoy
           AND c.tenant_id = :tid
-          AND (d.nombre = 'CrossFit' OR d.nombre LIKE 'Levantamiento%')
+          AND (LOWER(TRIM(d.nombre)) = 'crossfit' OR LOWER(TRIM(d.nombre)) LIKE 'levantamiento%')
           AND c.coach_id IS NOT NULL
         ORDER BY c.hora_inicio
     """), {"hoy": hoy, "tid": tenant_id}).fetchall()

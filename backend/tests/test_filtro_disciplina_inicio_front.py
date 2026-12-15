@@ -52,11 +52,12 @@ def test_a_los_chips_viven_dentro_de_la_seccion_y_antes_de_la_lista():
     # al final. El chip activo se marca con aria-pressed.
     assert "aria-pressed={activo}" in _fuente(COMPONENTE)
     assert "ordenarChips(disciplinas)" in _fuente(COMPONENTE)
-    assert "DISCIPLINA_INSIGNIA" in _fuente(COMPONENTE)
+    assert "esInsignia(disciplina)" in _fuente(COMPONENTE)
     util = _fuente(UTIL)
-    assert "export const DISCIPLINA_INSIGNIA = 'CrossFit';" in util
+    assert "export const DISCIPLINA_INSIGNIA = 'crossfit';" in util
     assert "export const ordenarChips" in util
     assert "return [...insignia, ...resto, TODAS];" in util
+    assert "lista.filter((d) => esInsignia(d))" in util
 
 
 def test_b_el_filtro_aplica_a_la_lista_del_dia_y_no_a_la_rejilla_de_7_dias():

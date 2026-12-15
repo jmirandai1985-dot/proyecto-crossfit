@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import { useDisciplinas, useGridSemanalHorarios, useGuardarHorarioBase, useEliminarHorarioBase, SIN_DATOS } from '../../hooks/queries';
+import { esInsignia, normalizarDisciplina } from '../../utils/disciplinas';
 
 const DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 const TURNOS = [
@@ -11,19 +12,20 @@ const TURNOS = [
 ];
 
 // Colores por disciplina para los chips del grid (los nombres vienen de la BD,
-// `d.disciplina_nombre`; ver seed `run_setup_test_db.py`: CrossFit, Open Box,
-// Musculación, Levantamiento Olímpico y Gap). Disciplinas no listadas caen al
-// color por defecto, que deja de parecer un link suelto.
+// `d.disciplina_nombre`; ver seed `run_setup_test_db.py`: crossfit, Open Box,
+// Musculacion, Levantamiento Olimpico y Gap). Las claves se comparan
+// NORMALIZADAS (sin tildes, minusculas) para no depender de la capitalizacion
+// real del nombre. Disciplinas no listadas caen al color por defecto, que deja
+// de parecer un link suelto.
 const ESTILO_DISCIPLINA = {
-    'Musculacion': 'bg-[rgba(59,90,170,0.35)] text-[#f4f6fb] border-[rgba(99,130,220,0.5)]',
-    'Musculación': 'bg-[rgba(59,90,170,0.35)] text-[#f4f6fb] border-[rgba(99,130,220,0.5)]',
-    'Open Box': 'bg-[rgba(34,197,94,0.15)] text-[#86efac] border-[rgba(34,197,94,0.35)]',
-    'CrossFit': 'bg-[rgba(255,140,0,0.15)] text-[#ffb559] border-[rgba(255,140,0,0.4)]',
-    'Levantamiento Olímpico': 'bg-[rgba(168,85,247,0.15)] text-[#d8b4fe] border-[rgba(168,85,247,0.4)]',
-    'Gap': 'bg-[rgba(20,184,166,0.15)] text-[#5eead4] border-[rgba(20,184,166,0.35)]',
+    'musculacion': 'bg-[rgba(59,90,170,0.35)] text-[#f4f6fb] border-[rgba(99,130,220,0.5)]',
+    'open box': 'bg-[rgba(34,197,94,0.15)] text-[#86efac] border-[rgba(34,197,94,0.35)]',
+    'crossfit': 'bg-[rgba(255,140,0,0.15)] text-[#ffb559] border-[rgba(255,140,0,0.4)]',
+    'levantamiento olimpico': 'bg-[rgba(168,85,247,0.15)] text-[#d8b4fe] border-[rgba(168,85,247,0.4)]',
+    'gap': 'bg-[rgba(20,184,166,0.15)] text-[#5eead4] border-[rgba(20,184,166,0.35)]',
 };
 const ESTILO_DEFAULT = 'bg-zinc-800/50 text-zinc-300 border-zinc-600';
-const estiloChip = (nombre) => ESTILO_DISCIPLINA[nombre] || ESTILO_DEFAULT;
+const estiloChip = (nombre) => ESTILO_DISCIPLINA[normalizarDisciplina(nombre)] || ESTILO_DEFAULT;
 
 // ── Celda del grid (memoizada) ──
 const GridCell = React.memo(({ horaKey, dia, cell, onCellClick }) => {
@@ -194,7 +196,7 @@ export default function Horarios() {
                                                         <div key={d.id} className="flex items-center justify-between bg-zinc-900 rounded px-3 py-1.5 border border-zinc-800">
                                                             <span className="text-sm">
                                                                 {d.disciplina_nombre}
-                                                                {(d.disciplina_nombre === 'CrossFit' || d.disciplina_nombre === 'Levantamiento Olímpico') && (
+                                                                {(esInsignia(d.disciplina_nombre) || normalizarDisciplina(d.disciplina_nombre) === 'levantamiento olimpico') && (
                                                                     <span className="ml-2 text-[10px] font-bold uppercase tracking-wide text-zinc-500">FIJO</span>
                                                                 )}
                                                             </span>

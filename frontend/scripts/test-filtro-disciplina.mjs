@@ -62,10 +62,13 @@ eq(disciplinasDe([clase(SIN_DISCIPLINA)]).join(' | '), SIN_DISCIPLINA,
 eq(ordenarChips(['Musculación', 'Open Box', 'CrossFit']).join(' | '),
     'CrossFit | Musculación | Open Box | Todas',
     'CrossFit primero, resto alfabético, "Todas" al final');
+eq(ordenarChips(['Musculación', 'Open Box', 'crossfit']).join(' | '),
+    'crossfit | Musculación | Open Box | Todas',
+    'el nombre real en minúsculas también se reconoce como insignia');
 eq(ordenarChips(['Musculación', 'Open Box']).join(' | '),
     'Musculación | Open Box | Todas',
     'sin CrossFit no se inventa la insignia');
-eq(DISCIPLINA_INSIGNIA, 'CrossFit', 'la insignia es CrossFit');
+eq(DISCIPLINA_INSIGNIA, 'crossfit', 'la insignia se identifica normalizada');
 
 // ── 2. ¿Corresponde pintar los chips? ───────────────────────────────────────
 eq(hayQueFiltrar([]), false, 'sin disciplinas no hay chips');

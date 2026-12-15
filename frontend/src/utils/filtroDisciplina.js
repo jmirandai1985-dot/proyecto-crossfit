@@ -10,6 +10,8 @@
 // La disciplina SIEMPRE sale del `disciplina_nombre` que ya devuelve el backend
 // (`GET /reservas` y `GET /clases`): no hay catálogo propio ni datos inventados.
 
+import { esInsignia } from './disciplinas.js';
+
 export const TODAS = 'Todas';
 
 // Fila sin disciplina informada (dato incompleto del backend).
@@ -33,14 +35,17 @@ export const disciplinasDe = (filas) => Array.from(new Set((filas || []).map(dis
 // Disciplina insignia del box: en los chips va PRIMERA y resaltada (relleno
 // naranja sólido), y "Todas" pasa al final (antes iba primero). Mockup de
 // "Clases disponibles".
-export const DISCIPLINA_INSIGNIA = 'CrossFit';
+// Se identifica con `esInsignia` (comparacion normalizada): el nombre REAL que
+// devuelve el backend puede venir como `crossfit` o `CrossFit`, y se conserva
+// tal cual para que el chip seleccionado siga coincidiendo con las filas.
+export const DISCIPLINA_INSIGNIA = 'crossfit';
 
 // Orden de los chips: insignia primero (solo si está en la lista), el resto
 // alfabético, "Todas" al final. No inventa la insignia si el día no la tiene.
 export const ordenarChips = (disciplinas) => {
     const lista = disciplinas || [];
-    const insignia = lista.includes(DISCIPLINA_INSIGNIA) ? [DISCIPLINA_INSIGNIA] : [];
-    const resto = lista.filter((d) => d !== DISCIPLINA_INSIGNIA);
+    const insignia = lista.filter((d) => esInsignia(d));
+    const resto = lista.filter((d) => !esInsignia(d));
     return [...insignia, ...resto, TODAS];
 };
 
