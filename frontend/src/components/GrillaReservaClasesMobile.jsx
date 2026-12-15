@@ -179,7 +179,7 @@ const GrillaReservaClasesMobile = ({
                                     <div className="ci">
                                         <span className="ch">{horaCorta(clase.hora_inicio)}</span>
                                         <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
-                                        <span className="cc">{clase.coach_nombre ? `Con ${clase.coach_nombre}` : 'Coach por confirmar'}</span>
+                                        <span className="cc">{clase.coach_nombre ? `Con ${clase.coach_nombre}` : 'Sin coach asignado'}</span>
                                         {clase.wod_id && onVerWod && (
                                             <button
                                                 type="button"

@@ -177,7 +177,7 @@ const InicioMobile = ({
     // viven en `hooks/queries.js` (una sola fuente).
     const { data: reservasSemana = [] } = useReservasAlumno();
     const { data: resumenAsistencia = null } = useMiResumenAsistencia();
-    const { data: productos = [] } = useProductos({ activo: true });
+    const { data: productos = [], isError: errorProductos } = useProductos({ activo: true });
     const { data: boxPublicId = null } = usePublicIdBox();
     // Overlay del lector QR (abre la cámara de inmediato al tocar "Marcar").
     const [escanerAbierto, setEscanerAbierto] = useState(false);
@@ -675,7 +675,11 @@ const InicioMobile = ({
                             ))}
                         </div>
                     ) : (
-                        <p className="vacio">El box aún no publicó productos.</p>
+                        <p className="vacio">
+                            {errorProductos
+                                ? 'No se pudieron cargar los productos.'
+                                : 'Todavía no hay productos disponibles.'}
+                        </p>
                     )}
                 </section>
             </div>

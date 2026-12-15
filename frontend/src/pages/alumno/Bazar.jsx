@@ -246,7 +246,7 @@ const Bazar = () => {
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                         {productos.length === 0 && erroresCarga.length === 0 ? (
                             <div className="col-span-full text-center py-12">
-                                <p className="text-gray-400 text-lg">📦 El box aún no publicó productos</p>
+                                <p className="text-gray-400 text-lg">Todavía no hay productos disponibles.</p>
                             </div>
                         ) : productos.map(p => {
                             const badge = stockBadge(p.stock);

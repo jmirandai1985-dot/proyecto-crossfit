@@ -140,7 +140,7 @@ const Layout = ({ children }) => {
                         {sidebarOpen && (
                             <div>
                                 <h2 className="font-bold text-white text-sm leading-tight">URBAN BOX</h2>
-                                <p className="text-[10px] text-zinc-400">CrossFit Maipú</p>
+                                <p className="text-[10px] text-zinc-400">Urban Training Box</p>
                             </div>
                         )}
                         {/* Cerrar el drawer (solo <md) */}

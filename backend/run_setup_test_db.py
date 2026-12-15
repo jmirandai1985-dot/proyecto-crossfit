@@ -437,18 +437,21 @@ try:
     print("   Suscripcion activa (50 creditos) [OK: exactamente 1]")
 
     # ── 8. DISCIPLINAS ─────────────────────────────────────
+    # Nombres alineados con PRODUCCION (ver scripts/sync_test_from_prod.py):
+    # sin tildes y en minusculas donde corresponde (`crossfit`). No se renombra
+    # nada en la base: los comparadores de UI/backend normalizan al comparar.
     disc_data = [
-        (1, "CrossFit"), (2, "Open Box"), (3,
-                                           "Musculación"), (4, "Levantamiento Olímpico"),
+        (1, "crossfit"), (2, "Open Box"), (3,
+                                            "Musculacion"), (4, "Levantamiento Olimpico"),
     ]
     # Gap se crea como ACTIVA (sin horarios asignados todavía; se mostrará
     # con el badge "sin horarios" en lugar de tratarla como inactiva)
-    # ── Migración 066: Open Box y Musculación son de ACCESO LIBRE ───────────
+    # ── Migración 066: Open Box y Musculacion son de ACCESO LIBRE ───────────
     # No tienen cupo (sala libre: el alumno entra y entrena). El seed tiene que
     # nacer con `es_open_box=True` para que sus horarios/clases se generen sin
     # tope; si nacieran con cupo, `run_tests.bat` volvería a inventar el
     # placeholder que la decisión de negocio eliminó.
-    open_box = {2, 3}                     # Open Box, Musculación
+    open_box = {2, 3}                     # Open Box, Musculacion
     db.add(Disciplina(id=5, tenant_id=1, nombre="Gap", activo=True))
     for d_id, d_nombre in disc_data:
         db.add(Disciplina(id=d_id, tenant_id=1, nombre=d_nombre, activo=True,
@@ -456,12 +459,12 @@ try:
     db.flush()
     print(f"   {len(disc_data)} disciplinas activas + Gap (activa)")
 
-    # ── 8b. COACH-DISCIPLINA (coach 1000 asignado a CrossFit disc 1) ──
+    # ── 8b. COACH-DISCIPLINA (coach 1000 asignado a crossfit disc 1) ──
     CoachDisciplina = importlib.import_module(
         "app.models.coach_disciplina").CoachDisciplina
     db.add(CoachDisciplina(tenant_id=1, coach_id=1000, disciplina_id=1, activo=True))
     db.flush()
-    print("   Coach 1000 asignado a CrossFit (disc 1)")
+    print("   Coach 1000 asignado a crossfit (disc 1)")
     db.flush()
 
     # ── 9. HORARIO BASE (UNO por disciplina activa) ──────
@@ -475,15 +478,15 @@ try:
     if hoy.weekday() == 6:  # hoy es domingo -> no hay clases hoy
         dia_horario = (hoy + timedelta(days=1)).weekday()
     horario_id_map = {}
-    # Migración 066: Open Box (disc 2) y Musculación (disc 3) van SIN CUPO
+    # Migración 066: Open Box (disc 2) y Musculacion (disc 3) van SIN CUPO
     # (`None`): son salas de acceso libre. Generar sus clases con un número
     # volvería a inflar el denominador del KPI de ocupación.
     horario_data = [
         # (id, disciplina_id, hora_inicio, hora_fin, cupo, dia_semana)
-        (1, 1, time(10, 0), time(11, 0), 20, dia_horario),  # CrossFit
+        (1, 1, time(10, 0), time(11, 0), 20, dia_horario),  # crossfit
         (2, 2, time(10, 0), time(11, 0), None, dia_horario),  # Open Box
         (3, 3, time(10, 0), time(11, 0), None, dia_horario),  # Musculacion
-        (4, 4, time(10, 0), time(11, 0), 12, dia_horario),  # Levantamiento
+        (4, 4, time(10, 0), time(11, 0), 12, dia_horario),  # Levantamiento Olimpico
     ]
     for h_id, disc_id, h_ini, h_fin, cupo, dia in horario_data:
         db.add(Horario(id=h_id, tenant_id=1, disciplina_id=disc_id,

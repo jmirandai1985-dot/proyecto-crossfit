@@ -37,6 +37,8 @@ except Exception as e:
     print(f"[ERROR] usuario: {e}")
 
 # Upsert coach_disciplinas para TODAS las disciplinas del coach 7
+# id 1 = `crossfit` (nombre real de PRODUCCION); id 6 = clase intensiva del sabado
+# (el override de abajo la renombra a 'Crossfit Extendido' solo en TEST).
 for disc_id in (1, 6):  # crossfit + Clase Intensiva Sabado
     try:
         ex = db.execute(text(
@@ -58,7 +60,8 @@ for disc_id in (1, 6):  # crossfit + Clase Intensiva Sabado
 
 # ── Overrides 2026-09-07 (se pierden al correr sync_test_from_prod desde PROD) ──
 
-# a) Disciplina 6 -> 'Crossfit Extendido' (PROD todavia la trae como ' Clase Intensiva Sabado')
+# a) Disciplina 6 -> 'Crossfit Extendido' (PROD todavia la trae como 'Clase Intensiva Sabado';
+#    es un override de TEST, no se renombra nada en la base de produccion)
 try:
     row = db.execute(text(
         "SELECT nombre FROM disciplinas WHERE tenant_id=1 AND id=6"

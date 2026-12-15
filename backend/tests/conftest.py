@@ -180,7 +180,7 @@ def _seed_personas_presentes(tenant_id=TENANT_ID) -> bool:
 
     Varios módulos de integración viejos (panel del alumno/coach, end-to-end)
     asumen el MUNDO del seed: el alumno 999 con un plan de 50 créditos, el coach
-    1000 con CrossFit asignado y un WOD publicado para hoy. Cuando TEST se
+    1000 con crossfit asignado y un WOD publicado para hoy. Cuando TEST se
     sincroniza desde PROD esos ids no existen y el test no puede correr, aunque
     el producto esté bien. Con esta bandera esos casos se SALTAN con un motivo
     claro (en vez de fallar), y siguen corriendo normalmente tras
@@ -212,7 +212,7 @@ SEED_DISPONIBLE = _seed_personas_presentes()
 MOTIVO_SIN_SEED = (
     "TEST no tiene las personas del seed (999/1000/1001): este caso asume el "
     "mundo de `run_setup_test_db.py` (plan del alumno demo, coach 1000 con "
-    "CrossFit, WOD de hoy). Corré el seed y vuelve a intentar."
+    "crossfit, WOD de hoy). Corré el seed y vuelve a intentar."
 )
 
 # ── Fecha de referencia para tests que necesitan clases CONFIRMADAS ──

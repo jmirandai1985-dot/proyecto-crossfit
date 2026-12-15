@@ -164,7 +164,7 @@ const GrillaReservaClases = ({
                                                     )}
                                                 </td>
                                                 <td className="px-5 py-2.5 text-sm text-gray-600">🕐 {clase.hora_inicio} - {clase.hora_fin}</td>
-                                                <td className="px-5 py-2.5 text-sm text-gray-600">👨‍🏫 {clase.coach_nombre || '—'}</td>
+                                                <td className="px-5 py-2.5 text-sm text-gray-600">{clase.coach_nombre || 'Sin coach asignado'}</td>
                                                 <td className="px-5 py-2.5">
                                                     <span className={`inline-flex items-center px-3 py-1.5 rounded-full text-sm font-bold ${libre
                                                         ? 'bg-green-100 text-green-700'
@@ -389,7 +389,7 @@ export function ModalConfirmarReserva({ clase, misReservas = [], onCerrar, onCon
                         <p className="font-bold text-gray-900 text-lg">{disciplina || 'Clase'}</p>
                         <div className="grid grid-cols-2 gap-2 text-sm">
                             <p className="text-gray-600">🕐 {clase.hora_inicio} - {clase.hora_fin}</p>
-                            <p className="text-gray-600">👨‍🏫 {clase.coach_nombre || '—'}</p>
+                            <p className="text-gray-600">{clase.coach_nombre || 'Sin coach asignado'}</p>
                             <p className="text-gray-600">📅 {fechaClase}</p>
                             <p className={sinTopeModal || cuposModal > 0 ? 'text-green-600 font-medium' : 'text-red-600 font-medium'}>
                                 {sinTopeModal

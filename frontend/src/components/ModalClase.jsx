@@ -1,32 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useDisciplinas, useGuardarClase, useUsuariosPorRol, SIN_DATOS } from '../hooks/queries';
 
-// Datos de ejemplo del formulario: eran el fallback del fetch a mano y se mantienen tal
-// cual (si el box todavía no tiene coaches o disciplinas cargadas, la clase se arma igual).
-const COACHES_FALLBACK = [
-    { id: 1, nombre: 'Juan Pérez' },
-    { id: 2, nombre: 'María García' },
-    { id: 3, nombre: 'Carlos López' },
-];
-const DISCIPLINAS_FALLBACK = [
-    { id: 1, nombre: 'CrossFit' },
-    { id: 2, nombre: 'Yoga' },
-    { id: 3, nombre: 'Spinning' },
-    { id: 4, nombre: 'Funcional' },
-    { id: 5, nombre: 'Pilates' },
-];
-
 const ModalClase = ({ isOpen, onClose, onSuccess, claseEditar }) => {
     // Bloque 3 (parte A): el padrón de coaches es el MISMO `GET /usuarios/?rol=coach` que
     // pide la pantalla de Coaches, y las disciplinas salen de la caché compartida: abrir
     // este modal ya no dispara dos GET que otra pantalla del admin acaba de traer.
+    // Sin datos reales las listas quedan vacías (no se inventan coaches ni disciplinas).
     const { data: coachesData } = useUsuariosPorRol('coach');
     const { data: discData } = useDisciplinas();
-    const coaches = (coachesData && coachesData.length > 0) ? coachesData : COACHES_FALLBACK;
-    const disciplinas = useMemo(() => {
-        const validas = (discData || SIN_DATOS).filter((d) => d && d.id && d.nombre);
-        return validas.length > 0 ? validas : DISCIPLINAS_FALLBACK;
-    }, [discData]);
+    const coaches = useMemo(
+        () => (coachesData || []).filter((c) => c && c.id && c.nombre),
+        [coachesData],
+    );
+    const disciplinas = useMemo(
+        () => (discData || SIN_DATOS).filter((d) => d && d.id && d.nombre),
+        [discData],
+    );
+    const datosDisponibles = coaches.length > 0 && disciplinas.length > 0;
     const guardarClase = useGuardarClase();
     const [loading, setLoading] = useState(false);
     const [formData, setFormData] = useState({
@@ -82,9 +72,13 @@ const ModalClase = ({ isOpen, onClose, onSuccess, claseEditar }) => {
 
     const validateForm = () => {
         const newErrors = {};
+        const coachValido = coaches.some((c) => String(c.id) === String(formData.coach_id));
+        const disciplinaValida = disciplinas.some((d) => String(d.id) === String(formData.disciplina_id));
 
         if (!formData.coach_id) newErrors.coach_id = 'Coach requerido';
+        else if (!coachValido) newErrors.coach_id = 'Selecciona un coach de la lista';
         if (!formData.disciplina_id) newErrors.disciplina_id = 'Disciplina requerida';
+        else if (!disciplinaValida) newErrors.disciplina_id = 'Selecciona una disciplina de la lista';
         if (!formData.fecha) newErrors.fecha = 'Fecha requerida';
         if (!formData.hora_inicio) newErrors.hora_inicio = 'Hora inicio requerida';
         if (!formData.hora_fin) newErrors.hora_fin = 'Hora fin requerida';
@@ -171,6 +165,12 @@ const ModalClase = ({ isOpen, onClose, onSuccess, claseEditar }) => {
                     {errors.submit && (
                         <div className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-700">
                             {errors.submit}
+                        </div>
+                    )}
+
+                    {!datosDisponibles && (
+                        <div className="p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800" role="status">
+                            No se pudieron cargar los datos.
                         </div>
                     )}
 
@@ -286,7 +286,7 @@ const ModalClase = ({ isOpen, onClose, onSuccess, claseEditar }) => {
                         <button
                             type="submit"
                             className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-medium disabled:opacity-50"
-                            disabled={loading}
+                            disabled={loading || !datosDisponibles}
                         >
                             {loading ? (esEdicion ? 'Guardando...' : 'Creando...') : (esEdicion ? 'Guardar Cambios' : 'Crear')}
                         </button>
