@@ -313,11 +313,15 @@ def test_ciclo_completo_wod(cliente, db, escenario):
     # ── 9. Performance Hub: no hay OTRO cálculo que dependa de wod_resultados ─
     # `GET /wods/intensidad-relativa` (la sección "Intensidad en tus WODs" del Hub)
     # vive en wods.py y se calcula desde Asistencia/WODs, NO desde esta tabla. La
-    # única referencia a WodResultado está en los endpoints /me/wods-* de alumnos.
+    # única referencia a `wod_resultados` en wods.py es la salvaguarda de reemplazo
+    # de `programar_semana` (para no borrar WODs con resultados); sigue sin usar el
+    # modelo `WodResultado` y el Hub no lee esa tabla.
     fuente_wods = (BACKEND / "app" / "api" / "v1" / "wods.py").read_text(
         encoding="utf-8")
     assert "WodResultado" not in fuente_wods
-    assert "wod_resultados" not in fuente_wods
+    assert fuente_wods.count("wod_resultados") == 1
+    assert "wod_resultados" not in fuente_wods.split(
+        '@router.post("/programar-semana")')[0]
 
     r = cliente.get("/api/v1/wods/intensidad-relativa", headers=alumno)
     assert r.status_code == 200, r.text

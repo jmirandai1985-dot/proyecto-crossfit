@@ -15,10 +15,16 @@ QUE CUBRE (contra la rama TEST real, con TestClient y sin levantar servidor)
    nombre/descripcion) devuelve error explicito y deja CERO WODs nuevos.
 5. Permisos: coach sin la disciplina vinculada -> 403; alumno -> 403; coach
    publicando sin disciplina -> 400. En los tres casos no se crea ningun WOD.
-6. Publicar dos veces la misma semana: se documenta el comportamiento REAL
-   actual (hoy crea WODs nuevos y deja los anteriores publicados; no reemplaza
-   ni rechaza). No se corrige en este test.
+6. Publicar dos veces la misma semana reemplaza los WODs anteriores: quedan 7
+   WODs en total, las clases apuntan a los nuevos, los anteriores se borran y
+   el listado del dia devuelve uno.
 7. Aislamiento: los WODs de un tenant no aparecen para un alumno de otro.
+8. Si un WOD anterior tiene resultados de alumnos, la segunda publicacion
+   responde 409 (menciona la fecha) y la base queda sin cambios.
+9. Un WOD compartido con una clase de otra disciplina no se borra aunque la
+   clase de esta publicacion se re-apunte.
+10. Atomicidad: una segunda publicacion con un dia invalido (o un aviso
+    invalido en medio del lote) no borra ni cambia los WODs anteriores.
 
 Todos los datos se crean en tenants NUEVOS del fixture (principal + uno minimo
 para aislamiento) y se borran en su `finally`. Falla cerrado si ENVIRONMENT no
@@ -252,6 +258,23 @@ def _contar_wods(db, tenant_id):
     ).scalar()
 
 
+def _ids_wods(db, tenant_id):
+    db.expire_all()
+    return set(db.execute(
+        text("SELECT id FROM wods WHERE tenant_id = :t"),
+        {"t": tenant_id},
+    ).scalars().all())
+
+
+def _clases_wod_por_fecha(db, tenant_id, disciplina_id):
+    db.expire_all()
+    filas = db.execute(text("""
+        SELECT fecha, wod_id FROM clases
+        WHERE tenant_id = :t AND disciplina_id = :d
+    """), {"t": tenant_id, "d": disciplina_id}).mappings().all()
+    return {fila["fecha"]: fila["wod_id"] for fila in filas}
+
+
 def test_1_vista_previa_valida_devuelve_7_dias_y_no_escribe_wods(
     cliente, db, escenario,
 ):
@@ -464,13 +487,12 @@ def test_5_permisos_de_publicacion(cliente, db, escenario):
     assert _contar_wods(db, tenant) == antes
 
 
-def test_6_publicar_dos_veces_misma_semana_documenta_comportamiento_actual(
+def test_6_publicar_dos_veces_misma_semana_reemplaza_los_wods_anteriores(
     cliente, db, escenario,
 ):
-    """COMPORTAMIENTO REAL ACTUAL (no corregido): publicar dos veces la misma
-    semana crea 7 WODs NUEVOS por cada publicacion, re-apunta las clases al
-    ultimo WOD y deja los anteriores publicados y visibles. No reemplaza los
-    WODs viejos ni rechaza la segunda publicacion.
+    """Republicar la misma semana y disciplina reemplaza los WODs anteriores:
+    quedan 7 WODs en total (no 14), las clases apuntan a los nuevos, los
+    anteriores ya no existen y el listado del dia devuelve 1.
     """
     tenant = escenario["tenant"]
     fechas = escenario["fechas"]
@@ -489,31 +511,32 @@ def test_6_publicar_dos_veces_misma_semana_documenta_comportamiento_actual(
     r2 = _publicar_semana(
         cliente, escenario["coach_headers"], dias, disciplina_id=disc)
     assert r2.status_code == 200, r2.text
-    ids2 = {c["wod_id"] for c in r2.json()["creados"]}
+    body2 = r2.json()
+    ids2 = {c["wod_id"] for c in body2["creados"]}
     assert len(ids2) == 7
     assert ids1.isdisjoint(ids2), "la segunda publicacion crea WODs nuevos"
-    assert _contar_wods(db, tenant) == 14, \
-        "hoy quedan 14 WODs: no se reemplazan ni se rechaza la segunda semana"
+    assert set(body2.get("wods_reemplazados", [])) == ids1, \
+        "los 7 WODs anteriores se informan como reemplazados"
+    assert _contar_wods(db, tenant) == 7, \
+        "quedan 7 WODs en total: los anteriores se borran, no se duplican"
+    assert _ids_wods(db, tenant) == ids2, \
+        "los WODs de la primera publicacion ya no existen en la base"
 
-    filas_clases = db.execute(text("""
-        SELECT id, fecha, wod_id FROM clases
-        WHERE tenant_id = :t AND disciplina_id = :d
-    """), {"t": tenant, "d": disc}).mappings().all()
-    assert len(filas_clases) == 7
-    assert {c["wod_id"] for c in filas_clases} == ids2, \
+    clases = _clases_wod_por_fecha(db, tenant, disc)
+    assert len(clases) == 7
+    assert set(clases.values()) == ids2, \
         "las clases quedan apuntando a los WODs de la segunda publicacion"
 
-    # Los WODs de la primera publicacion siguen publicados y el listado del
-    # dia devuelve los dos (duplicado visible para el alumno).
+    # El listado del dia devuelve un solo WOD (nuevo) para el alumno.
     r = cliente.get(
         "/api/v1/wods/",
         params={"fecha": hoy.isoformat(), "estado": "publicado"},
         headers=escenario["alumno_headers"],
     )
     assert r.status_code == 200, r.text
-    assert len(r.json()) == 2, \
-        "el mismo dia queda con 2 WODs publicados tras publicar dos veces"
-    assert {w["titulo"] for w in r.json()} == {"WOD Semana 1"}
+    assert len(r.json()) == 1
+    assert r.json()[0]["id"] in ids2
+    assert r.json()[0]["titulo"] == "WOD Semana 1"
 
 
 def test_7_aislamiento_entre_tenants(cliente, db, escenario):
@@ -554,6 +577,166 @@ def test_7_aislamiento_entre_tenants(cliente, db, escenario):
     assert r.status_code == 200, r.text
     assert r.json() is not None
     assert r.json()["titulo"] == "WOD Semana 1"
+
+
+def test_8_republicar_con_resultado_de_alumno_rechaza_409_sin_cambios(
+    cliente, db, escenario,
+):
+    tenant = escenario["tenant"]
+    fechas = escenario["fechas"]
+    disc = escenario["disc"]
+    dias = _dias_desde_vista_previa(
+        cliente, escenario["coach_headers"], fechas)
+
+    r1 = _publicar_semana(
+        cliente, escenario["coach_headers"], dias, disciplina_id=disc)
+    assert r1.status_code == 200, r1.text
+    creados_por_fecha = {c["fecha"]: c["wod_id"] for c in r1.json()["creados"]}
+    ids1 = set(creados_por_fecha.values())
+    assert len(ids1) == 7
+
+    fecha_afectada = fechas[1]
+    wod_afectado = creados_por_fecha[fecha_afectada.isoformat()]
+    resultado_id = db.execute(text("""
+        INSERT INTO wod_resultados (tenant_id, alumno_id, wod_id, modo,
+                                    tiempo_segundos, created_at)
+        VALUES (:t, :u, :w, 'rx', 845, now()) RETURNING id
+    """), {"t": tenant, "u": escenario["alumno"],
+           "w": wod_afectado}).scalar()
+    db.commit()
+
+    clases_antes = _clases_wod_por_fecha(db, tenant, disc)
+    assert _contar_wods(db, tenant) == 7
+
+    r2 = _publicar_semana(
+        cliente, escenario["coach_headers"], dias, disciplina_id=disc)
+    assert r2.status_code == 409, r2.text
+    detalle = r2.json().get("detail", "")
+    assert fecha_afectada.isoformat() in detalle
+    assert "ya tiene resultados" in detalle
+
+    # La base queda IDENTICA: no se crean WODs nuevos, no se borran los
+    # anteriores, las clases conservan su wod_id y el resultado sigue intacto.
+    assert _contar_wods(db, tenant) == 7
+    assert _ids_wods(db, tenant) == ids1
+    assert _clases_wod_por_fecha(db, tenant, disc) == clases_antes
+    resultado = db.execute(
+        text("SELECT id, wod_id FROM wod_resultados WHERE id = :r"),
+        {"r": resultado_id},
+    ).mappings().first()
+    assert resultado is not None
+    assert resultado["wod_id"] == wod_afectado
+
+
+def test_9_wod_compartido_con_otra_disciplina_no_se_borra(
+    cliente, db, escenario,
+):
+    tenant = escenario["tenant"]
+    fechas = escenario["fechas"]
+    disc = escenario["disc"]
+    sufijo = escenario["sufijo"]
+    dias = _dias_desde_vista_previa(
+        cliente, escenario["coach_headers"], fechas)
+
+    r1 = _publicar_semana(
+        cliente, escenario["coach_headers"], dias, disciplina_id=disc)
+    assert r1.status_code == 200, r1.text
+    wods1 = {c["fecha"]: c["wod_id"] for c in r1.json()["creados"]}
+    old_compartido = wods1[fechas[0].isoformat()]
+
+    # Otra disciplina del mismo tenant con una clase que tambien usa ese WOD.
+    disc_otra = db.execute(text(
+        "INSERT INTO disciplinas (tenant_id, nombre, activo) "
+        "VALUES (:t, :n, true) RETURNING id"),
+        {"t": tenant, "n": f"Gap WOD Semana {sufijo}"}).scalar()
+    horario_otra = db.execute(text("""
+        INSERT INTO horarios (tenant_id, disciplina_id, dia_semana,
+                              hora_inicio, hora_fin, cupo_maximo, activo)
+        VALUES (:t, :d, :dia, '02:00', '03:00', 20, true) RETURNING id"""),
+        {"t": tenant, "d": disc_otra, "dia": fechas[0].weekday()}).scalar()
+    clase_otra = db.execute(text("""
+        INSERT INTO clases (tenant_id, horario_base_id, coach_id, disciplina_id,
+                            fecha, hora_inicio, hora_fin, cupo_maximo,
+                            cupo_original, asistentes_confirmados, cancelada,
+                            wod_id)
+        VALUES (:t, :h, :co, :d, :f, '02:00', '03:00', 20, 20, 0, false, :w)
+        RETURNING id"""),
+        {"t": tenant, "h": horario_otra, "co": escenario["coach"],
+         "d": disc_otra, "f": fechas[0], "w": old_compartido}).scalar()
+    db.commit()
+
+    r2 = _publicar_semana(
+        cliente, escenario["coach_headers"], dias, disciplina_id=disc)
+    assert r2.status_code == 200, r2.text
+    body2 = r2.json()
+    ids_nuevos = {c["wod_id"] for c in body2["creados"]}
+    reemplazados = set(body2.get("wods_reemplazados", []))
+    assert old_compartido not in reemplazados, \
+        "el WOD compartido con otra disciplina no se borra"
+    assert len(reemplazados) == 6
+    assert _contar_wods(db, tenant) == 8, \
+        "quedan los 7 nuevos + el WOD compartido que sigue en uso"
+    assert _ids_wods(db, tenant) == ids_nuevos | {old_compartido}
+
+    clases_main = _clases_wod_por_fecha(db, tenant, disc)
+    assert set(clases_main.values()) == ids_nuevos
+    assert clases_main[fechas[0]] != old_compartido
+    wod_en_clase_otra = db.execute(
+        text("SELECT wod_id FROM clases WHERE id = :c"), {"c": clase_otra},
+    ).scalar()
+    assert wod_en_clase_otra == old_compartido, \
+        "la clase de la otra disciplina sigue apuntando al WOD compartido"
+
+
+def test_10_atomicidad_segunda_publicacion_invalida_no_borra_anteriores(
+    cliente, db, escenario,
+):
+    tenant = escenario["tenant"]
+    fechas = escenario["fechas"]
+    disc = escenario["disc"]
+    hoy = escenario["hoy"]
+    dias = _dias_desde_vista_previa(
+        cliente, escenario["coach_headers"], fechas)
+
+    r1 = _publicar_semana(
+        cliente, escenario["coach_headers"], dias, disciplina_id=disc)
+    assert r1.status_code == 200, r1.text
+    ids1 = {c["wod_id"] for c in r1.json()["creados"]}
+    clases_antes = _clases_wod_por_fecha(db, tenant, disc)
+    assert _contar_wods(db, tenant) == 7
+
+    # Segunda publicacion con un dia sin nombre -> 422 antes del handler.
+    con_dia_malo = [dict(d) for d in dias]
+    con_dia_malo[3].pop("wod_nombre")
+    r = _publicar_semana(
+        cliente, escenario["coach_headers"], con_dia_malo, disciplina_id=disc)
+    assert r.status_code == 422, r.text
+    assert _contar_wods(db, tenant) == 7
+    assert _ids_wods(db, tenant) == ids1
+    assert _clases_wod_por_fecha(db, tenant, disc) == clases_antes
+
+    # Aviso invalido en medio del lote: el handler alcanza a crear WODs y
+    # re-apuntar clases antes de fallar, pero el rollback deja todo igual.
+    con_aviso_malo = [dict(d) for d in dias]
+    con_aviso_malo[5]["aviso"] = "x" * 5000
+    r = _publicar_semana(
+        cliente, escenario["coach_headers"], con_aviso_malo, disciplina_id=disc)
+    assert r.status_code == 400, r.text
+    assert "aviso" in r.text.lower()
+    assert _contar_wods(db, tenant) == 7
+    assert _ids_wods(db, tenant) == ids1
+    assert _clases_wod_por_fecha(db, tenant, disc) == clases_antes
+
+    # El listado del dia sigue mostrando un solo WOD, el de la primera semana.
+    r = cliente.get(
+        "/api/v1/wods/",
+        params={"fecha": hoy.isoformat(), "estado": "publicado"},
+        headers=escenario["alumno_headers"],
+    )
+    assert r.status_code == 200, r.text
+    assert len(r.json()) == 1
+    assert r.json()[0]["id"] == clases_antes[hoy]
+
 
 
 

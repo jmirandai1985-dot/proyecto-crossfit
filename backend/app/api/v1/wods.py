@@ -3,6 +3,7 @@ Router de endpoints para gestión de WODs (Workout of the Day)
 """
 import re
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session, joinedload
 from app.db.database import get_db
 from app.models.wod import Wod, EstadoWod
@@ -1659,6 +1660,12 @@ def programar_semana(
     EL WOD DE CADA DÍA SE VE SOLO ESE DÍA porque lleva su `fecha` (el alumno lee el WOD de
     hoy, `GET /wods/hoy`): no hay ningún job nuevo que "publique" a medianoche — es cómo
     funciona el WOD desde antes.
+
+    REEMPLAZO: si una clase destino ya tenía un WOD anterior, ese WOD se reemplaza por el
+    nuevo. El anterior sólo se borra si, después de re-apuntar todas las clases de esta
+    publicación, ninguna otra clase del tenant sigue apuntándolo. Si algún WOD que sí se
+    borraría tiene resultados de alumnos registrados, la publicación completa se rechaza
+    con 409 y no se cambia nada en la base.
     """
     tenant_id = current_user["tenant_id"]
     coach_id = current_user["usuario_id"]
@@ -1707,6 +1714,8 @@ def programar_semana(
     dias_creados = []
     clases_total = 0
     avisos_creados = 0
+    candidatos_reemplazo = set()
+    wods_reemplazados = []
     try:
         payloads = wod_semana.payloads_de_semana([d.model_dump() for d in body.dias])
         for crudo in payloads:
@@ -1732,6 +1741,9 @@ def programar_semana(
 
             ids_clase = []
             for clase in clases_dia:
+                wod_anterior_id = clase.wod_id
+                if wod_anterior_id is not None and wod_anterior_id != nueva_wod.id:
+                    candidatos_reemplazo.add(wod_anterior_id)
                 clase.wod_id = nueva_wod.id
                 if clase.coach_id is None:
                     clase.coach_id = coach_id
@@ -1760,6 +1772,61 @@ def programar_semana(
                 "aviso": bool(texto_aviso),
             })
 
+        # Reemplazo: primero se confirman los re-apuntes de clases y se calcula
+        # qué WODs anteriores quedaron SIN ninguna clase del tenant que los use.
+        if candidatos_reemplazo:
+            db.flush()
+            siguen_en_uso = {
+                fila[0] for fila in db.query(Clase.wod_id).filter(
+                    Clase.tenant_id == tenant_id,
+                    Clase.wod_id.in_(candidatos_reemplazo),
+                ).distinct().all()
+                if fila[0] is not None
+            }
+            a_borrar = candidatos_reemplazo - siguen_en_uso
+        else:
+            a_borrar = set()
+
+        # Salvaguarda: si alguno de los WODs que se borraría tiene resultados
+        # de alumnos, se rechaza TODA la publicación antes de borrar y sin commit.
+        if a_borrar:
+            filas_resultados = db.execute(
+                text("""
+                    SELECT DISTINCT w.id, w.fecha
+                    FROM wods w
+                    JOIN wod_resultados wr ON wr.wod_id = w.id
+                    WHERE w.tenant_id = :t AND w.id IN :ids
+                    ORDER BY w.fecha
+                """).bindparams(bindparam("ids", expanding=True)),
+                {"t": tenant_id, "ids": sorted(a_borrar)},
+            ).mappings().all()
+            if filas_resultados:
+                fechas_afectadas = sorted({
+                    fila["fecha"] for fila in filas_resultados
+                })
+                mensajes = [
+                    "No se puede reemplazar el WOD del "
+                    f"{fecha.isoformat()}: ya tiene resultados de alumnos."
+                    for fecha in fechas_afectadas
+                ]
+                if len(fechas_afectadas) == 1:
+                    cierre = " Edita ese WOD en lugar de publicar la semana de nuevo."
+                else:
+                    cierre = " Edita esos WODs en lugar de publicar la semana de nuevo."
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=" ".join(mensajes) + cierre,
+                )
+
+            wods_viejos = db.query(Wod).filter(
+                Wod.tenant_id == tenant_id,
+                Wod.id.in_(a_borrar),
+            ).all()
+            for wod_viejo in wods_viejos:
+                db.delete(wod_viejo)
+            db.flush()
+            wods_reemplazados = sorted(int(i) for i in a_borrar)
+
         db.commit()
     except Exception:
         # Un día malo = NADA publicado (nunca media semana a medias).
@@ -1773,4 +1840,5 @@ def programar_semana(
         "clases_vinculadas": clases_total,
         "avisos": avisos_creados,
         "creados": dias_creados,
+        "wods_reemplazados": wods_reemplazados,
     }
