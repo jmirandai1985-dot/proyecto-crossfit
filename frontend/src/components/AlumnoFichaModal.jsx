@@ -38,9 +38,9 @@ const AlumnoFichaModal = ({ alumnoId, tenantId, onClose, onVerHistorial }) => {
                 api.get('/api/v1/suscripciones', {
                     params: { usuario_id: alumnoId, estado: 'activo' }
                 }),
-                api.get('/api/v1/planes', {
-                    params: { activo: true }
-                }),
+                // Catálogo COMPLETO de planes (incluye inactivos): el nombre de la
+                // suscripción debe resolverse aunque el plan esté desactivado.
+                api.get('/api/v1/planes'),
                 api.get(`/api/v1/admin/alumnos/${alumnoId}/codigo-referido`)
             ]);
             const detalle = (r) => r.reason?.response?.data?.detail

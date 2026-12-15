@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
     SIN_DATOS, useAlumnosParaRecurrente, useCancelarPagoRecurrente,
-    usePlanesActivos, useSuscripcionesRecurrentes,
+    usePlanes, useSuscripcionesRecurrentes,
 } from '../hooks/queries';
 import { fechaSolaAInstante, fmtFechaChile, toChileFechaStr } from '../utils/fecha';
 
@@ -79,7 +79,9 @@ const mensajeCancelado = (fila) => {
 const PagoRecurrentePanel = ({ habilitado = true }) => {
     const { data: suscripcionesData, isPending: cargando } = useSuscripcionesRecurrentes();
     const { data: alumnosData } = useAlumnosParaRecurrente(habilitado);
-    const { data: planesData } = usePlanesActivos();
+    // Catálogo COMPLETO de planes (activos e inactivos): acá solo se resuelve
+    // el nombre del plan de cada suscripción.
+    const { data: planesData } = usePlanes();
     const cancelarRecurrente = useCancelarPagoRecurrente();
 
     const [busqueda, setBusqueda] = useState('');
