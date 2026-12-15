@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import {
     MAX_SEGMENTOS, escalonAlcanzado, metaDelCiclo, partesFaltan,
-    resumenCicloReferidos, textoFaltan, textoMeta, tramosDeEscalera,
+    resumenCicloReferidos, textoFaltan, textoMeta, textoPaso4, tramosDeEscalera,
 } from '../src/utils/cicloReferidos.js';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -141,6 +141,33 @@ const siete = resumen({ referidos: 2, escalera: [
 ok(siete.meta === 7 && siete.segmentada === false,
     'meta 7: barra continua (no segmentada)');
 
+console.log('== 4b. Paso 4 de "Cómo funciona": el texto sigue a la API ==');
+const ESCALERA_DOS = [
+    { id: 20, umbral_referidos: 2, premio_texto: '7 días gratis' },
+];
+const paso4Meta3 = textoPaso4(resumen({ referidos: 0 }));
+ok(paso4Meta3.includes('si llegaste a 3 referidos convertidos'),
+    'meta 3: el texto usa la meta que entrega la API');
+ok(paso4Meta3.includes('ganas 1 mes gratis (30 días)'),
+    'meta 3: el premio sale de la escalera (premio_texto)');
+ok(paso4Meta3.includes('Con al menos 1 referido, recibes igual un descuento en tu siguiente ciclo.'),
+    'menciona el descuento con al menos 1 referido');
+const paso4Meta2 = textoPaso4(resumen({ referidos: 0, escalera: ESCALERA_DOS }));
+ok(paso4Meta2.includes('si llegaste a 2 referidos convertidos'),
+    'meta 2: el texto cambia solo al bajar la meta');
+ok(paso4Meta2.includes('ganas 7 días gratis'),
+    'meta 2: toma el premio del tramo correspondiente');
+ok(!paso4Meta2.includes('3 referidos convertidos'),
+    'meta 2: no arrastra la meta anterior');
+const paso4SinEscalera = textoPaso4(resumen({ referidos: 0, escalera: [] }));
+ok(!paso4SinEscalera.includes('referidos convertidos')
+    && !paso4SinEscalera.includes('ganas '),
+    'sin escalera (meta 0): versión genérica sin meta ni premio');
+ok(paso4SinEscalera.includes('recibes igual un descuento en tu siguiente ciclo'),
+    'sin escalera: conserva la regla del descuento con 1 referido');
+ok(textoPaso4(null) === paso4SinEscalera,
+    'sin resumen: no rompe y usa la versión genérica');
+
 console.log('== 5. Fuente de InvitaYGana.jsx ==');
 const fuente = leer('../src/pages/alumno/InvitaYGana.jsx');
 ok(!/Promoción Mensual/i.test(fuente), 'ya no menciona la Promoción Mensual');
@@ -163,9 +190,14 @@ ok(fuente.includes('Alcanzaste el premio mayor'), 'texto del premio alcanzado');
 ok(fuente.includes('Se entrega un solo premio por ciclo'),
     'nota de un solo premio por ciclo');
 ok(fuente.includes('sumas un referido en tu ciclo'), 'paso 3 de "Cómo funciona"');
-ok(fuente.includes('Al cerrar tu ciclo recibes automáticamente un solo premio')
-    && fuente.includes('Se aplica solo en tu siguiente ciclo.'),
-    'paso 4 de "Cómo funciona"');
+const util = leer('../src/utils/cicloReferidos.js');
+ok(fuente.includes('textoPaso4(resumen)') && fuente.includes('Se aplica solo en tu siguiente ciclo.'),
+    'paso 4 de "Cómo funciona" usa el texto dinámico');
+ok(util.includes('Al cerrar tu ciclo recibes automáticamente un solo premio')
+    && util.includes('referidos convertidos'),
+    'el util arma el paso 4 con la meta y el premio de la API');
+ok(!fuente.includes('3 referidos') && !fuente.includes('2 referidos'),
+    'el paso 4 no escribe "3 referidos" ni "2 referidos" a mano');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

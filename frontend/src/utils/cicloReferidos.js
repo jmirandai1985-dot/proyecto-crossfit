@@ -79,6 +79,23 @@ export function textoFaltan(faltan, premioTexto = '') {
 }
 
 /**
+ * Paso 4 de "Cómo funciona": la meta y el premio salen SIEMPRE de la API
+ * (`resumen.meta` y el `premio_texto` de la escalera). Sin escalera (meta 0)
+ * devuelve una versión genérica, sin números.
+ */
+export function textoPaso4(resumen) {
+    const meta = enteroNoNegativo(resumen?.meta);
+    const premio = String(
+        resumen?.siguiente?.premio_texto || resumen?.premio?.premio_texto || '',
+    ).trim();
+    const cierre = 'Con al menos 1 referido, recibes igual un descuento en tu siguiente ciclo.';
+    if (meta > 0 && premio) {
+        return `Al cerrar tu ciclo, si llegaste a ${meta} referidos convertidos, ganas ${premio}. ${cierre}`;
+    }
+    return `Al cerrar tu ciclo recibes automáticamente un solo premio, según los referidos que sumes. ${cierre}`;
+}
+
+/**
  * Todo lo que la tarjeta necesita, calculado en un solo lugar.
  *
  * `estado` del recuadro de lo asegurado:

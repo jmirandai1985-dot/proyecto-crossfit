@@ -12,7 +12,7 @@ import {
     copiarAlPortapapeles, formatearPorcentajeReferido, textoCompartirReferido,
 } from '../../utils/referidos';
 // Lógica PURA de "Tu ciclo de referidos" (contador, barra y estados del recuadro).
-import { partesFaltan, resumenCicloReferidos, textoMeta } from '../../utils/cicloReferidos';
+import { partesFaltan, resumenCicloReferidos, textoMeta, textoPaso4 } from '../../utils/cicloReferidos';
 import { enlaceInvitacion } from '../../utils/origenAdquisicion';
 
 // Estilos del recuadro de lo asegurado (mismos bordes y radios de las tarjetas
@@ -436,12 +436,7 @@ const InvitaYGana = () => {
                         <li className="flex gap-3">
                             <span className="shrink-0 w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">4</span>
                             <span>
-                                Al cerrar tu ciclo recibes automáticamente un solo premio: el premio
-                                mayor si llegaste a los referidos que pide el box
-                                {porcentajeInvitadorTexto
-                                    ? `, o ${porcentajeInvitadorTexto} de descuento si trajiste al menos uno`
-                                    : ''}.
-                                Se aplica solo en tu siguiente ciclo.
+                                {textoPaso4(resumen)} Se aplica solo en tu siguiente ciclo.
                             </span>
                         </li>
                     </ol>
