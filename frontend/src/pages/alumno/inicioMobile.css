@@ -37,7 +37,7 @@
     /* Sangra los márgenes del <main> del Layout (16px) para que el fondo del
        mockup cubra toda la pantalla móvil; el padding lo repone. */
     margin: -16px;
-    padding: 16px 0 calc(124px + env(safe-area-inset-bottom));
+    padding: 16px 0 calc(140px + env(safe-area-inset-bottom));
     min-height: 100dvh;
     -webkit-tap-highlight-color: transparent;
 }
@@ -1282,9 +1282,9 @@
     background: #17181d;
     border-top: 1px solid var(--ub-line);
     display: grid;
-    grid-template-columns: 1fr 1fr 96px 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px minmax(0, 1fr) minmax(0, 1fr);
     align-items: end;
-    padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
+    padding: 8px 4px calc(8px + env(safe-area-inset-bottom));
 }
 
 .ub-inicio .ub-nav .t {
@@ -1293,14 +1293,16 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    font-size: 12.5px;
+    min-width: 0;
+    white-space: nowrap;
+    font-size: clamp(11px, 3.35vw, 12.5px);
     color: var(--ub-muted);
     min-height: 48px;
 }
 
 .ub-inicio .ub-nav .t svg {
-    width: 24px;
-    height: 24px;
+    width: clamp(20px, 6.2vw, 24px);
+    height: clamp(20px, 6.2vw, 24px);
 }
 
 .ub-inicio .ub-nav .t.on {
@@ -1349,7 +1351,7 @@
 
 @keyframes ubpulse {
     0% { transform: scale(1); opacity: .7; }
-    100% { transform: scale(1.35); opacity: 0; }
+    100% { transform: scale(1.18); opacity: 0; }
 }
 
 .ub-inicio[data-checked="1"] .ub-nav .fab {

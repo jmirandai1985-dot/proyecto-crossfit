@@ -122,5 +122,39 @@ ok(INICIO.includes('Sin plan activo: activa uno para volver a reservar.'),
 ok(!INICIO.includes('usa los créditos'), 'ya no queda "usa los créditos" visible');
 ok(!INICIO.includes('Sin créditos.'), 'ya no queda "Sin créditos" visible');
 
+console.log('== 7. Barra inferior: espacio, columnas y pulso ==');
+const reglaInicio = CSS.match(/\.ub-inicio\s*\{[\s\S]*?\n\}/);
+const paddingInferior = reglaInicio && reglaInicio[0].match(
+    /padding:\s*16px 0 calc\((\d+)px \+ env\(safe-area-inset-bottom\)\);/);
+ok(Boolean(paddingInferior) && Number(paddingInferior[1]) >= 140,
+    'el padding inferior del Inicio es >= 140px (no tapa el boton central)');
+const nav = CSS.slice(CSS.indexOf('.ub-inicio .ub-nav {'),
+    CSS.indexOf('.ub-inicio .ub-nav .mid {'));
+ok((nav.match(/minmax\(0,\s*1fr\)/g) || []).length === 4,
+    'la barra usa minmax(0, 1fr) en las cuatro columnas laterales');
+ok(/grid-template-columns:\s*minmax\(0,\s*1fr\) minmax\(0,\s*1fr\) 96px minmax\(0,\s*1fr\) minmax\(0,\s*1fr\);/
+    .test(nav),
+    'grid-template-columns: 4 laterales minmax(0,1fr) + 96px central');
+ok(/padding:\s*8px 4px calc\(8px \+ env\(safe-area-inset-bottom\)\);/.test(nav),
+    'padding de la barra: 8px 4px + safe-area');
+const tNav = CSS.slice(CSS.indexOf('.ub-inicio .ub-nav .t {'),
+    CSS.indexOf('.ub-inicio .ub-nav .t svg {'));
+ok(tNav.includes('min-width: 0;'), '.t tiene min-width: 0');
+ok(tNav.includes('white-space: nowrap;'), '.t tiene white-space: nowrap');
+ok(tNav.includes('font-size: clamp(11px, 3.35vw, 12.5px);'),
+    '.t escala la fuente con clamp(11px, 3.35vw, 12.5px)');
+const svgNav = CSS.slice(CSS.indexOf('.ub-inicio .ub-nav .t svg {'),
+    CSS.indexOf('.ub-inicio .ub-nav .t.on {'));
+ok(svgNav.includes('width: clamp(20px, 6.2vw, 24px);')
+    && svgNav.includes('height: clamp(20px, 6.2vw, 24px);'),
+    'el icono de .t usa clamp(20px, 6.2vw, 24px)');
+const pulso = CSS.match(/@keyframes ubpulse\s*\{[\s\S]*?\n\}/);
+const escalaFinal = pulso && pulso[0].match(/scale\(([\d.]+)\)/g);
+ok(Boolean(escalaFinal) && escalaFinal.length >= 2
+    && Number(escalaFinal[escalaFinal.length - 1].match(/[\d.]+/)[0]) <= 1.2,
+    'el pulso termina en scale <= 1.2');
+ok(CSS.includes('width: 74px;') && CSS.includes('height: 74px;'),
+    'el boton central (.fab) sigue en 74px');
+
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);
