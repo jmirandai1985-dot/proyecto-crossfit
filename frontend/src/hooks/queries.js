@@ -3037,32 +3037,6 @@ export function usePremiosTramo(estado = 'todas') {
     });
 }
 
-// Publicar la escalera COMPLETA en el carrusel: una sola tarjeta por box, así
-// que republicar edita la misma (backend responde 200, no 201).
-export function usePublicarEscaleraTramos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: (payload) => api.post('/api/v1/referidos/tramos/publicar',
-            payload).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['marketing'] });
-        },
-    });
-}
-
-export function useDespublicarEscaleraTramos() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: () => api.delete('/api/v1/referidos/tramos/publicar')
-            .then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['referidos'] });
-            qc.invalidateQueries({ queryKey: ['marketing'] });
-        },
-    });
-}
-
 // "Tu ciclo" de Invita y Gana: ciclo en curso, escalón alcanzado y cuánto falta.
 export function useMiProgresoReferidos({ enabled = true } = {}) {
     return useQuery({

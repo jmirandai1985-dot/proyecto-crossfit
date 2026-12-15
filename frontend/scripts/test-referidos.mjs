@@ -308,6 +308,19 @@ ok(!/export function useConfirmarPremioTramo/.test(queries)
     'los hooks de confirmar/rechazar de premios de tramo ya no existen');
 ok(!/useCambiarMotorPremios/.test(gestionTramos) && !/Motor de premios/.test(gestionTramos),
     'la pantalla de tramos ya no ofrece cambiar de motor');
+ok(!/Publicar en el carrusel/.test(gestionTramos)
+    && !/Publicar la escalera/.test(gestionTramos)
+    && !/Despublicar/.test(gestionTramos)
+    && !/btn-publicar-escalera/.test(gestionTramos)
+    && !/btn-confirmar-publicacion/.test(gestionTramos),
+    'la escalera ya no se publica en el carrusel desde GestionTramosReferidos');
+ok(!/usePublicarEscaleraTramos|useDespublicarEscaleraTramos/.test(gestionTramos)
+    && !/export function usePublicarEscaleraTramos/.test(queries)
+    && !/export function useDespublicarEscaleraTramos/.test(queries),
+    'los hooks de publicar/despublicar la escalera salieron de queries.js');
+ok(/btn-nuevo-tramo/.test(gestionTramos) && /\+ Nuevo tramo/.test(gestionTramos)
+    && /Vista previa/.test(gestionTramos),
+    'la gestión de tramos conserva alta de tramos y vista previa');
 ok(/invalidateQueries\(\{ queryKey: \['referidos'\] \}\)/.test(queries),
     'las mutaciones invalidan la familia [referidos]');
 ok(/miInvitacion:\s*\['referidos'/.test(queries)
@@ -320,6 +333,8 @@ ok(/miInvitacion:\s*\['referidos'/.test(queries)
 const tarjetaMarketing = leer('../src/components/TarjetaReferidosMarketing.jsx');
 ok(/<TarjetaReferidosMarketing\s*\/>/.test(configuracion),
     'ConfiguracionReferidos monta el editor de la tarjeta del carrusel');
+ok(/label:\s*'Tarjeta del carrusel'/.test(configuracion),
+    'la pestaña "Tarjeta del carrusel" sigue existiendo');
 ok(/tarjetaReferidos:\s*\['referidos'/.test(queries)
     && /export function useTarjetaReferidos/.test(queries)
     && /export function useGuardarTarjetaReferidos/.test(queries),

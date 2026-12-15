@@ -12,7 +12,6 @@ QUÉ RESUELVE
 
 El motor de premios VIGENTE es el de TRAMOS por ciclo (sólo admin):
   * `GET/POST /tramos` y `PUT/DELETE /tramos/{id}` → CRUD de la escalera.
-  * `POST/DELETE /tramos/publicar` → tarjeta de la escalera en el carrusel.
   * `GET /tramos/premios` → registro de premios por ciclo (sólo lectura).
   * `GET /mi-progreso` → el ciclo del alumno y lo que le falta.
 
@@ -67,7 +66,7 @@ from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_admin, get_current_user
 from app.db.database import get_db
-from app.models.aviso_marketing import TIPO_PROMOCION, AvisoMarketing
+from app.models.aviso_marketing import AvisoMarketing
 from app.models.referidos import (CodigoReferido, ConfiguracionReferidos,
                                   EstadoInvitacion, EstadoPromocionDetectada,
                                   EstadoReferido, Invitacion,
@@ -77,21 +76,18 @@ from app.models.referidos import (CodigoReferido, ConfiguracionReferidos,
 from app.models.usuario import RolUsuario, Usuario
 from app.models.plan import Plan
 from app.models.suscripcion import Suscripcion
-from app.schemas.aviso_marketing import AvisoMarketingOut
 from app.schemas.referidos import (ConfiguracionReferidosOut,
                                    ConfiguracionReferidosUpdate,
                                    EscaleraTramosOut, InvitarAlumnoRequest,
                                    InvitacionEnviadaOut, MiCodigoOut,
                                    MiInvitacionOut, MiProgresoOut,
-                                   PremioTramoOut, PublicarPromocionRequest,
+                                   PremioTramoOut,
                                    TarjetaReferidosOut,
                                    TarjetaReferidosUpdate,
                                    TramoReferidoCreate, TramoReferidoOut,
                                    TramoReferidoUpdate, ValidarCodigoOut,
                                    ValidarCodigoRequest)
-from app.services import avisos_marketing as avisos_svc
 from app.services import referidos_service as svc
-from app.services import storage
 from app.services import tramos_referidos_service as tramos_svc
 from app.services.email_service import send_invitacion_alumno
 
@@ -594,21 +590,6 @@ def _aplicar_datos_tramo(tramo: TramoReferido,
     tramo.activo = bool(datos.activo)
 
 
-def _texto_con_escalera(texto: str, escalera: list[str]) -> str:
-    """Texto de la tarjeta + la escalera completa, dentro del tope de 1000.
-
-    El pie se genera SIEMPRE desde los tramos activos (decisión 4): la tarjeta
-    no puede quedar anunciando una escalera vieja porque el admin editó el texto
-    a mano.
-    """
-    limpio = (texto or "").strip()
-    if not escalera:
-        return limpio[:1000]
-    pie = "Escalera: " + " · ".join(escalera)
-    combinado = f"{limpio}\n\n{pie}" if limpio else pie
-    return combinado[:1000]
-
-
 @router.get("/tramos", response_model=EscaleraTramosOut)
 def listar_tramos(
     db: Session = Depends(get_db),
@@ -633,8 +614,8 @@ def listar_tramos(
                    for tramo in tramos],
         "escalera": tramos_svc.texto_escalera(tramos),
         "advertencias": tramos_svc.advertencias_escalera(tramos),
-        # La tarjeta del carrusel (064): el chip "Publicada" y el botón
-        # Publicar/Despublicar salen de acá, sin pedir los avisos por separado.
+        # Campos de lectura de la tarjeta de escalera (064), conservados por
+        # compatibilidad: la publicación de la escalera ya no existe.
         "publicada": aviso is not None,
         "publicada_desde": aviso.vigente_desde if aviso is not None else None,
         "publicada_hasta": aviso.vigente_hasta if aviso is not None else None,
@@ -681,83 +662,6 @@ def crear_tramo(
             detail="Ya existe un tramo con ese umbral.")
     db.refresh(tramo)
     return _serializar_tramo_admin(tramo, {})
-
-
-@router.post("/tramos/publicar", response_model=AvisoMarketingOut,
-             status_code=status.HTTP_200_OK)
-def publicar_escalera(
-    datos: PublicarPromocionRequest,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_admin),
-):
-    """Publica la ESCALERA completa en "Novedades del box" del Inicio del alumno.
-
-    Decisión de negocio: la tarjeta muestra la escalera entera ("1 = 15 %,
-    2 = 30 %, 3 = mes gratis"), no un mensaje genérico. El texto que escribe el
-    admin se conserva y la escalera se agrega SIEMPRE al final, generada desde
-    los tramos activos: si después cambia un escalón y republica, la tarjeta se
-    actualiza sola.
-
-    Responde 200 (no 201) y EDITA la tarjeta existente: una sola tarjeta de
-    escalera por box (`uq_avisos_marketing_escalera`), así republicar no duplica
-    ni pierde el flyer.
-    """
-    tenant_id = current_user["tenant_id"]
-    activos = [tramo for tramo in _escalera_completa(db, tenant_id)
-               if tramo.activo]
-    if not activos:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=("Carga al menos un tramo activo antes de publicar: la "
-                    "tarjeta anuncia la escalera y hoy está vacía."))
-    escalera = tramos_svc.texto_escalera(activos)
-
-    aviso = (db.query(AvisoMarketing)
-             .filter(AvisoMarketing.tenant_id == tenant_id,
-                     AvisoMarketing.escalera_tramos.is_(True))
-             .first())
-    payload = {
-        "tipo": TIPO_PROMOCION,
-        "titulo": datos.titulo,
-        "texto": _texto_con_escalera(datos.texto, escalera),
-        "nombre_aliado": None,
-        "fecha_evento": None,
-        "vigente_desde": datos.vigente_desde,
-        "vigente_hasta": datos.vigente_hasta,
-        "fijado_arriba": datos.fijado_arriba,
-        # El flyer se sube desde Marketing; republicar NO lo pierde.
-        "imagen_url": aviso.imagen_url if aviso is not None else None,
-        "promocion_id": None,
-        "escalera_tramos": True,
-    }
-    try:
-        if aviso is not None:
-            return avisos_svc.actualizar(db, aviso, payload)
-        return avisos_svc.crear(db, tenant_id, payload,
-                                creado_por=current_user["usuario_id"])
-    except ValueError as error:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=" ".join(error.args[0]))
-
-
-@router.delete("/tramos/publicar")
-def despublicar_escalera(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_admin),
-):
-    """Quita la tarjeta de la escalera del carrusel (los tramos siguen igual)."""
-    tenant_id = current_user["tenant_id"]
-    aviso = (db.query(AvisoMarketing)
-             .filter(AvisoMarketing.tenant_id == tenant_id,
-                     AvisoMarketing.escalera_tramos.is_(True))
-             .first())
-    if aviso is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail="La escalera no está publicada.")
-    flyer = avisos_svc.eliminar(db, aviso)
-    if flyer:
-        storage.borrar_publico(flyer)
-    return {"status": "ok"}
 
 
 @router.put("/tramos/{tramo_id}", response_model=TramoReferidoOut)

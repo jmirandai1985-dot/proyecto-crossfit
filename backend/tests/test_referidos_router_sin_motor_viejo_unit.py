@@ -56,6 +56,12 @@ def test_no_existe_el_cambio_de_motor():
     assert ("/tramos/motor", "PUT") not in RUTAS
 
 
+def test_no_existe_la_publicacion_de_escalera():
+    """El carrusel sólo se publica con la tarjeta fija de referidos."""
+    assert ("/tramos/publicar", "POST") not in RUTAS
+    assert ("/tramos/publicar", "DELETE") not in RUTAS
+
+
 def test_las_rutas_vivas_siguen_registradas():
     """Las rutas del motor de tramos y del programa siguen igual."""
     esperadas = [
@@ -70,8 +76,6 @@ def test_las_rutas_vivas_siguen_registradas():
         ("/metricas", "GET"),
         ("/tramos", "GET"),
         ("/tramos", "POST"),
-        ("/tramos/publicar", "POST"),
-        ("/tramos/publicar", "DELETE"),
         ("/tramos/{tramo_id}", "PUT"),
         ("/tramos/{tramo_id}", "DELETE"),
         ("/tramos/premios", "GET"),

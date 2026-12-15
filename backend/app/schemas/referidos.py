@@ -234,39 +234,6 @@ def _normalizar_valor_premio(tipo: TipoPremio,
     return valor
 
 
-class PublicarPromocionRequest(BaseModel):
-    """Cuerpo de `POST /referidos/tramos/publicar` (sólo admin).
-
-    Es el texto de la TARJETA del carrusel, no la configuración del premio: la
-    escalera y el vínculo (`escalera_tramos`) los fija el backend y la tarjeta
-    sólo anuncia los premios de los tramos activos.
-    """
-
-    titulo: str = Field(..., min_length=1, max_length=150)
-    texto: str = Field(..., min_length=1, max_length=1000)
-    vigente_desde: date
-    vigente_hasta: date
-    fijado_arriba: bool = False
-
-    model_config = ConfigDict(extra="forbid")
-
-    @field_validator("titulo", "texto")
-    @classmethod
-    def _sin_espacios_de_mas(cls, valor: str) -> str:
-        """`"   "` no es un texto: se recorta antes del mínimo de Pydantic."""
-        limpio = valor.strip()
-        if not limpio:
-            raise ValueError("El texto de la tarjeta no puede estar vacío.")
-        return limpio
-
-    @model_validator(mode="after")
-    def _ventana_ordenada(self):
-        """La ventana no puede terminar antes de empezar (misma regla que Marketing)."""
-        if self.vigente_hasta < self.vigente_desde:
-            raise ValueError("La vigencia no puede terminar antes de empezar.")
-        return self
-
-
 # ── Parte C: tramos del invitador (escalera por ciclo) ──────────────────────
 
 class TramoReferidoCreate(BaseModel):

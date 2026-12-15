@@ -1,16 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
-    useDespublicarEscaleraTramos,
     useEliminarTramoReferido,
     useGuardarTramoReferido,
-    usePublicarEscaleraTramos,
     useTramosReferidos,
 } from '../hooks/queries';
 import PremiosTramoCiclo from './PremiosTramoCiclo';
 import {
     formatearValorPremio, mensajeDeError, TIPOS_PREMIO, validarPromocionReferido,
 } from '../utils/referidos';
-import { ventanaPublicacionSugerida, validarPublicacion } from '../utils/pendientes';
 
 const CAMPO = 'w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder-zinc-600 focus:border-orange-500 focus:outline-none';
 const ETIQUETA = 'block text-[12px] text-zinc-400 mb-1.5';
@@ -24,8 +21,6 @@ const FORM_VACIO = {
     valor_premio: '',
     activo: true,
 };
-
-const fechaCorta = (valor) => String(valor ?? '').slice(0, 10);
 
 /**
  * "Tramos del invitador" (Parte C) — Marketing → Referidos.
@@ -42,19 +37,11 @@ const GestionTramosReferidos = () => {
     const { data, isPending, isError, error } = useTramosReferidos();
     const guardar = useGuardarTramoReferido();
     const eliminar = useEliminarTramoReferido();
-    const publicar = usePublicarEscaleraTramos();
-    const despublicar = useDespublicarEscaleraTramos();
 
     const [modal, setModal] = useState(null);       // null | { tramo }
     const [form, setForm] = useState(FORM_VACIO);
     const [errores, setErrores] = useState({});
     const [mensaje, setMensaje] = useState(null);
-
-    const [modalPublicar, setModalPublicar] = useState(false);
-    const [formPublicar, setFormPublicar] = useState(() => ({
-        titulo: 'Invita y gana', texto: '', ...ventanaPublicacionSugerida(), fijado_arriba: false,
-    }));
-    const [erroresPublicar, setErroresPublicar] = useState([]);
 
     // `data?.tramos ?? []` creaba un array NUEVO en cada render mientras la query no
     // tenía datos → dependencia inestable (warning exhaustive-deps). Se memoiza el
@@ -143,53 +130,6 @@ const GestionTramosReferidos = () => {
         }
     };
 
-    const abrirPublicar = () => {
-        const ventana = ventanaPublicacionSugerida();
-        setFormPublicar({
-            titulo: data?.publicada_titulo || 'Invita y gana',
-            texto: data?.publicada_texto || '',
-            vigente_desde: fechaCorta(data?.publicada_desde) || ventana.vigente_desde,
-            vigente_hasta: fechaCorta(data?.publicada_hasta) || ventana.vigente_hasta,
-            fijado_arriba: Boolean(data?.publicada_fijado_arriba),
-        });
-        setErroresPublicar({});
-        setModalPublicar(true);
-    };
-
-    const enviarPublicacion = async (evento) => {
-        evento.preventDefault();
-        // `validarPublicacion` devuelve la LISTA de errores (mismas reglas que
-        // `PublicarPromocionRequest`): `[]` = se puede enviar.
-        const listaErrores = validarPublicacion(formPublicar);
-        if (listaErrores.length > 0) {
-            setErroresPublicar(listaErrores);
-            return;
-        }
-        try {
-            await publicar.mutateAsync({
-                titulo: formPublicar.titulo,
-                texto: formPublicar.texto,
-                vigente_desde: formPublicar.vigente_desde,
-                vigente_hasta: formPublicar.vigente_hasta,
-                fijado_arriba: Boolean(formPublicar.fijado_arriba),
-            });
-            aviso('exito', 'Escalera publicada en el carrusel del alumno.');
-            setModalPublicar(false);
-        } catch (err) {
-            aviso('error', mensajeDeError(err, 'No pudimos publicar la escalera.'));
-        }
-    };
-
-    const quitarPublicacion = async () => {
-        if (!window.confirm('¿Quitar la tarjeta de la escalera del carrusel?')) return;
-        try {
-            await despublicar.mutateAsync();
-            aviso('exito', 'La tarjeta salió del carrusel. Los tramos siguen activos.');
-        } catch (err) {
-            aviso('error', mensajeDeError(err, 'No pudimos despublicar la escalera.'));
-        }
-    };
-
     if (isPending) {
         return (
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 text-sm text-zinc-400">
@@ -223,20 +163,6 @@ const GestionTramosReferidos = () => {
                         className={`${BOTON} bg-orange-500 hover:bg-orange-600 text-white`}>
                         + Nuevo tramo
                     </button>
-                    {data?.publicada ? (
-                        <button type="button" onClick={quitarPublicacion}
-                            disabled={despublicar.isPending}
-                            className={`${BOTON} border border-zinc-700 text-zinc-300 hover:bg-zinc-800`}>
-                            Despublicar
-                        </button>
-                    ) : (
-                        <button type="button" onClick={abrirPublicar}
-                            disabled={activos.length === 0}
-                            data-testid="btn-publicar-escalera"
-                            className={`${BOTON} border border-zinc-700 text-zinc-300 hover:bg-zinc-800`}>
-                            Publicar en el carrusel
-                        </button>
-                    )}
                 </div>
             </div>
 
@@ -434,81 +360,6 @@ const GestionTramosReferidos = () => {
                                 data-testid="btn-guardar-tramo"
                                 className={`${BOTON} bg-orange-500 hover:bg-orange-600 text-white`}>
                                 {guardar.isPending ? 'Guardando…' : 'Guardar tramo'}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
-            {/* ── Modal de publicación: la tarjeta anuncia la ESCALERA completa ── */}
-            {modalPublicar && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
-                    role="dialog" aria-modal="true">
-                    <form onSubmit={enviarPublicacion}
-                        className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
-                        <h3 className="text-lg font-extrabold text-zinc-100">Publicar la escalera</h3>
-                        <p className="text-[12px] text-zinc-400 mt-1">
-                            La tarjeta del carrusel muestra la escalera <strong>completa</strong>: el
-                            backend agrega los escalones activos al final del texto, así no puede quedar
-                            anunciando una escalera vieja.
-                        </p>
-
-                        <div className="mt-4">
-                            <label className={ETIQUETA} htmlFor="pub-titulo">Título</label>
-                            <input id="pub-titulo" className={CAMPO} maxLength={150}
-                                value={formPublicar.titulo}
-                                onChange={(e) => setFormPublicar({ ...formPublicar, titulo: e.target.value })} />
-                        </div>
-
-                        <div className="mt-3">
-                            <label className={ETIQUETA} htmlFor="pub-texto">Texto</label>
-                            <textarea id="pub-texto" className={`${CAMPO} min-h-[90px]`} maxLength={900}
-                                value={formPublicar.texto}
-                                onChange={(e) => setFormPublicar({ ...formPublicar, texto: e.target.value })} />
-                            <p className={AYUDA}>
-                                Se agrega al final: {escalera.length > 0 ? escalera.join(' · ') : '—'}
-                            </p>
-                        </div>
-
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                            <div>
-                                <label className={ETIQUETA} htmlFor="pub-desde">Vigente desde</label>
-                                <input id="pub-desde" type="date" className={CAMPO}
-                                    value={formPublicar.vigente_desde}
-                                    onChange={(e) => setFormPublicar({ ...formPublicar, vigente_desde: e.target.value })} />
-                            </div>
-                            <div>
-                                <label className={ETIQUETA} htmlFor="pub-hasta">Vigente hasta</label>
-                                <input id="pub-hasta" type="date" className={CAMPO}
-                                    value={formPublicar.vigente_hasta}
-                                    onChange={(e) => setFormPublicar({ ...formPublicar, vigente_hasta: e.target.value })} />
-                            </div>
-                        </div>
-
-                        <label className="mt-4 flex items-center gap-2 text-[12px] text-zinc-300">
-                            <input type="checkbox"
-                                checked={formPublicar.fijado_arriba}
-                                onChange={(e) => setFormPublicar({ ...formPublicar, fijado_arriba: e.target.checked })} />
-                            Fijar arriba en el carrusel
-                        </label>
-
-                        {erroresPublicar.length > 0 && (
-                            <ul className="mt-3 space-y-1">
-                                {erroresPublicar.map((texto) => (
-                                    <li key={texto} className="text-[12px] text-red-400">• {texto}</li>
-                                ))}
-                            </ul>
-                        )}
-
-                        <div className="mt-5 flex justify-end gap-2">
-                            <button type="button" onClick={() => setModalPublicar(false)}
-                                disabled={publicar.isPending}
-                                className={`${BOTON} border border-zinc-700 text-zinc-300 hover:bg-zinc-800`}>
-                                Cancelar
-                            </button>
-                            <button type="submit" disabled={publicar.isPending || activos.length === 0}
-                                data-testid="btn-confirmar-publicacion"
-                                className={`${BOTON} bg-orange-500 hover:bg-orange-600 text-white`}>
-                                {publicar.isPending ? 'Publicando…' : (data?.publicada ? 'Guardar cambios' : 'Publicar')}
                             </button>
                         </div>
                     </form>

@@ -5,8 +5,7 @@ Cubre (Task del editor de tramos):
   (b) editar y borrar;
   (c) un rol NO admin recibe 403 en los endpoints de escritura;
   (d) aislamiento entre tenants (no ve ni borra tramos de otro box);
-  (e) el texto publicado coincide con el tramo real;
-  (f) al cerrar un ciclo con los referidos necesarios, cada tipo de premio se
+  (e) al cerrar un ciclo con los referidos necesarios, cada tipo de premio se
       APLICA solo (sin confirmación del admin): extiende el plan o crea el
       crédito; `confirmado_por_usuario_id` queda NULL.
 
@@ -209,9 +208,6 @@ def test_no_admin_recibe_403(cliente, box):
                        json={"umbral_referidos": 2, "tipo_premio": "mes_gratis",
                              "activo": True}).status_code == 403
     assert cliente.delete(f"{BASE}/999999", headers=box["coach"]).status_code == 403
-    assert cliente.post(f"{BASE}/publicar", headers=box["coach"], json={
-        "titulo": "x", "texto": "y", "vigente_desde": "2026-01-01",
-        "vigente_hasta": "2026-02-01", "fijado_arriba": False}).status_code == 403
 
 
 def test_aislamiento_entre_tenants(db, cliente, box):
@@ -231,23 +227,6 @@ def test_aislamiento_entre_tenants(db, cliente, box):
     finally:
         db.rollback()
         _borrar_tenant(db, otro)
-
-
-def test_publicar_texto_coincide_con_el_tramo(cliente, box):
-    r = cliente.post(BASE, headers=box["admin"], json={
-        "umbral_referidos": 3, "tipo_premio": "mes_gratis", "activo": True})
-    assert r.status_code == 201, r.text
-    hoy = datetime.now(timezone.utc).date()
-    r = cliente.post(f"{BASE}/publicar", headers=box["admin"], json={
-        "titulo": "Invita y gana", "texto": "Trae amigos",
-        "vigente_desde": hoy.isoformat(),
-        "vigente_hasta": (hoy + timedelta(days=30)).isoformat(),
-        "fijado_arriba": False})
-    assert r.status_code in (200, 201), r.text
-    r = cliente.get(BASE, headers=box["admin"])
-    data = r.json()
-    assert data["publicada"] is True
-    assert "3 referidos = 1 mes gratis (30 días)" in (data["publicada_texto"] or "")
 
 
 @pytest.fixture
