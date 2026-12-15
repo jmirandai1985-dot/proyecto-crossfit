@@ -21,7 +21,7 @@ import { fmtFechaChile } from '../../utils/fecha';
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 import {
     SIN_DATOS, useAlumnosPaginados, useAprobarSolicitud, useDesactivarUsuario,
-    useGuardarUsuario, usePlanesActivos, useRechazarSolicitud,
+    useGuardarUsuario, usePlanes, useRechazarSolicitud,
     useSolicitudesPlanAlumno, useSuscripcionesActivas,
 } from '../../hooks/queries';
 // Las reglas del padrón (¿la suscripción está vigente HOY?, badge del estado, params del
@@ -130,9 +130,10 @@ const Alumnos = () => {
     const alumnos = datos?.lista ?? SIN_DATOS;
     const totalAlumnos = datos?.total ?? 0;
 
-    // Planes ACTIVOS del box: los comparten la tabla (columna Plan Activo), el
-    // comprobante (select + precio) y el resto del panel (`usePlanesActivos`).
-    const { data: planesData } = usePlanesActivos();
+    // Catálogo COMPLETO de planes del box (activos e inactivos): lo comparten la
+    // tabla (columna Plan Activo) y la vista móvil, que resuelven el nombre con
+    // `nombrePlan`. Los planes desactivados también deben mostrar su nombre.
+    const { data: planesData } = usePlanes();
     const planes = planesData ?? SIN_DATOS;
 
     // Suscripciones ACTIVAS del box: de acá salen "Plan Activo" y los créditos de la fila.
