@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Activity, Banknote, CalendarDays, DollarSign, ShoppingCart,
+    Activity, Banknote, DollarSign, ShoppingCart,
     Target, TrendingUp, TriangleAlert, UserPlus, Users,
 } from 'lucide-react';
 import Layout from '../../components/Layout';
@@ -30,10 +30,9 @@ import {
     COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
     COLS_INGRESOS_MES, COLS_MRR,
 } from '../../components/kpis/columnasDesglose';
-// Resumen compacto de clases (sin caja con scroll) para la tarjeta de Hoy.
-import ResumenClasesHoy from '../../components/dashboard/ResumenClasesHoy';
 // "Asistencia de hoy": próximas 3 clases (no terminadas) con barra de reservas sobre
-// el cupo y, como apoyo, las asistencias marcadas hoy. Mismo destino: /admin/asistencia.
+// el cupo y, como apoyo, las clases realizadas del día y las asistencias marcadas hoy.
+// Mismo destino: /admin/asistencia.
 import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHoy';
 // Aviso REUTILIZABLE (secciones + Reintentar) para las tarjetas que pueden fallar.
 import AvisoCarga from '../../components/AvisoCarga';
@@ -366,7 +365,7 @@ const AdminDashboard = () => {
     const totalNuevosMes = nuevosMesQ.data?.total ?? nuevosMes.length;
     const convertidosNuevosMes = nuevosMes.filter((a) => a.convertido).length;
 
-    // Resumen de "Clases de hoy" (tarjeta de Hoy): realizadas + total del día.
+    // Clases realizadas + total del día: alimentan la línea de apoyo de "Asistencia de hoy".
     const clasesDiaRealizadas = clasesDia.filter(c => c.estado === 'realizada').length;
     const clasesDiaTotal = clasesDia.length;
     // Alerta compacta de coach: clases que EXIGEN coach y no lo tienen asignado.
@@ -437,41 +436,16 @@ const AdminDashboard = () => {
                             <span className="shrink-0 font-bold">Revisar</span>
                         </button>
                     )}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                        {/* "Clases de hoy" y "Asistencia de hoy" llevan a la pantalla única
-                            /admin/asistencia: ahí se marca y se deshace. Ya no abren paneles. */}
-                        <button
-                            type="button"
-                            onClick={() => navigate('/admin/asistencia')}
-                            data-testid="kpi-grafico-clases-escritorio"
-                            aria-label="Ir a Asistencia de hoy para ver las clases del día"
-                            className="bg-zinc-900 rounded-lg shadow p-4 border-l-4 border-indigo-500 text-left transition hover:ring-2 hover:ring-zinc-600 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                        >
-                            <div className="flex items-start justify-between gap-2">
-                                <p className="text-xs text-gray-400 uppercase tracking-wide">Clases de hoy</p>
-                                <div className="flex items-center gap-1">
-                                    <CalendarDays className="w-6 h-6 text-gray-600" />
-                                    <span className="text-lg leading-none text-gray-500" aria-hidden="true">›</span>
-                                </div>
-                            </div>
-                            <div className="mt-1">
-                                {clasesDiaLoading ? (
-                                    <p className="text-2xl font-bold text-zinc-600">…</p>
-                                ) : clasesDiaError ? (
-                                    <p className="text-sm font-bold text-amber-400 mt-2" title={clasesDiaError}>s/d</p>
-                                ) : (
-                                    <ResumenClasesHoy clases={clasesDia} max={6} />
-                                )}
-                            </div>
-                            <p className="text-[11px] text-zinc-500 mt-2">
-                                {clasesDiaRealizadas}/{clasesDiaTotal} realizadas · Clic para marcar la asistencia
-                            </p>
-                        </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {/* "Asistencia de hoy" (lleva a /admin/asistencia) e "Ingresos del día"
+                            se reparten el ancho de la fila Hoy. */}
                         <TarjetaAsistenciaHoy
                             clases={clasesDia}
                             cargando={clasesDiaLoading}
                             error={clasesDiaError}
                             marcadas={asistenciaHoy}
+                            realizadas={clasesDiaRealizadas}
+                            total={clasesDiaTotal}
                             onDetalle={() => navigate('/admin/asistencia')}
                         />
                         {/* "Ingresos de hoy" es la ÚNICA tarjeta del día: muestra el total

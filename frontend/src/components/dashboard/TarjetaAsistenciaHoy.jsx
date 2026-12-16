@@ -8,16 +8,37 @@ import BarraReservas from '../asistencia/BarraReservas';
  *
  * Rediseño: ya no muestra un número grande; muestra las próximas 3 clases NO
  * terminadas (en curso primero y luego por hora), cada una con hora, disciplina, barra
- * chica de reservas sobre el cupo y el texto "14 de 20". Debajo queda el número real
- * de asistencias marcadas hoy (suma de `marcados_count`) como línea de apoyo.
+ * chica de reservas sobre el cupo y el texto "14 de 20". Debajo queda la línea de
+ * apoyo con las clases realizadas del día y las asistencias marcadas hoy:
+ *   "18 de 26 clases realizadas · 1 asistencia marcada hoy".
+ * `realizadas` y `total` son opcionales: si no vienen (o mientras carga) se omite esa
+ * parte sin inventar números ni ceros; `marcadas` se muestra si es un número.
  *
  * La selección/orden sale de `proximasClases` (utils/asistenciaDia, pura y testeada).
  * Toda la tarjeta mantiene el destino de siempre: `/admin/asistencia`.
  */
+const numeroDeApoyo = (valor) => {
+    if (valor === null || valor === undefined || valor === '') return null;
+    const n = Number(valor);
+    return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+};
+
 const TarjetaAsistenciaHoy = ({
-    clases = [], cargando = false, error = '', marcadas = null, onDetalle,
+    clases = [], cargando = false, error = '', marcadas = null,
+    realizadas = null, total = null, onDetalle,
 }) => {
     const proximas = proximasClases(clases, 3);
+    const nRealizadas = numeroDeApoyo(realizadas);
+    const nTotal = numeroDeApoyo(total);
+    const nMarcadas = numeroDeApoyo(marcadas);
+    const partesApoyo = [];
+    if (!cargando && nRealizadas !== null && nTotal !== null) {
+        partesApoyo.push(`${nRealizadas} de ${nTotal} ${nTotal === 1 ? 'clase realizada' : 'clases realizadas'}`);
+    }
+    if (nMarcadas !== null) {
+        partesApoyo.push(`${nMarcadas} ${nMarcadas === 1 ? 'asistencia marcada' : 'asistencias marcadas'} hoy`);
+    }
+    const apoyo = partesApoyo.join(' · ');
     const interactiva = typeof onDetalle === 'function';
     const propsInteraccion = interactiva
         ? {
@@ -89,9 +110,7 @@ const TarjetaAsistenciaHoy = ({
             )}
 
             <p className="mt-2 text-[11px] text-zinc-500" data-testid="asistencia-marcadas-hoy">
-                {marcadas === null
-                    ? 'Asistencias marcadas hoy: …'
-                    : `${marcadas} ${marcadas === 1 ? 'asistencia marcada' : 'asistencias marcadas'} hoy`}
+                {apoyo || (cargando ? '…' : '')}
             </p>
         </div>
     );

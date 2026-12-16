@@ -29,9 +29,9 @@ const entre = (desde, hasta) => {
 // ── 1. Los cuatro bloques, en el orden de prioridad pedido ────────────────────
 console.log('1. Orden de los bloques');
 const operativa = pos('aria-labelledby="dashboard-operativa"');
-// 29e51827: la lista grande de "Clases de hoy" se retiró; queda la tarjeta de Hoy,
-// que enlaza a la pantalla única /admin/asistencia (donde se marca y se deshace).
-const clases = pos('data-testid="kpi-grafico-clases-escritorio"');
+// La tarjeta vieja "Clases de hoy" se retiró: queda "Asistencia de hoy" en la fila
+// Hoy, que enlaza a la pantalla única /admin/asistencia (donde se marca y se deshace).
+const tarjetaHoy = pos('<TarjetaAsistenciaHoy');
 const solicitudes = pos('id="solicitudes-pendientes"');
 const negocio = pos('aria-labelledby="dashboard-negocio"');
 const retencion = pos('aria-labelledby="dashboard-retencion"');
@@ -41,14 +41,20 @@ ok(operativa >= 0, 'existe el bloque Operativa de hoy');
 ok(negocio > operativa, 'Finanzas y negocio va después de Operativa');
 ok(retencion > negocio, 'Retención y fidelización va después de Finanzas');
 ok(conversion > retencion, 'Conversión y prospectos va al final');
-ok(clases >= 0 && clases < negocio,
-    'la tarjeta de Clases de hoy vive en Hoy (antes de Finanzas) y el detalle va a Asistencia');
-ok(dashboard.slice(Math.max(0, clases - 400), clases + 1200).includes("navigate('/admin/asistencia')"),
-    'la tarjeta de Clases de hoy abre la pantalla única de Asistencia');
+ok(tarjetaHoy >= 0 && tarjetaHoy < negocio,
+    'la tarjeta Asistencia de hoy vive en Hoy (antes de Finanzas) y el detalle va a Asistencia');
+ok(dashboard.slice(Math.max(0, tarjetaHoy - 200), tarjetaHoy + 1200).includes("navigate('/admin/asistencia')"),
+    'la tarjeta Asistencia de hoy abre la pantalla única de Asistencia');
+ok(!dashboard.includes('data-testid="kpi-grafico-clases-escritorio"'),
+    'la tarjeta vieja "Clases de hoy" ya no está en el Dashboard');
+ok(!dashboard.includes('<ResumenClasesHoy') && !dashboard.includes('ResumenClasesHoy'),
+    'el Dashboard ya no importa ni monta ResumenClasesHoy');
+ok(!dashboard.includes('Clases de hoy</p>'),
+    'no queda el título de la tarjeta eliminada');
 ok(!dashboard.includes('id="clases-hoy"'),
     'la sección duplicada de Clases de hoy ya no está en el Dashboard');
-ok(solicitudes > clases && solicitudes < negocio,
-    'la cola de Solicitudes queda después de Clases y antes de Finanzas');
+ok(solicitudes > tarjetaHoy && solicitudes < negocio,
+    'la cola de Solicitudes queda después de Hoy y antes de Finanzas');
 
 // ── 2. Operativa: la cola de Solicitudes (única tarjeta del bloque) ──────────
 console.log('2. Bloque Operativa');
@@ -111,12 +117,22 @@ ok(dashboard.includes('<div className="md:hidden">')
 // ── 7. "Asistencia de hoy" rediseñada: próximas 3 clases ────────────────────
 console.log('7. Tarjeta "Asistencia de hoy"');
 const posAsistencia = pos('<TarjetaAsistenciaHoy');
-const bloqueAsistencia = posAsistencia >= 0 ? dashboard.slice(posAsistencia, posAsistencia + 500) : '';
+const bloqueAsistencia = posAsistencia >= 0 ? dashboard.slice(posAsistencia, posAsistencia + 600) : '';
 ok(posAsistencia >= 0, 'la tarjeta "Asistencia de hoy" usa el componente propio');
 ok(bloqueAsistencia.includes('clases={clasesDia}') && bloqueAsistencia.includes('marcadas={asistenciaHoy}'),
     'le pasa las clases del día y las asistencias marcadas reales');
+ok(bloqueAsistencia.includes('realizadas={clasesDiaRealizadas}')
+    && bloqueAsistencia.includes('total={clasesDiaTotal}'),
+    'le pasa las clases realizadas y el total del día');
 ok(bloqueAsistencia.includes("onDetalle={() => navigate('/admin/asistencia')}"),
     'mantiene el destino /admin/asistencia al pincharla');
+const bloqueHoy = entre('aria-labelledby="dashboard-hoy"', 'aria-labelledby="dashboard-negocio-mes"');
+ok(bloqueHoy.includes('grid grid-cols-1 sm:grid-cols-2 gap-4'),
+    'la fila Hoy queda en dos columnas equilibradas (Asistencia + Ingresos)');
+ok(!bloqueHoy.includes('xl:grid-cols-3'),
+    'la grilla vieja de 3 columnas ya no deja un hueco');
+ok(bloqueHoy.includes('clasesDiaSinCoach') && bloqueHoy.includes('aviso-clases-sin-coach'),
+    'la alerta "N clases de hoy sin coach" sigue intacta');
 const cardAsistencia = leer('../src/components/dashboard/TarjetaAsistenciaHoy.jsx');
 ok(cardAsistencia.includes('proximasClases(clases, 3)'),
     'muestra las próximas 3 clases no terminadas (regla pura)');
@@ -125,8 +141,16 @@ ok(cardAsistencia.includes('No quedan clases hoy.'),
     'si no quedan clases por hoy muestra "No quedan clases hoy."');
 ok(cardAsistencia.includes('<BarraReservas') && cardAsistencia.includes('tamano="sm"'),
     'cada clase lleva su barra chica de reservas sobre el cupo');
-ok(cardAsistencia.includes('asistencias marcadas') && cardAsistencia.includes('asistencia marcada'),
+ok(cardAsistencia.includes('realizadas = null') && cardAsistencia.includes('total = null'),
+    'realizadas y total son props opcionales');
+ok(cardAsistencia.includes('clase realizada') && cardAsistencia.includes('clases realizadas'),
+    'la línea de apoyo usa singular/plural en las clases realizadas');
+ok(cardAsistencia.includes('asistencia marcada') && cardAsistencia.includes('asistencias marcadas'),
     'conserva los números reales de asistencia marcada en una línea de apoyo');
+ok(cardAsistencia.includes("partesApoyo.join(' · ')"),
+    'la línea de apoyo une las dos partes con " · "');
+ok(cardAsistencia.includes('!cargando && nRealizadas !== null && nTotal !== null'),
+    'mientras carga o faltan datos no inventa "0 de 0"');
 
 console.log(`\n${fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`}`);
 process.exit(fallos === 0 ? 0 : 1);
