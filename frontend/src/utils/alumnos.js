@@ -149,6 +149,79 @@ export const fechaBajaProgramada = (usuario) => {
     return `${dia}/${mes}/${anio}`;
 };
 
+// ── Filtros rápidos por plan (chips Todos / Con plan / Sin plan) ───────────────
+// El filtro y los conteos son SERVER-SIDE: con paginación, filtrar en el cliente
+// sólo alcanzaría la página actual. `plan` viaja a `GET /usuarios/` y los chips se
+// alimentan de `GET /usuarios/conteo-plan` (mismos filtros que el padrón, sin buscar).
+export const OPCIONES_PLAN_ALUMNOS = [
+    { valor: '', clave: 'todos', etiqueta: 'Todos' },
+    { valor: 'con', clave: 'con_plan', etiqueta: 'Con plan' },
+    { valor: 'sin', clave: 'sin_plan', etiqueta: 'Sin plan' },
+];
+
+/** Normaliza `?plan=` de la URL: 'con' | 'sin' válidos; cualquier otro valor = Todos (''). */
+export const normalizarFiltroPlan = (valor) => (
+    valor === 'con' || valor === 'sin' ? valor : ''
+);
+
+/** Etiqueta legible del filtro de plan ("Todos" / "Con plan" / "Sin plan"). */
+export const etiquetaFiltroPlan = (valor) => {
+    const opcion = OPCIONES_PLAN_ALUMNOS.find((o) => o.valor === normalizarFiltroPlan(valor));
+    return opcion ? opcion.etiqueta : 'Todos';
+};
+
+/** Conteo de una clave de `conteo-plan` como entero >= 0, o null si aún no llegó. */
+export const conteoPlanDe = (conteo, clave) => {
+    if (!conteo || typeof conteo !== 'object') return null;
+    const bruto = conteo[clave];
+    if (bruto === null || bruto === undefined || bruto === '') return null;
+    const n = Number(bruto);
+    return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+};
+
+/**
+ * Chips del filtro rápido con su texto: "Todos (34)" / "Con plan (25)" /
+ * "Sin plan (9)". Mientras el conteo no llega (o falló) el texto queda sin número
+ * ("Todos"), nunca "0": el 0 real se muestra como "(0)".
+ */
+export const etiquetasPlanAlumnos = (conteo = null) => OPCIONES_PLAN_ALUMNOS.map((opcion) => {
+    const n = conteoPlanDe(conteo, opcion.clave);
+    return {
+        ...opcion,
+        conteo: n,
+        texto: n === null ? opcion.etiqueta : `${opcion.etiqueta} (${n})`,
+    };
+});
+
+/** URL actual con `plan` normalizado (`?plan=con|sin`; sin parámetro = Todos). */
+export const actualizarPlanEnUrl = (searchParams, valor) => {
+    const params = new URLSearchParams(searchParams);
+    const limpio = normalizarFiltroPlan(valor);
+    if (limpio) params.set('plan', limpio);
+    else params.delete('plan');
+    return params;
+};
+
+/**
+ * Cambio de filtro rápido por plan: deja la URL al día y devuelve la página a la
+ * que hay que volver (siempre 1: un filtro nuevo no puede caer en una página vacía).
+ */
+export const cambioFiltroPlan = (searchParams, valor) => ({
+    params: actualizarPlanEnUrl(searchParams, valor),
+    pagina: 1,
+});
+
+/**
+ * Parámetros de `GET /usuarios/conteo-plan`: los MISMOS filtros que el padrón
+ * (`estado`, `excluir_prueba`, `alta`) y SIN `buscar` (los chips cuentan el padrón
+ * completo; la búsqueda se aplica dentro del filtro elegido).
+ */
+export const paramsConteoPlan = ({ estado = '', excluirPrueba = false, alta = '' } = {}) => ({
+    estado: String(estado || '').trim() || undefined,
+    alta: String(alta || '').trim() === 'mes' ? 'mes' : undefined,
+    excluir_prueba: excluirPrueba ? true : undefined,
+});
+
 /**
  * Parámetros del padrón paginado (`GET /usuarios/`): la búsqueda es SERVER-SIDE
  * (`buscar`) porque con paginación filtrar en el cliente sólo alcanzaría la página
@@ -157,7 +230,7 @@ export const fechaBajaProgramada = (usuario) => {
  */
 export const paramsAlumnos = ({
     rol = 'alumno', porPagina = 25, pagina = 1, buscar = '', estado = '',
-    excluirPrueba = false, alta = '',
+    excluirPrueba = false, alta = '', plan = '',
 } = {}) => ({
     rol,
     limit: porPagina,
@@ -170,6 +243,8 @@ export const paramsAlumnos = ({
     // "Nuevos del mes" del Dashboard. Sólo se manda el valor que el backend
     // valida (`Literal["mes"]`): un valor raro no viaja.
     alta: String(alta || '').trim() === 'mes' ? 'mes' : undefined,
+    // `plan=con|sin` = filtro por plan vigente hoy. Sin filtro (o valor raro) no viaja.
+    plan: normalizarFiltroPlan(plan) || undefined,
     // Opt-in: no altera los listados que ya consumen este helper.
     excluir_prueba: excluirPrueba ? true : undefined,
 });

@@ -17,10 +17,12 @@
 //      aprobación manual queda plegada y el camino es Admin → Pendientes
 import { readFileSync } from 'node:fs';
 import {
-    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, fechaVenceTexto, nombrePlan,
-    paginaFueraDeRango, paginaValida, paramsAlumnos, planEsIlimitado,
-    rangoMostrado, solicitudConComprobante, suscripcionDeAlumno, suscripcionEsIlimitada,
-    suscripcionVigente, suscripcionVigenteHoy, textoCreditos, totalPaginas,
+    actualizarPlanEnUrl, badgeEstado, cambioFiltroPlan, conteoPlanDe, estadoSolicitudPlan,
+    etiquetaFiltroPlan, etiquetasPlanAlumnos, fechaBajaProgramada, fechaVenceTexto,
+    nombrePlan, normalizarFiltroPlan, paginaFueraDeRango, paginaValida, paramsAlumnos,
+    paramsConteoPlan, planEsIlimitado, rangoMostrado, solicitudConComprobante,
+    suscripcionDeAlumno, suscripcionEsIlimitada, suscripcionVigente, suscripcionVigenteHoy,
+    textoCreditos, totalPaginas,
 } from '../src/utils/alumnos.js';
 import { sumarDiasInstante } from '../src/utils/fecha.js';
 
@@ -278,6 +280,105 @@ ok(!/window\.confirm\s*\(/.test(paginaAlumnos) && paginaAlumnos.includes('<Modal
     'la baja pide confirmación con el modal propio (no window.confirm)');
 ok(/const navigate = useNavigate\(\)/.test(paginaAlumnos) && paginaAlumnos.includes("navigate('/admin/coaches?nuevo=1')"),
     '"+ Nuevo Coach" tiene su `navigate` declarado (antes faltaba el hook)');
+
+console.log('\n== 14. Filtros rápidos por plan: URL, etiquetas con conteo y página ==');
+eq(normalizarFiltroPlan('con'), 'con', 'plan=con válido');
+eq(normalizarFiltroPlan('sin'), 'sin', 'plan=sin válido');
+eq(normalizarFiltroPlan(''), '', 'vacío -> Todos');
+eq(normalizarFiltroPlan(null), '', 'null -> Todos');
+eq(normalizarFiltroPlan('todos'), '', 'valor inválido en la URL -> Todos');
+eq(normalizarFiltroPlan('CON'), '', 'mayúsculas no son un valor válido -> Todos');
+eq(paramsAlumnos({ plan: 'con' }).plan, 'con', 'paramsAlumnos manda plan=con');
+eq(paramsAlumnos({ plan: 'sin' }).plan, 'sin', 'paramsAlumnos manda plan=sin');
+eq(paramsAlumnos({ plan: 'raro' }).plan, undefined, 'plan inválido no viaja al backend');
+eq(paramsAlumnos().plan, undefined, 'sin plan no viaja (request de siempre)');
+eq(conteoPlanDe({ todos: 34, con_plan: 25, sin_plan: 9 }, 'todos'), 34, 'conteo de todos');
+eq(conteoPlanDe({ todos: 0, con_plan: 0, sin_plan: 0 }, 'todos'), 0, '0 real es un conteo válido');
+eq(conteoPlanDe(null, 'todos'), null, 'sin conteo aún -> null (no 0)');
+eq(conteoPlanDe({}, 'con_plan'), null, 'clave ausente -> null');
+eq(conteoPlanDe({ todos: -1 }, 'todos'), null, 'negativo -> null');
+eq(conteoPlanDe({ todos: 'x' }, 'todos'), null, 'no numérico -> null');
+eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, sin_plan: 9 }).map((c) => c.texto),
+    ['Todos (34)', 'Con plan (25)', 'Sin plan (9)'], 'etiquetas con conteo en vivo');
+eq(etiquetasPlanAlumnos(null).map((c) => c.texto), ['Todos', 'Con plan', 'Sin plan'],
+    'mientras carga: chips SIN número (nunca "0")');
+eq(etiquetasPlanAlumnos({ todos: 0, con_plan: 0, sin_plan: 0 }).map((c) => c.texto),
+    ['Todos (0)', 'Con plan (0)', 'Sin plan (0)'], 'padrón vacío: (0) real');
+eq(etiquetasPlanAlumnos(null).map((c) => c.valor), ['', 'con', 'sin'], 'valores de los chips');
+eq(etiquetaFiltroPlan('con'), 'Con plan', 'etiqueta del filtro con plan');
+eq(etiquetaFiltroPlan('sin'), 'Sin plan', 'etiqueta del filtro sin plan');
+eq(etiquetaFiltroPlan(''), 'Todos', 'etiqueta del filtro todos');
+eq(etiquetaFiltroPlan('raro'), 'Todos', 'valor inválido -> Todos');
+const urlPlan = actualizarPlanEnUrl(new URLSearchParams('estado=activo&alta=mes&plan=con'), 'sin');
+eq(urlPlan.get('plan'), 'sin', 'cambiar a sin actualiza ?plan');
+eq(urlPlan.get('estado'), 'activo', 'conserva estado');
+eq(urlPlan.get('alta'), 'mes', 'conserva alta');
+eq(actualizarPlanEnUrl(new URLSearchParams('plan=sin&estado=activo'), '').has('plan'), false,
+    'Todos quita el parámetro plan');
+eq(actualizarPlanEnUrl(new URLSearchParams('plan=con'), 'raro').has('plan'), false,
+    'valor inválido deja la URL sin plan (Todos)');
+const cambioPlan = cambioFiltroPlan(new URLSearchParams('plan=con'), 'sin');
+eq(cambioPlan.pagina, 1, 'cambiar el chip vuelve a la página 1');
+eq(cambioPlan.params.get('plan'), 'sin', 'y actualiza el plan en la URL');
+eq(paramsConteoPlan(), { estado: undefined, alta: undefined, excluir_prueba: undefined },
+    'conteo por defecto: sin filtros extra');
+eq(paramsConteoPlan({ estado: 'activo', excluirPrueba: true, alta: 'mes' }),
+    { estado: 'activo', alta: 'mes', excluir_prueba: true },
+    'el conteo manda estado, alta y excluir_prueba');
+eq(paramsConteoPlan({ alta: 'raro' }).alta, undefined, 'alta inválida no viaja');
+ok(!('buscar' in paramsConteoPlan()), 'el conteo NO manda buscar (chips = padrón completo)');
+
+console.log('\n== 15. Pantalla: chips, URL, conteo y estilos ==');
+const filtrosSrc = readFileSync(new URL('../src/components/FiltrosPlanAlumnos.jsx', import.meta.url), 'utf8');
+const queriesSrc = readFileSync(new URL('../src/hooks/queries.js', import.meta.url), 'utf8');
+const cssPlanSrc = readFileSync(new URL('../src/pages/admin/alumnosTabla.css', import.meta.url), 'utf8');
+ok(paginaAlumnos.includes("import FiltrosPlanAlumnos from '../../components/FiltrosPlanAlumnos'"),
+    'Alumnos importa el componente de chips');
+ok(paginaAlumnos.includes("normalizarFiltroPlan(searchParams.get('plan'))"),
+    'lee ?plan= normalizado (valor inválido = Todos)');
+ok(paginaAlumnos.includes('plan: planFiltro') && paginaAlumnos.includes('useConteoPlanAlumnos({'),
+    'el listado manda plan y los chips leen el conteo del endpoint');
+ok(paginaAlumnos.includes('estado: estadoFiltro, excluirPrueba, alta: altaFiltro')
+    && !/useConteoPlanAlumnos\(\{[\s\S]{0,200}buscar:/.test(paginaAlumnos),
+    'el conteo respeta estado/excluirPrueba/alta y NO manda la búsqueda');
+ok(paginaAlumnos.includes('<FiltrosPlanAlumnos')
+    && paginaAlumnos.indexOf('Excluir cuentas de prueba') < paginaAlumnos.indexOf('<FiltrosPlanAlumnos')
+    && paginaAlumnos.indexOf('<FiltrosPlanAlumnos') < paginaAlumnos.indexOf('data-testid="padron-movil"'),
+    'los chips van debajo del buscador/checkbox y arriba de la tabla y de la vista móvil');
+ok(/<AlumnosMovil[\s\S]{0,180}alumnos=\{alumnos\}/.test(paginaAlumnos),
+    'la vista móvil recibe la misma página filtrada (no tiene buscador propio)');
+ok(paginaAlumnos.includes('etiquetaFiltroPlan(planFiltro).toLowerCase()'),
+    'el pie "Mostrando..." refleja el filtro elegido');
+ok(filtrosSrc.includes('etiquetasPlanAlumnos(conteo)')
+    && filtrosSrc.includes('aria-pressed={activo}')
+    && filtrosSrc.includes('data-testid={`filtro-plan-${chip.clave}`}'),
+    'chips accesibles con aria-pressed y testid');
+ok(queriesSrc.includes('export function useConteoPlanAlumnos(')
+    && queriesSrc.includes("'/api/v1/usuarios/conteo-plan'"),
+    'hook useConteoPlanAlumnos llama al endpoint nuevo');
+ok(queriesSrc.includes('conteoPlanAlumnos: (estado, excluirPrueba, alta)')
+    && queriesSrc.includes("['usuarios', 'alumnos', 'conteo-plan'"),
+    'la clave del conteo incluye estado/excluirPrueba/alta y cuelga de usuarios');
+ok(queriesSrc.includes('excluirPrueba, alta, plan') && queriesSrc.includes("plan || ''"),
+    'useAlumnosPaginados manda plan en los params y en la clave');
+const bloqueConteo = queriesSrc.slice(
+    queriesSrc.indexOf('export function useConteoPlanAlumnos('),
+    queriesSrc.indexOf('export function useSuscripcionesActivas('),
+);
+ok(bloqueConteo.length > 0 && !bloqueConteo.includes('placeholderData'),
+    'el conteo no usa placeholderData: chips sin número mientras carga');
+ok(/useInvalidarColas\(\)[\s\S]{0,1200}invalidateQueries\(\{ queryKey: \['usuarios'\] \}\)/.test(queriesSrc),
+    'aprobar/rechazar invalida el padrón y su conteo');
+ok(cssPlanSrc.includes('.ub-planfiltro.activo')
+    && /background-color:\s*#f97316 !important/.test(cssPlanSrc)
+    && /color:\s*#09090b !important/.test(cssPlanSrc),
+    'chip activo naranja #f97316 con texto oscuro en negrita');
+ok(cssPlanSrc.includes('min-height: 44px') && cssPlanSrc.includes('overflow-x: auto'),
+    'chips táctiles (44 px) en una fila con scroll horizontal');
+ok(/\.ub-planfiltro\s*\{[^}]*border:\s*2px solid #9a9aa6/.test(cssPlanSrc),
+    'chip inactivo con borde gris igual que la tabla');
+ok(!filtrosSrc.includes('window.confirm') && !/[\u{1F300}-\u{1FAFF}]/u.test(filtrosSrc),
+    'sin emojis en los chips');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 

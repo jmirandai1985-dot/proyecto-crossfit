@@ -9,7 +9,7 @@ import api from '../services/api';
 // Los params del padrón de alumnos (rol, limit, skip, buscar) se arman con la misma
 // función pura que valida `scripts/test-alumnos.mjs`: el request del escritorio y el de
 // la vista móvil del padrón son exactamente el mismo.
-import { paramsAlumnos } from '../utils/alumnos';
+import { paramsAlumnos, paramsConteoPlan } from '../utils/alumnos';
 import { nivelDesdeBackend } from '../utils/niveles';
 
 // Array vacío ESTABLE: es el fallback de las listas que devuelven las consultas. Un
@@ -253,8 +253,15 @@ export const claves = {
     // alumno refresca la tabla sin que la pantalla vuelva a pedirla a mano. El rol,
     // el tamaño de página, la página y el término de búsqueda van en la clave porque
     // cambian el resultado; el tenant lo pone el token.
-    alumnosPaginados: (rol, porPagina, pagina, buscar, estado, excluirPrueba, alta) =>
+    alumnosPaginados: (rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan) =>
         ['usuarios', 'alumnos', rol, porPagina, pagina, buscar || '', estado || '',
+         excluirPrueba ? 'sin-prueba' : 'con-prueba', alta || '', plan || ''],
+    // Conteo de los chips Todos / Con plan / Sin plan del padrón: mismos filtros que
+    // el listado (estado, excluir_prueba, alta) y SIN `buscar` (los chips cuentan el
+    // padrón completo). Cuelga de `['usuarios']` para que las mismas invalidaciones
+    // que refrescan el padrón (alta, edición, baja, cargar plan) refresquen el conteo.
+    conteoPlanAlumnos: (estado, excluirPrueba, alta) =>
+        ['usuarios', 'alumnos', 'conteo-plan', estado || '',
          excluirPrueba ? 'sin-prueba' : 'con-prueba', alta || ''],
     // Nombres para la pestaña "Pago recurrente" (el listado de suscripciones trae
     // `usuario_id`, no el nombre). Cuelga de `['usuarios']`, igual que el padrón.
@@ -901,6 +908,9 @@ function useInvalidarColas() {
         // Pantalla unificada "Pendientes" (Tanda 4): aprobar/rechazar un registro o
         // una solicitud mueve DOS de los cuatro contadores de los badges.
         qc.invalidateQueries({ queryKey: ['admin', 'pendientes'] });
+        // Aprobar/rechazar también puede activar un plan: el padrón y sus conteos
+        // Todos / Con plan / Sin plan tienen que refrescarse con la misma familia.
+        qc.invalidateQueries({ queryKey: ['usuarios'] });
     };
 }
 
@@ -1428,6 +1438,7 @@ export function useCrearSuscripcionMp() {
             api.post('/api/v1/pagos/suscripcion', payload).then((r) => r.data),
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
             qc.invalidateQueries({ queryKey: claves.accesoAlumno });
         },
@@ -1471,6 +1482,7 @@ export function useCancelarMiCobroAutomatico() {
         onSuccess: () => {
             qc.invalidateQueries({ queryKey: claves.miCobroAutomatico });
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
             qc.invalidateQueries({ queryKey: claves.membresia });
             qc.invalidateQueries({ queryKey: claves.accesoAlumno });
         },
@@ -1706,6 +1718,7 @@ export function useCrearSuspensionSalud() {
             qc.invalidateQueries({ queryKey: ['membresia'] });
             qc.invalidateQueries({ queryKey: ['reservas'] });
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
         },
     });
 }
@@ -1723,6 +1736,7 @@ export function useCancelarSuspensionSalud() {
             qc.invalidateQueries({ queryKey: claves.suspensionesAdminFamilia });
             qc.invalidateQueries({ queryKey: ['membresia'] });
             qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
         },
     });
 }
@@ -2731,15 +2745,15 @@ export function useDescargarReporteVentas() {
 // es el que alimentan el pie ("Mostrando A-B de N") y el cálculo de páginas.
 export function useAlumnosPaginados({
     rol = 'alumno', porPagina = 25, pagina = 1, buscar = '', estado = '',
-    excluirPrueba = false, alta = '',
+    excluirPrueba = false, alta = '', plan = '',
 } = {}) {
     return useQuery({
         queryKey: claves.alumnosPaginados(
-            rol, porPagina, pagina, buscar, estado, excluirPrueba, alta),
+            rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan),
         queryFn: async () => {
             const resp = await api.get('/api/v1/usuarios/', {
                 params: paramsAlumnos({
-                    rol, porPagina, pagina, buscar, estado, excluirPrueba, alta,
+                    rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan,
                 }),
             });
             return {
@@ -2751,6 +2765,22 @@ export function useAlumnosPaginados({
         // Al cambiar de página o al buscar, la tabla anterior se queda en pantalla hasta
         // que llega la nueva (mismo criterio que el historial del alumno y el churn).
         placeholderData: keepPreviousData,
+    });
+}
+
+// Conteo de los chips Todos / Con plan / Sin plan del padrón
+// (`GET /usuarios/conteo-plan`). Respeta estado, excluir_prueba y alta; NO manda
+// `buscar` a propósito. Sin `placeholderData`: mientras llega el conteo el hook
+// devuelve `undefined` y los chips se muestran sin número (nunca un 0 inventado).
+export function useConteoPlanAlumnos({
+    estado = '', excluirPrueba = false, alta = '',
+} = {}) {
+    return useQuery({
+        queryKey: claves.conteoPlanAlumnos(estado, excluirPrueba, alta),
+        queryFn: async () => (await api.get('/api/v1/usuarios/conteo-plan', {
+            params: paramsConteoPlan({ estado, excluirPrueba, alta }),
+        })).data || null,
+        staleTime: 30_000,
     });
 }
 

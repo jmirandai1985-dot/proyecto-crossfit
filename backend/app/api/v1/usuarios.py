@@ -6,7 +6,7 @@ from app.core.urls import url_frontend  # B.2
 import bcrypt
 from datetime import date, datetime, timezone, timedelta
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, text
+from sqlalchemy import case, exists, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
@@ -22,7 +22,7 @@ from app.models.suscripcion import Suscripcion
 from app.schemas.usuario import (UsuarioCreate, UsuarioUpdate, UsuarioResponse,
                                 UsuarioListItem, nombre_mostrado)
 from app.core.dependencies import get_current_user, get_current_admin
-from app.core.estados import da_acceso_hoy, dia_chile
+from app.core.estados import da_acceso_hoy, dia_chile, vigente_hoy
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services.asignaciones_clases import (
     hay_que_liberar_coach,
@@ -625,6 +625,84 @@ def crear_usuario(
     return db_usuario
 
 
+def _suscripcion_vigente_existe(tenant_id: int):
+    """EXISTS de una suscripción ACTIVA y VIGENTE HOY del alumno.
+
+    Usa la MISMA regla de vigencia que el resto del sistema (`vigente_hoy`: día de
+    vencimiento en Chile >= hoy, el día de vencimiento vale completo) y el mismo
+    estado `activo` que `obtener_membresia_activa` y la columna "Plan activo"/"Vence".
+    Se correlaciona con `Usuario.id` y filtra por el tenant del token.
+    """
+    return exists().where(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == Usuario.id,
+        Suscripcion.estado == "activo",
+        vigente_hoy(Suscripcion.fecha_expiracion),
+    )
+
+
+# ── Conteos de los chips Todos / Con plan / Sin plan (PADRÓN DE ALUMNOS) ──────
+# Declarado ANTES de `/{usuario_id}`: si no, FastAPI intenta leer "conteo-plan"
+# como un id numérico y responde 422.
+@router.get("/conteo-plan")
+def contar_alumnos_por_plan(
+    tenant_id: Optional[int] = None,
+    estado: Optional[str] = Query(
+        None, description="Filtra por estado: activo | pendiente_activacion | "
+                          "rechazado | baja"),
+    alta: Optional[Literal["mes"]] = Query(
+        None, description="Filtra por fecha de alta: 'mes' = creados este mes "
+                          "(America/Santiago)"),
+    excluir_prueba: bool = Query(
+        False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Conteos para los chips "Todos / Con plan / Sin plan" del padrón de alumnos.
+
+    Misma base que `GET /usuarios/` cuando lo consume el padrón: rol `alumno`,
+    tenant del token y, sin `estado`, excluye las bajas (`estado != 'baja'`).
+    Respeta `estado`, `excluir_prueba` y `alta`; NO depende de `buscar` (los chips
+    cuentan el padrón completo y la búsqueda se aplica dentro del filtro elegido).
+    "Con plan" = suscripción estado 'activo' y vigente hoy (`vigente_hoy`, la misma
+    regla de `obtener_membresia_activa` y de la columna Plan activo/Vence);
+    "Sin plan" = el resto del padrón. Una sola consulta con agregados condicionales.
+    """
+    # 🔒 SEGURIDAD: tenant del token; el query param se ignora.
+    tenant_id = current_user["tenant_id"]
+    con_plan = _suscripcion_vigente_existe(tenant_id)
+    query = db.query(
+        func.count(Usuario.id).label("todos"),
+        func.count(case((con_plan, Usuario.id))).label("con_plan"),
+    ).filter(
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == "alumno",
+    )
+
+    if estado:
+        query = query.filter(Usuario.estado == estado)
+    else:
+        query = query.filter(Usuario.estado != "baja")
+
+    if alta == "mes":
+        # Día CHILENO del alta (mismo criterio que el listado).
+        hoy = hoy_santiago()
+        query = query.filter(
+            dia_chile(Usuario.created_at) >= date(hoy.year, hoy.month, 1))
+
+    if excluir_prueba:
+        query = query.filter(Usuario.es_prueba.is_(False))
+
+    todos, con_plan_total = query.one()
+    todos = int(todos or 0)
+    con_plan_total = int(con_plan_total or 0)
+    return {
+        "todos": todos,
+        "con_plan": con_plan_total,
+        "sin_plan": max(0, todos - con_plan_total),
+    }
+
+
 @router.get("/{usuario_id}", response_model=UsuarioResponse)
 def obtener_usuario(
     usuario_id: int,
@@ -757,6 +835,9 @@ def listar_usuarios(
                            "listados existentes no cambian ni pagan consultas extra."),
     excluir_prueba: bool = Query(
         False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
+    plan: Optional[Literal["con", "sin"]] = Query(
+        None, description="Filtra por plan vigente hoy: 'con' = suscripción activa "
+                          "y vigente (`vigente_hoy`); 'sin' = no tiene."),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
@@ -805,6 +886,12 @@ def listar_usuarios(
 
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
+
+    # Filtro por plan vigente hoy (chips Todos / Con plan / Sin plan del padrón).
+    # Sin el parámetro no se agrega nada: contrato y X-Total-Count idénticos a hoy.
+    if plan in ("con", "sin"):
+        existe_plan = _suscripcion_vigente_existe(tenant_id)
+        query = query.filter(existe_plan if plan == "con" else ~existe_plan)
 
     if buscar and buscar.strip():
         # Sin mayúsculas NI tildes: el patrón y la columna se normalizan igual (kpis.py).

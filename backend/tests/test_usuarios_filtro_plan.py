@@ -1,0 +1,232 @@
+"""Filtro por plan vigente y conteos de los chips del padrón (SIN BD ni red).
+
+Qué fija este archivo
+---------------------
+  A. `GET /usuarios/?plan=con|sin` agrega EXISTS / NOT EXISTS de una suscripción
+     `estado='activo'` y vigente HOY con `vigente_hoy(Suscripcion.fecha_expiracion)`
+     (la MISMA regla que `obtener_membresia_activa` y la columna Vence), correlacionada
+     al usuario y al tenant del token. Sin `plan` no se agrega nada.
+  B. `GET /usuarios/conteo-plan` devuelve `{todos, con_plan, sin_plan}` en UNA sola
+     consulta con agregados condicionales, scoped al tenant del token, con la misma
+     base del padrón (rol alumno, sin bajas por defecto) y los mismos filtros
+     (estado, excluir_prueba, alta). El query `tenant_id` se ignora.
+  C. El endpoint se declara ANTES de `/{usuario_id}` (si no, FastAPI lo confunde con
+     un id y responde 422).
+
+Correr (aislado, desde backend):
+    py -3.12 -m pytest tests/test_usuarios_filtro_plan.py -q -rs --noconftest
+"""
+import sys
+from pathlib import Path
+
+from fastapi import Response
+from sqlalchemy.dialects import postgresql
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.api.v1.usuarios import (  # noqa: E402
+    contar_alumnos_por_plan, listar_usuarios,
+)
+
+TENANT = 1
+ADMIN = {"usuario_id": 1001, "tenant_id": TENANT, "rol": "administrador"}
+FILAS = [{"id": 11}, {"id": 12}]
+
+
+def _sql(expr) -> str:
+    return str(expr.compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+class QueryFalsa:
+    """Query mínima: anota los filtros y devuelve filas/conteos fijos."""
+
+    def __init__(self, resultado=(2, 1), filas=None):
+        self.resultado = resultado
+        self.filas = filas if filas is not None else list(FILAS)
+        self.filtros = []
+
+    def filter(self, *expresiones):
+        self.filtros.extend(expresiones)
+        return self
+
+    def count(self):
+        return len(self.filas)
+
+    def order_by(self, *columnas, **kwargs):
+        return self
+
+    def offset(self, n):
+        return self
+
+    def limit(self, n):
+        return self
+
+    def all(self):
+        return list(self.filas)
+
+    def one(self):
+        return self.resultado
+
+
+class SesionFalsa:
+    """Sesión mínima: guarda cada query armada (y sus argumentos)."""
+
+    def __init__(self, resultado=(2, 1), filas=None):
+        self.resultado = resultado
+        self.filas = filas
+        self.queries = []
+        self.args = []
+
+    def query(self, *args):
+        self.args.append(args)
+        q = QueryFalsa(resultado=self.resultado, filas=self.filas)
+        self.queries.append(q)
+        return q
+
+
+def _listar(plan=None, tenant_query=None, **overrides):
+    db = SesionFalsa()
+    response = Response()
+    args = {
+        "response": response,
+        "tenant_id": tenant_query,
+        "skip": 0, "limit": 100, "activo": None, "rol": "alumno",
+        "buscar": None, "estado": None, "alta": None,
+        "con_membresia": False, "excluir_prueba": False, "plan": plan,
+        "db": db, "current_user": ADMIN,
+    }
+    args.update(overrides)
+    filas = listar_usuarios(**args)
+    return filas, db.queries[-1].filtros, response
+
+
+def _contar(**overrides):
+    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25)))
+    args = {
+        "tenant_id": None, "estado": None, "alta": None, "excluir_prueba": False,
+        "db": db, "current_user": ADMIN,
+    }
+    args.update(overrides)
+    body = contar_alumnos_por_plan(**args)
+    return body, db
+
+
+def _filtros_sql(filtros):
+    return " && ".join(_sql(f) for f in filtros)
+
+
+# ── A. Parámetro `plan` del listado ──────────────────────────────────────────
+def test_a1_plan_con_agrega_exists_de_suscripcion_activa_vigente_hoy():
+    _, filtros, _ = _listar(plan="con")
+    sql = _filtros_sql(filtros)
+    assert "EXISTS (SELECT" in sql
+    assert "suscripciones.tenant_id = 1" in sql, "scoped al tenant del token"
+    assert "suscripciones.usuario_id = usuarios.id" in sql, "correlacionado al usuario"
+    assert "suscripciones.estado = 'activo'" in sql, "sólo suscripciones activas"
+    assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql
+    assert ">=" in sql, "vigente_hoy: día de vencimiento inclusivo en Chile"
+
+
+def test_a2_plan_sin_es_not_exists():
+    _, filtros, _ = _listar(plan="sin")
+    sql = _filtros_sql(filtros)
+    assert "EXISTS (SELECT" in sql
+    assert "NOT" in sql, "plan=sin es la negación del EXISTS"
+    assert "suscripciones.usuario_id = usuarios.id" in sql
+    assert "suscripciones.estado = 'activo'" in sql
+
+
+def test_a3_sin_plan_no_agrega_nada_ni_cambia_el_contrato():
+    filas, filtros, response = _listar(plan=None)
+    sql = _filtros_sql(filtros)
+    assert "EXISTS" not in sql, "sin `plan` el listado queda idéntico a hoy"
+    assert filas == FILAS
+    assert response.headers["X-Total-Count"] == str(len(FILAS))
+
+
+def test_a4_plan_invalido_en_llamada_directa_no_filtra_y_el_query_usa_literal():
+    _, filtros, _ = _listar(plan="raro")
+    assert "EXISTS" not in _filtros_sql(filtros)
+    fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
+    assert 'plan: Optional[Literal["con", "sin"]] = Query(' in fuente, (
+        "FastAPI valida con Literal: un valor raro en la URL da 422")
+
+
+def test_a5_el_tenant_sale_del_token_y_no_del_query():
+    _, filtros, _ = _listar(plan="con", tenant_query=999)
+    sql = _filtros_sql(filtros)
+    assert "usuarios.tenant_id = 1" in sql
+    assert "suscripciones.tenant_id = 1" in sql
+    assert "= 999" not in sql, "el tenant_id de query se ignora"
+
+
+def test_a6_la_vigencia_reutiliza_el_helper_compartido():
+    fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
+    assert "from app.core.estados import da_acceso_hoy, dia_chile, vigente_hoy" in fuente
+    assert "vigente_hoy(Suscripcion.fecha_expiracion)" in fuente
+    assert 'Suscripcion.estado == "activo"' in fuente
+
+
+# ── B. Endpoint de conteo ────────────────────────────────────────────────────
+def test_b1_devuelve_todos_con_plan_y_sin_plan():
+    body, _ = _contar(resultado=(34, 25))
+    assert body == {"todos": 34, "con_plan": 25, "sin_plan": 9}
+
+
+def test_b2_una_sola_consulta_con_agregados_condicionales():
+    _, db = _contar()
+    assert len(db.queries) == 1, "una sola consulta (sin N+1)"
+    assert len(db.args) == 1
+    todos, con_plan = db.args[0]
+    sql_todos = _sql(todos)
+    sql_con_plan = _sql(con_plan)
+    assert "count(usuarios.id)" in sql_todos
+    assert "CASE WHEN (EXISTS" in sql_con_plan, "con_plan es un agregado condicional"
+    assert "suscripciones.estado = 'activo'" in sql_con_plan
+    assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_con_plan
+
+
+def test_b3_base_del_padron_rol_alumno_sin_bajas_y_tenant_del_token():
+    _, db = _contar(tenant_id=999, estado=None)
+    sql = _filtros_sql(db.queries[0].filtros)
+    assert "usuarios.tenant_id = 1" in sql
+    assert "= 999" not in sql, "tenant_id de query ignorado"
+    assert "usuarios.rol = 'alumno'" in sql
+    assert "usuarios.estado != 'baja'" in sql, "sin estado, mismas bajas excluidas que el listado"
+
+
+def test_b4_estado_explicito_reemplaza_la_exclusion_de_bajas():
+    _, db = _contar(estado="baja")
+    sql = _filtros_sql(db.queries[0].filtros)
+    assert "usuarios.estado = 'baja'" in sql
+    assert "usuarios.estado != 'baja'" not in sql
+
+
+def test_b5_respeta_excluir_prueba_y_alta_del_mes():
+    _, db = _contar(excluir_prueba=True, alta="mes")
+    sql = _filtros_sql(db.queries[0].filtros)
+    assert "usuarios.es_prueba IS false" in sql
+    assert "timezone('America/Santiago', usuarios.created_at)" in sql
+
+
+def test_b6_padron_vacio_y_sin_plan_no_negativo():
+    body, _ = _contar(resultado=(0, 0))
+    assert body == {"todos": 0, "con_plan": 0, "sin_plan": 0}
+    body2, _ = _contar(resultado=(0, 5))
+    assert body2 == {"todos": 0, "con_plan": 5, "sin_plan": 0}, "sin_plan nunca negativo"
+
+
+# ── C. Seguridad y orden de rutas ────────────────────────────────────────────
+def test_c1_ruta_declarada_antes_de_usuario_id_y_con_guard_admin():
+    fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
+    pos_conteo = fuente.index('@router.get("/conteo-plan")')
+    pos_id = fuente.index('@router.get("/{usuario_id}"')
+    assert pos_conteo < pos_id, (
+        "conteo-plan tiene que declararse antes de /{usuario_id} o FastAPI lo toma como id")
+    bloque = fuente[pos_conteo:pos_id]
+    assert "Depends(get_current_admin)" in bloque, "solo admin"
+    assert 'current_user["tenant_id"]' in bloque, "tenant del token"
+

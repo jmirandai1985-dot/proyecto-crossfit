@@ -20,21 +20,24 @@ import AlumnosMovil from './AlumnosMovil';
 // esta pantalla.
 import PagoRecurrentePanel from '../../components/PagoRecurrentePanel';
 import ModalMotivoRechazo from '../../components/pendientes/ModalMotivoRechazo';
+// Chips de filtro rápido del padrón: Todos / Con plan / Sin plan (server-side).
+import FiltrosPlanAlumnos from '../../components/FiltrosPlanAlumnos';
 import { fmtFechaChile } from '../../utils/fecha';
 // El comprobante del alumno se pide al endpoint AUTENTICADO (blob): /static/uploads/...
 // se sirve sin token, así que no se puede abrir por URL pública.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 import {
-    SIN_DATOS, useAlumnosPaginados, useAprobarSolicitud, useDesactivarUsuario,
-    useGuardarUsuario, usePlanes, useRechazarSolicitud,
+    SIN_DATOS, useAlumnosPaginados, useAprobarSolicitud, useConteoPlanAlumnos,
+    useDesactivarUsuario, useGuardarUsuario, usePlanes, useRechazarSolicitud,
     useSolicitudesPlanAlumno, useSuscripcionesActivas,
 } from '../../hooks/queries';
 // Las reglas del padrón (¿la suscripción está vigente HOY?, badge del estado, params del
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
-    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, fechaVenceTexto,
-    nombrePlan, paginaFueraDeRango, paginaValida, rangoMostrado,
+    badgeEstado, cambioFiltroPlan, estadoSolicitudPlan, etiquetaFiltroPlan,
+    fechaBajaProgramada, fechaVenceTexto, nombrePlan, normalizarFiltroPlan,
+    paginaFueraDeRango, paginaValida, rangoMostrado,
     solicitudConComprobante, suscripcionDeAlumno, textoCreditos,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
@@ -118,6 +121,9 @@ const Alumnos = () => {
     // (`?alta=mes`). Sólo se acepta el valor que valida el backend: otro texto
     // en la URL no se manda y la tabla queda como siempre.
     const altaFiltro = searchParams.get('alta') === 'mes' ? 'mes' : '';
+    // Filtro rápido por plan (`?plan=con|sin`; sin parámetro o valor inválido = Todos).
+    // Es server-side (como la búsqueda): cambiar el chip vuelve a la página 1.
+    const planFiltro = normalizarFiltroPlan(searchParams.get('plan'));
     const quitarEstado = () => {
         const params = new URLSearchParams(searchParams);
         params.delete('estado');
@@ -130,6 +136,11 @@ const Alumnos = () => {
         setSearchParams(params, { replace: true });
         setPagina(1);
     };
+    const cambiarPlan = (valor) => {
+        const { params, pagina: paginaDestino } = cambioFiltroPlan(searchParams, valor);
+        setSearchParams(params, { replace: true });
+        setPagina(paginaDestino);
+    };
     // NOTA (cobro recurrente en standby): `pestana` nace en 'alumnos' y sólo cambia
     // al hacer clic en una pestaña; como la pestaña 'recurrente' ya no se pinta
     // (ver PESTANAS), es imposible que quede seleccionada por URL ni por localStorage.
@@ -141,10 +152,18 @@ const Alumnos = () => {
     // mientras llega la nueva (sin parpadeo).
     const { data: datos, isPending: cargandoAlumnos } = useAlumnosPaginados({
         porPagina, pagina, buscar: busqueda, estado: estadoFiltro, excluirPrueba,
-        alta: altaFiltro,
+        alta: altaFiltro, plan: planFiltro,
     });
     const alumnos = datos?.lista ?? SIN_DATOS;
     const totalAlumnos = datos?.total ?? 0;
+
+    // Conteos de los chips Todos / Con plan / Sin plan (GET /usuarios/conteo-plan):
+    // respetan estado, excluir_prueba y alta, NO la búsqueda. Mientras carga (o si
+    // falla) `data` es undefined y los chips se pintan sin número (nunca "0").
+    const { data: conteoPlanData } = useConteoPlanAlumnos({
+        estado: estadoFiltro, excluirPrueba, alta: altaFiltro,
+    });
+    const conteoPlan = conteoPlanData ?? null;
 
     // Catálogo COMPLETO de planes del box (activos e inactivos): lo comparten la
     // tabla (columna Plan Activo) y la vista móvil, que resuelven el nombre con
@@ -571,6 +590,14 @@ const Alumnos = () => {
                             />
                             Excluir cuentas de prueba
                         </label>
+                        {/* Filtros rápidos con conteo (server-side): Todos / Con plan /
+                            Sin plan. Aplica a la tabla y a las tarjetas móviles (misma
+                            consulta paginada). */}
+                        <FiltrosPlanAlumnos
+                            valor={planFiltro}
+                            conteo={conteoPlan}
+                            onChange={cambiarPlan}
+                        />
                     </div>
 
                     {/* Vista MÓVIL (<768px): el padrón como TARJETAS con acordeón.
@@ -693,7 +720,7 @@ const Alumnos = () => {
                         <p className="text-sm text-zinc-400" data-testid="rango-alumnos">
                             {totalAlumnos === 0
                                 ? 'Sin resultados'
-                                : <>Mostrando <span className="font-bold text-zinc-100">{desde}-{hasta}</span> de <span className="font-bold text-zinc-100">{totalAlumnos}</span>{searchTerm ? ' (búsqueda)' : ' alumnos'}</>}
+                                : <>Mostrando <span className="font-bold text-zinc-100">{desde}-{hasta}</span> de <span className="font-bold text-zinc-100">{totalAlumnos}</span>{searchTerm ? ' (búsqueda)' : ' alumnos'}{planFiltro ? ` (${etiquetaFiltroPlan(planFiltro).toLowerCase()})` : ''}</>}
                         </p>
                         <div className="flex items-center gap-2">
                             <label className="flex items-center gap-1 text-sm text-zinc-400">

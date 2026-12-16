@@ -49,3 +49,50 @@
 .ub-alumnos-tabla tbody tr:hover {
     background-color: rgba(249, 115, 22, 0.16);
 }
+
+/* ── Chips de filtro rápido del padrón (Todos / Con plan / Sin plan) ──────────
+   Prefijo propio `.ub-planfiltros`, fuera de `.ub-alumnos-tabla` porque también se
+   muestran en la vista móvil (arriba de las tarjetas). Zonas táctiles de 44 px y
+   scroll horizontal en una sola fila. Los inactivos llevan el mismo gris #9a9aa6 de
+   la grilla; el activo usa el naranja #f97316 con texto oscuro en negrita. */
+.ub-planfiltros {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin: 12px -24px 0;
+    padding: 0 24px 2px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.ub-planfiltro {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 2px solid #9a9aa6;
+    background-color: #18181b;
+    color: #e4e4e7;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ub-planfiltro:hover {
+    border-color: #f97316;
+}
+
+.ub-planfiltro.activo {
+    background-color: #f97316 !important;
+    color: #09090b !important;
+    border-color: #f97316 !important;
+    font-weight: 700;
+}
+
+.ub-planfiltro:focus-visible {
+    outline: 2px solid #f97316;
+    outline-offset: 2px;
+}
