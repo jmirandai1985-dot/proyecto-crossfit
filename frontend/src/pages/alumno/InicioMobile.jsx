@@ -25,6 +25,9 @@ import GrillaReservaClasesMobile from '../../components/GrillaReservaClasesMobil
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
 // Banner de estado del plan: qué vence primero (fecha/clases) + plan en cola.
 import { textoBannerPlan } from '../../utils/bannerPlan';
+// Etapas (ciclos) de un plan extendido: tarjeta "Plan trimestral/semestral/anual".
+import EtapasPlan from '../../components/alumno/EtapasPlan';
+import { esPlanExtendido } from '../../utils/ciclosPlan';
 // Barra olímpica de discos: pares a dibujar según el tipo de plan y aviso de renovación.
 import BarraDiscos from '../../components/BarraDiscos';
 import {
@@ -225,6 +228,9 @@ const InicioMobile = ({
     //    el bloque "Plan y créditos") ──
     const activa = Boolean(membresia?.activa);
     const ilimitado = Boolean(membresia?.es_ilimitado);
+    // Plan extendido activo (trimestral/semestral/anual): agrega la tarjeta de ciclos y
+    // deja la fila superior en 2 cuadros (sin "Del plan"). Normales e ilimitados no cambian.
+    const planExtendido = activa && esPlanExtendido(membresia);
     const creditos = activa ? (Number(membresia?.clases_disponibles) || 0) : 0;
     const diasRestantes = activa ? (Number(membresia?.dias_restantes) || 0) : 0;
     // Ritmo ideal: clases/semana para consumir los créditos antes del
@@ -530,7 +536,8 @@ const InicioMobile = ({
                                     </span>
                                 </div>
                             </div>
-                            <div className="plan-grid plan-grid-3">
+                            {planExtendido && <EtapasPlan membresia={membresia} hoy={hoy} />}
+                            <div className={`plan-grid ${planExtendido ? 'plan-grid-2 plan-grid-top' : 'plan-grid-3'}`}>
                                 <div className="plan-box">
                                     <span className="plan-box-rot">Asististe a</span>
                                     <b className="plan-box-num">{clasesAsistidas}</b>
@@ -560,11 +567,13 @@ const InicioMobile = ({
                                             <b className="plan-box-num">{creditosTxt}</b>
                                             <span className="plan-box-unidad">clases</span>
                                         </div>
-                                        <div className="plan-box">
-                                            <span className="plan-box-rot">Del plan</span>
-                                            <b className="plan-box-num">{delPlan}</b>
-                                            <span className="plan-box-unidad">clases</span>
-                                        </div>
+                                        {!planExtendido && (
+                                            <div className="plan-box">
+                                                <span className="plan-box-rot">Del plan</span>
+                                                <b className="plan-box-num">{delPlan}</b>
+                                                <span className="plan-box-unidad">clases</span>
+                                            </div>
+                                        )}
                                     </>
                                 )}
                             </div>

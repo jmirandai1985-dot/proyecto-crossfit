@@ -250,6 +250,10 @@ def obtener_membresia_activa(
     clases_asistidas = _clases_asistidas_plan(
         db, tenant_id, alumno_id, suscripcion.fecha_inicio)
 
+    # Plan extendido (trimestral / semestral / anual): datos de sus ciclos. Son
+    # aditivos: un plan normal trae `periodo_meses` None y los campos de recarga
+    # quedan como estén en la fila (None si no aplica). No cambian los demás campos.
+    proxima_recarga = getattr(suscripcion, "proxima_recarga", None)
     return {
         "activa": True,
         "plan_nombre": plan.nombre if plan else None,
@@ -260,6 +264,9 @@ def obtener_membresia_activa(
         "fecha_vencimiento": suscripcion.fecha_expiracion,
         "plan_en_cola": plan_en_cola,
         "clases_asistidas": clases_asistidas,
+        "periodo_meses": getattr(plan, "periodo_meses", None) if plan else None,
+        "recargas_pendientes": getattr(suscripcion, "recargas_pendientes", None),
+        "proxima_recarga": proxima_recarga.isoformat() if proxima_recarga else None,
     }
 
 

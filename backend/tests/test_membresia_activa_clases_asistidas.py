@@ -179,7 +179,11 @@ def test_endpoint_ilimitado_devuelve_clases_asistidas_y_conserva_los_demas_campo
     assert set(body) == {
         "activa", "plan_nombre", "dias_restantes", "clases_disponibles", "clases_totales",
         "es_ilimitado", "fecha_vencimiento", "plan_en_cola", "clases_asistidas",
+        "periodo_meses", "recargas_pendientes", "proxima_recarga",
     }
+    assert body["periodo_meses"] is None
+    assert body["recargas_pendientes"] is None
+    assert body["proxima_recarga"] is None
 
 
 def test_endpoint_con_clases_tambien_calcula_clases_asistidas(monkeypatch):
@@ -210,7 +214,37 @@ def test_endpoint_con_clases_tambien_calcula_clases_asistidas(monkeypatch):
     assert set(body) == {
         "activa", "plan_nombre", "dias_restantes", "clases_disponibles", "clases_totales",
         "es_ilimitado", "fecha_vencimiento", "plan_en_cola", "clases_asistidas",
+        "periodo_meses", "recargas_pendientes", "proxima_recarga",
     }
+    assert body["periodo_meses"] is None
+    assert body["recargas_pendientes"] is None
+    assert body["proxima_recarga"] is None
+
+
+def test_endpoint_plan_extendido_expone_periodo_recargas_y_proxima_recarga(monkeypatch):
+    """Plan extendido: agrega periodo_meses, recargas_pendientes y proxima_recarga ISO."""
+    fecha_inicio = ahora_santiago() - timedelta(days=30)
+    proxima_recarga = ahora_santiago() + timedelta(days=4)
+    suscripcion = SimpleNamespace(
+        plan_id=9, fecha_inicio=fecha_inicio, creditos_disponibles=12,
+        creditos_totales=12, fecha_expiracion=ahora_santiago() + timedelta(days=60),
+        recargas_pendientes=1, proxima_recarga=proxima_recarga)
+    plan = SimpleNamespace(nombre="Plan Mensual trimestral", es_ilimitado=False,
+                           periodo_meses=3)
+    db = _DBEndpoint(suscripcion=suscripcion, plan=plan)
+    monkeypatch.setattr(planes, "_clases_asistidas_plan", lambda *a, **k: 4)
+
+    body = planes.obtener_membresia_activa(
+        db=db, current_user={"tenant_id": TENANT, "usuario_id": ALUMNO})
+
+    assert body["periodo_meses"] == 3
+    assert body["recargas_pendientes"] == 1
+    assert body["proxima_recarga"] == proxima_recarga.isoformat()
+    # Los campos de siempre siguen igual.
+    assert body["clases_disponibles"] == 12
+    assert body["clases_totales"] == 12
+    assert body["clases_asistidas"] == 4
+    assert body["es_ilimitado"] is False
 
 
 def test_endpoint_sin_plan_activo_devuelve_clases_asistidas_en_cero(monkeypatch):
@@ -223,4 +257,9 @@ def test_endpoint_sin_plan_activo_devuelve_clases_asistidas_en_cero(monkeypatch)
     assert body["clases_asistidas"] == 0
     assert body["clases_disponibles"] == 0
     assert body["es_ilimitado"] is False
+    # Sin suscripción la respuesta NO cambia (no se agregan los campos de ciclos).
+    assert set(body) == {
+        "activa", "plan_nombre", "dias_restantes", "clases_disponibles", "clases_totales",
+        "es_ilimitado", "fecha_vencimiento", "plan_en_cola", "clases_asistidas",
+    }
 

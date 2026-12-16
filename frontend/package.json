@@ -79,6 +79,7 @@
     "test:rut": "node scripts/test-rut.mjs",
     "test:suspensiones": "node scripts/test-suspensiones-nueva.mjs",
     "test:planes": "node scripts/test-planes-larga-duracion.mjs",
+    "test:ciclos-plan": "node scripts/test-ciclos-plan.mjs",
     "test:planes-extendidos": "node scripts/test-planes-extendidos.mjs",
     "test:cargar-plan-extendido": "node scripts/test-cargar-plan-extendido.mjs",
     "test:registro-aceptaciones": "node scripts/test-registro-aceptaciones.mjs",

@@ -955,6 +955,132 @@
     white-space: normal;
 }
 
+/* Tarjeta de ciclos del plan extendido (trimestral / semestral / anual) */
+.ub-inicio .ciclos-card {
+    margin-top: 12px;
+    padding: 14px;
+    background: #101116;
+    border: 1px solid #2a2c34;
+    border-radius: 20px;
+}
+
+.ub-inicio .ciclos-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.ub-inicio .ciclos-tipo {
+    margin: 0;
+    font-family: var(--ub-cond);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--ub-text);
+}
+
+.ub-inicio .ciclos-de {
+    display: block;
+    margin-top: 2px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ub-muted);
+}
+
+.ub-inicio .ciclos-vence {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ub-muted);
+    white-space: nowrap;
+}
+
+.ub-inicio .ciclos-etapas {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ub-inicio .ciclo {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 10px 6px;
+    background: #16171d;
+    border: 1px solid #2a2c34;
+    border-radius: 14px;
+    text-align: center;
+}
+
+.ub-inicio .ciclo-actual {
+    border: 1.5px solid #f97316;
+}
+
+.ub-inicio .ciclo-siguiente {
+    border: 1.5px dashed #f97316;
+}
+
+.ub-inicio .ciclo-rot {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--ub-muted);
+}
+
+.ub-inicio .ciclo-num {
+    font-family: var(--ub-cond);
+    font-size: clamp(24px, 8vw, 34px);
+    font-weight: 800;
+    line-height: 1;
+    color: var(--ub-text);
+}
+
+.ub-inicio .ciclo-siguiente .ciclo-num {
+    color: #f97316;
+}
+
+.ub-inicio .ciclo-unidad {
+    font-family: var(--ub-cond);
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    color: #a3a6b1;
+}
+
+.ub-inicio .ciclo-vence {
+    margin-top: 2px;
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: #f97316;
+}
+
+.ub-inicio .ciclo-texto {
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--ub-muted);
+}
+
+.ub-inicio .ciclo-anterior .ciclo-check {
+    width: 22px;
+    height: 22px;
+    color: var(--ub-ok);
+}
+
+/* Fila superior de 2 cuadros (plan extendido): conserva el margen de la de 3. */
+.ub-inicio .plan-grid.plan-grid-top {
+    margin-top: 22px;
+}
+
 /* Renovación (Espacio B del mockup): pocos créditos o pocos días */
 .ub-inicio .ctx {
     display: flex;
