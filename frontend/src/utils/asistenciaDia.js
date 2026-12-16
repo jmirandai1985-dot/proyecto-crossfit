@@ -146,3 +146,104 @@ export const tituloFecha = (fecha = new Date()) => {
     }).format(fecha).replace(',', '');
     return texto.charAt(0).toUpperCase() + texto.slice(1);
 };
+
+// ── Orden del día, clase más cercana y próximas clases ────────────────────────
+// El endpoint `GET /asistencia/clases-hoy` manda las clases por hora ascendente; la
+// pantalla necesita ver PRIMERO lo que está en curso o viene, y las terminadas al
+// final (plegadas). Todo es puro y sin reloj del navegador: el estado (`en_curso`,
+// `proxima`, `realizada`) lo decide el backend con la hora de Chile.
+
+const minutosDeHora = (valor) => {
+    if (valor === null || valor === undefined || valor === '') return Number.POSITIVE_INFINITY;
+    const partes = String(valor).split(':');
+    const horas = Number(partes[0]);
+    const minutos = partes.length > 1 ? Number(partes[1]) : 0;
+    if (!Number.isFinite(horas) || horas < 0) return Number.POSITIVE_INFINITY;
+    return horas * 60 + (Number.isFinite(minutos) ? minutos : 0);
+};
+
+const compararPorHora = (a, b) => {
+    const horaA = minutosDeHora(a?.hora_inicio);
+    const horaB = minutosDeHora(b?.hora_inicio);
+    if (horaA !== horaB) return horaA - horaB;
+    return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+};
+
+/** ¿La clase ya terminó? El backend la marca `realizada` (en curso sigue viva). */
+export const esClaseTerminada = (clase) => clase?.estado === 'realizada';
+
+/** Clases que todavía no terminan: en curso primero y luego las próximas por hora. */
+export const clasesActivas = (clases = []) => [...(clases || [])]
+    .filter((clase) => !esClaseTerminada(clase))
+    .sort((a, b) => (
+        (a?.estado === 'en_curso' ? 0 : 1) - (b?.estado === 'en_curso' ? 0 : 1)
+        || compararPorHora(a, b)
+    ));
+
+/** Clases terminadas, en orden horario (van al final de la pantalla, plegadas). */
+export const clasesTerminadas = (clases = []) => [...(clases || [])]
+    .filter(esClaseTerminada)
+    .sort(compararPorHora);
+
+/**
+ * Reparto del día en el orden que muestra la pantalla:
+ *   activas    — en curso o por venir (la más cercana primero, luego por hora);
+ *   terminadas — al final, por hora.
+ * No muta la lista recibida.
+ */
+export const ordenarClasesDia = (clases = []) => ({
+    activas: clasesActivas(clases),
+    terminadas: clasesTerminadas(clases),
+});
+
+/** La clase más cercana: la que está en curso o, si no hay, la próxima más temprana. */
+export const claseMasCercana = (clases = []) => clasesActivas(clases)[0] || null;
+
+/**
+ * Próximas `max` clases NO terminadas (para la tarjeta del Dashboard): en curso primero
+ * y luego por hora. Si hay menos que `max`, devuelve las que haya; nunca las terminadas.
+ */
+export const proximasClases = (clases = [], max = 3) => {
+    const n = Number(max);
+    const limite = Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+    if (limite === 0) return [];
+    return clasesActivas(clases).slice(0, limite);
+};
+
+/** Insignia de la clase destacada: "En curso" si ya empezó; si no, "Próxima". */
+export const insigniaCercana = (clase) => {
+    if (!clase) return '';
+    return clase.estado === 'en_curso' ? 'En curso' : 'Próxima';
+};
+
+/**
+ * Cupo máximo de la clase. `cupo_maximo` NULL/0 = acceso libre / sin tope
+ * (Musculación / Open Box): no hay denominador para la barra.
+ */
+export const cupoDe = (clase) => {
+    const cupo = Number(clase?.cupo_maximo);
+    return Number.isFinite(cupo) && cupo > 0 ? cupo : 0;
+};
+
+/**
+ * Datos de la barra de reservas de la clase:
+ *   · con cupo -> { reservas, cupo, pct (0..100 acotado), hayCupo: true, texto: "14 de 20" }
+ *   · sin cupo -> { reservas, cupo: 0, pct: 0, hayCupo: false, texto: "14 reservas" }
+ * El relleno no pasa del 100% aunque las reservas superen el cupo; el texto muestra
+ * los números reales.
+ */
+export const barraReservas = (clase) => {
+    const reservas = reservaronDe(clase);
+    const cupo = cupoDe(clase);
+    if (cupo <= 0) {
+        return {
+            reservas,
+            cupo: 0,
+            pct: 0,
+            hayCupo: false,
+            texto: `${reservas} ${reservas === 1 ? 'reserva' : 'reservas'}`,
+        };
+    }
+    const pct = Math.min(100, Math.round((reservas / cupo) * 100));
+    return { reservas, cupo, pct, hayCupo: true, texto: `${reservas} de ${cupo}` };
+};

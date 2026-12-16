@@ -2,8 +2,9 @@ import React from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useAlumnosDeClase } from '../../hooks/queries';
 import {
-    resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar,
+    esClaseTerminada, insigniaCercana, resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar,
 } from '../../utils/asistenciaDia';
+import BarraReservas from './BarraReservas';
 import FilaAlumnoAsistencia from './FilaAlumnoAsistencia';
 
 const hora = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
@@ -15,21 +16,31 @@ const hora = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
  * varias clases y no tiene sentido bajar todas las listas de entrada. La lista del
  * día y sus contadores vienen de `GET /asistencia/clases-hoy`; las filas, de
  * `GET /asistencia/clases/{id}/alumnos` (que ahora trae vía y hora de la marca).
+ *
+ * Rediseño: `destacada` marca la clase más cercana (en curso o próxima) con borde
+ * naranja (#f97316) e insignia "En curso" / "Próxima". Las clases NO terminadas
+ * muestran la barra de reservas sobre el cupo (`cupo_maximo`) con el texto "14 de 20".
  */
 const TarjetaClaseAsistencia = ({
     clase, abierta, onToggle, onMarcar, onDeshacer, onTodos,
-    ocupadoReservaId = null, marcandoTodos = false,
+    ocupadoReservaId = null, marcandoTodos = false, destacada = false,
 }) => {
     const detalleQ = useAlumnosDeClase(clase?.id, { enabled: Boolean(abierta) });
     const reservas = detalleQ.data?.reservas || [];
     const sePuede = sePuedeMarcar(clase);
     const pendientes = reservas.filter((r) => !r.asistio);
     const etiquetaPendientes = textoSinMarcar(clase);
+    const terminada = esClaseTerminada(clase);
     const idDetalle = `clase-detalle-${clase.id}`;
 
     return (
-        <article className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900"
-            data-testid={`tarjeta-clase-${clase.id}`}>
+        <article
+            className={`overflow-hidden rounded-2xl bg-zinc-900 ${destacada
+                ? 'border-2 border-orange-500'
+                : 'border border-zinc-800'}`}
+            data-testid={`tarjeta-clase-${clase.id}`}
+            data-destacada={destacada}
+        >
             <button
                 type="button"
                 onClick={onToggle}
@@ -45,7 +56,20 @@ const TarjetaClaseAsistencia = ({
                         <span>{clase.disciplina_nombre || 'Clase'}</span>
                     </p>
                     <p className="mt-0.5 text-[12px] text-zinc-400">{resumenClase(clase)}</p>
+                    {!terminada && (
+                        <div className="mt-2 pr-1">
+                            <BarraReservas clase={clase} testid={`barra-reservas-${clase.id}`} />
+                        </div>
+                    )}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {destacada && (
+                            <span
+                                data-testid={`insignia-cercana-${clase.id}`}
+                                className="rounded-full border border-orange-500/60 bg-orange-500/15 px-2 py-0.5 text-[11px] font-bold text-orange-300"
+                            >
+                                {insigniaCercana(clase)}
+                            </span>
+                        )}
                         {etiquetaPendientes && (
                             <span className="rounded-full border border-orange-500/40 bg-orange-500/10 px-2 py-0.5 text-[10.5px] font-bold text-orange-300">
                                 {etiquetaPendientes}

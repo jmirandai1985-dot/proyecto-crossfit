@@ -108,5 +108,25 @@ ok(dashboard.includes('<div className="md:hidden">')
     && dashboard.includes('<InicioMobileAdmin'),
     'la vista móvil (<768px) sigue montando InicioMobileAdmin');
 
+// ── 7. "Asistencia de hoy" rediseñada: próximas 3 clases ────────────────────
+console.log('7. Tarjeta "Asistencia de hoy"');
+const posAsistencia = pos('<TarjetaAsistenciaHoy');
+const bloqueAsistencia = posAsistencia >= 0 ? dashboard.slice(posAsistencia, posAsistencia + 500) : '';
+ok(posAsistencia >= 0, 'la tarjeta "Asistencia de hoy" usa el componente propio');
+ok(bloqueAsistencia.includes('clases={clasesDia}') && bloqueAsistencia.includes('marcadas={asistenciaHoy}'),
+    'le pasa las clases del día y las asistencias marcadas reales');
+ok(bloqueAsistencia.includes("onDetalle={() => navigate('/admin/asistencia')}"),
+    'mantiene el destino /admin/asistencia al pincharla');
+const cardAsistencia = leer('../src/components/dashboard/TarjetaAsistenciaHoy.jsx');
+ok(cardAsistencia.includes('proximasClases(clases, 3)'),
+    'muestra las próximas 3 clases no terminadas (regla pura)');
+ok(cardAsistencia.includes('Asistencia de hoy'), 'conserva el título de la tarjeta');
+ok(cardAsistencia.includes('No quedan clases hoy.'),
+    'si no quedan clases por hoy muestra "No quedan clases hoy."');
+ok(cardAsistencia.includes('<BarraReservas') && cardAsistencia.includes('tamano="sm"'),
+    'cada clase lleva su barra chica de reservas sobre el cupo');
+ok(cardAsistencia.includes('asistencias marcadas') && cardAsistencia.includes('asistencia marcada'),
+    'conserva los números reales de asistencia marcada en una línea de apoyo');
+
 console.log(`\n${fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`}`);
 process.exit(fallos === 0 ? 0 : 1);

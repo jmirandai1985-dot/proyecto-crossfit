@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import Layout from '../../components/Layout';
 import ModalAgregarSinReserva from '../../components/ModalAgregarSinReserva';
 import Toast from '../../components/Toast';
@@ -9,7 +9,8 @@ import {
     useClasesAsistenciaHoy, useConfirmarAsistenciaClase, useDesmarcarAsistenciaReserva,
 } from '../../hooks/queries';
 import {
-    TODAS, contadoresDeClases, disciplinasDeClases, filtrarPorDisciplina, tituloFecha,
+    TODAS, claseMasCercana, contadoresDeClases, disciplinasDeClases, filtrarPorDisciplina,
+    ordenarClasesDia, tituloFecha,
 } from '../../utils/asistenciaDia';
 
 const AVISO_MS = 3200;
@@ -28,6 +29,10 @@ const mensajeDeError = (error, porDefecto) => (
  *
  * Refresco: 45 s solo con la pestaña visible (React Query pausa el intervalo cuando
  * la ventana queda en segundo plano). Marcar/deshacer es optimista en `queries.js`.
+ *
+ * Rediseño: las clases activas (en curso o próximas) van primero, con la más cercana
+ * ABIERTA por defecto, borde naranja e insignia; las terminadas van al final plegadas
+ * bajo "Terminadas hoy (N)". El orden y la selección salen de `utils/asistenciaDia`.
  */
 const AdminAsistencia = () => {
     const clasesQ = useClasesAsistenciaHoy({ autoRefrescoMs: 45_000 });
@@ -35,7 +40,13 @@ const AdminAsistencia = () => {
     const desmarcar = useDesmarcarAsistenciaReserva();
 
     const [disciplina, setDisciplina] = useState(TODAS);
-    const [abiertas, setAbiertas] = useState({});
+    // Despliegues por clase, guardados POR FILTRO: al cambiar de disciplina el día se
+    // reordena y la clase más cercana vuelve a abrirse por defecto (sin arrastrar el
+    // estado de la disciplina anterior). `abiertas` = overrides explícitos del filtro.
+    const [abiertasPorFiltro, setAbiertasPorFiltro] = useState({});
+    // "Terminadas hoy (N)" arranca plegado en cada filtro.
+    const [terminadasPorFiltro, setTerminadasPorFiltro] = useState({});
+    const claseRefs = useRef(new Map());
     // { tipo: 'reserva'|'todos', claseId, reservaId? } de la acción en vuelo.
     const [ocupado, setOcupado] = useState(null);
     const [toast, setToast] = useState(null);
@@ -54,16 +65,69 @@ const AdminAsistencia = () => {
     const visibles = useMemo(
         () => filtrarPorDisciplina(clases, disciplinaEfectiva), [clases, disciplinaEfectiva],
     );
+    // Orden del día (también con filtro): activas primero (en curso / próximas) y
+    // terminadas al final. `cercana` es la que se muestra abierta por defecto.
+    const { activas, terminadas } = useMemo(() => ordenarClasesDia(visibles), [visibles]);
+    const cercana = useMemo(() => claseMasCercana(visibles), [visibles]);
     const contadores = useMemo(() => contadoresDeClases(visibles), [visibles]);
+
+    const claveFiltro = String(disciplinaEfectiva);
+    const abiertas = abiertasPorFiltro[claveFiltro] || {};
+    const terminadasAbierta = Boolean(terminadasPorFiltro[claveFiltro]);
 
     const avisar = (texto) => {
         setToast(texto);
         window.setTimeout(() => setToast(null), AVISO_MS);
     };
 
-    const alternarClase = (claseId) => setAbiertas((previo) => ({
-        ...previo, [claseId]: !previo[claseId],
+    // Abierta = el override del usuario si existe; si no, la clase más cercana nace abierta.
+    const estaAbierta = (claseId) => (
+        Object.prototype.hasOwnProperty.call(abiertas, claseId)
+            ? Boolean(abiertas[claseId])
+            : Boolean(cercana && cercana.id === claseId)
+    );
+
+    const alternarClase = (claseId) => setAbiertasPorFiltro((previo) => {
+        const actuales = previo[claveFiltro] || {};
+        const actual = Object.prototype.hasOwnProperty.call(actuales, claseId)
+            ? Boolean(actuales[claseId])
+            : Boolean(cercana && cercana.id === claseId);
+        return { ...previo, [claveFiltro]: { ...actuales, [claseId]: !actual } };
+    });
+
+    // "Reservaron" (contador pinchable): abre la clase más cercana y baja hasta ella.
+    const irACercana = () => {
+        if (!cercana) return;
+        setAbiertasPorFiltro((previo) => ({
+            ...previo,
+            [claveFiltro]: { ...(previo[claveFiltro] || {}), [cercana.id]: true },
+        }));
+        const nodo = claseRefs.current.get(cercana.id);
+        if (nodo && typeof nodo.scrollIntoView === 'function') {
+            nodo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    };
+
+    const alternarTerminadas = () => setTerminadasPorFiltro((previo) => ({
+        ...previo, [claveFiltro]: !previo[claveFiltro],
     }));
+
+    const guardarRefClase = (claseId) => (el) => {
+        if (el) claseRefs.current.set(claseId, el);
+        else claseRefs.current.delete(claseId);
+    };
+
+    // Props comunes de las tarjetas (marcar / deshacer / todos): un solo lugar.
+    const propsTarjeta = (clase) => ({
+        clase,
+        onToggle: () => alternarClase(clase.id),
+        onMarcar: marcar,
+        onDeshacer: deshacer,
+        onTodos: (ids) => todosAsistieron(ids, clase),
+        ocupadoReservaId: ocupado?.tipo === 'reserva' && ocupado?.claseId === clase.id
+            ? ocupado?.reservaId : null,
+        marcandoTodos: ocupado?.tipo === 'todos' && ocupado?.claseId === clase.id,
+    });
 
     const marcar = async (reserva, clase) => {
         setOcupado({ tipo: 'reserva', claseId: clase.id, reservaId: reserva.reserva_id });
@@ -151,7 +215,10 @@ const AdminAsistencia = () => {
                             valor={disciplinaEfectiva}
                             onChange={setDisciplina}
                         />
-                        <ContadoresAsistencia {...contadores} />
+                        <ContadoresAsistencia
+                            {...contadores}
+                            onIrACercana={cercana ? irACercana : null}
+                        />
 
                         {clases.length === 0 ? (
                             <p className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400">
@@ -163,22 +230,49 @@ const AdminAsistencia = () => {
                             </p>
                         ) : (
                             <div className="space-y-3">
-                                {visibles.map((clase) => (
-                                    <TarjetaClaseAsistencia
-                                        key={clase.id}
-                                        clase={clase}
-                                        abierta={Boolean(abiertas[clase.id])}
-                                        onToggle={() => alternarClase(clase.id)}
-                                        onMarcar={marcar}
-                                        onDeshacer={deshacer}
-                                        onTodos={(ids) => todosAsistieron(ids, clase)}
-                                        ocupadoReservaId={ocupado?.tipo === 'reserva'
-                                            && ocupado?.claseId === clase.id
-                                            ? ocupado?.reservaId : null}
-                                        marcandoTodos={ocupado?.tipo === 'todos'
-                                            && ocupado?.claseId === clase.id}
-                                    />
+                                {/* Clases en curso o próximas: la más cercana primero y ABIERTA
+                                    por defecto (borde naranja + insignia). */}
+                                {activas.map((clase) => (
+                                    <div key={clase.id} ref={guardarRefClase(clase.id)}>
+                                        <TarjetaClaseAsistencia
+                                            {...propsTarjeta(clase)}
+                                            abierta={estaAbierta(clase.id)}
+                                            destacada={Boolean(cercana && cercana.id === clase.id)}
+                                        />
+                                    </div>
                                 ))}
+
+                                {/* Terminadas: al final, plegadas y cerradas por defecto. */}
+                                {terminadas.length > 0 && (
+                                    <section className="space-y-3" data-testid="terminadas-hoy">
+                                        <button
+                                            type="button"
+                                            onClick={alternarTerminadas}
+                                            aria-expanded={terminadasAbierta}
+                                            aria-controls="terminadas-hoy-lista"
+                                            data-testid="toggle-terminadas"
+                                            className="flex min-h-12 w-full items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 text-left transition-colors hover:border-zinc-700 hover:bg-zinc-800/40"
+                                        >
+                                            <span className="text-[14px] font-bold text-zinc-200">
+                                                {`Terminadas hoy (${terminadas.length})`}
+                                            </span>
+                                            <span className="text-[12px] font-bold text-orange-300">
+                                                {terminadasAbierta ? 'Ocultar' : 'Ver'}
+                                            </span>
+                                        </button>
+                                        {terminadasAbierta && (
+                                            <div id="terminadas-hoy-lista" className="space-y-3">
+                                                {terminadas.map((clase) => (
+                                                    <TarjetaClaseAsistencia
+                                                        key={clase.id}
+                                                        {...propsTarjeta(clase)}
+                                                        abierta={estaAbierta(clase.id)}
+                                                    />
+                                                ))}
+                                            </div>
+                                        )}
+                                    </section>
+                                )}
                             </div>
                         )}
 

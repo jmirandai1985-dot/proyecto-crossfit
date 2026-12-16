@@ -32,6 +32,9 @@ import {
 } from '../../components/kpis/columnasDesglose';
 // Resumen compacto de clases (sin caja con scroll) para la tarjeta de Hoy.
 import ResumenClasesHoy from '../../components/dashboard/ResumenClasesHoy';
+// "Asistencia de hoy": próximas 3 clases (no terminadas) con barra de reservas sobre
+// el cupo y, como apoyo, las asistencias marcadas hoy. Mismo destino: /admin/asistencia.
+import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHoy';
 // Aviso REUTILIZABLE (secciones + Reintentar) para las tarjetas que pueden fallar.
 import AvisoCarga from '../../components/AvisoCarga';
 import { KpiCard } from '../../components/kpis/KpiCard';
@@ -464,14 +467,12 @@ const AdminDashboard = () => {
                                 {clasesDiaRealizadas}/{clasesDiaTotal} realizadas · Clic para marcar la asistencia
                             </p>
                         </button>
-                        <KpiCard
-                            label="Asistencia de hoy"
-                            value={asistenciaHoy}
-                            icon={Users}
-                            color="border-purple-500"
-                            hint="Hoy · asistencias registradas en las clases del día — Clic para marcar"
+                        <TarjetaAsistenciaHoy
+                            clases={clasesDia}
+                            cargando={clasesDiaLoading}
+                            error={clasesDiaError}
+                            marcadas={asistenciaHoy}
                             onDetalle={() => navigate('/admin/asistencia')}
-                            chevron
                         />
                         {/* "Ingresos de hoy" es la ÚNICA tarjeta del día: muestra el total
                             cobrado del día y la cantidad de cobros, y abre la lista de
