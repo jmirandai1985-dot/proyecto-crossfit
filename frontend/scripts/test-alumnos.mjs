@@ -17,10 +17,10 @@
 //      aprobación manual queda plegada y el camino es Admin → Pendientes
 import { readFileSync } from 'node:fs';
 import {
-    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan,
-    paginaFueraDeRango, paginaValida, paramsAlumnos,
-    rangoMostrado, solicitudConComprobante, suscripcionDeAlumno, suscripcionVigente,
-    suscripcionVigenteHoy, totalPaginas,
+    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, fechaVenceTexto, nombrePlan,
+    paginaFueraDeRango, paginaValida, paramsAlumnos, planEsIlimitado,
+    rangoMostrado, solicitudConComprobante, suscripcionDeAlumno, suscripcionEsIlimitada,
+    suscripcionVigente, suscripcionVigenteHoy, textoCreditos, totalPaginas,
 } from '../src/utils/alumnos.js';
 import { sumarDiasInstante } from '../src/utils/fecha.js';
 
@@ -190,6 +190,94 @@ for (const eliminado of ['aprobacion-manual', 'confirmar-plan-duplicado',
     'Seleccionar Plan', 'Aprobar Pago']) {
     ok(!alumnosSrc.includes(eliminado), `el modal ya no ofrece "${eliminado}"`);
 }
+
+console.log('\n== 11. Columna "Vence": fecha de expiración DD-MM-AAAA (día de Chile) ==');
+// La columna "Vence" del padrón usa la MISMA fecha de la suscripción que "Plan activo"
+// y "Créditos" (que ya llega en `useSuscripcionesActivas`), formateada DD-MM-AAAA en el
+// calendario chileno; "-" cuando la fila no tiene plan/fecha.
+eq(fechaVenceTexto('2026-07-15T12:00:00Z'), '15-07-2026', 'ISO a mediodía UTC -> DD-MM-AAAA');
+eq(fechaVenceTexto('2026-07-16T01:00:00Z'), '15-07-2026',
+    'a las 01:00 UTC en Chile todavía es el 15 -> manda el día CHILENO');
+eq(fechaVenceTexto('2026-07-15'), '15-07-2026',
+    'fecha sola (YYYY-MM-DD) se ancla a mediodía y no se corre un día');
+eq(fechaVenceTexto(null), '-', 'sin fecha -> "-"');
+eq(fechaVenceTexto(undefined), '-', 'fecha ausente -> "-"');
+eq(fechaVenceTexto(''), '-', 'fecha vacía -> "-"');
+eq(fechaVenceTexto('no-es-fecha'), '-', 'fecha inválida -> "-" (no rompe la fila)');
+eq(fechaVenceTexto(new Date('2026-12-31T12:00:00Z')), '31-12-2026', 'acepta un Date');
+
+console.log('\n== 12. Columna "Créditos": "ilimitado" si el plan es ilimitado ==');
+// Misma regla que el backend: ilimitado = `es_ilimitado` o `creditos` NULL del plan.
+const planesCredito = [
+    { id: 1, nombre: 'Libre', es_ilimitado: true, creditos: null },
+    { id: 2, nombre: '12 clases', es_ilimitado: false, creditos: 12 },
+    { id: 3, nombre: 'Sin marca de ilimitado', es_ilimitado: false, creditos: null },
+    { id: 4, nombre: 'Cupo viejo', es_ilimitado: false, creditos: 8 },
+];
+eq(planEsIlimitado(planesCredito[0]), true, 'es_ilimitado=true -> ilimitado');
+eq(planEsIlimitado(planesCredito[2]), true, 'creditos NULL -> ilimitado (regla del backend)');
+eq(planEsIlimitado(planesCredito[1]), false, 'plan con clases -> NO ilimitado');
+eq(planEsIlimitado(null), false, 'plan ausente no es ilimitado');
+
+const susIlimitada = { id: 10, usuario_id: 1, plan_id: 1, creditos_disponibles: null };
+const susConClases = { id: 11, usuario_id: 2, plan_id: 2, creditos_disponibles: 7 };
+const susCupoNull = { id: 12, usuario_id: 3, plan_id: 2, creditos_disponibles: null };
+const susPlanFuera = { id: 13, usuario_id: 4, plan_id: 99, creditos_disponibles: null };
+eq(suscripcionEsIlimitada(susIlimitada, planesCredito), true, 'suscripción de plan ilimitado');
+eq(suscripcionEsIlimitada(susConClases, planesCredito), false, 'suscripción de plan con clases');
+eq(suscripcionEsIlimitada(susCupoNull, planesCredito), false,
+    'plan con clases y cupo NULL -> NO se inventa ilimitado (manda el plan)');
+eq(suscripcionEsIlimitada(susPlanFuera, planesCredito), true,
+    'plan fuera del catálogo: se conserva la regla histórica (cupo NULL = ilimitado)');
+eq(suscripcionEsIlimitada(null, planesCredito), false, 'sin suscripción no es ilimitada');
+
+eq(textoCreditos(susIlimitada, planesCredito), 'ilimitado', 'plan ilimitado -> "ilimitado"');
+eq(textoCreditos(susConClases, planesCredito), '7', 'plan con clases -> el número');
+eq(textoCreditos(susCupoNull, planesCredito), '—', 'plan con clases y cupo NULL -> "—"');
+eq(textoCreditos(susPlanFuera, planesCredito), 'ilimitado', 'plan desconocido con cupo NULL -> "ilimitado"');
+eq(textoCreditos(null, planesCredito), '—', 'sin plan -> "—"');
+eq(textoCreditos(undefined), '—', 'sin datos -> "—" (no explota)');
+
+console.log('\n== 13. Rediseño de la tabla: Vence sí, Acciones no, ficha como tarjeta ==');
+const paginaAlumnos = readFileSync(new URL('../src/pages/admin/Alumnos.jsx', import.meta.url), 'utf8');
+const tablaSrc = paginaAlumnos.slice(
+    paginaAlumnos.indexOf('<table className="w-full min-w-[860px]'),
+    paginaAlumnos.indexOf('</table>'),
+);
+ok(/<th className=\{TH\}>Vence<\/th>/.test(tablaSrc), 'la columna Vence está en la cabecera de la tabla');
+ok(!/>Acciones</.test(tablaSrc), 'la columna Acciones se eliminó');
+for (const columna of ['Nombre', 'Correo', 'Teléfono', 'Estado', 'Registro', 'Plan activo', 'Vence', 'Créditos']) {
+    ok(new RegExp(`<th className=\\{TH\\}>${columna}</th>`).test(tablaSrc),
+        `la tabla tiene la columna "${columna}"`);
+}
+ok((tablaSrc.match(/<th className=\{TH\}>/g) || []).length === 8, 'la tabla tiene exactamente 8 columnas');
+ok(paginaAlumnos.includes('title={alumno.correo}') && paginaAlumnos.includes('truncate'),
+    'el correo se trunca con "..." y lleva `title` con el correo completo');
+ok(paginaAlumnos.includes('fechaVenceTexto(sus?.fecha_expiracion)'),
+    'la celda Vence usa `fechaVenceTexto` sobre la suscripción de la fila');
+ok(paginaAlumnos.includes('textoCreditos(sus, planes)'),
+    'la celda Créditos usa `textoCreditos` (ilimitado / número / —)');
+ok(paginaAlumnos.includes('onClick={() => abrirFicha(alumno)}'),
+    'la fila abre la ficha al pincharla');
+ok(paginaAlumnos.includes('onClick={(e) => { e.stopPropagation(); abrirFicha(alumno); }}'),
+    'el nombre es un botón que abre la ficha (accesible con Enter)');
+ok(paginaAlumnos.includes('<FichaAlumnoCard') && !paginaAlumnos.includes('<FichaAlumnoTabs'),
+    'la ficha se monta como TARJETA modal (ya no inline en la fila)');
+ok(!paginaAlumnos.includes('tbodyRef') && !paginaAlumnos.includes('scrollIntoView'),
+    'ya no se monta la ficha debajo de la fila ni se scrollea a ella');
+ok(!/alumnos\s*\.\s*filter\(/.test(paginaAlumnos),
+    'la lista NO se filtra al abrir la ficha');
+ok(paginaAlumnos.includes('data-testid="tabla-alumnos"') && paginaAlumnos.includes('min-w-[860px]'),
+    'la tabla conserva contenedor con scroll horizontal de respaldo');
+ok(paginaAlumnos.includes('onVoucher={openVoucherModal}')
+    && paginaAlumnos.includes('onEditar={(alumno) => openModal(alumno)}')
+    && paginaAlumnos.includes('onSolicitarBaja={handleDelete}')
+    && paginaAlumnos.includes('onClose={cerrarFicha}'),
+    'la tarjeta reutiliza los MISMOS manejadores (Voucher, Editar, baja, cierre)');
+ok(!/window\.confirm\s*\(/.test(paginaAlumnos) && paginaAlumnos.includes('<ModalConfirmarBaja'),
+    'la baja pide confirmación con el modal propio (no window.confirm)');
+ok(/const navigate = useNavigate\(\)/.test(paginaAlumnos) && paginaAlumnos.includes("navigate('/admin/coaches?nuevo=1')"),
+    '"+ Nuevo Coach" tiene su `navigate` declarado (antes faltaba el hook)');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 

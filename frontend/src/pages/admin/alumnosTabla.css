@@ -1,0 +1,49 @@
+/* alumnosTabla.css — grilla del padrón de alumnos en escritorio (>=768px).
+ *
+ * POR QUÉ EXISTE: el diseño aprobado pide una tabla "cuadriculada completa gruesa,
+ * márgenes normales, letra normal": todas las celdas con borde visible de 2px en gris
+ * claro, encabezado naranja con texto oscuro en negrita, zebra sutil y fila resaltada
+ * al pasar el mouse. Va scopeado bajo `.ub-alumnos-tabla`, así que no toca ninguna otra
+ * tabla del panel (el tema no define tokens propios para el grosor/color de la grilla:
+ * se usa el gris #9a9aa6 acordado, equivalente a zinc-400 sobre fondo oscuro).
+ */
+
+.ub-alumnos-tabla table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+/* Cuadriculado completo: borde de 2px en TODAS las celdas (encabezado incluido). */
+.ub-alumnos-tabla th,
+.ub-alumnos-tabla td {
+    border: 2px solid #9a9aa6;
+    padding: 14px;
+    vertical-align: middle;
+}
+
+/* Encabezado naranja (acento de la app) con texto oscuro en negrita. */
+.ub-alumnos-tabla thead th {
+    background-color: #f97316;
+    color: #09090b;
+    font-weight: 700;
+    text-align: left;
+}
+
+/* Filas alternadas (zebra) sutiles sobre fondo oscuro. */
+.ub-alumnos-tabla tbody tr:nth-child(odd) {
+    background-color: #18181b;
+}
+
+.ub-alumnos-tabla tbody tr:nth-child(even) {
+    background-color: #202024;
+}
+
+/* Fila clicable: toda la fila abre la ficha y se resalta al pasar el mouse. */
+.ub-alumnos-tabla tbody tr {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.ub-alumnos-tabla tbody tr:hover {
+    background-color: rgba(249, 115, 22, 0.16);
+}

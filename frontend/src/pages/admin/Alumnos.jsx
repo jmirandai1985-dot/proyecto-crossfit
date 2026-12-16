@@ -2,11 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
-import { useSearchParams } from 'react-router-dom';
-// Ficha unificada del alumno (11 pestañas, buscador rápido, arriba de la tabla): es el
-// ÚNICO punto de entrada a la ficha desde el padrón. El modal `AlumnoFichaModal` quedó
-// sólo para Fidelización.
-import FichaAlumnoTabs from '../../components/FichaAlumnoTabs';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+// Ficha unificada del alumno (11 pestañas): es el ÚNICO punto de entrada a la ficha
+// desde el padrón. Se abre como TARJETA modal ENCIMA de la lista (antes se montaba
+// dentro de la fila). El modal `AlumnoFichaModal` quedó sólo para Fidelización.
+import FichaAlumnoCard from '../../components/FichaAlumnoCard';
+// Confirmación de la baja: reemplaza al `window.confirm` y va arriba de la ficha.
+import ModalConfirmarBaja from '../../components/ModalConfirmarBaja';
+// Grilla "cuadriculada" de la tabla de escritorio (bordes 2px, encabezado naranja,
+// zebra y hover). Scopeada bajo `.ub-alumnos-tabla` para no tocar otras tablas.
+import './alumnosTabla.css';
 // Vista MÓVIL del padrón (<768px): tarjetas con acordeón. La tabla de escritorio no
 // cambia; las dos vistas comparten los datos y las reglas (`utils/alumnos*`).
 import AlumnosMovil from './AlumnosMovil';
@@ -28,9 +33,9 @@ import {
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
-    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, nombrePlan,
-    paginaFueraDeRango, paginaValida, rangoMostrado, solicitudConComprobante,
-    suscripcionDeAlumno,
+    badgeEstado, estadoSolicitudPlan, fechaBajaProgramada, fechaVenceTexto,
+    nombrePlan, paginaFueraDeRango, paginaValida, rangoMostrado,
+    solicitudConComprobante, suscripcionDeAlumno, textoCreditos,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
 import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
@@ -47,6 +52,11 @@ const ESTADOS_PADRON = new Set(['activo', 'pendiente_activacion', 'rechazado', '
 const MSG_BAJA_OK = 'Alumno dado de baja';
 const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
 
+// Clases de las celdas de la tabla de escritorio. Los bordes de 2px, el fondo naranja
+// del encabezado, la zebra y el hover viven en `alumnosTabla.css` (scope `.ub-alumnos-tabla`).
+const TH = 'px-3.5 py-3.5 text-left text-sm font-bold';
+const TD = 'px-3.5 py-3.5 text-sm text-zinc-200';
+
 // Pestañas superiores de la pantalla. La baja de un alumno NO tiene pestaña propia:
 // se hace desde "Alumnos" → Dar de baja. (La pestaña "Dar de baja alumno" era un
 // placeholder vacío y se retiró.)
@@ -62,6 +72,9 @@ const PESTANAS = PESTANAS_TODAS.filter(
 
 const Alumnos = () => {
     const { tenant_id, usuario_id } = useAuth();
+    // "+ Nuevo Coach" navega al alta de coaches. (`navigate` no estaba declarado en este
+    // archivo, aunque el botón ya lo usaba: se agrega el hook del router.)
+    const navigate = useNavigate();
     // Refresco manual del padrón cuando la respuesta de la baja es dudosa (error).
     const qc = useQueryClient();
     const [searchTerm, setSearchTerm] = useState('');
@@ -89,10 +102,13 @@ const Alumnos = () => {
     // Error de descarga del comprobante (blob autenticado): se muestra junto al archivo.
     const [avisoComprobante, setAvisoComprobante] = useState('');
     const [editingAlumno, setEditingAlumno] = useState(null);
-    // Ficha unificada inline en la tabla: el id del alumno cuya ficha está abierta
-    // (null = ninguna). La abren el nombre de la fila, "Ver ficha", "Ver historial"
-    // y el deep-link `?alumno_id=`.
+    // Ficha unificada como TARJETA modal: el id del alumno cuya ficha está abierta
+    // (null = ninguna). La abren el nombre de la fila (o toda la fila) y el deep-link
+    // `?alumno_id=`. La lista de abajo NO se filtra.
     const [alumnoConsultaId, setAlumnoConsultaId] = useState(null);
+    // Confirmación de la baja (reemplaza al window.confirm): el alumno que espera la
+    // confirmación en el modal rojo. La ficha que lo pidió sigue abierta detrás.
+    const [bajaPendiente, setBajaPendiente] = useState(null);
     const [searchParams, setSearchParams] = useSearchParams();
     // Filtro por estado que llega desde el Dashboard. Se valida: un valor
     // desconocido en la URL no se manda al backend (allí no filtra nada).
@@ -177,31 +193,24 @@ const Alumnos = () => {
     const aprobarSolicitud = useAprobarSolicitud();
     const rechazarSolicitud = useRechazarSolicitud();
 
-    // Ref del <tbody> de la tabla: sirve para scrollear hasta la FILA del alumno cuya
-    // ficha se abre (deep-link `?alumno_id=` o "Ver ficha"/nombre de la fila).
-    const tbodyRef = useRef(null);
+    // Foco de la ficha: al cerrarla vuelve al botón del NOMBRE del alumno en la fila
+    // (no se pierde la posición de la lista). `nombreRefs` guarda esos botones por id.
+    const focoFichaRef = useRef(null);
+    const nombreRefs = useRef(new Map());
 
     // ?alumno_id=<id>: deep-link desde Notificaciones -> abre la ficha unificada de ESE
-    // alumno (la misma que abre "Ver ficha"). Al abrir se limpia el param para que un
-    // cambio de filtro no la vuelva a abrir. El scroll hasta la fila lo hace el efecto
-    // de abajo, una vez que `alumnos` trae al alumno.
+    // alumno como tarjeta modal (es la misma que abre el nombre de la fila). Al abrir se
+    // limpia el param para que un cambio de filtro no la vuelva a abrir.
     useEffect(() => {
         const id = Number(searchParams.get('alumno_id'));
         if (Number.isFinite(id) && id > 0) {
+            focoFichaRef.current = null;
             setAlumnoConsultaId(id);
             const next = new URLSearchParams(searchParams);
             next.delete('alumno_id');
             setSearchParams(next, { replace: true });
         }
     }, [searchParams, setSearchParams]);
-
-    // Al abrir una ficha (deep-link o clic), scrollea hasta la FILA de ese alumno si ya
-    // está en la página actual; si no está cargada, no hay a dónde scrollear todavía.
-    useEffect(() => {
-        if (!alumnoConsultaId) return;
-        const fila = tbodyRef.current?.querySelector(`[data-alumno-id="${alumnoConsultaId}"]`);
-        fila?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, [alumnoConsultaId, alumnos]);
 
     const [formData, setFormData] = useState({
         nombre: '',
@@ -247,6 +256,19 @@ const Alumnos = () => {
         if (!v) return '—';
         // Fecha del calendario CHILENO (no la del navegador).
         return fmtFechaChile(v) || v;
+    };
+
+    // Abre la ficha como TARJETA modal encima de la lista (no filtra ni reduce la tabla).
+    // Guarda el botón del nombre para devolverle el foco al cerrar.
+    const abrirFicha = (alumno) => {
+        if (!alumno) return;
+        const id = typeof alumno === 'object' ? alumno.id : alumno;
+        focoFichaRef.current = nombreRefs.current.get(id) || null;
+        setAlumnoConsultaId(id);
+    };
+
+    const cerrarFicha = () => {
+        setAlumnoConsultaId(null);
     };
 
     const openModal = (alumno = null, rolFijo = 'alumno') => {
@@ -372,8 +394,18 @@ const Alumnos = () => {
     );
 
     // La baja es LÓGICA: no borra filas; retira el acceso y conserva el historial.
-    const handleDelete = async (alumno) => {
-        if (!window.confirm(`¿Dar de baja a ${alumno.nombre}? Perderá el acceso. Su historial se conserva.`)) return;
+    // Pide confirmación en un modal PROPIO (antes window.confirm), con el nombre del
+    // alumno: el botón "Dar de baja" (ficha) y el de la tarjeta móvil sólo abren el modal.
+    const handleDelete = (alumno) => {
+        if (!alumno) return;
+        setBajaPendiente(alumno);
+    };
+
+    // Baja confirmada: misma mutación que antes (`useDesactivarUsuario`, invalida
+    // `['usuarios']`). Después de la baja se cierra la ficha y queda el mensaje en la lista.
+    const confirmarBaja = async () => {
+        const alumno = bajaPendiente;
+        if (!alumno) return;
         setMensajeBaja('');
         try {
             // La baja invalida `['usuarios']`: el servidor vuelve a mandar el padrón y con
@@ -389,6 +421,9 @@ const Alumnos = () => {
             // el padrón para que la lista diga la verdad.
             setMensajeBaja(MSG_BAJA_DUDOSA);
             qc.invalidateQueries({ queryKey: ['usuarios'] });
+        } finally {
+            setBajaPendiente(null);
+            setAlumnoConsultaId(null);
         }
     };
 
@@ -539,156 +574,110 @@ const Alumnos = () => {
                     </div>
 
                     {/* Vista MÓVIL (<768px): el padrón como TARJETAS con acordeón.
-                        Reemplaza a la tabla en el teléfono; en >=768px no se muestra
-                        (regla de oro: el escritorio no cambia). Los modales y los
-                        manejadores NO se duplican: son los mismos de abajo y acá sólo
-                        se avisa por callback. */}
+                        Reemplaza a la tabla en el teléfono; en >=768px no se muestra.
+                        Los modales y los manejadores NO se duplican: son los mismos de
+                        abajo y acá sólo se avisa por callback. La ficha (también desde
+                        acá) abre como tarjeta modal de pantalla completa. */}
                     <div data-testid="padron-movil" className="md:hidden">
                         <AlumnosMovil
                             alumnos={alumnos}
                             suscripciones={suscripciones}
                             planes={planes}
                             onVoucher={openVoucherModal}
-                            onVerFicha={(alumno) => setAlumnoConsultaId(alumno.id)}
+                            onVerFicha={(alumno) => abrirFicha(alumno)}
                             onEditar={(alumno) => openModal(alumno)}
                             onEliminar={handleDelete}
                             puedeDarDeBaja={puedeDarDeBaja}
                         />
-                        {alumnoConsultaId && (
-                            <div className="mt-4 rounded-xl border border-zinc-800 bg-zinc-900">
-                                <FichaAlumnoTabs alumnoId={alumnoConsultaId} />
-                            </div>
-                        )}
                     </div>
 
-                    {/* Escritorio: el deep-link `?alumno_id=` puede apuntar a un alumno que
-                        NO está en la página/filtro actual (Fidelización y Convertidos
-                        traen alumnos de todo el padrón). Sin este bloque la ficha no se
-                        vería: en >=768px se monta DENTRO de la fila del alumno. En móvil
-                        ya la pinta el bloque de arriba, así que acá es sólo escritorio. */}
-                    {!cargandoAlumnos && alumnoConsultaId
-                        && !alumnos.some((a) => a.id === alumnoConsultaId) && (
-                        <div className="hidden md:block mb-4 rounded-xl border border-zinc-800 bg-zinc-900">
-                            <FichaAlumnoTabs alumnoId={alumnoConsultaId} />
-                        </div>
-                    )}
-
-                    {/* Vista de ESCRITORIO (>=768px): la tabla con la ficha del alumno inline. */}
-                    <div className="overflow-x-auto hidden md:block">
-                        <table className="w-full">
-                            <thead className="bg-blue-900 text-white">
+                    {/* Vista de ESCRITORIO (>=768px): grilla cuadriculada (alumnosTabla.css).
+                        La ficha ya NO se monta dentro de la fila: abre como tarjeta modal. */}
+                    <div className="ub-alumnos-tabla overflow-x-auto hidden md:block">
+                        <table className="w-full min-w-[860px] border-collapse" data-testid="tabla-alumnos">
+                            <thead>
                                 <tr>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Nombre</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Correo</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Teléfono</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Estado</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Fecha Registro</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Plan Activo</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Créditos</th>
-                                    <th className="px-6 py-3 text-left text-sm font-medium">Acciones</th>
+                                    <th className={TH}>Nombre</th>
+                                    <th className={TH}>Correo</th>
+                                    <th className={TH}>Teléfono</th>
+                                    <th className={TH}>Estado</th>
+                                    <th className={TH}>Registro</th>
+                                    <th className={TH}>Plan activo</th>
+                                    <th className={TH}>Vence</th>
+                                    <th className={TH}>Créditos</th>
                                 </tr>
                             </thead>
-                            <tbody ref={tbodyRef} className="divide-y divide-zinc-800">
+                            <tbody>
                                 {alumnos.length > 0 ? (
-                                    alumnos.map((alumno, index) => (
-                                        <React.Fragment key={alumno.id}>
-                                        <tr data-alumno-id={alumno.id} className={index % 2 === 0 ? 'bg-zinc-900' : 'bg-zinc-800/50'}>
-                                            <td className="px-6 py-4 text-sm font-medium">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setAlumnoConsultaId(alumnoConsultaId === alumno.id ? null : alumno.id)}
-                                                    className="text-left text-zinc-100 hover:text-orange-400 underline-offset-2 hover:underline font-medium"
-                                                >
-                                                    {alumno.nombre}
-                                                </button>
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-zinc-400">{alumno.correo}</td>
-                                            <td className="px-6 py-4 text-sm text-zinc-400">{alumno.telefono}</td>
-                                            <td className="px-6 py-4 text-sm">
-                                                <span className={`px-3 py-1 rounded-full text-xs font-medium ${badgeEstado(alumno).clase}`}>
-                                                    {badgeEstado(alumno).texto}
-                                                </span>
-                                                {fechaBajaProgramada(alumno) && (
-                                                    <span
-                                                        className="ml-2 text-xs text-zinc-400"
-                                                        data-testid={`baja-programada-${alumno.id}`}
-                                                        title="Último día pagado: conserva el acceso hasta esa fecha"
-                                                    >
-                                                        {fechaBajaProgramada(alumno)}
-                                                    </span>
-                                                )}
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-zinc-400">{fmtFecha(alumno.created_at)}</td>
-                                            <td className="px-6 py-4 text-sm text-zinc-400">
-                                                {(() => {
-                                                    const sus = getSuscripcionAlumno(alumno.id);
-                                                    if (!sus) return <span className="text-zinc-500">Sin plan</span>;
-                                                    // El nombre del plan lo resuelve `nombrePlan` (utils/alumnos), igual que la vista móvil.
-                                                    return <span className="px-2 py-1 bg-blue-500/20 text-blue-300 rounded-full text-xs font-medium">{nombrePlan(planes, sus.plan_id)}</span>;
-                                                })()}
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-zinc-400">
-                                                {(() => {
-                                                    const sus = getSuscripcionAlumno(alumno.id);
-                                                    if (!sus) return <span className="text-zinc-500">—</span>;
-                                                    if (sus.creditos_disponibles === null) return <span className="font-bold text-orange-500">∞</span>;
-                                                    return <span className="font-bold text-zinc-100">{sus.creditos_disponibles}</span>;
-                                                })()}
-                                            </td>
-                                            <td className="px-6 py-4 text-sm space-x-2">
-                                                <button
-                                                    onClick={() => openVoucherModal(alumno)}
-                                                    className="px-3 py-1 text-purple-600 hover:bg-purple-50 rounded transition-colors text-xs font-medium"
-                                                >
-                                                    Voucher
-                                                </button>
-                                                <button
-                                                    onClick={() => setAlumnoConsultaId(alumnoConsultaId === alumno.id ? null : alumno.id)}
-                                                    data-testid={`btn-ver-ficha-${alumno.id}`}
-                                                    className="px-3 py-1 text-emerald-400 hover:bg-zinc-800 rounded transition-colors text-xs font-medium"
-                                                >
-                                                    Ver ficha
-                                                </button>
-                                                {/* Historial del alumno: abre la MISMA ficha unificada de
-                                                    "Ver ficha" (que ya trae todas las pestañas del
-                                                    historial, incluida Bazar). La pantalla aparte
-                                                    `/admin/alumnos/:id/historial` se eliminó: era un
-                                                    subconjunto de esta ficha. */}
-                                                <button
-                                                    onClick={() => setAlumnoConsultaId(alumno.id)}
-                                                    data-testid={`btn-ver-historial-${alumno.id}`}
-                                                    className="px-3 py-1 text-sky-400 hover:bg-zinc-800 rounded transition-colors text-xs font-medium"
-                                                >
-                                                    Ver historial
-                                                </button>
-                                                <button
-                                                    onClick={() => openModal(alumno)}
-                                                    className="px-3 py-1 text-blue-400 hover:bg-zinc-800 rounded transition-colors text-xs font-medium"
-                                                >
-                                                    Editar
-                                                </button>
-                                                {puedeDarDeBaja(alumno) && (
+                                    alumnos.map((alumno) => {
+                                        const sus = getSuscripcionAlumno(alumno.id);
+                                        const estado = badgeEstado(alumno);
+                                        return (
+                                            <tr
+                                                key={alumno.id}
+                                                data-alumno-id={alumno.id}
+                                                onClick={() => abrirFicha(alumno)}
+                                            >
+                                                <td className={TD}>
+                                                    {/* El nombre es un botón (Enter lo abre) y toda la fila
+                                                        también abre la ficha; al cerrar vuelve el foco acá. */}
                                                     <button
-                                                        onClick={() => handleDelete(alumno)}
-                                                        aria-label={`Dar de baja a ${alumno.nombre}`}
-                                                        className="px-3 py-1 text-red-600 hover:bg-red-50 rounded transition-colors text-xs font-medium"
+                                                        type="button"
+                                                        ref={(el) => {
+                                                            if (el) nombreRefs.current.set(alumno.id, el);
+                                                            else nombreRefs.current.delete(alumno.id);
+                                                        }}
+                                                        onClick={(e) => { e.stopPropagation(); abrirFicha(alumno); }}
+                                                        data-testid={`btn-ver-ficha-${alumno.id}`}
+                                                        className="text-left font-bold text-base text-orange-400 hover:text-orange-300 underline underline-offset-2 cursor-pointer break-words whitespace-normal rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
                                                     >
-                                                        Dar de baja
+                                                        {alumno.nombre}
                                                     </button>
-                                                )}
-                                            </td>
-                                        </tr>
-                                        {alumnoConsultaId === alumno.id && (
-                                            <tr>
-                                                <td colSpan="8" className="p-0">
-                                                    <div className="bg-zinc-950 border-t-2 border-orange-500/40 p-5">
-                                                        <FichaAlumnoTabs alumnoId={alumnoConsultaId} />
-                                                    </div>
+                                                </td>
+                                                <td className={`${TD} text-zinc-300`}>
+                                                    {/* Correo truncado con "..." y `title` con el correo completo. */}
+                                                    <span title={alumno.correo} className="block max-w-[220px] truncate">
+                                                        {alumno.correo}
+                                                    </span>
+                                                </td>
+                                                <td className={`${TD} text-zinc-300`}>{alumno.telefono}</td>
+                                                <td className={TD}>
+                                                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border border-current ${estado.clase}`}>
+                                                        {estado.texto}
+                                                    </span>
+                                                    {fechaBajaProgramada(alumno) && (
+                                                        <span
+                                                            className="block mt-1 text-xs text-zinc-400"
+                                                            data-testid={`baja-programada-${alumno.id}`}
+                                                            title="Último día pagado: conserva el acceso hasta esa fecha"
+                                                        >
+                                                            {fechaBajaProgramada(alumno)}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className={`${TD} text-zinc-300`}>{fmtFecha(alumno.created_at)}</td>
+                                                <td className={TD}>
+                                                    {sus ? (
+                                                        <span className="inline-flex items-center px-2.5 py-0.5 bg-blue-500/20 text-blue-300 border border-blue-400/50 rounded-full text-xs font-medium">
+                                                            {nombrePlan(planes, sus.plan_id)}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-zinc-500">Sin plan</span>
+                                                    )}
+                                                </td>
+                                                {/* Vence: fecha de expiración de la suscripción de la fila
+                                                    (la misma de "Plan activo"/"Créditos"), DD-MM-AAAA en día
+                                                    de Chile; "-" si no tiene plan. Se deriva de
+                                                    `useSuscripcionesActivas` (ya trae fecha_expiracion). */}
+                                                <td className={`${TD} text-zinc-200 whitespace-nowrap`} data-testid={`vence-${alumno.id}`}>
+                                                    {fechaVenceTexto(sus?.fecha_expiracion)}
+                                                </td>
+                                                <td className={`${TD} font-bold text-zinc-100`} data-testid={`creditos-${alumno.id}`}>
+                                                    {textoCreditos(sus, planes)}
                                                 </td>
                                             </tr>
-                                        )}
-                                        </React.Fragment>
-                                    ))
+                                        );
+                                    })
                                 ) : (
                                     <tr>
                                         <td colSpan="8" className="px-6 py-8 text-center text-zinc-400">
@@ -744,6 +733,37 @@ const Alumnos = () => {
                     En standby (COBRO_RECURRENTE_ACTIVO=false) no se monta. */}
                 {COBRO_RECURRENTE_ACTIVO && pestana === 'recurrente' && (
                     <PagoRecurrentePanel habilitado />
+                )}
+
+                {/* Ficha unificada del alumno como TARJETA modal: se abre desde el nombre
+                    (o toda la fila) y desde el deep-link `?alumno_id=`. La lista de abajo
+                    NO se filtra ni se mueve, y al cerrar el foco vuelve al nombre de la
+                    fila. Las acciones de la cabecera reutilizan los MISMOS manejadores
+                    (Voucher -> modal de comprobante; Historial -> misma ficha; Editar ->
+                    formulario; Dar de baja -> confirmación). */}
+                {alumnoConsultaId && (
+                    <FichaAlumnoCard
+                        alumnoId={alumnoConsultaId}
+                        nombre={alumnos.find((a) => a.id === alumnoConsultaId)?.nombre}
+                        onClose={cerrarFicha}
+                        onVoucher={openVoucherModal}
+                        onHistorial={(alumno) => abrirFicha(alumno)}
+                        onEditar={(alumno) => openModal(alumno)}
+                        onSolicitarBaja={handleDelete}
+                        puedeDarDeBaja={puedeDarDeBaja}
+                        devolverFocoA={focoFichaRef}
+                    />
+                )}
+
+                {/* Confirmación de la baja: va por ENCIMA de la ficha (capa `confirmacion`)
+                    y usa la misma mutación de siempre (`useDesactivarUsuario`). */}
+                {bajaPendiente && (
+                    <ModalConfirmarBaja
+                        alumno={bajaPendiente}
+                        enviando={desactivarUsuario.isPending}
+                        onConfirmar={confirmarBaja}
+                        onCancelar={() => setBajaPendiente(null)}
+                    />
                 )}
 
                 {showModal && (

@@ -3,6 +3,7 @@
 //
 // `src/utils/fichaAlumno.js` decide si una suscripción del historial está VIGENTE
 // hoy (estado activo + hoy dentro de [fecha_inicio, fecha_expiracion], en Chile).
+import { readFileSync } from 'node:fs';
 import { esSuscripcionVigente } from '../src/utils/fichaAlumno.js';
 
 let fallos = 0;
@@ -33,6 +34,104 @@ eq(esSuscripcionVigente(s('activo', '2026-06-01T12:00:00Z', null), HOY), true,
 eq(esSuscripcionVigente(s('ACTIVO', '2026-06-01T12:00:00Z', '2026-07-01T12:00:00Z'), HOY), true,
     'estado en mayúsculas se normaliza');
 eq(esSuscripcionVigente(null, HOY), false, 'suscripción nula → no vigente');
+
+// ── Rediseño: la ficha abre como TARJETA modal y concentra las acciones ──────────
+const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
+const cardSrc = leer('../src/components/FichaAlumnoCard.jsx');
+const modalSrc = leer('../src/components/ModalBase.jsx');
+const confirmarSrc = leer('../src/components/ModalConfirmarBaja.jsx');
+const capasSrc = leer('../src/utils/capas.js');
+const tablaCss = leer('../src/pages/admin/alumnosTabla.css');
+const ok = (cond, msg) => eq(Boolean(cond), true, msg);
+
+console.log('\n== Tarjeta modal: cierre con X, Escape y clic en el fondo ==');
+ok(cardSrc.includes('<ModalBase') && cardSrc.includes('CLASES_CAPA.fichaAlumno'),
+    'FichaAlumnoCard usa el modal base compartido en la capa de la ficha');
+ok(cardSrc.includes('md:max-w-[900px]') && cardSrc.includes('md:max-h-[90vh]'),
+    'escritorio: ancho máximo ~900px y alto máximo 90vh');
+ok(cardSrc.includes('h-[100dvh]') && cardSrc.includes('md:h-auto'),
+    'celular: la tarjeta ocupa toda la pantalla (100dvh)');
+ok(cardSrc.includes('testId="ficha-alumno-tarjeta"')
+    && modalSrc.includes('data-testid={testId}'),
+    'la tarjeta tiene testid propio (ModalBase lo pinta como data-testid)');
+ok(cardSrc.includes('<FichaAlumnoTabs') && cardSrc.includes('alumnoId={alumnoId}'),
+    'la tarjeta reutiliza las MISMAS pestañas y lógica (FichaAlumnoTabs)');
+ok(modalSrc.includes('role="dialog"') && modalSrc.includes('aria-modal="true"')
+    && modalSrc.includes('aria-labelledby={labelledBy}'),
+    'ModalBase declara rol/atributos ARIA de diálogo');
+ok(/e\.key !== 'Escape'/.test(modalSrc), 'ModalBase cierra con la tecla Escape');
+ok(modalSrc.includes('e.target !== e.currentTarget'), 'ModalBase cierra con clic en el fondo');
+ok(modalSrc.includes("document.body.style.overflow = 'hidden'")
+    && modalSrc.includes('document.body.style.overflow = previo'),
+    'ModalBase bloquea el scroll del fondo y lo restaura al cerrar');
+ok(modalSrc.includes('destino?.focus?.({ preventScroll: true })'),
+    'ModalBase enfoca dentro de la tarjeta al abrir');
+ok(modalSrc.includes('volver.focus({ preventScroll: true })'),
+    'ModalBase devuelve el foco al elemento original al cerrar');
+ok(modalSrc.includes('devolverFocoA'), 'ModalBase acepta el elemento que recupera el foco');
+ok(modalSrc.includes('pilaAbiertos'), 'ModalBase apila modales (Escape sólo cierra el superior)');
+
+console.log('\n== Cabecera de la ficha: Voucher, Historial y Editar ==');
+ok(fichaSrc.includes('id="ficha-alumno-titulo"'), 'la cabecera tiene el título referenciado por aria-labelledby');
+ok(/data-testid="btn-voucher-ficha"[\s\S]{0,300}>\s*Voucher\s*</.test(fichaSrc),
+    'botón Voucher en la cabecera');
+ok(/data-testid="btn-historial-ficha"[\s\S]{0,300}>\s*Historial\s*</.test(fichaSrc),
+    'botón Historial en la cabecera');
+ok(/data-testid="btn-editar-ficha"[\s\S]{0,300}>\s*Editar\s*</.test(fichaSrc),
+    'botón Editar en la cabecera');
+ok(fichaSrc.includes('onClick={() => onVoucher(data)}')
+    && fichaSrc.includes('onClick={() => onHistorial(data)}')
+    && fichaSrc.includes('onClick={() => onEditar(data)}'),
+    'los botones reutilizan los callbacks de Alumnos.jsx (misma lógica)');
+ok(fichaSrc.includes('data-testid="ficha-cerrar"') && fichaSrc.includes('aria-label="Cerrar ficha"'),
+    'la cabecera tiene el botón X de cierre');
+ok(fichaSrc.includes('data-testid="ficha-volver-lista"') && fichaSrc.includes('md:hidden mb-3'),
+    'en celular hay botón claro "Volver a la lista"');
+ok(fichaSrc.includes('max-md:overflow-x-auto') && fichaSrc.includes('max-md:flex-nowrap'),
+    'las pestañas se desplazan horizontalmente en celular');
+
+console.log('\n== "Dar de baja" al final de Suspensión, con confirmación ==');
+ok(fichaSrc.includes('data-testid="zona-dar-baja"')
+    && fichaSrc.includes('Dar de baja al alumno'),
+    'la zona "Dar de baja al alumno" existe en la ficha');
+ok(fichaSrc.includes('border-red-500/60') && fichaSrc.includes('bg-red-600'),
+    'la zona tiene borde rojo y el botón es rojo');
+ok(fichaSrc.includes('onClick={() => onSolicitarBaja(data)}')
+    && fichaSrc.includes('data-testid="btn-dar-baja-ficha"'),
+    'el botón llama al manejador de baja de la pantalla (no reimplementa la baja)');
+ok(fichaSrc.includes('(!puedeDarDeBaja || puedeDarDeBaja(data))'),
+    'se conserva la regla: ni el propio admin ni un administrador se dan de baja');
+const posPanel = fichaSrc.indexOf('<SuspensionSaludPanel usuarioId={alumnoId} />');
+const posBaja = fichaSrc.indexOf('data-testid="zona-dar-baja"');
+ok(posPanel >= 0 && posBaja > posPanel,
+    'la zona de baja está DENTRO de la pestaña Suspensión (después del panel de salud)');
+ok(confirmarSrc.includes('<ModalBase') && confirmarSrc.includes('CLASES_CAPA.confirmacion'),
+    'la confirmación de baja es un modal en la capa superior a la ficha');
+ok(confirmarSrc.includes('alumno.nombre') && confirmarSrc.includes('¿Dar de baja a'),
+    'el modal de confirmación muestra el NOMBRE del alumno');
+ok(confirmarSrc.includes('data-testid="confirmar-baja"')
+    && confirmarSrc.includes('data-testid="cancelar-baja"'),
+    'el modal ofrece confirmar y cancelar');
+ok(confirmarSrc.includes('bloquearCierre={enviando}'),
+    'no se cierra mientras la baja está en vuelo');
+
+console.log('\n== Capas y grilla cuadriculada ==');
+ok(capasSrc.includes("fichaAlumno: 'z-[45]'") && capasSrc.includes("confirmacion: 'z-[70]'"),
+    'las capas de la ficha y de la confirmación son literales y están declaradas');
+const { ORDEN_CAPAS } = await import('../src/utils/capas.js');
+ok(ORDEN_CAPAS.fichaAlumno < ORDEN_CAPAS.notificaciones
+    && ORDEN_CAPAS.notificaciones < ORDEN_CAPAS.modalAviso
+    && ORDEN_CAPAS.modalAviso < ORDEN_CAPAS.confirmacion,
+    'orden de capas: ficha < campana/modal de aviso < confirmación de baja');
+ok(tablaCss.includes('border: 2px solid #9a9aa6'), 'todas las celdas tienen borde visible de 2px (#9a9aa6)');
+ok(tablaCss.includes('padding: 14px'), 'padding de celda de 14px');
+ok(tablaCss.includes('background-color: #f97316') && tablaCss.includes('color: #09090b')
+    && tablaCss.includes('font-weight: 700'),
+    'encabezado naranja con texto oscuro en negrita');
+ok(tablaCss.includes('nth-child(odd)') && tablaCss.includes('nth-child(even)'),
+    'filas alternadas (zebra)');
+ok(tablaCss.includes('tbody tr:hover'), 'la fila se resalta al pasar el mouse');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);

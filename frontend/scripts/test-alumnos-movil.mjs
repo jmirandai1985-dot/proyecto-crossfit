@@ -164,12 +164,13 @@ ok(pagina.includes('md:hidden'), 'las tarjetas sólo se montan <768px (md:hidden
 ok(pagina.includes('hidden md:block'), 'la tabla de escritorio sigue oculta en móvil (hidden md:block)');
 ok(pagina.includes('data-testid="padron-movil"'), 'el bloque móvil del padrón está identificado');
 ok(pagina.includes('<AlumnosMovil'), 'la pantalla monta el componente de tarjetas');
-ok((pagina.match(/<th className="px-6 py-3 text-left text-sm font-medium">/g) || []).length === 8,
+ok((pagina.match(/<th className=\{TH\}>/g) || []).length === 8,
     'la tabla de escritorio conserva sus 8 columnas');
 ok(pagina.includes('overflow-x-auto'), 'la tabla de escritorio sigue con su contenedor de scroll');
 ok(pagina.includes('onVoucher={openVoucherModal}') && pagina.includes('onEliminar={handleDelete}'),
     'el móvil usa los MISMOS manejadores de la tabla (no hay segunda copia)');
-ok((pagina.match(/window.confirm/g) || []).length === 1, 'la confirmación de baja no se duplicó');
+ok(!/window\.confirm\s*\(/.test(pagina), 'la confirmación de baja ya no usa window.confirm');
+ok(pagina.includes('<ModalConfirmarBaja'), 'la confirmación de baja usa el modal propio');
 for (const testid of ['rango-alumnos', 'por-pagina', 'pagina-anterior', 'pagina-siguiente']) {
     ok(pagina.includes(testid), `el pie del padrón sigue igual (${testid})`);
 }

@@ -525,7 +525,18 @@ const CargarPlanPanel = (props) => {
  * secciones están acá, más Datos/Planes/Referidos/Suspensión y la gestión del box). Por
  * eso ya no hay botón "Ver historial completo": no había a dónde ir.
  */
-const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
+const BOTON_CABECERA = 'px-3 py-1.5 rounded-lg border border-zinc-600 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors';
+
+const FichaAlumnoTabs = ({
+    alumnoId,
+    nombre,
+    onCerrar,
+    onVoucher,
+    onHistorial,
+    onEditar,
+    onSolicitarBaja,
+    puedeDarDeBaja,
+}) => {
     const [tab, setTab] = useState('resumen');
     const [pagina, setPagina] = useState(1);
     const [data, setData] = useState(null);
@@ -659,18 +670,84 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
     if (!alumnoId) return null;
 
     const estadoBadge = data ? etiquetaEstado(data) : null;
+    const nombreAlumno = data?.nombre || nombre || 'Ficha del alumno';
+    const correoAlumno = data?.correo || '';
 
     return (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900 shadow overflow-hidden shrink-0">
-            <div className="px-5 py-4 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                    <h3 className="font-bold text-zinc-100 truncate">{data?.nombre || nombre || 'Ficha del alumno'}</h3>
-                    <p className="text-sm text-zinc-400 truncate">{data?.correo || ''}</p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                    {estadoBadge && (
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${estadoBadge.clase}`}>{estadoBadge.texto}</span>
-                    )}
+        <div className="flex flex-col flex-1 min-h-0 bg-zinc-900" data-testid="ficha-alumno-contenido">
+            <div className="px-5 py-4 border-b border-zinc-800 shrink-0">
+                {/* En celular la tarjeta ocupa toda la pantalla: este botón es la vuelta clara
+                    a la lista (además de la X, Escape y el clic en el fondo). */}
+                {onCerrar && (
+                    <button
+                        type="button"
+                        onClick={onCerrar}
+                        data-testid="ficha-volver-lista"
+                        className="md:hidden mb-3 inline-flex items-center gap-1 rounded-lg border border-zinc-600 px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                        ← Volver a la lista
+                    </button>
+                )}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h2 id="ficha-alumno-titulo" className="text-xl md:text-2xl font-bold text-zinc-100 break-words">
+                                {nombreAlumno}
+                            </h2>
+                            {estadoBadge && (
+                                <span className={`px-3 py-1 rounded-full text-xs font-bold border border-current ${estadoBadge.clase}`}>
+                                    {estadoBadge.texto}
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-sm text-zinc-400 break-words">{correoAlumno}</p>
+                    </div>
+                    {/* Acciones de la fila que salieron de la columna "Acciones": Voucher,
+                        Historial y Editar. Los manejadores son los MISMOS de Alumnos.jsx
+                        (abren su modal/ruta de siempre); la baja quedó al final de Suspensión. */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {data && onVoucher && (
+                            <button
+                                type="button"
+                                onClick={() => onVoucher(data)}
+                                data-testid="btn-voucher-ficha"
+                                className={BOTON_CABECERA}
+                            >
+                                Voucher
+                            </button>
+                        )}
+                        {data && onHistorial && (
+                            <button
+                                type="button"
+                                onClick={() => onHistorial(data)}
+                                data-testid="btn-historial-ficha"
+                                className={BOTON_CABECERA}
+                            >
+                                Historial
+                            </button>
+                        )}
+                        {data && onEditar && (
+                            <button
+                                type="button"
+                                onClick={() => onEditar(data)}
+                                data-testid="btn-editar-ficha"
+                                className={BOTON_CABECERA}
+                            >
+                                Editar
+                            </button>
+                        )}
+                        {onCerrar && (
+                            <button
+                                type="button"
+                                onClick={onCerrar}
+                                aria-label="Cerrar ficha"
+                                data-testid="ficha-cerrar"
+                                className="px-3 py-1.5 rounded-lg border border-zinc-600 text-zinc-300 text-lg leading-none hover:bg-zinc-800 hover:text-white"
+                            >
+                                ×
+                            </button>
+                        )}
+                    </div>
                 </div>
             </div>
 
@@ -681,7 +758,7 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                 </div>
             )}
 
-            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 max-md:flex max-md:flex-nowrap max-md:gap-1 max-md:overflow-x-auto max-md:snap-x" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
+            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-nowrap max-md:gap-1 max-md:overflow-x-auto max-md:snap-x" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
                 {tabsVisibles.map((t) => (
                     <button
                         key={t.key}
@@ -694,7 +771,7 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                 ))}
             </div>
 
-            <div className="p-5">
+            <div className="p-5 overflow-y-auto flex-1 min-h-0">
                 {loading ? (
                     <div className="flex justify-center py-10">
                         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500" />
@@ -886,6 +963,31 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
 
                         {/* Panel de salud (crea/cancela el admin) */}
                         <SuspensionSaludPanel usuarioId={alumnoId} />
+
+                        {/* Dar de baja: salió de la columna "Acciones" de la tabla y vive al
+                            final de la pestaña Suspensión, en una zona separada con borde
+                            rojo. La confirmación y la baja REAL las sigue resolviendo
+                            Alumnos.jsx (`onSolicitarBaja`). Se conserva la regla de siempre:
+                            ni el propio admin ni otro administrador se dan de baja desde acá. */}
+                        {data && onSolicitarBaja && (!puedeDarDeBaja || puedeDarDeBaja(data)) && (
+                            <div
+                                className="rounded-lg border-2 border-red-500/60 bg-red-500/5 p-4"
+                                data-testid="zona-dar-baja"
+                            >
+                                <p className="text-base font-bold text-red-300">Dar de baja al alumno</p>
+                                <p className="mt-1 text-sm text-zinc-300">
+                                    El alumno perderá el acceso al box. Su historial se conserva.
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => onSolicitarBaja(data)}
+                                    data-testid="btn-dar-baja-ficha"
+                                    className="mt-3 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors"
+                                >
+                                    Dar de baja
+                                </button>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>

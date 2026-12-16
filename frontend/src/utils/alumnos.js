@@ -56,6 +56,56 @@ export const nombrePlan = (planes = [], planId) => {
 };
 
 /**
+ * Fecha de vencimiento de la columna "Vence" del padrón: `DD-MM-AAAA` del día
+ * de CHILE, o `-` cuando la fila no tiene plan/fecha. Las fechas "solas"
+ * (`YYYY-MM-DD`) se anclan a mediodía UTC para que la zona horaria no las corra
+ * un día (misma regla que `fmtFechaChile`).
+ */
+export const fechaVenceTexto = (fechaExpiracion) => {
+    if (!fechaExpiracion) return '-';
+    let d;
+    if (fechaExpiracion instanceof Date) {
+        d = fechaExpiracion;
+    } else {
+        const s = String(fechaExpiracion);
+        d = s.length === 10 ? new Date(`${s}T12:00:00Z`) : new Date(fechaExpiracion);
+    }
+    if (isNaN(d.getTime())) return '-';
+    const [anio, mes, dia] = toChileFechaStr(d).split('-');
+    if (!anio || !mes || !dia) return '-';
+    return `${dia}-${mes}-${anio}`;
+};
+
+/**
+ * ¿Un plan del catálogo es ilimitado? Misma regla que el backend (`Plan`):
+ * `es_ilimitado` o `creditos` NULL. Un plan ausente no es ilimitado.
+ */
+export const planEsIlimitado = (plan) => Boolean(
+    plan && (plan.es_ilimitado === true || plan.creditos === null || plan.creditos === undefined)
+);
+
+/**
+ * ¿La suscripción de la fila pertenece a un plan ilimitado? Manda el catálogo
+ * de planes; si el plan no está en el catálogo se conserva la regla histórica
+ * del padrón (cupo NULL = ilimitado).
+ */
+export const suscripcionEsIlimitada = (suscripcion, planes = []) => {
+    if (!suscripcion) return false;
+    const plan = (planes || []).find((p) => p.id === suscripcion.plan_id);
+    if (plan) return planEsIlimitado(plan);
+    return suscripcion.creditos_disponibles === null
+        || suscripcion.creditos_disponibles === undefined;
+};
+
+/** Texto de la columna "Créditos" del padrón: "ilimitado", el número o "—". */
+export const textoCreditos = (suscripcion, planes = []) => {
+    if (!suscripcion) return '—';
+    if (suscripcionEsIlimitada(suscripcion, planes)) return 'ilimitado';
+    const cupo = suscripcion.creditos_disponibles;
+    return cupo === null || cupo === undefined ? '—' : String(cupo);
+};
+
+/**
  * Clave del estado REAL del registro: `estado` es la fuente de verdad (el flag
  * `activo` es derivado y el backend garantiza que no se desincronicen). La usa la
  * vista móvil para elegir el tinte de la tarjeta, sin volver a decidir nada.
