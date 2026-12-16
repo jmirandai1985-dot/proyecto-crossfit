@@ -1,7 +1,7 @@
 ﻿"""
 Modelo SQLAlchemy para la tabla planes
 """
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Index, text
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.sql import func
 
@@ -30,6 +30,12 @@ class Plan(Base):
     # se guarda: se recalcula con los precios vigentes de los dos planes.
     plan_referencia_id = Column(Integer, ForeignKey(
         "planes.id", ondelete="SET NULL"), nullable=True)
+    # ── Plan EXTENDIDO (trimestral / semestral / anual) ────────────────────────
+    # NULL = plan normal. 3, 6 o 12 = plan extendido: `plan_referencia_id` apunta
+    # al plan base de la grilla, `duracion_dias` = periodo_meses * 30 y `creditos`
+    # son las clases POR CICLO (las clases por mes del plan base). El precio
+    # (`precio_clp`) es el total del periodo, fijado por el admin.
+    periodo_meses = Column(Integer, nullable=True)
     # ── ¿Es una membresía COMERCIAL? ──
     # `false` = el plan se materializa como suscripción para habilitar el acceso, pero NO cuenta
     # como cliente: lo excluyen MRR, retención, cohortes, "vigentes", churn y el dataset del ML
@@ -51,6 +57,14 @@ class Plan(Base):
     # (run_setup_test_db.py) y un nombre distinto dejaría dos objetos para la misma regla.
     __table_args__ = (
         Index('planes_tenant_nombre', 'tenant_id', 'nombre', unique=True),
+        # Un solo plan extendido ACTIVO por (box, plan base, periodo). Los planes
+        # normales y los legados (periodo_meses NULL) quedan fuera del índice.
+        Index(
+            'uq_planes_extendidos_activo',
+            'tenant_id', 'plan_referencia_id', 'periodo_meses',
+            unique=True,
+            postgresql_where=text("periodo_meses IS NOT NULL AND activo"),
+        ),
     )
 
     def __repr__(self):

@@ -11,7 +11,8 @@
 #        diaria de renovaciones de Mercado Pago (01:20 CLT)
 #      + el marcado DIARIO de planes vencidos (hallazgo #14, 00:05 CLT)
 #      + el aviso DIARIO de suscripciones atascadas (punto B2, 06:30 CLT)
-#        = 17 `type: cron`.
+#      + la recarga diaria de planes extendidos (00:15 CLT)
+#        = 18 `type: cron`.
 # Todos los crons corren la MISMA imagen (`backend/Dockerfile.jobs`), que copia
 # `app/`, `shared/` y `maintenance/` completos y valida en el build que cada módulo
 # del registro `backend/maintenance/jobs.py` importe y exponga `main()`.
@@ -573,3 +574,30 @@ services:
       - key: DATABASE_URL
         sync: false
 
+  # ────────────────────────────────────────────────────────────────────────────
+  # 19) RECARGA DE PLANES EXTENDIDOS (trimestral / semestral / anual)
+  # ────────────────────────────────────────────────────────────────────────────
+  # Cada 30 días reinicia `creditos_disponibles` al cupo del ciclo y avanza
+  # `proxima_recarga` / `recargas_pendientes`. Idempotente y aislado por
+  # suscripción (`FOR UPDATE SKIP LOCKED`).
+  #
+  # Horario: 03:15 UTC (00:15 CLT), después de `activar-planes-prod` (03:01) y de
+  # `marcar-vencidos-prod` (03:05). Escribe en PROD con el rol de escritura de la
+  # APP (`DATABASE_URL` como secreto del servicio).
+  - type: cron
+    name: box-crossfit-recargar-planes-prod
+    runtime: docker
+    plan: starter
+    region: oregon
+    schedule: "15 3 * * *"                      # 00:15 CLT (UTC-3) — diario
+    dockerfilePath: backend/Dockerfile.jobs
+    dockerContext: backend
+    dockerCommand: python -m maintenance.recargar_planes_extendidos
+    envVars:
+      # Sin ENVIRONMENT=production, app/core/config.py cae al fail-safe de TEST
+      # (intenta cargar .env.test, que no existe en la imagen). No es un secreto.
+      - key: ENVIRONMENT
+        value: production
+      # Se pega en el dashboard de Render (Environment → Secret Files/Vars).
+      - key: DATABASE_URL
+        sync: false

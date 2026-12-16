@@ -311,6 +311,18 @@ def actualizar_plan(
 
     campos = data.model_fields_set
 
+    # Los planes extendidos (periodo_meses informado) sólo cambian de precio por
+    # su API propia (`/planes-extendidos`); el PUT genérico no puede tocarles
+    # créditos/duración/nombre ni convertirlos en otra cosa.
+    if getattr(plan, "periodo_meses", None) is not None:
+        alterados = campos - {"precio_clp", "activo", "tenant_id"}
+        if alterados:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=("Los planes extendidos sólo permiten editar el precio "
+                        "total o activarlos/desactivarlos."),
+            )
+
     if "nombre" in campos:
         nombre = (data.nombre or "").strip()
         if not nombre:

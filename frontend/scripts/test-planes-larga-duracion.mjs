@@ -35,7 +35,7 @@ const coincide = (fuente, patron, msg) => ok(patron.test(fuente), msg);
 
 const plan = (extra) => ({
     genero: null, es_comercial: true, precio_clp: 200000, activo: true,
-    duracion_dias: 180, ...extra,
+    duracion_dias: 180, periodo_meses: 6, ...extra,
 });
 const mensual = { genero: 'masculino', es_comercial: true, precio_clp: 60000, activo: true, duracion_dias: 30 };
 
@@ -47,13 +47,15 @@ eq(mesesDelPlan(45), 2, '45 días redondea a 2 meses');
 eq(mesesDelPlan(0), 1, 'duración 0/ausente = 1 mes (nunca 0)');
 eq(mesesDelPlan(null), 1, 'null = 1 mes');
 
-console.log('\n== 2. Qué es un plan de larga duración (genero NULL) ==');
-ok(esPlanLargo(plan()), 'unisex + comercial + con precio + activo -> sí');
+console.log('\n== 2. Qué es un plan extendido (periodo_meses + unisex) ==');
+ok(esPlanLargo(plan()), 'unisex + comercial + con precio + activo + periodo -> sí');
 ok(!esPlanLargo(plan({ genero: 'masculino' })), 'con género -> no (va en su tarjeta)');
 ok(!esPlanLargo(plan({ precio_clp: 0 })), 'el plan "Prueba" (gratis) -> no');
 ok(!esPlanLargo(plan({ es_comercial: false, precio_clp: 25000 })),
     'el "Pase de regreso" (no comercial) -> no');
 ok(!esPlanLargo(plan({ activo: false })), 'inactivo -> no');
+ok(!esPlanLargo(plan({ periodo_meses: null })),
+    'plan legado sin periodo_meses -> no es un extendido nuevo');
 ok(!esPlanLargo(null), 'null -> no (no explota)');
 
 console.log('\n== 3. Mensuales comparables (para el selector) ==');
@@ -86,7 +88,7 @@ eq(creditosDesdeClasesPorMes('', 180), null, 'vacío -> null (no inventa 0)');
 eq(creditosDesdeClasesPorMes('x', 180), null, 'texto inválido -> null');
 eq(creditosDesdeClasesPorMes('-5', 180), null, 'negativo -> null');
 
-console.log('\n== 6. Planes.jsx: panel de matrícula + tarjeta unisex ==');
+console.log('\n== 6. Planes.jsx: panel de matrícula + sección extendidos ==');
 coincide(planesSrc, /data-testid="panel-matricula"/, 'el panel de matrícula existe');
 coincide(planesSrc, /data-testid="toggle-matricula"/, 'toggle activa/inactiva');
 coincide(planesSrc, /data-testid="monto-matricula"/, 'input de monto editable');
@@ -94,34 +96,37 @@ coincide(planesSrc, /Activa desde el/, 'texto "Activa desde el <fecha>"');
 coincide(planesSrc, /data-testid="contador-matricula"/, 'contador de alumnos cobrados');
 coincide(planesSrc, /alumnos nuevos cobrados hasta hoy/, 'el contador se explica solo');
 coincide(planesSrc, /data-testid="guardar-matricula"/, 'botón para guardar la config');
-coincide(planesSrc, /Larga duración \(unisex\)/, 'tarjeta "Larga duración (unisex)"');
-coincide(planesSrc, /\[\.\.\.TARJETAS, TARJETA_LARGA\]\.map/,
-    'la tarjeta unisex se renderiza AL MISMO NIVEL que las 4 de siempre');
-coincide(planesSrc, /const TARJETA_LARGA = \{[\s\S]{0,400}?genero: null/,
-    'la tarjeta unisex filtra por genero NULL');
+coincide(planesSrc, /SECCION_EXTENDIDOS = \{[\s\S]{0,300}?label: 'Planes extendidos'/,
+    'sección "Planes extendidos"');
+coincide(planesSrc, /btn-crear-planes-extendidos/, 'botón "Crear planes extendidos"');
+coincide(planesSrc, /seccion-planes-extendidos/, 'la sección se renderiza en la pantalla');
+ok(!/TARJETA_LARGA/.test(planesSrc), 'se eliminó la tarjeta vieja "Larga duración"');
+ok(!/Larga duración \(unisex\)/.test(planesSrc), 'se eliminó el label viejo');
+ok(!/<option value="">Unisex \(sin género\)<\/option>/.test(planesSrc),
+    'el modal normal ya no crea planes unisex a mano');
 
-console.log('\n== 7. Planes.jsx: modal (ilimitado / clases por mes / comparación) ==');
+console.log('\n== 7. Planes.jsx: modal normal + formulario de extendidos ==');
 coincide(planesSrc, /data-testid="plan-ilimitado"/, 'toggle Ilimitado');
 coincide(planesSrc, /data-testid="plan-limitado"/, 'toggle Limitado');
-coincide(planesSrc, /data-testid="plan-clases-por-mes"/, 'campo "Clases por mes"');
+coincide(planesSrc, /data-testid="plan-clases-por-mes"/, 'campo "Clases por mes" del plan normal');
 coincide(planesSrc, /data-testid="plan-total-creditos"/, 'texto de ayuda con el total');
-coincide(planesSrc, /= \{totalCreditosMostrado\} créditos totales para los/,
-    'muestra "= N créditos totales para los D días"');
-coincide(planesSrc, /data-testid="plan-referencia"/, 'selector "Comparar ahorro contra"');
-coincide(planesSrc, /<option value="">Unisex \(sin género\)<\/option>/,
-    'el modal puede crear/editar un plan unisex');
-coincide(planesSrc, /genero: formNormalizado\.genero \|\| null/,
-    'unisex viaja como null (no como string vacío)');
-coincide(planesSrc, /plan_referencia_id: !formNormalizado\.genero && planReferenciaId/,
-    'la referencia se guarda sólo en planes unisex');
-coincide(planesSrc, /data-testid=\{`badge-ahorro-\$\{p\.id\}`\}/, 'badge verde de ahorro');
-coincide(planesSrc, /data-testid=\{`ahorro-detalle-\$\{p\.id\}`\}/, 'línea "vs. N meses de ..."'); 
+coincide(planesSrc, /data-testid="ext-plan-base"/, 'selector "Plan base"');
+coincide(planesSrc, /data-testid="ext-periodo"/, 'selector "Periodo"');
+coincide(planesSrc, /data-testid="ext-precio"/, 'campo "Precio total del periodo (CLP)"');
+coincide(planesSrc, /data-testid="resumen-plan-extendido"/, 'resumen en vivo');
+coincide(planesSrc, /Se recargan[\s\S]{0,120}?clases cada 30 días/, 'resumen: clases cada 30 días');
+coincide(planesSrc, /Cantidad de recargas:/, 'resumen: cantidad de recargas');
+coincide(planesSrc, /Equivale por mes:/, 'resumen: equivalente por mes');
+coincide(planesSrc, /Ahorro vs pagar los meses sueltos/, 'resumen: ahorro informativo');
+coincide(planesSrc, /data-testid="crear-plan-extendido-submit"/, 'botón "Crear plan"');
+coincide(planesSrc, /btn-editar-precio-\$\{p\.id\}/, 'lista: editar precio');
+coincide(planesSrc, /btn-toggle-extendido-\$\{p\.id\}/, 'lista: activar/desactivar');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(planesSrc), 'el panel nuevo no agrega emojis');
 
 console.log('\n== 8. SolicitarPlan.jsx: "Planes extendidos" + matrícula ==');
 coincide(solicitarSrc, /const planesExtendidos = React\.useMemo\([\s\S]{0,120}?planes\.filter\(esPlanLargo\)/,
     'los largos salen en su propia lista');
-coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\)\)/,
+coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)\)/,
     'y NO se mezclan con los regulares/estudiantes de la categoría');
 coincide(solicitarSrc, /data-testid="planes-extendidos"/, 'sección propia en la pantalla');
 coincide(solicitarSrc, /planesExtendidos\.length === 0/,

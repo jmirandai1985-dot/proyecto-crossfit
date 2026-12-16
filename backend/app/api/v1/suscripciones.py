@@ -18,6 +18,7 @@ from app.services import referidos_service
 from app.services import mercadopago_cliente as mp
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
+from app.utils.planes import datos_suscripcion_plan
 from app.utils.santiago import hoy_santiago, fin_de_plan_chile, fin_del_dia_chile   # HOY en Chile (la TZ del proceso es UTC)
 
 router = APIRouter()
@@ -177,6 +178,25 @@ def crear_suscripcion(
     if not plan:
         raise HTTPException(status_code=404, detail="Plan no encontrado")
 
+    # ── Datos iniciales desde el plan: UNA regla compartida (`datos_suscripcion_plan`).
+    # Plan normal -> se respeta el body (comportamiento de siempre). Plan extendido
+    # -> si el body no trae créditos/vencimiento, salen del helper (clases por
+    # ciclo, vencimiento a periodo_meses*30 días, recarga a los 30 días).
+    datos_plan = datos_suscripcion_plan(plan, inicio_dt)
+    es_extendido = getattr(plan, "periodo_meses", None) is not None
+    if es_extendido:
+        creditos_totales = (data.creditos_totales
+                            if data.creditos_totales is not None
+                            else datos_plan["creditos_totales"])
+        creditos_disponibles = (data.creditos_disponibles
+                                if data.creditos_disponibles is not None
+                                else (creditos_totales
+                                      if data.creditos_totales is not None
+                                      else datos_plan["creditos_disponibles"]))
+    else:
+        creditos_totales = data.creditos_totales
+        creditos_disponibles = data.creditos_disponibles
+
     # ── Vencimiento: si viene en el body se respeta; si no, ÚNICA regla
     # `inicio + plan.duracion_dias` (días de Chile), la MISMA que `aprobar_solicitud`. ──
     if data.fecha_expiracion:
@@ -187,17 +207,19 @@ def crear_suscripcion(
             raise HTTPException(
                 status_code=400, detail="Formato de fecha_expiracion inválido.")
     else:
-        fecha_exp = fin_de_plan_chile(inicio_dt, plan.duracion_dias)
+        fecha_exp = datos_plan["fecha_expiracion"]
 
     db_sus = Suscripcion(
         tenant_id=data.tenant_id,
         usuario_id=data.usuario_id,
         plan_id=data.plan_id,
         estado=data.estado,
-        creditos_totales=data.creditos_totales,
-        creditos_disponibles=data.creditos_disponibles,
+        creditos_totales=creditos_totales,
+        creditos_disponibles=creditos_disponibles,
         fecha_inicio=inicio_dt,
         fecha_expiracion=fecha_exp,
+        proxima_recarga=(datos_plan["proxima_recarga"] if es_extendido else None),
+        recargas_pendientes=(datos_plan["recargas_pendientes"] if es_extendido else None),
     )
     db.add(db_sus)
 
@@ -255,8 +277,11 @@ def crear_suscripcion(
             "usuario_id": data.usuario_id,
             "plan_id": data.plan_id,
             "estado": data.estado,
-            "creditos_totales": data.creditos_totales,
-            "creditos_disponibles": data.creditos_disponibles,
+            "creditos_totales": creditos_totales,
+            "creditos_disponibles": creditos_disponibles,
+            "proxima_recarga": (db_sus.proxima_recarga.isoformat()
+                                if db_sus.proxima_recarga else None),
+            "recargas_pendientes": db_sus.recargas_pendientes,
             # Fase 3b: el descuento que se aplicó a ESTA compra (0 = sin premio).
             "descuento_referido_clp": (descuento_referido["descuento_clp"]
                                        if descuento_referido is not None else 0),

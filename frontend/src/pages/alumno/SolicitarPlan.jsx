@@ -12,9 +12,12 @@ import {
     useSolicitarPlan, useSubirArchivoPrivado,
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
-// Los planes UNISEX (larga duración) tienen su propia sección: la regla de qué es
-// un plan largo vive en `utils/planes.js` (la comparte el panel del admin).
-import { esPlanLargo } from '../../utils/planes';
+// Los planes EXTENDIDOS (trimestral / semestral / anual) tienen su propia
+// sección: la regla de qué es un plan extendido y su ahorro viven en
+// `utils/planes.js` (la comparte el panel del admin).
+import {
+    ahorroDelPlan, clasesPorMesDelPlan, esPlanLargo, periodoMesesDelPlan,
+} from '../../utils/planes';
 import {
     BarChart3, CalendarDays, CheckCircle2, GraduationCap, Infinity as InfinityIcon,
     Medal,
@@ -151,7 +154,10 @@ const SolicitarPlan = () => {
         (mostrarTodos || !categoriaSeleccionada
             ? planes
             : planes.filter((p) => !p.genero || p.genero === categoriaSeleccionada)
-        ).filter((p) => !esPlanLargo(p))
+        // `Boolean(p.genero)`: los planes legados unisex (`genero = NULL` sin
+        // `periodo_meses`, p. ej. los antiguos 28/29/30) NO se mezclan con los
+        // regulares/estudiantes de la categoría.
+        ).filter((p) => !esPlanLargo(p) && Boolean(p.genero))
     ), [mostrarTodos, categoriaSeleccionada, planes]);
 
     // Separar planes regulares y de estudiante
@@ -283,6 +289,14 @@ const SolicitarPlan = () => {
 
     const renderPlanCard = (plan) => {
         const conDescuento = precioConDescuento(plan);
+        const esExtendido = esPlanLargo(plan);
+        const baseExtendido = esExtendido
+            ? (planes.find((p) => p.id === plan.plan_referencia_id) || null)
+            : null;
+        const ahorroExtendido = esExtendido ? ahorroDelPlan(plan, baseExtendido) : null;
+        const clasesPorCiclo = clasesPorMesDelPlan(plan);
+        const mesesExtendido = periodoMesesDelPlan(plan)
+            || Math.max(1, Math.round((Number(plan.duracion_dias) || 30) / 30));
         return (
         <button
             key={plan.id}
@@ -313,29 +327,53 @@ const SolicitarPlan = () => {
                 </p>
             )}
             <div className="space-y-2 text-sm text-gray-600">
-                <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                    <span className="inline-flex items-center gap-1.5">
-                        {plan.es_ilimitado ? (
-                            <>
-                                <InfinityIcon className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                                Clases ilimitadas
-                            </>
-                        ) : (
-                            <>
-                                <BarChart3 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                                {`${plan.creditos || plan.clases_por_mes || '—'} créditos`}
-                            </>
+                {esExtendido ? (
+                    <>
+                        <div className="flex items-center gap-2">
+                            <BarChart3 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+                            <span data-testid={`plan-extendido-detalle-${plan.id}`}>
+                                {`${clasesPorCiclo} clases por mes durante ${mesesExtendido} meses - pago único`}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <CalendarDays className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+                            <span>Recarga automática cada 30 días</span>
+                        </div>
+                        {ahorroExtendido && (
+                            <span
+                                data-testid={`badge-ahorro-extendido-${plan.id}`}
+                                className="inline-block rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                                Ahorra {formatearPrecio(ahorroExtendido.ahorro)} ({ahorroExtendido.pct}%)
+                            </span>
                         )}
-                    </span>
-                </div>
-                <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                    <span className="inline-flex items-center gap-1.5">
-                        <CalendarDays className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                        Duración: {plan.duracion_dias || 30} días
-                    </span>
-                </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+                            <span className="inline-flex items-center gap-1.5">
+                                {plan.es_ilimitado ? (
+                                    <>
+                                        <InfinityIcon className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+                                        Clases ilimitadas
+                                    </>
+                                ) : (
+                                    <>
+                                        <BarChart3 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+                                        {`${plan.creditos || plan.clases_por_mes || '—'} créditos`}
+                                    </>
+                                )}
+                            </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+                            <span className="inline-flex items-center gap-1.5">
+                                <CalendarDays className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+                                Duración: {plan.duracion_dias || 30} días
+                            </span>
+                        </div>
+                    </>
+                )}
                 {plan.requiere_certificado_estudiante && (
                     <div className="flex items-center gap-2 mt-2">
                         <GraduationCap className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
@@ -498,8 +536,8 @@ const SolicitarPlan = () => {
                                     PLANES EXTENDIDOS
                                 </h3>
                                 <p className="text-xs text-gray-500 mb-3">
-                                    Trimestral, semestral o anual: el mismo box, con un precio
-                                    por mes más bajo.
+                                    Trimestral, semestral o anual: pagas el periodo completo y
+                                    recargas tus clases cada 30 días.
                                 </p>
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                                     {planesExtendidos.map(renderPlanCard)}

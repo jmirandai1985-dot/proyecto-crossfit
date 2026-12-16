@@ -10,7 +10,8 @@
     comprar_emergencia, fix_fechas, supervision,
     finanzas, configuracion, alumnos, asistencia, ranking, kpis,
     kpis_populate, ml, segmentacion, historial_alumno, fidelizacion_plantillas,
-    beneficios, marketing, referidos, pagos, mp_webhook, matricula
+    beneficios, marketing, referidos, pagos, mp_webhook, matricula,
+    planes_extendidos
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, status
@@ -311,6 +312,8 @@ app.include_router(referidos.router,
 app.include_router(disciplinas.router,
                    prefix="/api/v1/disciplinas", tags=["Disciplinas"])
 app.include_router(planes.router, prefix="/api/v1/planes", tags=["Planes"])
+app.include_router(planes_extendidos.router, prefix="/api/v1/planes-extendidos",
+                   tags=["Planes extendidos"])
 app.include_router(
     horarios.router, prefix="/api/v1/horarios", tags=["Horarios"])
 app.include_router(clases.router, prefix="/api/v1/clases", tags=["Clases"])

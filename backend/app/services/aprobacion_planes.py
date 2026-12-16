@@ -45,9 +45,9 @@ from app.services import churn_service
 from app.services import matricula_service
 from app.services import referidos_service as referidos
 from app.services.auditoria_service import registrar_auditoria
-from app.utils.planes import creditos_de_plan
-from app.utils.santiago import (ahora_santiago, fin_de_plan_chile, hoy_santiago,
-                                vigente_el_dia)
+from app.utils.planes import datos_suscripcion_plan
+from app.utils.santiago import (ahora_santiago, fin_de_plan_chile,
+                                hoy_santiago, vigente_el_dia)  # re-export: guard de vigencia
 
 logger = logging.getLogger(__name__)
 
@@ -275,24 +275,24 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
 
     # ── Crear la suscripción activa ──
 
-    # ── Vigencia del plan EN HORA DE CHILE: `inicio + plan.duracion_dias` días
-    # SEGUIDOS (regla 2026-10-06), hasta el fin de ese último día. UNA
-    # definición: `fin_de_plan_chile()` (app/utils/santiago.py), compartida con
-    # la compra de emergencia, `fix_fechas` y POST /suscripciones.
-    expiracion = fin_de_plan_chile(ahora, plan.duracion_dias)
+    # ── Vigencia y créditos: UNA regla compartida (`datos_suscripcion_plan`).
+    # Plan normal -> créditos del plan y `fin_de_plan_chile(inicio, duracion)`.
+    # Plan extendido -> clases por ciclo, vencimiento a `periodo_meses*30` días,
+    # `proxima_recarga` = inicio + 30 días y `recargas_pendientes` = meses - 1.
+    datos_plan = datos_suscripcion_plan(plan, ahora)
+    expiracion = datos_plan["fecha_expiracion"]
 
     suscripcion = Suscripcion(
         tenant_id=solicitud.tenant_id,
         usuario_id=solicitud.alumno_id,
         plan_id=solicitud.plan_id,
         estado="activo",
-        # Los créditos los define UNA regla compartida
-        # (`app/utils/planes.creditos_de_plan`): un plan ilimitado queda SIN
-        # créditos (`NULL` = "∞" en el front) y un plan con cupo guarda sus clases.
-        creditos_totales=creditos_de_plan(plan),
-        creditos_disponibles=creditos_de_plan(plan),
+        creditos_totales=datos_plan["creditos_totales"],
+        creditos_disponibles=datos_plan["creditos_disponibles"],
         fecha_inicio=ahora,
         fecha_expiracion=expiracion,
+        proxima_recarga=datos_plan["proxima_recarga"],
+        recargas_pendientes=datos_plan["recargas_pendientes"],
     )
     if pago_id is not None:
         suscripcion.pago_id = pago_id
@@ -883,15 +883,18 @@ def activar_planes_en_cola(db: Session) -> list[int]:
         # El plan anterior se cierra ANTES de crear el nuevo: si sigue `activo`, el
         # alumno queda con dos planes vigentes (y las métricas/banners leen el viejo).
         _cerrar_planes_no_usables(db, solicitud, ahora)
+        datos_plan = datos_suscripcion_plan(plan, ahora)
         suscripcion = Suscripcion(
             tenant_id=solicitud.tenant_id,
             usuario_id=solicitud.alumno_id,
             plan_id=solicitud.plan_id,
             estado="activo",
-            creditos_totales=creditos_de_plan(plan),
-            creditos_disponibles=creditos_de_plan(plan),
+            creditos_totales=datos_plan["creditos_totales"],
+            creditos_disponibles=datos_plan["creditos_disponibles"],
             fecha_inicio=ahora,
-            fecha_expiracion=fin_de_plan_chile(ahora, plan.duracion_dias),
+            fecha_expiracion=datos_plan["fecha_expiracion"],
+            proxima_recarga=datos_plan["proxima_recarga"],
+            recargas_pendientes=datos_plan["recargas_pendientes"],
         )
         if solicitud.pago_id is not None:
             suscripcion.pago_id = solicitud.pago_id

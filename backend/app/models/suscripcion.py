@@ -118,6 +118,12 @@ class Suscripcion(Base):
     # originó esta suscripción / control de concurrencia al aplicar avisos. Nace en
     # 0 en la base (`server_default`) para no necesitar backfill.
     version = Column(Integer, nullable=False, server_default=text("0"), default=0)
+    # ── Planes EXTENDIDOS: recarga automática cada 30 días ────────────────────
+    # NULL en planes normales (no cambian de comportamiento). En un plan extendido:
+    # `proxima_recarga` = inicio del próximo ciclo (00:00 hora de Chile) y
+    # `recargas_pendientes` = ciclos que faltan recargar (periodo_meses - 1).
+    proxima_recarga = Column(TIMESTAMP(timezone=True), nullable=True)
+    recargas_pendientes = Column(Integer, nullable=True)
     created_at = Column(TIMESTAMP(timezone=True),
                         nullable=False, server_default=func.now())
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False,

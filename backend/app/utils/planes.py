@@ -30,7 +30,16 @@ Y para la compra de emergencia, que además arrastra lo que le quedaba al alumno
 
 Ver `backend/tests/test_creditos_de_plan.py` y `backend/tests/test_comprar_emergencia.py`.
 """
+from datetime import datetime, timedelta
 from typing import Optional
+
+from app.utils.santiago import (fecha_chile, fin_de_plan_chile,
+                                hoy_santiago, inicio_del_dia_chile)
+
+# ── Planes EXTENDIDOS (trimestral / semestral / anual) ────────────────────────
+DIAS_CICLO = 30
+PERIODOS_EXTENDIDOS = (3, 6, 12)
+SUFIJO_PERIODO = {3: "trimestral", 6: "semestral", 12: "anual"}
 
 
 def creditos_de_plan(plan) -> Optional[int]:
@@ -73,3 +82,170 @@ def creditos_de_emergencia(plan, tokens_sobrantes=0) -> Optional[int]:
     if del_plan is None:
         return None
     return del_plan + max(0, tokens_sobrantes or 0)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Planes EXTENDIDOS: clases por mes, datos iniciales de suscripción y recarga
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Reglas (una sola definición para todos los flujos):
+#   * Plan extendido: `periodo_meses` en {3, 6, 12}; `duracion_dias` = meses*30;
+#     `creditos` = clases POR CICLO (las clases por mes del plan base);
+#     `precio_clp` = precio total del periodo.
+#   * Ciclo = 30 días contados desde el día de contratación (día de Chile).
+#     La recarga ocurre al INICIO (00:00 Chile) del día `inicio + 30 días`, para
+#     que el cron de la madrugada la aplique el día calendario que corresponde
+#     (un `inicio + 30 días` con la hora de contratación correría la recarga un
+#     día en el cron de las 00:xx).
+#   * `fecha_expiracion` = fin del día de Chile de `inicio + duracion_dias`
+#     (misma regla `fin_de_plan_chile` de todos los planes).
+#   * `recargas_pendientes` = periodo_meses - 1 (la primera carga es el alta).
+
+
+def meses_de_plan(duracion_dias) -> int:
+    """Meses de 30 días que representa la duración (mínimo 1)."""
+    try:
+        dias = int(duracion_dias or DIAS_CICLO)
+    except (TypeError, ValueError):
+        dias = DIAS_CICLO
+    return max(1, round(dias / DIAS_CICLO))
+
+
+def es_plan_extendido(plan) -> bool:
+    """¿El plan es un plan extendido nuevo (`periodo_meses` informado)?"""
+    return bool(getattr(plan, "periodo_meses", None))
+
+
+def clases_por_mes_de_plan(plan) -> int:
+    """Clases por mes (por ciclo) de un plan.
+
+    En un plan extendido `creditos` YA guarda las clases por ciclo. En un plan
+    normal `creditos` es el total del periodo, así que se reparte entre sus meses
+    de 30 días (un mensual de 30 días devuelve `creditos` tal cual).
+    Ilimitado / sin plan / sin créditos -> 0.
+    """
+    if plan is None or getattr(plan, "es_ilimitado", False):
+        return 0
+    creditos = getattr(plan, "creditos", None)
+    if creditos is None:
+        return 0
+    try:
+        total = int(creditos)
+    except (TypeError, ValueError):
+        return 0
+    if total <= 0:
+        return 0
+    if es_plan_extendido(plan):
+        return total
+    return max(0, round(total / meses_de_plan(getattr(plan, "duracion_dias", None))))
+
+
+def nombre_plan_extendido(nombre_base: str, periodo_meses: int) -> str:
+    """`<Nombre base> trimestral|semestral|anual` (máx. 100 caracteres)."""
+    sufijo = SUFIJO_PERIODO[int(periodo_meses)]
+    base = " ".join((nombre_base or "").split())
+    max_base = max(1, 100 - len(sufijo) - 1)
+    return f"{base[:max_base].rstrip()} {sufijo}"
+
+
+def _inicio_ciclo_siguiente(inicio) -> datetime:
+    """00:00 hora de Chile del día `inicio + 30 días`."""
+    dia = fecha_chile(inicio) if isinstance(inicio, datetime) else inicio
+    if dia is None:
+        dia = hoy_santiago()
+    return inicio_del_dia_chile(dia + timedelta(days=DIAS_CICLO))
+
+
+def datos_suscripcion_plan(plan, inicio) -> dict:
+    """Datos iniciales de una Suscripcion a partir de un plan y su fecha de inicio.
+
+    ÚNICO helper compartido por todos los lugares que crean una suscripción desde
+    un plan (aprobación/compra/webhook/alta manual). Para un plan NORMAL devuelve
+    exactamente la regla de siempre (`creditos_de_plan` + `fin_de_plan_chile`) y
+    la recarga en `None`. Para un plan EXTENDIDO agrega `proxima_recarga` y
+    `recargas_pendientes` según las reglas del periodo.
+    """
+    es_extendido = es_plan_extendido(plan)
+    if es_extendido:
+        periodo = int(plan.periodo_meses)
+        clases = clases_por_mes_de_plan(plan)
+        duracion = getattr(plan, "duracion_dias", None) or periodo * DIAS_CICLO
+        return {
+            "creditos_totales": clases,
+            "creditos_disponibles": clases,
+            "fecha_expiracion": fin_de_plan_chile(inicio, duracion),
+            "proxima_recarga": _inicio_ciclo_siguiente(inicio),
+            "recargas_pendientes": max(0, periodo - 1),
+        }
+    creditos = creditos_de_plan(plan)
+    return {
+        "creditos_totales": creditos,
+        "creditos_disponibles": creditos,
+        "fecha_expiracion": fin_de_plan_chile(
+            inicio, getattr(plan, "duracion_dias", DIAS_CICLO)),
+        "proxima_recarga": None,
+        "recargas_pendientes": None,
+    }
+
+
+def calcular_recarga_ciclo(*, proxima_recarga, recargas_pendientes,
+                           fecha_expiracion, ahora, creditos_totales,
+                           reservadas_en_ciclo: int = 0) -> dict:
+    """Calcula el estado de la suscripción tras la recarga automática de un ciclo.
+
+    Es una función PURA (sin BD) para poder probar la aritmética de fechas,
+    saltos de ciclo y créditos. El llamador pasa el conteo de reservas YA hechas
+    para el ciclo que empieza (`reservadas_en_ciclo`): esas clases se descuentan
+    del cupo del nuevo ciclo para no duplicar créditos ya usados en reservas
+    futuras, y el resultado nunca queda negativo.
+
+    Devuelve `recargar=False` si no corresponde (no venció el ciclo, no quedan
+    recargas, ya expiró o faltan datos). Si corresponde, `proxima_recarga` y
+    `recargas_pendientes` quedan en una una sola pasada con TODOS los ciclos
+    vencidos consumidos (cron caído varios días no acumula recargas), y
+    `creditos_disponibles` es el cupo del ciclo nuevo (nunca negativo).
+    """
+    estado = {
+        "recargar": False,
+        "proxima_recarga": proxima_recarga,
+        "recargas_pendientes": recargas_pendientes,
+        "creditos_disponibles": None,
+        "ciclos_avanzados": 0,
+        "inicio_ciclo": None,
+    }
+    if (proxima_recarga is None or recargas_pendientes is None
+            or int(recargas_pendientes) <= 0 or fecha_expiracion is None
+            or creditos_totales is None):
+        return estado
+    if fecha_expiracion <= ahora:
+        return estado
+    if proxima_recarga > ahora:
+        return estado
+
+    pendientes = int(recargas_pendientes)
+    prox = proxima_recarga
+    ciclos = 0
+    inicio_ciclo = None
+    # Cada frontera de 30 días <= ahora consume UNA recarga pendiente. Si el cron
+    # estuvo caído varios días, se consumen todos los ciclos vencidos; las clases
+    # se reinician UNA sola vez (al final).
+    while pendientes > 0 and prox <= ahora:
+        inicio_ciclo = prox
+        prox = inicio_del_dia_chile(fecha_chile(prox + timedelta(days=DIAS_CICLO)))
+        pendientes -= 1
+        ciclos += 1
+
+    if ciclos == 0:
+        return estado
+
+    total = max(0, int(creditos_totales))
+    reservadas = max(0, int(reservadas_en_ciclo or 0))
+    disponibles = max(0, total - reservadas)
+    return {
+        "recargar": True,
+        "proxima_recarga": prox,
+        "recargas_pendientes": pendientes,
+        "creditos_disponibles": disponibles,
+        "ciclos_avanzados": ciclos,
+        "inicio_ciclo": inicio_ciclo,
+    }

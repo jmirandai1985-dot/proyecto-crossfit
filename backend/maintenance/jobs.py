@@ -257,6 +257,17 @@ JOBS: tuple[Job, ...] = (
                      "que MP no cerró."),
         needs_app=True,
     ),
+    # 19) Recarga de ciclos de planes EXTENDIDOS (trimestral/semestral/anual):
+    #     cada 30 días reinicia las clases del ciclo y avanza la próxima recarga.
+    #     Idempotente y aislado por suscripción (FOR UPDATE SKIP LOCKED).
+    Job(
+        name="box-crossfit-recargar-planes-prod",
+        module="maintenance.recargar_planes_extendidos",
+        schedule="15 3 * * *",                   # 00:15 CLT (UTC-3) — diario
+        description=("Recarga las clases del nuevo ciclo de los planes extendidos "
+                     "y avanza proxima_recarga."),
+        needs_app=True,
+    ),
 )
 
 

@@ -6,12 +6,14 @@ import { fmtFechaChile } from '../../utils/fecha';
 // Reglas puras del ahorro de los planes largos (probadas sin navegador en
 // `scripts/test-planes-larga-duracion.mjs`). El ahorro NO se guarda: se recalcula.
 import {
-    ahorroDelPlan, creditosDesdeClasesPorMes, esPlanLargo, mesesDelPlan,
-    planesComparables,
+    PERIODOS_EXTENDIDOS, ahorroDelPlan, clasesPorMesDelPlan,
+    creditosDesdeClasesPorMes, esPlanExtendidoBase, mesesDelPlan,
+    planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
 import {
-    usePlanes, useGuardarPlan, useEliminarPlan, useMatriculaConfig,
-    useGuardarMatriculaConfig, SIN_DATOS,
+    useActivarPlanExtendido, useCrearPlanExtendido,
+    useEditarPrecioPlanExtendido, useEliminarPlan, useGuardarMatriculaConfig,
+    useGuardarPlan, useMatriculaConfig, usePlanes, SIN_DATOS,
 } from '../../hooks/queries';
 
 const TARJETAS = [
@@ -21,18 +23,15 @@ const TARJETAS = [
     { key: 'estudiante_f', label: 'Estudiante Femenino', barColor: 'border-l-pink-500', textColor: 'text-pink-400', genero: 'femenino', soloEstudiante: true },
 ];
 
-// Tarjeta PROPIA (misma jerarquía visual, al mismo nivel) de los planes UNISEX
-// (`genero = NULL`): trimestral / semestral / anual. Los cuatro bloques de arriba
-// NO se tocan. El criterio completo vive en `esPlanLargo` (utils/planes): exige
-// comercial y con precio, así que el plan "Prueba" del alta y el "Pase de regreso"
-// (los dos gratis) no aparecen acá.
-const TARJETA_LARGA = {
-    key: 'larga',
-    label: 'Larga duración (unisex)',
+// Sección propia (misma jerarquía visual, al mismo nivel que las 4 categorías)
+// de los planes EXTENDIDOS (trimestral / semestral / anual). Se crean desde un
+// plan base de la grilla con el botón "Crear planes extendidos" y se listan
+// debajo con precio, editar precio y activar/desactivar.
+const SECCION_EXTENDIDOS = {
+    key: 'extendida',
+    label: 'Planes extendidos',
     barColor: 'border-l-orange-500',
     textColor: 'text-orange-400',
-    genero: null,
-    soloEstudiante: false,
 };
 
 // Campos numéricos del modal y su default cuando el valor queda vacío o inválido.
@@ -69,6 +68,15 @@ const Planes = () => {
     const planes = data || SIN_DATOS;
     const guardar = useGuardarPlan();
     const eliminar = useEliminarPlan();
+    const crearExtendido = useCrearPlanExtendido();
+    const editarPrecioExtendido = useEditarPrecioPlanExtendido();
+    const activarExtendido = useActivarPlanExtendido();
+    // Formulario nuevo de planes extendidos (reemplaza el viejo de "Larga duración").
+    const [showFormExtendido, setShowFormExtendido] = useState(false);
+    const [formExtendido, setFormExtendido] = useState({
+        plan_base_id: '', periodo_meses: 3, precio_clp: '',
+    });
+    const [editandoPrecio, setEditandoPrecio] = useState(null);
     const [formData, setFormData] = useState({
         nombre: '', precio_clp: 0, creditos: 0, duracion_dias: 30,
         genero: 'masculino', activo: true, es_estudiante: false,
@@ -79,11 +87,10 @@ const Planes = () => {
     // (un plan viejo de 100 créditos en 3 meses no se reescribe a 99 sin querer).
     const [clasesPorMes, setClasesPorMes] = useState('');
     const [clasesPorMesTocado, setClasesPorMesTocado] = useState(false);
-    const [planReferenciaId, setPlanReferenciaId] = useState('');
     const [editingId, setEditingId] = useState(null);
     const [showForm, setShowForm] = useState(false);
     // Acordeón de categorías: arranca solo la primera abierta; se pueden abrir varias a la vez.
-    const [openCategories, setOpenCategories] = useState({ masculino: true });
+    const [openCategories, setOpenCategories] = useState({ masculino: true, extendida: true });
     const toggleCategory = (key) => setOpenCategories(prev => ({ ...prev, [key]: !prev[key] }));
 
     // ── Matrícula del box (panel superior) ──────────────────────────────────
@@ -149,9 +156,7 @@ const Planes = () => {
         setEditingId(null);
         setFormData({
             nombre: '', precio_clp: 0, creditos: 0, duracion_dias: 30,
-            // La tarjeta unisex crea el plan con `genero = null` (lo que la hace
-            // aparecer en "Larga duración (unisex)" y en "Planes extendidos").
-            genero: tarjeta.key === 'larga' ? '' : tarjeta.genero,
+            genero: tarjeta.genero,
             activo: true,
             es_estudiante: tarjeta.soloEstudiante,
             // Al dar "Añadir" en una tarjeta de estudiante, el plan nuevo se crea
@@ -162,7 +167,6 @@ const Planes = () => {
         });
         setClasesPorMes('');
         setClasesPorMesTocado(false);
-        setPlanReferenciaId('');
         setShowForm(true);
     };
 
@@ -178,8 +182,7 @@ const Planes = () => {
             // la marca de "ilimitado" vive aparte, en `es_ilimitado`).
             nombre: p.nombre, precio_clp: p.precio_clp, creditos: p.creditos ?? '',
             duracion_dias: p.duracion_dias,
-            // `|| 'masculino'` convertía un plan UNISEX en masculino al guardar.
-            genero: p.genero ?? '',
+            genero: p.genero === 'femenino' ? 'femenino' : 'masculino',
             activo: p.activo ?? true,
             es_estudiante: esEstudiante,
             requiere_certificado_estudiante: esEstudiante,
@@ -188,7 +191,6 @@ const Planes = () => {
         setClasesPorMes(
             p.es_ilimitado || p.creditos == null ? '' : String(Math.round(p.creditos / meses)));
         setClasesPorMesTocado(false);
-        setPlanReferenciaId(p.plan_referencia_id ? String(p.plan_referencia_id) : '');
         setShowForm(true);
     };
 
@@ -222,13 +224,9 @@ const Planes = () => {
                 duracion_dias: formNormalizado.duracion_dias,
                 creditos: formNormalizado.es_ilimitado ? 0 : creditosFinal,
                 es_ilimitado: Boolean(formNormalizado.es_ilimitado),
-                // `null` = plan UNISEX (categoría "Larga duración").
-                genero: formNormalizado.genero || null,
+                genero: formNormalizado.genero,
                 es_estudiante: esEstudiante,
                 requiere_certificado_estudiante: esEstudiante,
-                // La comparación de ahorro sólo tiene sentido en los planes unisex.
-                plan_referencia_id: !formNormalizado.genero && planReferenciaId
-                    ? Number(planReferenciaId) : null,
                 activo: Boolean(formNormalizado.activo),
                 ...(editingId ? {} : { tenant_id }),
             };
@@ -246,19 +244,85 @@ const Planes = () => {
         } catch (e) { alert('Error: ' + (e.response?.data?.detail || e.message)); }
     };
 
+    // ── Planes EXTENDIDOS: formulario, precio y activar/desactivar ──────────
+    const planesBase = planesBaseParaExtendidos(planes);
+    const planesExtendidos = planes.filter(esPlanExtendidoBase);
+
+    const openNewExtendido = () => {
+        setFormExtendido({
+            plan_base_id: planesBase[0] ? String(planesBase[0].id) : '',
+            periodo_meses: 3,
+            precio_clp: '',
+        });
+        setShowFormExtendido(true);
+    };
+
+    const baseSeleccionada = planes.find(
+        (p) => p.id === Number(formExtendido.plan_base_id)) || null;
+    const resumenExtendido = resumenPlanExtendido({
+        base: baseSeleccionada,
+        periodoMeses: formExtendido.periodo_meses,
+        precioTotal: formExtendido.precio_clp,
+    });
+
+    const handleSubmitExtendido = async (e) => {
+        e.preventDefault();
+        const precio = aEntero(formExtendido.precio_clp, 0);
+        if (!formExtendido.plan_base_id) {
+            alert('Elige un plan base.');
+            return;
+        }
+        if (precio <= 0) {
+            alert('El precio total del periodo debe ser mayor a 0.');
+            return;
+        }
+        try {
+            await crearExtendido.mutateAsync({
+                plan_base_id: Number(formExtendido.plan_base_id),
+                periodo_meses: Number(formExtendido.periodo_meses),
+                precio_clp: precio,
+            });
+            setShowFormExtendido(false);
+        } catch (error) {
+            alert('Error: ' + (error.response?.data?.detail || error.message));
+        }
+    };
+
+    const handleGuardarPrecioExtendido = async (e) => {
+        e.preventDefault();
+        if (!editandoPrecio) return;
+        const precio = aEntero(editandoPrecio.precio_clp, 0);
+        if (precio <= 0) {
+            alert('El precio total del periodo debe ser mayor a 0.');
+            return;
+        }
+        try {
+            await editarPrecioExtendido.mutateAsync({
+                id: editandoPrecio.id, precio_clp: precio,
+            });
+            setEditandoPrecio(null);
+        } catch (error) {
+            alert('Error: ' + (error.response?.data?.detail || error.message));
+        }
+    };
+
+    const handleToggleExtendido = async (p) => {
+        try {
+            await activarExtendido.mutateAsync({ id: p.id, activo: p.activo === false });
+        } catch (error) {
+            alert('Error: ' + (error.response?.data?.detail || error.message));
+        }
+    };
+
     const esPlanEstudiante = (p) => (p.requiere_certificado_estudiante || false) === true;
 
     // Regla de negocio (igual que la vista del alumno): un plan es
     // "estudiantil" si requiere_certificado_estudiante === true (NO
     // es_estudiante, que en los 6 planes con certificado quedó en False).
-    const planesPorTarjeta = (tarjeta) => planes.filter(p => (tarjeta.key === 'larga'
-        ? esPlanLargo(p)
-        : p.genero === tarjeta.genero
-            && esPlanEstudiante(p) === tarjeta.soloEstudiante
-            && p.activo !== false));
-
-    // Mensuales activos de las 4 categorías: candidatos a "comparar ahorro contra".
-    const comparables = planesComparables(planes).filter((p) => p.id !== editingId);
+    const planesPorTarjeta = (tarjeta) => planes.filter(p => (
+        p.genero === tarjeta.genero
+        && esPlanEstudiante(p) === tarjeta.soloEstudiante
+        && p.activo !== false));
 
     // Vista previa del formulario (misma aritmética que se guarda).
     const duracionFormulario = aEntero(formData.duracion_dias, 30);
@@ -268,7 +332,7 @@ const Planes = () => {
         ? totalDesdeClases
         : aEntero(formData.creditos, 0);
 
-    // Ahorro de una fila de la tarjeta larga (recalculado con los precios de HOY).
+    // Ahorro de una fila extendida (recalculado con los precios de HOY).
     const ahorroDeFila = (p) => (p.plan_referencia_id
         ? ahorroDelPlan(p, planes.find((r) => r.id === p.plan_referencia_id) || null)
         : null);
@@ -421,7 +485,7 @@ const Planes = () => {
                 </div>
 
                 <div className="space-y-3">
-                    {[...TARJETAS, TARJETA_LARGA].map(tarjeta => {
+                    {TARJETAS.map(tarjeta => {
                         const planesTarjeta = planesPorTarjeta(tarjeta);
                         const abierta = !!openCategories[tarjeta.key];
                         return (
@@ -498,6 +562,98 @@ const Planes = () => {
                             </div>
                         );
                     })}
+
+                    {/* ── PLANES EXTENDIDOS (trimestral / semestral / anual) ──
+                        Misma jerarquía visual que las 4 categorías. El formulario
+                        viejo de "Larga duración" (clases por mes y duración a mano)
+                        fue reemplazado por "Crear planes extendidos". */}
+                    <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40"
+                        data-testid="seccion-planes-extendidos">
+                        <div className={`flex flex-wrap items-stretch border-l-4 ${SECCION_EXTENDIDOS.barColor} bg-zinc-900/50`}>
+                            <button
+                                type="button"
+                                onClick={() => toggleCategory(SECCION_EXTENDIDOS.key)}
+                                className="flex-1 min-w-[180px] flex items-center justify-between px-4 py-3 text-left hover:bg-zinc-800/40 transition-colors"
+                            >
+                                <span className={`text-base font-bold ${SECCION_EXTENDIDOS.textColor}`}>
+                                    {SECCION_EXTENDIDOS.label}
+                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesExtendidos.length})</span>
+                                </span>
+                                <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${openCategories[SECCION_EXTENDIDOS.key] ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                data-testid="btn-crear-planes-extendidos"
+                                onClick={openNewExtendido}
+                                className="m-2 px-3 py-1.5 bg-orange-500 text-white rounded hover:bg-orange-600 text-xs font-medium whitespace-nowrap"
+                            >Crear planes extendidos</button>
+                        </div>
+                        {openCategories[SECCION_EXTENDIDOS.key] && (
+                            <div className="border-t border-zinc-800">
+                                {planesExtendidos.length === 0 ? (
+                                    <div className="px-5 py-6 text-center text-zinc-500 text-sm">
+                                        No hay planes extendidos creados
+                                    </div>
+                                ) : (
+                                    <div className="divide-y divide-zinc-800">
+                                        {planesExtendidos.map((p) => {
+                                            const ahorro = ahorroDeFila(p);
+                                            const basePlan = planes.find((r) => r.id === p.plan_referencia_id);
+                                            return (
+                                                <div key={p.id} data-testid={`fila-plan-extendido-${p.id}`}
+                                                    className="flex flex-col gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors sm:flex-row sm:items-center sm:justify-between">
+                                                    <div className="flex items-start gap-3 min-w-0">
+                                                        <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
+                                                        <div className="min-w-0">
+                                                            <div className="flex items-center gap-2 flex-wrap">
+                                                                <span className="font-semibold text-zinc-100">{p.nombre}</span>
+                                                                {p.activo === false && (
+                                                                    <span className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">Inactivo</span>
+                                                                )}
+                                                                {ahorro && (
+                                                                    <span
+                                                                        data-testid={`badge-ahorro-${p.id}`}
+                                                                        className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase text-[10px] font-bold tracking-wide px-2 py-0.5 rounded-full">
+                                                                        Ahorra {fmtCLP(ahorro.ahorro)} ({ahorro.pct}%)
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="text-sm text-zinc-400">
+                                                                {fmtCLP(p.precio_clp)} · {clasesPorMesDelPlan(p)} clases por mes · {p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses ({p.duracion_dias || 0} días)
+                                                            </div>
+                                                            <div className="text-xs text-zinc-500">
+                                                                Plan base: {basePlan?.nombre || '—'}
+                                                                {ahorro && ` · vs. ${ahorro.meses} meses sueltos (${fmtCLP(ahorro.contra)})`}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex items-center gap-3 shrink-0 sm:ml-4">
+                                                        <button type="button"
+                                                            data-testid={`btn-editar-precio-${p.id}`}
+                                                            onClick={() => setEditandoPrecio({
+                                                                id: p.id, nombre: p.nombre,
+                                                                precio_clp: String(p.precio_clp ?? ''),
+                                                            })}
+                                                            className="text-blue-400 hover:text-blue-300 hover:underline text-sm">
+                                                            Editar precio
+                                                        </button>
+                                                        <button type="button"
+                                                            data-testid={`btn-toggle-extendido-${p.id}`}
+                                                            onClick={() => handleToggleExtendido(p)}
+                                                            className={`${p.activo !== false ? 'text-red-400 hover:text-red-300' : 'text-emerald-400 hover:text-emerald-300'} hover:underline text-sm`}>
+                                                            {p.activo !== false ? 'Desactivar' : 'Activar'}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
                 </div>
 
                 {showForm && (
@@ -557,32 +713,7 @@ const Planes = () => {
                                 <div><label className="block text-sm font-medium text-zinc-300 mb-1">Género</label>
                                     <select value={formData.genero} onChange={e => setFormData({ ...formData, genero: e.target.value })} className="w-full border rounded px-3 py-2">
                                         <option value="masculino">Masculino</option><option value="femenino">Femenino</option>
-                                        <option value="">Unisex (sin género)</option>
                                     </select></div>
-                                {/* Comparar el ahorro contra un mensual: sólo tiene sentido
-                                    en los planes UNISEX (los largos). */}
-                                {!formData.genero && (
-                                    <div>
-                                        <label className="block text-sm font-medium text-zinc-300 mb-1">
-                                            Comparar ahorro contra
-                                        </label>
-                                        <select value={planReferenciaId}
-                                            onChange={e => setPlanReferenciaId(e.target.value)}
-                                            data-testid="plan-referencia"
-                                            className="w-full border rounded px-3 py-2">
-                                            <option value="">Sin comparación (no mostrar ahorro)</option>
-                                            {comparables.map((c) => (
-                                                <option key={c.id} value={c.id}>
-                                                    {c.nombre} — {fmtCLP(c.precio_clp)}
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <p className="text-xs text-zinc-500 mt-1">
-                                            Mensuales activos del box. El ahorro se recalcula con
-                                            los precios vigentes de los dos planes.
-                                        </p>
-                                    </div>
-                                )}
                                 {formData.es_estudiante && (
                                     <>
                                         <div className="flex items-center gap-2 mt-2">
@@ -607,6 +738,119 @@ const Planes = () => {
                         </div>
                     </div>
                 )}
+
+                {showFormExtendido && (
+                    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                        <div className="bg-zinc-900 rounded-lg p-5 sm:p-6 w-full max-w-md max-h-[90vh] overflow-y-auto border border-zinc-700">
+                            <h2 className="text-xl font-bold mb-4 text-zinc-100">Crear planes extendidos</h2>
+                            <form onSubmit={handleSubmitExtendido} className="space-y-4" data-testid="form-plan-extendido">
+                                <div>
+                                    <label htmlFor="ext-plan-base" className="block text-sm font-medium text-zinc-300 mb-1">Plan base</label>
+                                    <select
+                                        id="ext-plan-base"
+                                        data-testid="ext-plan-base"
+                                        value={formExtendido.plan_base_id}
+                                        onChange={(e) => setFormExtendido({ ...formExtendido, plan_base_id: e.target.value })}
+                                        required
+                                        className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
+                                    >
+                                        {planesBase.length === 0 && <option value="">No hay planes base disponibles</option>}
+                                        {planesBase.map((b) => (
+                                            <option key={b.id} value={b.id}>
+                                                {`${b.nombre} - ${clasesPorMesDelPlan(b)} clases por mes`}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label htmlFor="ext-periodo" className="block text-sm font-medium text-zinc-300 mb-1">Periodo</label>
+                                    <select
+                                        id="ext-periodo"
+                                        data-testid="ext-periodo"
+                                        value={formExtendido.periodo_meses}
+                                        onChange={(e) => setFormExtendido({ ...formExtendido, periodo_meses: Number(e.target.value) })}
+                                        className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
+                                    >
+                                        {PERIODOS_EXTENDIDOS.map((p) => (
+                                            <option key={p.meses} value={p.meses}>{p.etiqueta}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label htmlFor="ext-precio" className="block text-sm font-medium text-zinc-300 mb-1">Precio total del periodo (CLP)</label>
+                                    <input
+                                        id="ext-precio"
+                                        data-testid="ext-precio"
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        required
+                                        value={formExtendido.precio_clp}
+                                        onChange={(e) => setFormExtendido({ ...formExtendido, precio_clp: e.target.value })}
+                                        placeholder="Ej: 150000"
+                                        className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
+                                    />
+                                </div>
+                                <div data-testid="resumen-plan-extendido"
+                                    className="rounded-lg border border-zinc-700 bg-zinc-800/50 p-3 text-sm text-zinc-300 space-y-1">
+                                    <p>Se recargan <strong className="text-zinc-100">{resumenExtendido.clasesPorCiclo}</strong> clases cada 30 días</p>
+                                    <p>Cantidad de recargas: <strong className="text-zinc-100">{resumenExtendido.recargas}</strong></p>
+                                    <p>Duración: <strong className="text-zinc-100">{resumenExtendido.duracionDias} días</strong></p>
+                                    <p>Equivale por mes: <strong className="text-zinc-100">{resumenExtendido.porMes ? fmtCLP(resumenExtendido.porMes) : '—'}</strong></p>
+                                    <p data-testid="resumen-ahorro-extendido" className="text-emerald-300">
+                                        {resumenExtendido.ahorro
+                                            ? `Ahorro vs pagar los meses sueltos: ${fmtCLP(resumenExtendido.ahorro.ahorro)} (${resumenExtendido.ahorro.pct}%)`
+                                            : 'Sin ahorro frente a pagar los meses sueltos'}
+                                    </p>
+                                </div>
+                                <div className="flex flex-col-reverse sm:flex-row gap-3 sm:justify-end pt-2">
+                                    <button type="button" onClick={() => setShowFormExtendido(false)}
+                                        className="px-4 py-2 text-zinc-400 hover:bg-zinc-800 rounded">Cancelar</button>
+                                    <button type="submit" data-testid="crear-plan-extendido-submit"
+                                        disabled={crearExtendido.isPending || planesBase.length === 0}
+                                        className="px-4 py-2 bg-orange-500 text-white rounded hover:bg-orange-600 disabled:opacity-50 font-medium">
+                                        {crearExtendido.isPending ? 'Creando...' : 'Crear plan'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )}
+
+                {editandoPrecio && (
+                    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                        <div className="bg-zinc-900 rounded-lg p-5 sm:p-6 w-full max-w-md border border-zinc-700">
+                            <h2 className="text-xl font-bold mb-1 text-zinc-100">Editar precio</h2>
+                            <p className="text-sm text-zinc-400 mb-4 truncate">{editandoPrecio.nombre}</p>
+                            <form onSubmit={handleGuardarPrecioExtendido} className="space-y-4" data-testid="form-editar-precio-extendido">
+                                <div>
+                                    <label htmlFor="ext-edit-precio" className="block text-sm font-medium text-zinc-300 mb-1">Precio total del periodo (CLP)</label>
+                                    <input
+                                        id="ext-edit-precio"
+                                        data-testid="ext-edit-precio"
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        required
+                                        value={editandoPrecio.precio_clp}
+                                        onChange={(e) => setEditandoPrecio({ ...editandoPrecio, precio_clp: e.target.value })}
+                                        className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
+                                    />
+                                </div>
+                                <div className="flex flex-col-reverse sm:flex-row gap-3 sm:justify-end pt-2">
+                                    <button type="button" onClick={() => setEditandoPrecio(null)}
+                                        className="px-4 py-2 text-zinc-400 hover:bg-zinc-800 rounded">Cancelar</button>
+                                    <button type="submit" data-testid="guardar-precio-extendido-submit"
+                                        disabled={editarPrecioExtendido.isPending}
+                                        className="px-4 py-2 bg-orange-500 text-white rounded hover:bg-orange-600 disabled:opacity-50 font-medium">
+                                        {editarPrecioExtendido.isPending ? 'Guardando...' : 'Guardar precio'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )}
+
             </div>
         </Layout>
     );

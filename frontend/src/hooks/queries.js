@@ -2404,6 +2404,33 @@ export function useGuardarPlan() {
     });
 }
 
+// Planes EXTENDIDOS (trimestral/semestral/anual): crear, editar SOLO el precio
+// y activar/desactivar. Invalidan `['planes']` (el prefijo compartido con
+// `planesActivos`), así el alumno ve el alta/baja sin recargar.
+export function useCrearPlanExtendido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.post('/api/v1/planes-extendidos', payload).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['planes'] }),
+    });
+}
+
+export function useEditarPrecioPlanExtendido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ id, precio_clp }) => api.put(`/api/v1/planes-extendidos/${id}`, { precio_clp }).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['planes'] }),
+    });
+}
+
+export function useActivarPlanExtendido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ id, activo }) => api.put(`/api/v1/planes-extendidos/${id}/activo`, { activo }).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['planes'] }),
+    });
+}
+
 // Matrícula del box (panel de Planes): activa/inactiva + monto + "activa desde" +
 // cuántas se cobraron. El PUT invalida la familia `['matricula']`, así que la
 // pantalla del alumno se entera del cambio sin recargar.

@@ -164,7 +164,7 @@ from app.services.mercadopago_cliente import (
 from app.services.notificaciones_panel import (
     notificar_admins_del_tenant, notificar_alumno,
 )
-from app.utils.planes import creditos_de_plan
+from app.utils.planes import creditos_de_plan, datos_suscripcion_plan
 from app.utils.santiago import (
     ahora_santiago, fecha_chile, fin_de_plan_chile, hoy_santiago, vigente_el_dia,
 )
@@ -2162,15 +2162,18 @@ def crear_suscripcion_mp(db: Session, *, current_user: dict, plan_id: int) -> di
 
     # ── Alta: primero la fila (su id arma `sus:<id>`), después MP ──
     inicio = ahora_santiago()
+    datos_plan = datos_suscripcion_plan(plan, inicio)
     suscripcion = Suscripcion(
         tenant_id=tenant_id,
         usuario_id=alumno_id,
         plan_id=plan.id,
         estado=EstadoSuscripcion.pendiente,
-        creditos_totales=creditos_de_plan(plan),
-        creditos_disponibles=creditos_de_plan(plan),
+        creditos_totales=datos_plan["creditos_totales"],
+        creditos_disponibles=datos_plan["creditos_disponibles"],
         fecha_inicio=inicio,
-        fecha_expiracion=fin_de_plan_chile(inicio, plan.duracion_dias),
+        fecha_expiracion=datos_plan["fecha_expiracion"],
+        proxima_recarga=datos_plan["proxima_recarga"],
+        recargas_pendientes=datos_plan["recargas_pendientes"],
         es_compra_emergencia=False,
     )
     db.add(suscripcion)
