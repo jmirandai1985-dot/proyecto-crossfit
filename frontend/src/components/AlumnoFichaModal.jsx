@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import { formatearRut } from '../utils/rut';
 
 /**
  * Modal de ficha completa de un alumno (reutilizable).
@@ -158,7 +159,7 @@ const AlumnoFichaModal = ({ alumnoId, tenantId, onClose, onVerHistorial }) => {
                                 <div className="grid grid-cols-2 gap-3 text-sm">
                                     <div>
                                         <p className="text-xs text-zinc-500">RUT</p>
-                                        <p className="text-zinc-200">{data.rut || '—'}</p>
+                                        <p className="text-zinc-200">{formatearRut(data.rut)}</p>
                                     </div>
                                     <div>
                                         <p className="text-xs text-zinc-500">Teléfono</p>

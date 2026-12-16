@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAccionAlumnoPendiente, usePendientesActivacion } from '../../hooks/queries';
 // Ventana de rechazo COMPARTIDA con las otras dos colas de la pantalla.
 import ModalMotivoRechazo from './ModalMotivoRechazo';
+import { formatearRut } from '../../utils/rut';
 
 /**
  * Pestaña "Registros" de `/admin/pendientes`.
@@ -141,7 +142,7 @@ const PanelRegistros = () => {
                             <div className="grid grid-cols-3 gap-2 text-center">
                                 <div className="bg-zinc-800 rounded-lg py-2">
                                     <p className="text-[10px] text-zinc-500 uppercase">RUT</p>
-                                    <p className="text-white text-sm font-medium">{p.rut || '—'}</p>
+                                    <p className="text-white text-sm font-medium">{formatearRut(p.rut)}</p>
                                 </div>
                                 <div className="bg-zinc-800 rounded-lg py-2">
                                     <p className="text-[10px] text-zinc-500 uppercase">Sexo</p>

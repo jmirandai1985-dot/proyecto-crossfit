@@ -4,6 +4,7 @@ import api from '../services/api';
 import { esSuscripcionVigente } from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { suscripcionVigente } from '../utils/alumnos';
+import { formatearRut } from '../utils/rut';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
 import { useCargarPlanExistente, usePanelHistorial } from '../hooks/queries';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
@@ -508,7 +509,7 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                 ) : tab === 'datos' ? (
                     <div className="grid grid-cols-2 gap-3 text-sm">
                         {[
-                            ['RUT', data.rut],
+                            ['RUT', formatearRut(data.rut)],
                             ['Teléfono', data.telefono],
                             ['Fecha de nacimiento', fmtFecha(data.fecha_nacimiento)],
                             ['Género', data.genero],

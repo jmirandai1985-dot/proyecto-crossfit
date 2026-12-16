@@ -148,6 +148,14 @@ class UsuarioUpdate(BaseModel):
 # Schema para respuesta (lo que devuelve la API)
 class UsuarioResponse(UsuarioBase):
     """Schema de respuesta con datos del usuario (sin password)"""
+    # El RUT es OPCIONAL en la RESPUESTA aunque `UsuarioBase` lo exija: los alumnos
+    # que activan su cuenta desde el link de migración BoxMagic
+    # (`POST /migracion-boxmagic/activacion/completar`) pueden quedar con
+    # `usuarios.rut = NULL` (migración 091 hizo la columna nullable). Sin este
+    # override, serializar la ficha (`GET /usuarios/{id}` y `PUT /usuarios/{id}`)
+    # revienta con ResponseValidationError -> 500. El ALTA (`UsuarioCreate`, que
+    # hereda de `UsuarioBase`) sigue exigiendo RUT: acá sólo se relaja la salida.
+    rut: Optional[str] = None
     id: int
     tenant_id: int
     activo: bool
