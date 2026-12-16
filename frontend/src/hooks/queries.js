@@ -2805,6 +2805,26 @@ export function useCargarPlanExistente() {
     });
 }
 
+// Carga manual de un plan EXTENDIDO (alumno migrado, sin cobro): el backend
+// reutiliza o crea OCULTO el plan extendido de (plan base + periodo), así que
+// se invalida también `['planes']` para refrescar el panel del admin.
+export function useCargarPlanExtendido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.post(
+            '/api/v1/suscripciones/cargar-extendido', payload,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: ['reportes'] });
+            qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+            qc.invalidateQueries({ queryKey: ['planes'] });
+        },
+    });
+}
+
 // CANCELAR el COBRO AUTOMÁTICO de una suscripción
 // (`POST /suscripciones/{id}/cancelar-recurrente`). Sólo le pide a Mercado Pago que
 // deje de cobrar: NO da de baja al alumno ni le quita el acceso (conserva el periodo

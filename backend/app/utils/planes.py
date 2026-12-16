@@ -30,7 +30,7 @@ Y para la compra de emergencia, que además arrastra lo que le quedaba al alumno
 
 Ver `backend/tests/test_creditos_de_plan.py` y `backend/tests/test_comprar_emergencia.py`.
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from app.utils.santiago import (fecha_chile, fin_de_plan_chile,
@@ -185,6 +185,85 @@ def datos_suscripcion_plan(plan, inicio) -> dict:
             inicio, getattr(plan, "duracion_dias", DIAS_CICLO)),
         "proxima_recarga": None,
         "recargas_pendientes": None,
+    }
+
+
+def _a_fecha_chile(valor, *, es_hoy=False):
+    """Normaliza date/datetime/ISO a un `date` de Chile (o `hoy_santiago()`)."""
+    if valor is None:
+        if es_hoy:
+            return hoy_santiago()
+        raise ValueError("La fecha de término es obligatoria.")
+    if isinstance(valor, datetime):
+        return fecha_chile(valor)
+    if isinstance(valor, date):
+        return valor
+    if isinstance(valor, str):
+        try:
+            return date.fromisoformat(valor)
+        except ValueError:
+            raise ValueError("La fecha de término debe tener el formato AAAA-MM-DD.")
+    raise ValueError("La fecha de término es obligatoria.")
+
+
+def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None) -> dict:
+    """Ciclos de una carga MANUAL de plan extendido (migrado), pura y sin BD.
+
+    Del alumno migrado solo se conoce la fecha de término. Los ciclos se cuentan
+    HACIA ATRÁS en bloques de 30 días: `inicio_calculado = fecha_termino - periodo*30
+    días` (día de Chile) y los límites de ciclo son `inicio_calculado + 30*k días`
+    para k = 1 .. periodo_meses - 1, a las 00:00 de Chile. El último ciclo termina
+    en la fecha de término.
+
+    * `proxima_recarga` = primer límite ESTRICTAMENTE posterior a `hoy` (día de
+      Chile), como datetime 00:00 de Chile. Si no quedan límites (último ciclo):
+      `None`.
+    * `recargas_pendientes` = cantidad de límites desde `proxima_recarga` inclusive
+      hasta el final (`0` si no hay límites futuros).
+    * Valida rango: `fecha_termino` no puede ser anterior a hoy ni superar
+      `periodo_meses * 30` días desde hoy (ValueError -> el endpoint responde 400).
+
+    Caso de referencia: periodo 3, término 2027-03-01, hoy 2026-12-16 ->
+    inicio_calculado 2026-12-01, límites 2026-12-31 y 2027-01-30,
+    proxima_recarga 2026-12-31 00:00 Chile, recargas_pendientes 2.
+    """
+    try:
+        periodo = int(periodo_meses)
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Periodo inválido: usa 3 (trimestral), 6 (semestral) o 12 (anual).")
+    if periodo not in PERIODOS_EXTENDIDOS:
+        raise ValueError(
+            "Periodo inválido: usa 3 (trimestral), 6 (semestral) o 12 (anual).")
+
+    fin = _a_fecha_chile(fecha_termino)
+    hoy_dia = _a_fecha_chile(hoy, es_hoy=True)
+    if fin < hoy_dia:
+        raise ValueError("La fecha de término no puede ser anterior a hoy.")
+    max_dias = periodo * DIAS_CICLO
+    if (fin - hoy_dia).days > max_dias:
+        raise ValueError(
+            f"La fecha de término no puede superar los {max_dias} días del "
+            f"periodo ({periodo} meses) desde hoy.")
+
+    inicio_calculado = fin - timedelta(days=max_dias)
+    limites = [
+        inicio_calculado + timedelta(days=DIAS_CICLO * k)
+        for k in range(1, periodo)
+    ]
+    futuros = [dia for dia in limites if dia > hoy_dia]
+    if not futuros:
+        return {
+            "inicio_calculado": inicio_calculado,
+            "proxima_recarga": None,
+            "recargas_pendientes": 0,
+        }
+    proxima_dia = futuros[0]
+    pendientes = sum(1 for dia in limites if dia >= proxima_dia)
+    return {
+        "inicio_calculado": inicio_calculado,
+        "proxima_recarga": inicio_del_dia_chile(proxima_dia),
+        "recargas_pendientes": pendientes,
     }
 
 

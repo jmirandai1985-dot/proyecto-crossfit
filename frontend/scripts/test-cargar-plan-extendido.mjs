@@ -1,0 +1,143 @@
+// Test aislado de "Cargar plan extendido" (carga manual de un alumno migrado):
+//   Ejecutar:  node scripts/test-cargar-plan-extendido.mjs
+//
+//   1. Regla PURA `calcularCargaManualExtendida` (paridad con
+//      backend/app/utils/planes.py: mismos casos y números).
+//   2. Contrato de FUENTE de FichaAlumnoTabs.jsx: opción aparte "Cargar plan
+//      extendido", campos (plan base, periodo, fecha de término), SIN campo de
+//      clases, textos fijos y vista previa.
+//   3. Planes.jsx: los extendidos ocultos se ven como "Sin publicar".
+//   4. queries.js: hook useCargarPlanExtendido -> POST cargar-extendido.
+import { readFileSync } from 'node:fs';
+import { calcularCargaManualExtendida } from '../src/utils/planes.js';
+
+const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
+const planesSrc = leer('../src/pages/admin/Planes.jsx');
+const queriesSrc = leer('../src/hooks/queries.js');
+
+let fallos = 0;
+const eq = (obtenido, esperado, msg) => {
+    const a = JSON.stringify(obtenido);
+    const b = JSON.stringify(esperado);
+    if (a === b) console.log('  PASS  ' + msg);
+    else {
+        fallos++;
+        console.log(`  FAIL  ${msg}  (esperado: ${b} · obtenido: ${a})`);
+    }
+};
+const ok = (cond, msg) => eq(Boolean(cond), true, msg);
+const coincide = (fuente, patron, msg) => ok(patron.test(fuente), msg);
+
+console.log('== 1. Regla pura: ciclos hacia atrás desde el término ==');
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-01', hoy: '2026-12-16',
+}), {
+    ok: true, inicioCalculado: '2026-12-01', proximaRecarga: '2026-12-31',
+    recargasPendientes: 2,
+}, 'caso de referencia (3 meses, término 01/03/2027, hoy 16/12/2026)');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-01', hoy: '2027-02-01',
+}), {
+    ok: true, inicioCalculado: '2026-12-01', proximaRecarga: null,
+    recargasPendientes: 0,
+}, 'último ciclo: sin próxima recarga ni pendientes');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-01', hoy: '2026-12-31',
+}), {
+    ok: true, inicioCalculado: '2026-12-01', proximaRecarga: '2027-01-30',
+    recargasPendientes: 1,
+}, 'hoy exactamente en un límite: salta al siguiente');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2026-12-16', hoy: '2026-12-16',
+}), {
+    ok: true, inicioCalculado: '2026-09-17', proximaRecarga: null,
+    recargasPendientes: 0,
+}, 'término hoy: válido y último ciclo');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-16', hoy: '2026-12-16',
+}), {
+    ok: true, inicioCalculado: '2026-12-16', proximaRecarga: '2027-01-15',
+    recargasPendientes: 2,
+}, '90 días exactos (máximo del trimestral) es válido');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2026-12-15', hoy: '2026-12-16',
+}), { ok: false, error: 'fecha_pasada' }, 'término anterior a hoy -> error');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-17', hoy: '2026-12-16',
+}), { ok: false, error: 'fecha_lejana' }, 'término a más de 90 días -> error');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 6, fechaTermino: '2026-07-15', hoy: '2026-01-20',
+}), {
+    ok: true, inicioCalculado: '2026-01-16', proximaRecarga: '2026-02-15',
+    recargasPendientes: 5,
+}, 'semestral: 6 meses -> 5 recargas');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 6, fechaTermino: '2026-07-15', hoy: '2026-03-20',
+}), {
+    ok: true, inicioCalculado: '2026-01-16', proximaRecarga: '2026-04-16',
+    recargasPendientes: 3,
+}, 'semestral cruzando cambio de horario de Chile (mismas fechas)');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 12, fechaTermino: '2027-12-11', hoy: '2026-12-16',
+}), {
+    ok: true, inicioCalculado: '2026-12-16', proximaRecarga: '2027-01-15',
+    recargasPendientes: 11,
+}, 'anual: 12 meses -> 11 recargas (360 días exactos)');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 2, fechaTermino: '2027-03-01', hoy: '2026-12-16',
+}), { ok: false, error: 'periodo_invalido' }, 'periodo inválido -> error');
+
+console.log('\n== 2. FichaAlumnoTabs.jsx: opción aparte y campos ==');
+coincide(fichaSrc, /modo-cargar-extendido/, 'selector de modo con "Cargar plan extendido"');
+coincide(fichaSrc, /Cargar plan extendido/, 'texto de la opción aparte');
+coincide(fichaSrc, /data-testid="cargar-extendido-plan-base"/, 'selector de plan base');
+coincide(fichaSrc, /planesBaseParaExtendidos\(planes\)/, 'plan base: solo activos con clases (no ilimitados)');
+coincide(fichaSrc, /data-testid="cargar-extendido-periodo"/, 'selector de periodo');
+coincide(fichaSrc, /PERIODOS_EXTENDIDOS\.map/, 'periodos trimestral/semestral/anual');
+coincide(fichaSrc, /data-testid="cargar-extendido-fecha"/, 'fecha de término obligatoria');
+coincide(fichaSrc, /Clases por ciclo: \$\{clasesPorCiclo\} \(ciclo completo\)/,
+    'texto fijo "Clases por ciclo: N (ciclo completo)"');
+coincide(fichaSrc, /Recarga cada 30 días/, 'texto fijo "Recarga cada 30 días"');
+coincide(fichaSrc, /Próxima recarga: \$\{proximaTxt\} - recargas pendientes: \$\{preview\.recargasPendientes\}/,
+    'vista previa "Próxima recarga: dd/mm/aaaa - recargas pendientes: n"');
+coincide(fichaSrc, /useCargarPlanExtendido/, 'usa la mutación useCargarPlanExtendido');
+coincide(fichaSrc, /CargarPlanPanel/, 'la pestaña usa el selector de modo (normal/extendido)');
+coincide(fichaSrc, /No se pudo cargar el plan extendido/, 'muestra errores del backend de forma clara');
+const inicioExt = fichaSrc.indexOf('const CargarPlanExtendidoForm');
+const finExt = fichaSrc.indexOf('const CargarPlanPanel');
+const bloqueExt = (inicioExt >= 0 && finExt > inicioExt) ? fichaSrc.slice(inicioExt, finExt) : '';
+ok(!/cargar-plan-clases/.test(bloqueExt), 'el formulario extendido NO tiene campo de clases');
+ok(!/Clases que le quedan/.test(bloqueExt), 'el formulario extendido NO pide "clases que le quedan"');
+ok(inicioExt >= 0 && finExt > inicioExt, 'se encuentra el componente CargarPlanExtendidoForm');
+// El formulario normal sigue intacto.
+coincide(fichaSrc, /data-testid="form-cargar-plan"/, 'el formulario de planes normales sigue igual');
+coincide(fichaSrc, /data-testid="cargar-plan-clases"/, 'el formulario normal conserva "clases"');
+
+console.log('\n== 3. Planes.jsx: extendidos ocultos = "Sin publicar" ==');
+coincide(planesSrc, /Sin publicar/, 'etiqueta "Sin publicar" para activo=false');
+coincide(planesSrc, /badge-sin-publicar-\$\{p\.id\}/, 'badge en la fila del extendido oculto');
+coincide(planesSrc, /Editar precio/, 'sigue pudiendo editarse el precio');
+coincide(planesSrc, /'Activar'/, 'sigue pudiendo activarse con el botón existente');
+
+console.log('\n== 4. queries.js: hook de carga manual ==');
+coincide(queriesSrc, /export function useCargarPlanExtendido\(\)/, 'hook useCargarPlanExtendido');
+coincide(queriesSrc, /\/api\/v1\/suscripciones\/cargar-extendido/, 'POST /api/v1/suscripciones/cargar-extendido');
+coincide(queriesSrc, /invalidateQueries\(\{ queryKey: \['planes'\] \}\)/,
+    'invalida los planes (el plan oculto puede haberse creado/reutilizado)');
+
+if (fallos > 0) {
+    console.log(`\n${fallos} chequeo(s) fallido(s)`);
+    process.exit(1);
+}
+console.log('\nTODO OK');

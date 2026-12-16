@@ -154,6 +154,60 @@ export const resumenPlanExtendido = ({ base, periodoMeses, precioTotal } = {}) =
     };
 };
 
+// ── Carga manual de un plan extendido (alumno migrado) ────────────────────────
+// Espejo puro de `backend/app/utils/planes.calcular_carga_manual_extendida`:
+// los ciclos se cuentan HACIA ATRÁS desde la fecha de término en bloques de 30
+// días. Fechas 'YYYY-MM-DD' (día de Chile), aritmética en UTC para no depender
+// de la zona del navegador. Devuelve `{ ok: true, inicioCalculado,
+// proximaRecarga, recargasPendientes }` o `{ ok: false, error }` con el código
+// `periodo_invalido | fecha_invalida | fecha_pasada | fecha_lejana`.
+const _parseFechaISO = (valor) => {
+    if (typeof valor !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(valor)) return null;
+    const [y, m, d] = valor.split('-').map(Number);
+    const fecha = new Date(Date.UTC(y, m - 1, d));
+    if (fecha.getUTCFullYear() !== y || fecha.getUTCMonth() !== m - 1 || fecha.getUTCDate() !== d) {
+        return null;
+    }
+    return fecha;
+};
+const _isoDesdeUTC = (fecha) => fecha.toISOString().slice(0, 10);
+const _sumarDiasISO = (iso, dias) => {
+    const fecha = _parseFechaISO(iso);
+    if (!fecha) return null;
+    fecha.setUTCDate(fecha.getUTCDate() + dias);
+    return _isoDesdeUTC(fecha);
+};
+
+export const calcularCargaManualExtendida = ({ periodoMeses, fechaTermino, hoy } = {}) => {
+    const periodo = Number(periodoMeses);
+    if (!PERIODOS_EXTENDIDOS.some((p) => p.meses === periodo)) {
+        return { ok: false, error: 'periodo_invalido' };
+    }
+    const fin = _parseFechaISO(fechaTermino);
+    const hoyDt = _parseFechaISO(hoy);
+    if (!fin || !hoyDt) return { ok: false, error: 'fecha_invalida' };
+
+    const finISO = _isoDesdeUTC(fin);
+    const hoyISO = _isoDesdeUTC(hoyDt);
+    const maxDias = periodo * DIAS_CICLO;
+    const diffDias = Math.round((fin.getTime() - hoyDt.getTime()) / 86400000);
+    if (diffDias < 0) return { ok: false, error: 'fecha_pasada' };
+    if (diffDias > maxDias) return { ok: false, error: 'fecha_lejana' };
+
+    const inicioCalculado = _sumarDiasISO(finISO, -maxDias);
+    let proximaRecarga = null;
+    let recargasPendientes = 0;
+    for (let k = 1; k < periodo; k += 1) {
+        const limite = _sumarDiasISO(inicioCalculado, DIAS_CICLO * k);
+        if (limite > hoyISO) {
+            proximaRecarga = limite;
+            recargasPendientes = periodo - k;
+            break;
+        }
+    }
+    return { ok: true, inicioCalculado, proximaRecarga, recargasPendientes };
+};
+
 /** Créditos totales del plan a partir de "clases por mes" (`null` si vacío/inválido). */
 export const creditosDesdeClasesPorMes = (clasesPorMes, duracionDias) => {
     if (clasesPorMes === '' || clasesPorMes === null || clasesPorMes === undefined) {

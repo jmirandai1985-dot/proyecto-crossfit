@@ -6,7 +6,11 @@ import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { suscripcionVigente } from '../utils/alumnos';
 import { formatearRut } from '../utils/rut';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
-import { useCargarPlanExistente, usePanelHistorial } from '../hooks/queries';
+import { useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial } from '../hooks/queries';
+import {
+    PERIODOS_EXTENDIDOS, calcularCargaManualExtendida, clasesPorMesDelPlan,
+    planesBaseParaExtendidos,
+} from '../utils/planes';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
 // como pestañas de esta ficha unificada. Se importan por separado para no montar el
 // `<PanelHistorial>` completo, que maneja su propia pestaña por URL.
@@ -269,6 +273,237 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
                     </button>
                 </div>
             )}
+        </div>
+    );
+};
+
+// ── "Cargar plan extendido" (alumno migrado, sin cobro) ───────────────────────
+// Opción APARTE dentro de la pestaña "Cargar plan". No hay campo de clases: el
+// ciclo se carga completo (clases por mes del plan base). El backend reutiliza o
+// crea OCULTO el plan extendido de (plan base + periodo).
+const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancelar }) => {
+    const [planBaseId, setPlanBaseId] = useState('');
+    const [periodo, setPeriodo] = useState('3');
+    const [fechaTermino, setFechaTermino] = useState('');
+    const [errores, setErrores] = useState({});
+    const [confirmando, setConfirmando] = useState(false);
+    const cargar = useCargarPlanExtendido();
+
+    const bases = useMemo(() => planesBaseParaExtendidos(planes), [planes]);
+    const baseElegida = bases.find((p) => String(p.id) === String(planBaseId)) || null;
+    const periodoNum = Number(periodo);
+    const periodoInfo = PERIODOS_EXTENDIDOS.find((p) => p.meses === periodoNum) || null;
+    const clasesPorCiclo = baseElegida ? clasesPorMesDelPlan(baseElegida) : 0;
+    const hoy = useMemo(() => hoyChileStr(), []);
+    const preview = useMemo(() => {
+        if (!fechaTermino) return null;
+        return calcularCargaManualExtendida({ periodoMeses: periodoNum, fechaTermino, hoy });
+    }, [fechaTermino, periodoNum, hoy]);
+
+    // Rango permitido: de hoy a hoy + periodo*30 días (misma regla del backend).
+    const maxFecha = useMemo(() => {
+        const [y, m, d] = (hoy || '').split('-').map(Number);
+        if (!y || !m || !d) return '';
+        return new Date(Date.UTC(y, m - 1, d + periodoNum * 30)).toISOString().slice(0, 10);
+    }, [hoy, periodoNum]);
+
+    const nombreCorto = String(alumnoNombre || 'El alumno').trim().split(/\s+/)[0];
+    const fechaTxt = fechaTermino ? fechaTermino.split('-').reverse().join('/') : '';
+    const periodoNombre = periodoInfo ? periodoInfo.nombre.toLowerCase() : '';
+    const resumen = (baseElegida && fechaTermino)
+        ? `${nombreCorto} tendrá ${baseElegida.nombre} ${periodoNombre} con recarga cada 30 días hasta el ${fechaTxt}.`
+        : '';
+    const proximaTxt = preview?.ok && preview.proximaRecarga
+        ? preview.proximaRecarga.split('-').reverse().join('/')
+        : '—';
+
+    const validar = () => {
+        const e = {};
+        if (!planBaseId) e.planBase = 'Elige un plan base.';
+        if (!fechaTermino) e.fecha = 'Elige la fecha de término.';
+        else if (preview && !preview.ok) {
+            if (preview.error === 'fecha_pasada') e.fecha = 'La fecha de término no puede ser anterior a hoy.';
+            else if (preview.error === 'fecha_lejana') e.fecha = `La fecha de término no puede superar los ${periodoNum * 30} días del periodo.`;
+            else e.fecha = 'La fecha de término no es válida.';
+        }
+        setErrores(e);
+        return Object.keys(e).length === 0;
+    };
+
+    const confirmar = async () => {
+        setErrores({});
+        try {
+            const data = await cargar.mutateAsync({
+                usuario_id: alumnoId,
+                plan_base_id: Number(planBaseId),
+                periodo_meses: periodoNum,
+                fecha_termino: fechaTermino,
+            });
+            onExito(data, false);
+        } catch (error) {
+            const detalle = error?.response?.data?.detail
+                || 'No se pudo cargar el plan extendido. Intenta nuevamente.';
+            setErrores({ general: detalle });
+            setConfirmando(false);
+        }
+    };
+
+    return (
+        <div className="space-y-4" data-testid="form-cargar-plan-extendido">
+            <p className="text-sm text-zinc-400">
+                Para alumnos migrados que ya tenían un plan extendido. No registra ningún cobro.
+            </p>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan base</label>
+                <select
+                    value={planBaseId}
+                    disabled={confirmando}
+                    onChange={(e) => setPlanBaseId(e.target.value)}
+                    data-testid="cargar-extendido-plan-base"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="">-- Elige un plan base --</option>
+                    {bases.map((p) => (
+                        <option key={p.id} value={p.id}>
+                            {p.nombre} — {clasesPorMesDelPlan(p)} clases por mes
+                        </option>
+                    ))}
+                </select>
+                {errores.planBase && <p className="text-xs text-red-400 mt-1">{errores.planBase}</p>}
+            </div>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Periodo</label>
+                <select
+                    value={periodo}
+                    disabled={confirmando}
+                    onChange={(e) => setPeriodo(e.target.value)}
+                    data-testid="cargar-extendido-periodo"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    {PERIODOS_EXTENDIDOS.map((p) => (
+                        <option key={p.meses} value={p.meses}>{p.etiqueta}</option>
+                    ))}
+                </select>
+            </div>
+
+            {baseElegida && (
+                <div className="rounded-lg bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300 space-y-1"
+                    data-testid="cargar-extendido-info">
+                    <p>{`Clases por ciclo: ${clasesPorCiclo} (ciclo completo)`}</p>
+                    <p>Recarga cada 30 días</p>
+                </div>
+            )}
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Fecha de término</label>
+                <input
+                    type="date"
+                    value={fechaTermino}
+                    min={hoy || undefined}
+                    max={maxFecha || undefined}
+                    disabled={confirmando}
+                    onChange={(e) => setFechaTermino(e.target.value)}
+                    data-testid="cargar-extendido-fecha"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+                {errores.fecha && <p className="text-xs text-red-400 mt-1">{errores.fecha}</p>}
+            </div>
+
+            {preview?.ok && (
+                <p className="text-sm text-zinc-300 bg-zinc-800/60 rounded-lg px-3 py-2"
+                    data-testid="cargar-extendido-preview">
+                    {`Próxima recarga: ${proximaTxt} - recargas pendientes: ${preview.recargasPendientes}`}
+                </p>
+            )}
+
+            {errores.general && <p className="text-sm text-red-400" data-testid="cargar-extendido-error">{errores.general}</p>}
+
+            {confirmando ? (
+                <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-4 text-sm text-amber-200"
+                    data-testid="cargar-extendido-confirmar">
+                    <p>¿Confirmas la carga de este plan extendido?</p>
+                    <p className="mt-1 text-amber-100">{resumen}</p>
+                    <div className="flex gap-3 pt-3">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmando(false)}
+                            disabled={cargar.isPending}
+                            className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                        >
+                            Volver
+                        </button>
+                        <button
+                            type="button"
+                            onClick={confirmar}
+                            disabled={cargar.isPending}
+                            data-testid="cargar-extendido-confirmar-si"
+                            className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {cargar.isPending ? 'Cargando...' : 'Confirmar carga'}
+                        </button>
+                    </div>
+                </div>
+            ) : (
+                <div className="flex gap-3 pt-2">
+                    <button
+                        type="button"
+                        onClick={onCancelar}
+                        className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => { if (validar()) setConfirmando(true); }}
+                        data-testid="cargar-extendido-enviar"
+                        className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
+                    >
+                        Cargar plan extendido
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+};
+
+// Selector de modo: el formulario de planes normales queda igual y la carga de
+// plan extendido vive como una opción APARTE.
+const CargarPlanPanel = (props) => {
+    const [modo, setModo] = useState('normal');
+    const baseBoton = 'flex-1 px-3 py-2 rounded-lg border text-sm font-medium transition-colors';
+    return (
+        <div className="space-y-4">
+            <div className="flex gap-2" role="tablist" aria-label="Tipo de carga de plan">
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modo === 'normal'}
+                    data-testid="modo-cargar-normal"
+                    onClick={() => setModo('normal')}
+                    className={`${baseBoton} ${modo === 'normal'
+                        ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                        : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                >
+                    Cargar plan
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modo === 'extendido'}
+                    data-testid="modo-cargar-extendido"
+                    onClick={() => setModo('extendido')}
+                    className={`${baseBoton} ${modo === 'extendido'
+                        ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                        : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                >
+                    Cargar plan extendido
+                </button>
+            </div>
+            {modo === 'normal'
+                ? <CargarPlanForm {...props} />
+                : <CargarPlanExtendidoForm {...props} />}
         </div>
     );
 };
@@ -600,7 +835,7 @@ const FichaAlumnoTabs = ({ alumnoId, nombre }) => {
                         </div>
                     </div>
                 ) : tab === 'cargar' ? (
-                    <CargarPlanForm
+                    <CargarPlanPanel
                         alumnoId={alumnoId}
                         alumnoNombre={data?.nombre}
                         planes={planes}

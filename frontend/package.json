@@ -80,6 +80,7 @@
     "test:suspensiones": "node scripts/test-suspensiones-nueva.mjs",
     "test:planes": "node scripts/test-planes-larga-duracion.mjs",
     "test:planes-extendidos": "node scripts/test-planes-extendidos.mjs",
+    "test:cargar-plan-extendido": "node scripts/test-cargar-plan-extendido.mjs",
     "test:registro-aceptaciones": "node scripts/test-registro-aceptaciones.mjs",
     "test:migracion": "node scripts/test-migracion-activacion.mjs",
     "test:origen": "node scripts/test-origen-adquisicion.mjs",

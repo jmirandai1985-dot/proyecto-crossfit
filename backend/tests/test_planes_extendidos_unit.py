@@ -248,7 +248,16 @@ class _Q:
             nombre = getattr(left, "name", None)
             if not nombre:
                 continue
-            pares[nombre] = getattr(getattr(criterio, "right", None), "value", None)
+            right = getattr(criterio, "right", None)
+            valor = getattr(right, "value", None)
+            if valor is None:
+                # `.is_(True)`/`.is_(False)` usan True_/False_ (sin `.value`).
+                tipo = right.__class__.__name__
+                if tipo == "True_":
+                    valor = True
+                elif tipo == "False_":
+                    valor = False
+            pares[nombre] = valor
         return pares
 
     def first(self):
@@ -263,6 +272,8 @@ class _Q:
                 continue
             if (pares.get("periodo_meses") is not None
                     and plan.periodo_meses != pares["periodo_meses"]):
+                continue
+            if "activo" in pares and bool(plan.activo) != bool(pares["activo"]):
                 continue
             return plan
         return None

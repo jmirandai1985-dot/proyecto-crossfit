@@ -106,6 +106,26 @@ def crear_plan_extendido(db, tenant_id: int, *, plan_base_id: int,
     ).first()
     validar_base_para_extendido(base)
 
+    activo = (
+        db.query(Plan)
+        .filter(
+            Plan.tenant_id == tenant_id,
+            Plan.plan_referencia_id == base.id,
+            Plan.periodo_meses == int(periodo_meses),
+            Plan.activo.is_(True),
+        )
+        .order_by(Plan.id.desc())
+        .first()
+    )
+    if activo is not None:
+        raise ErrorPlanExtendido(
+            "Ya existe un plan extendido activo para ese plan base y periodo.",
+            409, "duplicado_activo")
+
+    # Sin activo para esa combinación: se reutiliza el existente (p. ej. uno
+    # OCULTO creado por la carga manual). `_aplicar_datos_extendido` lo deja
+    # activo=True con el precio nuevo, y como no hay otro activo el índice único
+    # parcial `uq_planes_extendidos_activo` no choca.
     existente = (
         db.query(Plan)
         .filter(
@@ -116,10 +136,6 @@ def crear_plan_extendido(db, tenant_id: int, *, plan_base_id: int,
         .order_by(Plan.id.desc())
         .first()
     )
-    if existente is not None and existente.activo:
-        raise ErrorPlanExtendido(
-            "Ya existe un plan extendido activo para ese plan base y periodo.",
-            409, "duplicado_activo")
 
     if existente is not None:
         plan = existente
@@ -140,6 +156,50 @@ def crear_plan_extendido(db, tenant_id: int, *, plan_base_id: int,
     )
     db.refresh(plan)
     return plan
+
+
+def obtener_o_crear_plan_extendido_oculto(db, tenant_id: int, *, base: Plan,
+                                          periodo_meses: int):
+    """Plan extendido de la combinación (base + periodo) para una carga manual.
+
+    Devuelve `(plan, creado)`:
+      * si ya existe uno del box para esa combinación (activo o no), lo devuelve
+        SIN cambiarle `activo` ni `precio_clp` (`creado=False`);
+      * si no existe, crea uno OCULTO (`activo=False`) con precio provisorio
+        `base.precio_clp * periodo_meses` y lo agrega a la sesión (`creado=True`).
+    No commitea ni hace flush: la transacción (plan + suscripción + auditoría)
+    la controla el llamador. El plan base debe venir ya validado con
+    `validar_base_para_extendido`.
+    """
+    if int(periodo_meses) not in PERIODOS_EXTENDIDOS:
+        raise ErrorPlanExtendido(
+            "Periodo inválido: usa 3 (trimestral), 6 (semestral) o 12 (anual).",
+            400, "periodo_invalido")
+    existente = (
+        db.query(Plan)
+        .filter(
+            Plan.tenant_id == tenant_id,
+            Plan.plan_referencia_id == base.id,
+            Plan.periodo_meses == int(periodo_meses),
+        )
+        # Si hay más de una fila histórica, preferir la publicada; si todas
+        # están ocultas, la más reciente.
+        .order_by(Plan.activo.desc(), Plan.id.desc())
+        .first()
+    )
+    if existente is not None:
+        return existente, False
+
+    precio_provisorio = int(getattr(base, "precio_clp", 0) or 0) * int(periodo_meses)
+    plan = Plan(
+        tenant_id=tenant_id, nombre="", precio_clp=precio_provisorio,
+        creditos=0, duracion_dias=int(periodo_meses) * DIAS_CICLO, activo=True,
+    )
+    db.add(plan)
+    _aplicar_datos_extendido(plan, base, int(periodo_meses), precio_provisorio)
+    # La carga manual crea el plan OCULTO (no se publica a los alumnos).
+    plan.activo = False
+    return plan, True
 
 
 def _plan_extendido_del_box(db, tenant_id: int, plan_id: int) -> Plan:

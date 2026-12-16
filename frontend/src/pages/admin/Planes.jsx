@@ -610,7 +610,11 @@ const Planes = () => {
                                                             <div className="flex items-center gap-2 flex-wrap">
                                                                 <span className="font-semibold text-zinc-100">{p.nombre}</span>
                                                                 {p.activo === false && (
-                                                                    <span className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">Inactivo</span>
+                                                                    <span
+                                                                        data-testid={`badge-sin-publicar-${p.id}`}
+                                                                        className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">
+                                                                        Sin publicar
+                                                                    </span>
                                                                 )}
                                                                 {ahorro && (
                                                                     <span

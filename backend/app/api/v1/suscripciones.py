@@ -16,10 +16,13 @@ from app.services import churn_service
 from app.services import email_service
 from app.services import referidos_service
 from app.services import mercadopago_cliente as mp
+from app.services import planes_extendidos_service as planes_ext_service
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
-from app.utils.planes import datos_suscripcion_plan
-from app.utils.santiago import hoy_santiago, fin_de_plan_chile, fin_del_dia_chile   # HOY en Chile (la TZ del proceso es UTC)
+from app.utils.planes import (calcular_carga_manual_extendida,
+                              clases_por_mes_de_plan, datos_suscripcion_plan)
+from app.utils.santiago import (hoy_santiago, fin_de_plan_chile,
+                                fin_del_dia_chile, inicio_del_dia_chile)   # HOY en Chile (la TZ del proceso es UTC)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -521,6 +524,216 @@ def cargar_plan_existente(
                              if db_sus.fecha_expiracion else None),
         "correo_enviado": correo_enviado,
     }
+
+class CargarPlanExtendidoIn(BaseModel):
+    """Body del POST /suscripciones/cargar-extendido (carga manual, sin cobro).
+
+    Para alumnos migrados: se elige el plan base y el periodo (3, 6 o 12 meses)
+    y la fecha de término. NO hay "clases restantes": el ciclo se carga completo
+    (clases por mes del plan base).
+    """
+    usuario_id: int
+    plan_base_id: int
+    periodo_meses: int
+    fecha_termino: str
+
+
+@router.post("/suscripciones/cargar-extendido", status_code=201)
+@limiter.limit(LIMIT_CRITICO)
+def cargar_plan_extendido(
+    request: Request,
+    data: CargarPlanExtendidoIn,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Carga manual de un plan EXTENDIDO a un alumno migrado (sin cobro).
+
+    Usa el plan extendido del box para (plan base + periodo) o lo crea OCULTO
+    (`activo=false`, precio provisorio = precio del base * periodo). Los ciclos se
+    cuentan hacia ATRÁS desde `fecha_termino` en bloques de 30 días; la
+    suscripción nace ACTIVA con el ciclo completo de clases y la recarga
+    automática programada. Plan + suscripción + auditoría van en UNA transacción:
+    si algo falla no queda nada a medias. No registra pago ni toca Mercado Pago.
+    """
+    # 🔒 SEGURIDAD: tenant y actor SIEMPRE del JWT (el body no los manda).
+    tenant_id = current_user["tenant_id"]
+    actor_id = current_user["usuario_id"]
+
+    # ── Fecha de término: 'YYYY-MM-DD' ──
+    try:
+        fecha_termino = date.fromisoformat(str(data.fecha_termino))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=422,
+            detail="La fecha de término debe tener el formato AAAA-MM-DD.")
+
+    # ── Alumno: del box del token y con rol alumno (404 si no) ──
+    alumno = db.query(Usuario).filter(
+        Usuario.id == data.usuario_id,
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == RolUsuario.alumno,
+    ).first()
+    if alumno is None:
+        raise HTTPException(status_code=404, detail="Alumno no encontrado")
+
+    # ── Plan base: del box del token (validación compartida) ──
+    base = db.query(Plan).filter(
+        Plan.id == data.plan_base_id,
+        Plan.tenant_id == tenant_id,
+    ).first()
+    try:
+        planes_ext_service.validar_base_para_extendido(base)
+    except planes_ext_service.ErrorPlanExtendido as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
+
+    # ── Ciclos: límites hacia atrás desde la fecha de término ──
+    try:
+        calculo = calcular_carga_manual_extendida(
+            data.periodo_meses, fecha_termino, hoy_santiago())
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    # ── Doble carga (ACID): se serializa por la fila del ALUMNO ──
+    db.query(Usuario).filter(
+        Usuario.id == data.usuario_id,
+        Usuario.tenant_id == tenant_id,
+    ).with_for_update().first()
+
+    # ── Cobro recurrente de MP VIVO: mismo guard que cargar_plan_existente ──
+    recurrente = _cobro_recurrente_vivo(db, tenant_id, data.usuario_id)
+    if recurrente is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=MENSAJE_RECURRENTE_VIVO.format(
+                suscripcion_id=recurrente.id,
+                estado=getattr(recurrente.estado, "value", recurrente.estado)),
+        )
+
+    # ── El alumno NO debe tener ya un plan VIGENTE ──
+    vigente = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == data.usuario_id,
+        da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+    ).first()
+    if vigente is not None:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Este alumno ya tiene un plan vigente (suscripción #{vigente.id}). "
+                    "Edítalo desde la ficha en lugar de cargar uno nuevo."),
+        )
+
+    # ── Alta en UNA transacción: plan (o reutilizado) + suscripción + auditoría ──
+    periodo = int(data.periodo_meses)
+    clases = clases_por_mes_de_plan(base)          # clases POR CICLO del plan base
+    fecha_expiracion = fin_del_dia_chile(fecha_termino)
+    fecha_inicio = inicio_del_dia_chile(calculo["inicio_calculado"])
+    try:
+        plan_ext, plan_creado = (
+            planes_ext_service.obtener_o_crear_plan_extendido_oculto(
+                db, tenant_id, base=base, periodo_meses=periodo)
+        )
+        # `flush_o_4xx`: si el nombre/índice único choca, 409 sin dejar nada a medias.
+        from app.utils.db_commit import flush_o_4xx
+        flush_o_4xx(
+            db,
+            "No se pudo crear el plan extendido: revisa el plan base.",
+            unico="Ya existe un plan con ese nombre en este box.",
+            contexto="cargar_plan_extendido:plan",
+        )
+        db_sus = Suscripcion(
+            tenant_id=tenant_id,
+            usuario_id=data.usuario_id,
+            plan_id=plan_ext.id,
+            estado=EstadoSuscripcion.activo,
+            creditos_totales=clases,
+            creditos_disponibles=clases,
+            fecha_inicio=fecha_inicio,
+            fecha_expiracion=fecha_expiracion,
+            proxima_recarga=calculo["proxima_recarga"],
+            recargas_pendientes=calculo["recargas_pendientes"],
+        )
+        db.add(db_sus)
+        flush_o_4xx(
+            db,
+            "No se pudo cargar el plan extendido: revisa los datos enviados.",
+            unico="Ya existe una suscripción igual para este alumno.",
+            contexto="cargar_plan_extendido:suscripcion",
+        )
+    except planes_ext_service.ErrorPlanExtendido as error:
+        db.rollback()
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
+    except HTTPException:
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    proxima_iso = (db_sus.proxima_recarga.isoformat()
+                   if db_sus.proxima_recarga else None)
+    fecha_exp_iso = db_sus.fecha_expiracion.isoformat()
+    fecha_inicio_iso = db_sus.fecha_inicio.isoformat()
+
+    # ── Auditoría: trazabilidad del origen (misma transacción del alta) ──
+    registrar_auditoria(
+        db,
+        tenant_id=tenant_id,
+        usuario_id=actor_id,
+        accion="CREATE",
+        entidad="suscripcion",
+        entidad_id=db_sus.id,
+        detalle={
+            "accion": "cargar_plan_extendido",
+            "origen": "traspaso_boxmagic",
+            "usuario_id": data.usuario_id,
+            "plan_id": plan_ext.id,
+            "plan_nombre": plan_ext.nombre,
+            "plan_base_id": base.id,
+            "plan_base_nombre": base.nombre,
+            "periodo_meses": periodo,
+            "fecha_termino": fecha_termino.isoformat(),
+            "inicio_calculado": calculo["inicio_calculado"].isoformat(),
+            "creditos_totales": clases,
+            "creditos_disponibles": clases,
+            "fecha_inicio": fecha_inicio_iso,
+            "fecha_expiracion": fecha_exp_iso,
+            "proxima_recarga": proxima_iso,
+            "recargas_pendientes": db_sus.recargas_pendientes,
+            "plan_creado": bool(plan_creado),
+        },
+    )
+    # `registrar_auditoria` commitea si logró insertar; si la auditoría falló
+    # (es secundaria), el alta sigue pendiente y se confirma acá. En ambos casos
+    # plan + suscripción + auditoría quedan en la MISMA transacción.
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(db_sus)
+    db.refresh(plan_ext)
+
+    return {
+        "id": db_sus.id,
+        "plan_id": plan_ext.id,
+        "plan": plan_ext.nombre,
+        "plan_creado": bool(plan_creado),
+        "plan_activo": bool(plan_ext.activo),
+        "plan_base_id": base.id,
+        "plan_base": base.nombre,
+        "periodo_meses": periodo,
+        "creditos_totales": db_sus.creditos_totales,
+        "creditos_disponibles": db_sus.creditos_disponibles,
+        "fecha_inicio": db_sus.fecha_inicio.isoformat(),
+        "fecha_expiracion": (db_sus.fecha_expiracion.isoformat()
+                             if db_sus.fecha_expiracion else None),
+        "fecha_termino": fecha_termino.isoformat(),
+        "inicio_calculado": calculo["inicio_calculado"].isoformat(),
+        "proxima_recarga": (db_sus.proxima_recarga.isoformat()
+                            if db_sus.proxima_recarga else None),
+        "recargas_pendientes": db_sus.recargas_pendientes,
+    }
+
 
 @router.put("/suscripciones/{suscripcion_id}")
 @limiter.limit(LIMIT_CRITICO)
