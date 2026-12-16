@@ -21,10 +21,12 @@
     vertical-align: middle;
 }
 
-/* Encabezado naranja (acento de la app) con texto oscuro en negrita. */
+/* Encabezado naranja (acento de la app) con texto oscuro en negrita.
+   `!important` porque `index.css` tiene una regla global `th { color: #a1a1aa !important; }`
+   que, si no, pisa este color y deja el texto gris sobre naranja (casi ilegible). */
 .ub-alumnos-tabla thead th {
     background-color: #f97316;
-    color: #09090b;
+    color: #09090b !important;
     font-weight: 700;
     text-align: left;
 }
