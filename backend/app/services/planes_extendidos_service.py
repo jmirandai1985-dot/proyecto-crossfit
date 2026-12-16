@@ -23,7 +23,8 @@ from app.models.plan import Plan
 from app.models.reserva import Reserva
 from app.models.suscripcion import Suscripcion
 from app.services.auditoria_service import registrar_auditoria
-from app.utils.db_commit import commit_o_4xx
+# `app.utils.db_commit` importa fastapi: se carga DENTRO de las funciones que lo
+# usan (no acá) porque la imagen de los crons (Dockerfile.jobs) no instala fastapi.
 from app.utils.planes import (DIAS_CICLO, PERIODOS_EXTENDIDOS,
                               calcular_recarga_ciclo, clases_por_mes_de_plan,
                               nombre_plan_extendido)
@@ -128,6 +129,9 @@ def crear_plan_extendido(db, tenant_id: int, *, plan_base_id: int,
                     activo=True)
         db.add(plan)
     _aplicar_datos_extendido(plan, base, int(periodo_meses), int(precio_clp))
+    # import local: `app.utils.db_commit` importa fastapi y la imagen de los crons
+    # (Dockerfile.jobs) no lo instala.
+    from app.utils.db_commit import commit_o_4xx
     commit_o_4xx(
         db,
         "No se pudo crear el plan extendido: revisa el plan base y el precio.",
@@ -158,6 +162,9 @@ def editar_precio_plan_extendido(db, tenant_id: int, plan_id: int,
             "El precio total del periodo debe ser mayor a 0.", 400, "precio_invalido")
     plan = _plan_extendido_del_box(db, tenant_id, plan_id)
     plan.precio_clp = int(precio_clp)
+    # import local: `app.utils.db_commit` importa fastapi y la imagen de los crons
+    # (Dockerfile.jobs) no lo instala.
+    from app.utils.db_commit import commit_o_4xx
     commit_o_4xx(
         db,
         "No se pudo actualizar el precio del plan extendido.",
@@ -183,6 +190,9 @@ def cambiar_activo_plan_extendido(db, tenant_id: int, plan_id: int,
                 "Ya existe otro plan extendido activo para ese plan base y periodo.",
                 409, "duplicado_activo")
     plan.activo = bool(activo)
+    # import local: `app.utils.db_commit` importa fastapi y la imagen de los crons
+    # (Dockerfile.jobs) no lo instala.
+    from app.utils.db_commit import commit_o_4xx
     commit_o_4xx(
         db,
         "No se pudo cambiar el estado del plan extendido.",
