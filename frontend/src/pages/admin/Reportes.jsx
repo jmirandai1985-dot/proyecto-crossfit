@@ -398,7 +398,7 @@ const Reportes = () => {
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium">Clases Impartidas</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.clasesImpartidas || 0}</p>
-                                <p className="text-xs text-zinc-400 mt-2">Clases ya realizadas este mes — Clic para ver por coach</p>
+                                <p className="text-xs text-zinc-400 mt-2">Clases realizadas con al menos una reserva confirmada — Clic para ver por coach</p>
                             </div>
                             <span className="text-2xl">📅</span>
                         </div>

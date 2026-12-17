@@ -22,7 +22,8 @@ from app.api.v1.kpis_populate import listar_cancelaciones
 from app.services import alumnos_nuevos as alumnos_nuevos_svc
 from app.services import dashboard_admin as dashboard_svc
 from app.services import metricas_service as metricas
-from app.services.clases_service import sql_clase_realizada
+from app.services.clases_service import (sql_clase_ejecutada,
+                                         sql_clase_realizada)
 from app.services.metricas_service import sql_membresia_comercial
 from app.utils.santiago import SANTIAGO, ahora_santiago, hoy_santiago
 
@@ -458,17 +459,17 @@ def obtener_reportes_analytics(
             crecimiento_mom = None
 
         # --- 9. CLASES IMPARTIDAS ESTE MES ---
-        # "Impartida" = clase REALIZADA (ya terminó en hora de Chile y no cancelada), la
-        # definición única de `clases_service`. Antes se contaban TODAS las clases del mes,
-        # incluidas las futuras: en el mes en curso eso inflaba el número (bug 2026-10: 559 con
-        # el mes recién empezado). Para un mes cerrado el resultado no cambia.
+        # Misma definición que "Clases ejecutadas" del Mensual: `sql_clase_ejecutada`
+        # = clase REALIZADA (ya terminó en hora de Chile y no cancelada) Y con al menos
+        # una reserva confirmada de un alumno real (sin es_prueba). Las reservas
+        # canceladas o de cuentas de prueba no cuentan.
         # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
         clases_impartidas = db.execute(sql_text("""
             SELECT COUNT(*) FROM clases
             WHERE tenant_id = :tid
               AND fecha >= :inicio_d
               AND fecha <= :fin_d
-              AND """ + sql_clase_realizada("clases") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+              AND """ + sql_clase_ejecutada("clases") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
               """
         """), {"tid": tenant_id, "inicio_d": inicio_mes.date(), "fin_d": fin_mes.date()}).scalar() or 0
 
@@ -490,8 +491,8 @@ def obtener_reportes_analytics(
 
         # --- 12. CLASES POR COACH ESTE MES ---
         # Misma definición que `clasesImpartidas` y que "Clases ejecutadas" del
-        # Mensual: `sql_clase_realizada` (ya ocurrió en hora de Chile y no está
-        # cancelada). Antes contaba también las clases FUTURAS del mes.
+        # Mensual: `sql_clase_ejecutada` (realizada y con al menos una reserva
+        # confirmada de alumno real). Así la suma por coach da el total.
         clases_por_coach = []
         coach_rows = db.execute(sql_text("""
             SELECT u.id, u.nombre, COUNT(c.id) as total_clases
@@ -501,7 +502,7 @@ def obtener_reportes_analytics(
               AND c.fecha >= :inicio_d
               AND c.fecha <= :fin_d
               AND c.coach_id IS NOT NULL
-              AND """ + sql_clase_realizada("c") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+              AND """ + sql_clase_ejecutada("c") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
               """
             GROUP BY u.id, u.nombre
             ORDER BY total_clases DESC

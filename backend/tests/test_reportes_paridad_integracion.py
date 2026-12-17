@@ -5,8 +5,8 @@ NO se corre en esta rama: lo ejecuta Jebbus en una ventana aparte.
 Fija las decisiones cerradas:
   * cuentas de prueba y planes gratuitos NO cuentan como membresía ni en el
     ranking ni en el histórico;
-  * "clases impartidas" y "clases por coach" = `sql_clase_realizada` (coinciden
-    con "Clases ejecutadas" del Mensual);
+  * "clases impartidas" y "clases por coach" = `sql_clase_ejecutada` (coinciden
+    con "Clases ejecutadas" del Mensual: realizada + >=1 reserva confirmada real);
   * cancelaciones = `listar_cancelaciones` (la misma cifra y desglose de KPIs);
   * alumnosActivos y nuevosAlumnosMes usan las funciones compartidas;
   * los bordes de mes son de CHILE: un alta a las 23:30 del último día cae en su
@@ -176,9 +176,9 @@ def _fin_dia_chile(fecha):
 def _escenario(db, *, sufijo=None, base=True):
     """Box con coach, plan pagado, 2 alumnos con membresía vigente y 2 clases.
 
-    Una clase de AYER (realizada) con una asistencia y una reserva cancelada, y
-    una clase de MAÑANA (futura) que no debe contarse como impartida.
-    `base=False` crea sólo el tenant, el coach y el plan (para casos de borde).
+    Una clase de AYER (realizada) con una reserva confirmada (con asistencia) y
+    una reserva cancelada, y una clase de MAÑANA (futura) que no debe contarse
+    como ejecutada. `base=False` crea sólo el tenant, el coach y el plan.
     """
     suf = sufijo or uuid.uuid4().hex[:8]
     tenant = _ins_tenant(db, suf)
@@ -198,7 +198,7 @@ def _escenario(db, *, sufijo=None, base=True):
                          _fin_dia_chile(hoy + timedelta(days=30)))
     clase_ayer = _ins_clase(db, tenant, disc, coach, hoy - timedelta(days=1))
     clase_manana = _ins_clase(db, tenant, disc, coach, hoy + timedelta(days=1))
-    _ins_reserva(db, tenant, clase_ayer, al1, estado="reserved", asistio=True)
+    _ins_reserva(db, tenant, clase_ayer, al1, estado="confirmada", asistio=True)
     _ins_reserva(db, tenant, clase_ayer, al2, estado="cancelada")
     db.commit()
     return {"tenant": tenant, "suf": suf, "coach": coach, "plan": plan,

@@ -7,7 +7,8 @@ Qué fija (decisiones cerradas de la auditoría del BI):
     planes de prueba por nombre (`metricas_service.sql_membresia_comercial`): un
     "Prueba Premium" de $1.500 NO convierte;
   * los asistentes y la ocupación del BI excluyen las cuentas `es_prueba`;
-  * clases / reservas / asistencias / cancelaciones usan `sql_clase_realizada` y
+  * clases ejecutadas usan `sql_clase_ejecutada` (realizada + reserva confirmada
+    real); reservas / asistencias / cancelaciones / ocupación usan `sql_clase_realizada` y
     `listar_cancelaciones` (fecha de CLASE, sólo alumnos reales);
   * ingreso neto, ventas del Bazar y MRR salen de `metricas_service` (la suma de
     las filas del desglose == la cifra de la tarjeta);

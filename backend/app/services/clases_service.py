@@ -106,6 +106,91 @@ def sql_clase_realizada(alias: str = "c") -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# "Clase ejecutada" (KPI de clases): realizada Y con al menos 1 reserva
+# confirmada de un alumno real. Es la definición de "Reserva confirmada" de
+# `calcular_asistencia_mes`: `estado = 'confirmada'`, rol alumno y sin cuentas
+# `es_prueba`. No cuentan reservas canceladas ni de cuentas de prueba.
+# ─────────────────────────────────────────────────────────────────────────────
+RESERVA_CONFIRMADA = "confirmada"
+
+
+def reserva_confirmada_cuenta(estado, rol, es_prueba=False) -> bool:
+    """Espejo Python de "¿esta reserva es confirmada de un alumno real?".
+
+    Mismo criterio que `calcular_asistencia_mes` (tarjeta "Reservas
+    confirmadas") y que `sql_reserva_confirmada`.
+    """
+    return (getattr(estado, "value", estado) == RESERVA_CONFIRMADA
+            and getattr(rol, "value", rol) == "alumno"
+            and es_prueba is not True)
+
+
+def sql_reserva_confirmada(alias_reserva: str = "r",
+                           alias_usuario: str = "u") -> str:
+    """Predicado SQL de reserva CONFIRMADA de un alumno real (sin es_prueba)."""
+    return (f"{alias_reserva}.estado = '{RESERVA_CONFIRMADA}'"
+            f" AND {alias_usuario}.rol = 'alumno'"
+            f" AND NOT {alias_usuario}.es_prueba")
+
+
+def sql_clase_con_reserva_confirmada(alias_clase: str = "c",
+                                     alias_reserva: str = "r",
+                                     alias_usuario: str = "u") -> str:
+    """EXISTS de al menos una reserva confirmada de alumno real para la clase.
+
+    Correlaciona por `clase_id` y `tenant_id`; el filtro de tenant del llamador
+    (`clase.tenant_id = :tid`) más estas igualdades aíslan el box. Los alias se
+    interpolan en el SQL: son constantes del código, nunca texto de un request.
+    """
+    return (
+        "EXISTS ("
+        f" SELECT 1 FROM reservas {alias_reserva}"
+        f" JOIN usuarios {alias_usuario}"
+        f"   ON {alias_usuario}.id = {alias_reserva}.alumno_id"
+        f"  AND {alias_usuario}.tenant_id = {alias_reserva}.tenant_id"
+        f" WHERE {alias_reserva}.clase_id = {alias_clase}.id"
+        f"   AND {alias_reserva}.tenant_id = {alias_clase}.tenant_id"
+        f"   AND {sql_reserva_confirmada(alias_reserva, alias_usuario)}"
+        ")"
+    )  # nosec B608  # SQL fijo: solo constantes/alias del código
+
+
+def sql_clase_ejecutada(alias: str = "c") -> str:
+    """Predicado SQL ÚNICO de "clase ejecutada" para tarjeta y desgloses.
+
+    = `sql_clase_realizada(alias)` (ya terminó en Chile y no está cancelada)
+      AND EXISTS reserva confirmada de un alumno real (sin es_prueba).
+
+    `alias` es una constante del código ("c", "clases"), nunca texto de request.
+    """
+    return (f"({sql_clase_realizada(alias)})"
+            f" AND {sql_clase_con_reserva_confirmada(alias)}")
+
+
+def es_clase_ejecutada(clase_realizada: bool, reservas=None) -> bool:
+    """Espejo Python de `sql_clase_ejecutada` (para tests y lectura).
+
+    `reservas` es un iterable de objetos/dicts con `estado`, `rol` (del alumno)
+    y `es_prueba`. Una clase cancelada o no realizada nunca cuenta; una
+    realizada cuenta si al menos una reserva es confirmada de alumno real.
+    """
+    if not clase_realizada:
+        return False
+    for reserva in reservas or []:
+        if isinstance(reserva, dict):
+            estado = reserva.get("estado")
+            rol = reserva.get("rol")
+            es_prueba = reserva.get("es_prueba", False)
+        else:
+            estado = getattr(reserva, "estado", None)
+            rol = getattr(reserva, "rol", None)
+            es_prueba = getattr(reserva, "es_prueba", False)
+        if reserva_confirmada_cuenta(estado, rol, es_prueba):
+            return True
+    return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # "MIS clases" (el alcance de un coach): UNA sola definición para los endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 def condicion_mis_clases(coach_id: int):

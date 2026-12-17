@@ -86,16 +86,18 @@ def test_reportes_usa_las_definiciones_compartidas():
         "contar_alumnos_nuevos(",
         "listar_cancelaciones(",
         "sql_membresia_comercial(",
-        'sql_clase_realizada("clases")',
+        'sql_clase_realizada("c")',
+        'sql_clase_ejecutada("clases")',
     ):
         assert pieza in fuente, f"reportes.py no usa {pieza}"
 
 
-def test_clases_por_coach_solo_cuenta_clases_realizadas():
+def test_clases_por_coach_solo_cuenta_clases_ejecutadas():
+    """Clases por coach = misma definición que Clases ejecutadas (realizada + reserva)."""
     fuente = _fuente_reportes()
     bloque = fuente[fuente.index("# --- 12. CLASES POR COACH"):
                     fuente.index("# --- 13. COBERTURAS")]
-    assert 'sql_clase_realizada("c")' in bloque
+    assert 'sql_clase_ejecutada("c")' in bloque
 
 
 def test_ya_no_hay_planes_vencidos_y_el_detalle_son_cancelaciones():

@@ -31,7 +31,8 @@ from app.services import alumnos_nuevos as alumnos_svc
 # (`services/asistencia_real.py`) para el churn, el embudo y los features del ML.
 from app.services.asistencia_real import (asistencias_entre_por_alumno,
                                           ultima_asistencia_por_alumno)
-from app.services.clases_service import sql_clase_realizada
+from app.services.clases_service import (sql_clase_ejecutada,
+                                         sql_clase_realizada)
 from app.models.daily_kpis import DailyKpi
 from app.models.monthly_kpis import MonthlyKpi
 from app.models.predictions_churn import PredictionsChurn
@@ -189,16 +190,25 @@ def populate_daily_kpis(
     alumnos_nuevos = alumnos_svc.contar_alumnos_nuevos(
         db, tenant_id, objetivo, objetivo + timedelta(days=1))
 
-    clases = db.query(Clase).filter(
+    # La OCUPACIÓN diaria sigue usando el cupo de TODAS las clases realizadas
+    # (misma fórmula de siempre: no depende de `clases_ejecutadas`).
+    clases_realizadas = db.query(Clase).filter(
         Clase.tenant_id == tenant_id,
         Clase.fecha == objetivo,
-        # "Clase ejecutada" = realizada (ya terminó y no cancelada; definición única de
-        # `clases_service`). Para un día pasado equivale a "no cancelada"; si el día es HOY,
-        # además descarta las que todavía no terminan.
         text(sql_clase_realizada("clases")),
     ).all()
-    clases_ejecutadas = len(clases)
-    cupo_total = sum((c.cupo_maximo or 0) for c in clases)
+    cupo_total = sum((c.cupo_maximo or 0) for c in clases_realizadas)
+
+    # "Clase ejecutada" (definición ÚNICA `sql_clase_ejecutada`): realizada Y
+    # con al menos una reserva confirmada de un alumno real (sin es_prueba).
+    # El cambio aplica SOLO a lo que se calcule desde ahora: las filas ya
+    # guardadas en `daily_kpis` (y `monthly_kpis`) NO se recalculan ni se
+    # reescriben; el histórico queda como está.
+    clases_ejecutadas = db.query(func.count(Clase.id)).filter(
+        Clase.tenant_id == tenant_id,
+        Clase.fecha == objetivo,
+        text(sql_clase_ejecutada("clases")),
+    ).scalar() or 0
 
     asistentes = db.query(func.count(Reserva.id)).join(
         Clase, Reserva.clase_id == Clase.id
@@ -492,12 +502,18 @@ def calcular_actividad_mes(db, tenant_id, inicio, fin) -> dict:
     mensual (`calcular_asistencia_mes` + `metricas_service.ocupacion_promedio`).
     Una sola definición por KPI: la usan el `/kpis/mes-en-curso`, sus desgloses y
     (a futuro) el populate; todos excluyen cuentas `es_prueba` donde corresponde.
+
+    `clases_ejecutadas` usa `sql_clase_ejecutada`: realizada Y con al menos una
+    reserva confirmada de alumno real (mismo criterio que "Reservas confirmadas").
+    Ocupación y asistencia promedio NO cambian su fórmula (no dependen de este
+    contador). Las filas históricas ya guardadas en `daily_kpis`/`monthly_kpis`
+    no se recalculan ni reescriben; el cambio aplica a lo que se calcule desde ahora.
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo
     clases_ejecutadas = db.query(func.count(Clase.id)).filter(
         Clase.tenant_id == tenant_id,
         Clase.fecha >= inicio, Clase.fecha <= fin,
-        text(sql_clase_realizada("clases")),
+        text(sql_clase_ejecutada("clases")),
     ).scalar() or 0
     cancelaciones = len(listar_cancelaciones(db, tenant_id, inicio, fin))
     asis = calcular_asistencia_mes(db, tenant_id, inicio, fin)

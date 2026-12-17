@@ -917,7 +917,7 @@ const AdminKpis = () => {
                                     <KpiCard label="Ingresos por membresía" value={mesEnCurso.ingresos_membresia ?? 0} unit="CLP" icon={Banknote} color="border-emerald-500"
                                         onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ingresos-membresia', COLS_INGRESOS_MEMBRESIA, 'Ingresos por membresía', 'Membresías cobradas en el mes (caja de membresía, sin cuentas de prueba).')} />
                                     <KpiCard label="Clases ejecutadas" value={mesEnCurso.clases_ejecutadas ?? 0} icon={CalendarDays} color="border-sky-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/clases', COLS_CLASES, 'Clases ejecutadas', 'Clases realizadas (no canceladas) del período.', { esDinero: false, unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/clases', COLS_CLASES, 'Clases ejecutadas', 'Clases realizadas con al menos una reserva confirmada del período.', { esDinero: false, unidadFilas: { singular: 'clase', plural: 'clases' } })} />
                                     <KpiCard label="Asistentes" value={mesEnCurso.asistentes ?? 0} icon={Activity} color="border-purple-500"
                                         onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencias', COLS_ACTIVIDAD, 'Asistencias', 'Asistencias reales marcadas en clases realizadas (sin cuentas de prueba).', { esDinero: false, unidadFilas: { singular: 'asistencia', plural: 'asistencias' } })} />
                                     <KpiCard label="Reservas confirmadas" value={mesEnCurso.reservas_confirmadas ?? 0} icon={Users} color="border-cyan-500"

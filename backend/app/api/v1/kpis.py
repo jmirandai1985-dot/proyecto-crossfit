@@ -28,7 +28,8 @@ from app.models.predictions_churn import PredictionsChurn
 from app.models.predictions_forecast import PredictionsForecast
 from app.models.segmentacion_alumno import SegmentacionAlumno
 from app.models.usuario import Usuario
-from app.services.clases_service import sql_clase_realizada
+from app.services.clases_service import (sql_clase_ejecutada,
+                                         sql_clase_realizada)
 from app.services import churn_service
 from app.services import plan_vencimiento
 from app.services import alumnos_nuevos as alumnos_svc
@@ -496,6 +497,7 @@ def get_kpis_diario(
         "fecha": kpi.fecha,
         "alumnos_activos": kpi.alumnos_activos,
         "alumnos_nuevos": kpi.alumnos_nuevos,
+        # Histórico: valor guardado en `daily_kpis` (no se recalcula ni reescribe).
         "clases_ejecutadas": kpi.clases_ejecutadas,
         "asistentes_totales": kpi.asistentes_totales,
         "ocupacion_promedio": float(kpi.ocupacion_promedio),
@@ -1915,7 +1917,11 @@ def desglose_clases(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """Clases EJECUTADAS del período (fila por clase). total_cuadre = nº clases."""
+    """Clases EJECUTADAS del período (fila por clase). total_cuadre = nº clases.
+
+    Misma definición única que la tarjeta (`sql_clase_ejecutada`): realizada Y
+    con al menos una reserva confirmada de un alumno real (sin es_prueba).
+    """
     sql = f"""
         SELECT c.fecha, to_char(c.hora_inicio, 'HH24:MI') AS hora,
                d.nombre AS disciplina, uc.nombre AS coach
@@ -1923,7 +1929,7 @@ def desglose_clases(
         LEFT JOIN disciplinas d ON d.id = c.disciplina_id
         LEFT JOIN usuarios uc ON uc.id = c.coach_id
         WHERE c.tenant_id = :tid AND c.fecha >= :ini AND c.fecha <= :fin
-          AND {sql_clase_realizada('c')}
+          AND {sql_clase_ejecutada('c')}
         ORDER BY c.fecha DESC, c.hora_inicio DESC
     """
     return _desglose_actividad(db, current_user["tenant_id"], periodo, fecha,

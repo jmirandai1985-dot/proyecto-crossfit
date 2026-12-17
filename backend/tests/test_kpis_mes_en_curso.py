@@ -47,9 +47,31 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
         llamadas["ocupacion"] = (tenant_id, inicio, fin)
         return 62.5
 
+    def falso_actividad(db, tenant_id, inicio, fin):
+        llamadas["actividad"] = (tenant_id, inicio, fin)
+        return {"clases_ejecutadas": 5, "asistentes": 80,
+                "reservas_confirmadas": 100, "cancelaciones": 1,
+                "ocupacion_promedio": 62.5, "asistencia_promedio": 80.0}
+
+    def falso_ingresos(db, tenant_id, inicio, fin, categoria):
+        llamadas["ingresos"] = (tenant_id, inicio, fin, categoria)
+        return 45000
+
+    def falso_nuevos(db, tenant_id, desde, hasta):
+        llamadas["nuevos"] = (tenant_id, desde, hasta)
+        return 4
+
+    def falso_origen(db, tenant_id, desde, hasta):
+        llamadas["origen"] = (tenant_id, desde, hasta)
+        return {"referido": 1, "instagram": 1, "facebook": 1, "directo": 1}
+
     monkeypatch.setattr(kpis, "calcular_embudo_conversion", falso_embudo)
     monkeypatch.setattr(kpis, "calcular_asistencia_mes", falso_asistencia)
     monkeypatch.setattr(kpis, "ocupacion_promedio", falso_ocupacion)
+    monkeypatch.setattr(kpis, "calcular_actividad_mes", falso_actividad)
+    monkeypatch.setattr(kpis, "ingresos_categoria", falso_ingresos)
+    monkeypatch.setattr(kpis.alumnos_svc, "contar_alumnos_nuevos", falso_nuevos)
+    monkeypatch.setattr(kpis.alumnos_svc, "contar_por_origen", falso_origen)
     monkeypatch.setattr(kpis, "hoy_santiago", lambda: date(2026, 11, 25))
 
     datos = kpis.get_kpis_mes_en_curso(db=object(), current_user={"tenant_id": 7})
@@ -65,10 +87,19 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
     assert datos["reservas_confirmadas"] == 100
     assert datos["asistencia_promedio"] == 80.0
     assert datos["ocupacion_promedio"] == 62.5
-    # Los TRES cálculos comparten ventana y tenant (no se puede colar otro box).
+    assert datos["clases_ejecutadas"] == 5
+    assert datos["cancelaciones"] == 1
+    assert datos["ingresos_membresia"] == 45000
+    assert datos["alumnos_nuevos"] == 4
+    assert datos["alumnos_nuevos_por_origen"]["referido"] == 1
+    # Todos los cálculos comparten ventana y tenant (no se puede colar otro box).
     assert llamadas["embudo"] == (7, date(2026, 11, 1), date(2026, 11, 25))
     assert llamadas["asistencia"] == llamadas["embudo"]
     assert llamadas["ocupacion"] == llamadas["embudo"]
+    assert llamadas["actividad"] == llamadas["embudo"]
+    assert llamadas["ingresos"] == (7, date(2026, 11, 1), date(2026, 11, 25), "membresia")
+    assert llamadas["nuevos"] == (7, date(2026, 11, 1), date(2026, 11, 26))
+    assert llamadas["origen"] == llamadas["nuevos"]
     # Detalle interno del populate: no se filtra al navegador.
     assert "ids_prueba_mes" not in datos
 

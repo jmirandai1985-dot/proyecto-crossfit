@@ -72,9 +72,10 @@ export const DETALLES_KPI = {
     ),
     'diario:clases_ejecutadas': kpi(
         'Clases ejecutadas',
-        'Clases dictadas ese día',
-        'Cuántas clases se dictaron ese día.',
-        'Se cuentan las clases programadas para ese día que no quedaron canceladas.',
+        'Clases realizadas con reservas ese día',
+        'Clases realizadas con al menos una reserva confirmada.',
+        'Se cuentan las clases del día que ya terminaron, no están canceladas y tienen al menos una '
+        + 'reserva confirmada de un alumno (no cuentan reservas canceladas ni cuentas de prueba).',
         'Comparado con los asistentes dice si la oferta está bien puesta: muchas clases con poca gente '
         + 'es coach y sala pagados para pocos.',
         'Con el detalle de bloques horarios (Inteligencia de Negocio) se ve en qué franja sobra oferta, '
