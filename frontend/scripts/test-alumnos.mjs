@@ -22,7 +22,8 @@ import {
     nombrePlan, normalizarAlta, normalizarFiltroPlan, paginaFueraDeRango, paginaValida,
     paramsAlumnos, paramsConteoPlan, planEsIlimitado, rangoMostrado,
     solicitudConComprobante, suscripcionDeAlumno, suscripcionEsIlimitada,
-    suscripcionVigente, suscripcionVigenteHoy, textoCreditos, totalPaginas,
+    suscripcionVigente, suscripcionVigenteHoy, suscripcionesParaMostrar,
+    textoCreditos, totalPaginas,
 } from '../src/utils/alumnos.js';
 import { sumarDiasInstante } from '../src/utils/fecha.js';
 
@@ -78,6 +79,28 @@ eq(suscripcionDeAlumno(listaBox, 10), null, 'el id de la SUSCRIPCIÓN no cuenta 
 eq(suscripcionDeAlumno(listaBox, 99), null, 'alumno sin plan -> null');
 eq(suscripcionDeAlumno(undefined, 1), null, 'lista ausente (suscripciones cargando) -> null');
 eq(suscripcionDeAlumno([], 1), null, 'lista vacía -> null');
+
+// "Plan activo"/"Vence" del padrón: una suscripción por alumno, combinando
+// activas + históricas (vencidas/inactivas) y quedándose con la expiración más
+// reciente. Así un vencido muestra su último plan/fecha (no "Sin plan"/"-").
+const susActivaVieja = { id: 21, usuario_id: 7, estado: 'activo', fecha_expiracion: '2026-11-30T23:59:59-03:00' };
+const susVencidaMasNueva = { id: 22, usuario_id: 7, estado: 'vencido', fecha_expiracion: '2026-12-15T23:59:59-03:00' };
+const susActivaVigente = { id: 23, usuario_id: 8, estado: 'activo', fecha_expiracion: '2027-01-15T23:59:59-03:00' };
+const susVencidaVieja = { id: 24, usuario_id: 8, estado: 'vencido', fecha_expiracion: '2026-11-30T23:59:59-03:00' };
+eq(suscripcionesParaMostrar([susActivaVieja], [susVencidaMasNueva]), [susVencidaMasNueva],
+    'vencido con última expiración más nueva que la activa vieja -> muestra la última');
+eq(suscripcionesParaMostrar([susActivaVigente], [susVencidaVieja]), [susActivaVigente],
+    'con plan vigente manda el vigente (no la histórica)');
+eq(suscripcionesParaMostrar([], [
+    { ...susVencidaVieja, usuario_id: 7 }, susVencidaMasNueva,
+]), [susVencidaMasNueva], 'dos vencidas del mismo alumno -> la expiración más reciente');
+eq(suscripcionesParaMostrar([susActivaVigente, { ...susActivaVieja, usuario_id: 8 }], []),
+    [susActivaVigente], 'dos activas del mismo alumno -> la expiración más reciente');
+eq(suscripcionesParaMostrar([], []), [], 'sin suscripciones -> lista vacía');
+eq(suscripcionesParaMostrar(
+    [{ id: 30, usuario_id: 9, estado: 'pendiente', fecha_expiracion: '2027-01-01T00:00:00Z' }],
+    [{ id: 31, usuario_id: 9, estado: 'rechazado', fecha_expiracion: '2027-02-01T00:00:00Z' }],
+), [], 'pendiente/rechazado no se muestran como plan');
 
 console.log('\n== 4. Nombre del plan (con catálogo incompleto) ==');
 eq(nombrePlan([{ id: 5, nombre: 'Crossfit Ilimitado' }], 5), 'Crossfit Ilimitado', 'plan en el catálogo -> su nombre');
@@ -283,32 +306,44 @@ ok(/const navigate = useNavigate\(\)/.test(paginaAlumnos) && paginaAlumnos.inclu
 
 console.log('\n== 14. Filtros rápidos por plan: URL, etiquetas con conteo y página ==');
 eq(normalizarFiltroPlan('con'), 'con', 'plan=con válido');
+eq(normalizarFiltroPlan('vencido'), 'vencido', 'plan=vencido válido');
 eq(normalizarFiltroPlan('sin'), 'sin', 'plan=sin válido');
 eq(normalizarFiltroPlan(''), '', 'vacío -> Todos');
 eq(normalizarFiltroPlan(null), '', 'null -> Todos');
 eq(normalizarFiltroPlan('todos'), '', 'valor inválido en la URL -> Todos');
 eq(normalizarFiltroPlan('CON'), '', 'mayúsculas no son un valor válido -> Todos');
 eq(paramsAlumnos({ plan: 'con' }).plan, 'con', 'paramsAlumnos manda plan=con');
+eq(paramsAlumnos({ plan: 'vencido' }).plan, 'vencido', 'paramsAlumnos manda plan=vencido');
 eq(paramsAlumnos({ plan: 'sin' }).plan, 'sin', 'paramsAlumnos manda plan=sin');
 eq(paramsAlumnos({ plan: 'raro' }).plan, undefined, 'plan inválido no viaja al backend');
 eq(paramsAlumnos().plan, undefined, 'sin plan no viaja (request de siempre)');
-eq(conteoPlanDe({ todos: 34, con_plan: 25, sin_plan: 9 }, 'todos'), 34, 'conteo de todos');
-eq(conteoPlanDe({ todos: 0, con_plan: 0, sin_plan: 0 }, 'todos'), 0, '0 real es un conteo válido');
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9 }, 'todos'), 34, 'conteo de todos');
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9 }, 'vencidos'), 7,
+    'conteo de vencidos');
+eq(conteoPlanDe({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0 }, 'todos'), 0,
+    '0 real es un conteo válido');
 eq(conteoPlanDe(null, 'todos'), null, 'sin conteo aún -> null (no 0)');
 eq(conteoPlanDe({}, 'con_plan'), null, 'clave ausente -> null');
+eq(conteoPlanDe({}, 'vencidos'), null, 'clave vencidos ausente -> null');
 eq(conteoPlanDe({ todos: -1 }, 'todos'), null, 'negativo -> null');
 eq(conteoPlanDe({ todos: 'x' }, 'todos'), null, 'no numérico -> null');
-eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, sin_plan: 9 }).map((c) => c.texto),
-    ['Todos (34)', 'Con plan (25)', 'Sin plan (9)'], 'etiquetas con conteo en vivo');
-eq(etiquetasPlanAlumnos(null).map((c) => c.texto), ['Todos', 'Con plan', 'Sin plan'],
+eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9 }).map((c) => c.texto),
+    ['Todos (34)', 'Con plan (25)', 'Vencidos (7)', 'Sin plan (9)'],
+    'etiquetas con conteo en vivo (Vencidos entre Con plan y Sin plan)');
+eq(etiquetasPlanAlumnos(null).map((c) => c.texto),
+    ['Todos', 'Con plan', 'Vencidos', 'Sin plan'],
     'mientras carga: chips SIN número (nunca "0")');
-eq(etiquetasPlanAlumnos({ todos: 0, con_plan: 0, sin_plan: 0 }).map((c) => c.texto),
-    ['Todos (0)', 'Con plan (0)', 'Sin plan (0)'], 'padrón vacío: (0) real');
-eq(etiquetasPlanAlumnos(null).map((c) => c.valor), ['', 'con', 'sin'], 'valores de los chips');
+eq(etiquetasPlanAlumnos({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0 }).map((c) => c.texto),
+    ['Todos (0)', 'Con plan (0)', 'Vencidos (0)', 'Sin plan (0)'], 'padrón vacío: (0) real');
+eq(etiquetasPlanAlumnos(null).map((c) => c.valor), ['', 'con', 'vencido', 'sin'],
+    'valores de los chips');
 eq(etiquetaFiltroPlan('con'), 'Con plan', 'etiqueta del filtro con plan');
+eq(etiquetaFiltroPlan('vencido'), 'Vencidos', 'etiqueta del filtro vencidos');
 eq(etiquetaFiltroPlan('sin'), 'Sin plan', 'etiqueta del filtro sin plan');
 eq(etiquetaFiltroPlan(''), 'Todos', 'etiqueta del filtro todos');
 eq(etiquetaFiltroPlan('raro'), 'Todos', 'valor inválido -> Todos');
+eq(actualizarPlanEnUrl(new URLSearchParams('estado=activo'), 'vencido').get('plan'), 'vencido',
+    'cambiar a vencido actualiza ?plan');
 const urlPlan = actualizarPlanEnUrl(new URLSearchParams('estado=activo&alta=mes&plan=con'), 'sin');
 eq(urlPlan.get('plan'), 'sin', 'cambiar a sin actualiza ?plan');
 eq(urlPlan.get('estado'), 'activo', 'conserva estado');
@@ -360,6 +395,14 @@ ok(/<AlumnosMovil[\s\S]{0,180}alumnos=\{alumnos\}/.test(paginaAlumnos),
     'la vista móvil recibe la misma página filtrada (no tiene buscador propio)');
 ok(paginaAlumnos.includes('etiquetaFiltroPlan(planFiltro).toLowerCase()'),
     'el pie "Mostrando..." refleja el filtro elegido');
+ok(paginaAlumnos.includes('useSuscripcionesHistoricas()')
+    && paginaAlumnos.includes('suscripcionesParaMostrar(')
+    && paginaAlumnos.includes('useMemo'),
+    'Plan activo/Vence combinan activas + históricas para mostrar el último plan de un vencido');
+ok(queriesSrc.includes('export function useSuscripcionesHistoricas(')
+    && queriesSrc.includes('suscripcionesHistoricas:')
+    && queriesSrc.includes("params: { estado: 'vencido' }"),
+    'hook de suscripciones históricas (vencidas/inactivas) para el padrón');
 ok(filtrosSrc.includes('etiquetasPlanAlumnos(conteo)')
     && filtrosSrc.includes('aria-pressed={activo}')
     && filtrosSrc.includes('data-testid={`filtro-plan-${chip.clave}`}'),

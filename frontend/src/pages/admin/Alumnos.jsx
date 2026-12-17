@@ -29,7 +29,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 import {
     SIN_DATOS, useAlumnosPaginados, useAprobarSolicitud, useConteoPlanAlumnos,
     useDesactivarUsuario, useGuardarUsuario, usePlanes, useRechazarSolicitud,
-    useSolicitudesPlanAlumno, useSuscripcionesActivas,
+    useSolicitudesPlanAlumno, useSuscripcionesActivas, useSuscripcionesHistoricas,
 } from '../../hooks/queries';
 // Las reglas del padrón (¿la suscripción está vigente HOY?, badge del estado, params del
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
@@ -38,7 +38,8 @@ import {
     badgeEstado, cambioFiltroPlan, estadoSolicitudPlan, etiquetaFiltroPlan,
     fechaBajaProgramada, fechaVenceTexto, nombrePlan, normalizarAlta,
     normalizarFiltroPlan, paginaFueraDeRango, paginaValida, rangoMostrado,
-    solicitudConComprobante, suscripcionDeAlumno, textoCreditos,
+    solicitudConComprobante, suscripcionDeAlumno, suscripcionesParaMostrar,
+    textoCreditos,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
 import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
@@ -158,9 +159,10 @@ const Alumnos = () => {
     const alumnos = datos?.lista ?? SIN_DATOS;
     const totalAlumnos = datos?.total ?? 0;
 
-    // Conteos de los chips Todos / Con plan / Sin plan (GET /usuarios/conteo-plan):
-    // respetan estado, excluir_prueba y alta, NO la búsqueda. Mientras carga (o si
-    // falla) `data` es undefined y los chips se pintan sin número (nunca "0").
+    // Conteos de los chips Todos / Con plan / Vencidos / Sin plan
+    // (GET /usuarios/conteo-plan): respetan estado, excluir_prueba y alta, NO la
+    // búsqueda. Mientras carga (o si falla) `data` es undefined y los chips se
+    // pintan sin número (nunca "0").
     const { data: conteoPlanData } = useConteoPlanAlumnos({
         estado: estadoFiltro, excluirPrueba, alta: altaFiltro,
     });
@@ -172,9 +174,16 @@ const Alumnos = () => {
     const { data: planesData } = usePlanes();
     const planes = planesData ?? SIN_DATOS;
 
-    // Suscripciones ACTIVAS del box: de acá salen "Plan Activo" y los créditos de la fila.
+    // "Plan activo"/"Vence"/"Créditos" de la fila: se combinan las suscripciones
+    // activas del box con las vencidas/inactivas y se elige UNA por alumno (la de
+    // expiración más reciente). Así los vencidos muestran su último plan/fecha y
+    // los vigentes siguen mostrando el plan vigente.
     const { data: suscripcionesData } = useSuscripcionesActivas();
-    const suscripciones = suscripcionesData ?? SIN_DATOS;
+    const { data: suscripcionesHistoricasData } = useSuscripcionesHistoricas();
+    const suscripciones = useMemo(
+        () => suscripcionesParaMostrar(suscripcionesData, suscripcionesHistoricasData),
+        [suscripcionesData, suscripcionesHistoricasData],
+    );
 
     // ── Comprobante REAL del alumno (modal "Voucher" del padrón) ────────────────
     // Antes este modal pintaba un comprobante INVENTADO (TXN y monto fijos) y un
@@ -594,8 +603,8 @@ const Alumnos = () => {
                             Excluir cuentas de prueba
                         </label>
                         {/* Filtros rápidos con conteo (server-side): Todos / Con plan /
-                            Sin plan. Aplica a la tabla y a las tarjetas móviles (misma
-                            consulta paginada). */}
+                            Vencidos / Sin plan. Aplica a la tabla y a las tarjetas
+                            móviles (misma consulta paginada). */}
                         <FiltrosPlanAlumnos
                             valor={planFiltro}
                             conteo={conteoPlan}
@@ -698,7 +707,8 @@ const Alumnos = () => {
                                                 {/* Vence: fecha de expiración de la suscripción de la fila
                                                     (la misma de "Plan activo"/"Créditos"), DD-MM-AAAA en día
                                                     de Chile; "-" si no tiene plan. Se deriva de
-                                                    `useSuscripcionesActivas` (ya trae fecha_expiracion). */}
+                                                    `suscripcionesParaMostrar` (activas + históricas), que
+                                                    ya trae fecha_expiracion del último plan. */}
                                                 <td className={`${TD} text-zinc-200 whitespace-nowrap`} data-testid={`vence-${alumno.id}`}>
                                                     {fechaVenceTexto(sus?.fecha_expiracion)}
                                                 </td>

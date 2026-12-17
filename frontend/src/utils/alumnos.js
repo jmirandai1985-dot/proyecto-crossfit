@@ -45,6 +45,40 @@ export const suscripcionVigente = (lista = []) => {
 export const suscripcionDeAlumno = (lista = [], alumnoId) =>
     (lista || []).find((s) => s.usuario_id === alumnoId) || null;
 
+const fechaExpiracionMs = (suscripcion) => {
+    const t = new Date(suscripcion?.fecha_expiracion || 0).getTime();
+    return Number.isFinite(t) ? t : 0;
+};
+
+/**
+ * Elige UNA suscripción por alumno para las columnas "Plan activo" y "Vence"
+ * del padrón, combinando las activas del box con las históricas (vencidas e
+ * inactivas). Manda la de fecha_expiracion más reciente; en empate, la activa.
+ * Así un alumno vencido muestra el nombre y la fecha de su ÚLTIMO plan (y un
+ * alumno con plan vigente sigue mostrando el vigente). Devuelve una lista con
+ * una sola entrada por alumno; `suscripcionDeAlumno` la encuentra por usuario_id.
+ */
+export const suscripcionesParaMostrar = (activas = [], historicas = []) => {
+    const porAlumno = new Map();
+    const estadosReales = new Set(['activo', 'vencido', 'inactiva']);
+    for (const sus of [...(activas || []), ...(historicas || [])]) {
+        if (!sus || sus.usuario_id === null || sus.usuario_id === undefined) continue;
+        if (sus.estado && !estadosReales.has(sus.estado)) continue;
+        const previa = porAlumno.get(sus.usuario_id);
+        if (!previa) {
+            porAlumno.set(sus.usuario_id, sus);
+            continue;
+        }
+        const nuevaMs = fechaExpiracionMs(sus);
+        const previaMs = fechaExpiracionMs(previa);
+        if (nuevaMs > previaMs
+            || (nuevaMs === previaMs && sus.estado === 'activo' && previa.estado !== 'activo')) {
+            porAlumno.set(sus.usuario_id, sus);
+        }
+    }
+    return [...porAlumno.values()];
+};
+
 /**
  * Nombre del plan de una suscripción. Si el plan no está en el catálogo (borrado,
  * inactivo o todavía sin cargar) se muestra el id en vez de un hueco vacío: es lo
@@ -156,12 +190,17 @@ export const fechaBajaProgramada = (usuario) => {
 export const OPCIONES_PLAN_ALUMNOS = [
     { valor: '', clave: 'todos', etiqueta: 'Todos' },
     { valor: 'con', clave: 'con_plan', etiqueta: 'Con plan' },
+    { valor: 'vencido', clave: 'vencidos', etiqueta: 'Vencidos' },
     { valor: 'sin', clave: 'sin_plan', etiqueta: 'Sin plan' },
 ];
 
-/** Normaliza `?plan=` de la URL: 'con' | 'sin' válidos; cualquier otro valor = Todos (''). */
+/**
+ * Normaliza `?plan=` de la URL: 'con' | 'vencido' | 'sin' válidos; cualquier
+ * otro valor = Todos (''). "Vencidos" es un filtro extra: "Sin plan" NO cambia
+ * y sigue incluyendo a los vencidos (los chips no suman).
+ */
 export const normalizarFiltroPlan = (valor) => (
-    valor === 'con' || valor === 'sin' ? valor : ''
+    valor === 'con' || valor === 'vencido' || valor === 'sin' ? valor : ''
 );
 
 /** Etiqueta legible del filtro de plan ("Todos" / "Con plan" / "Sin plan"). */
@@ -181,8 +220,8 @@ export const conteoPlanDe = (conteo, clave) => {
 
 /**
  * Chips del filtro rápido con su texto: "Todos (34)" / "Con plan (25)" /
- * "Sin plan (9)". Mientras el conteo no llega (o falló) el texto queda sin número
- * ("Todos"), nunca "0": el 0 real se muestra como "(0)".
+ * "Vencidos (7)" / "Sin plan (9)". Mientras el conteo no llega (o falló) el texto
+ * queda sin número ("Todos"), nunca "0": el 0 real se muestra como "(0)".
  */
 export const etiquetasPlanAlumnos = (conteo = null) => OPCIONES_PLAN_ALUMNOS.map((opcion) => {
     const n = conteoPlanDe(conteo, opcion.clave);

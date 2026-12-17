@@ -271,6 +271,10 @@ export const claves = {
     // `['suscripciones']` (distinta de `['membresia']`, que es la puerta del propio
     // alumno).
     suscripcionesActivas: ['suscripciones', 'activas'],
+    // Suscripciones vencidas/inactivas del box: completan "Plan activo"/"Vence"
+    // de los alumnos que ya no tienen plan vigente (chip Vencidos). Cuelga de
+    // `['suscripciones']`, igual que las activas.
+    suscripcionesHistoricas: ['suscripciones', 'historicas'],
     // Suscripciones CON COBRO AUTOMÁTICO del box
     // (`GET /suscripciones?recurrente=true`): alimenta la pestaña "Pago recurrente".
     // NO es la misma clave que `suscripcionesActivas` porque el criterio es otro
@@ -2791,6 +2795,23 @@ export function useSuscripcionesActivas() {
         queryFn: async () => (await api.get('/api/v1/suscripciones', {
             params: { estado: 'activo' },
         })).data || [],
+        staleTime: 60_000,
+    });
+}
+
+// Suscripciones VENCIDAS/INACTIVAS del box: se combinan con las activas para que
+// las columnas "Plan activo" y "Vence" muestren el ÚLTIMO plan de un alumno
+// vencido (no "Sin plan"/"-"). El servidor filtra por estado.
+export function useSuscripcionesHistoricas() {
+    return useQuery({
+        queryKey: claves.suscripcionesHistoricas,
+        queryFn: async () => {
+            const [vencidas, inactivas] = await Promise.all([
+                api.get('/api/v1/suscripciones', { params: { estado: 'vencido' } }),
+                api.get('/api/v1/suscripciones', { params: { estado: 'inactiva' } }),
+            ]);
+            return [...(vencidas.data || []), ...(inactivas.data || [])];
+        },
         staleTime: 60_000,
     });
 }

@@ -2,9 +2,9 @@ import React from 'react';
 import { etiquetasPlanAlumnos } from '../utils/alumnos';
 
 /**
- * Chips de filtro rápido del padrón de alumnos: Todos / Con plan / Sin plan.
+ * Chips de filtro rápido del padrón de alumnos: Todos / Con plan / Vencidos / Sin plan.
  *
- * Presentacional: recibe el valor normalizado (`'' | 'con' | 'sin'`), el conteo del
+ * Presentacional: recibe el valor normalizado (`'' | 'con' | 'vencido' | 'sin'`), el conteo del
  * endpoint `GET /usuarios/conteo-plan` y avisa el cambio por `onChange`.
  * Mientras el conteo no llega (o falló) los chips se pintan SIN número (`conteo` es
  * null): nunca un "0" inventado. El conteo 0 real se muestra como "(0)".

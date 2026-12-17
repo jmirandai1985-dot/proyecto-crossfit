@@ -2,17 +2,19 @@
 
 Qué fija este archivo
 ---------------------
-  A. `GET /usuarios/?plan=con|sin` agrega EXISTS / NOT EXISTS de una suscripción
-     `estado='activo'` y vigente HOY con `vigente_hoy(Suscripcion.fecha_expiracion,
-     Suscripcion.fecha_inicio, hoy=hoy)` — la MISMA regla que `ids_alumnos_activos`
-     (tarjeta "Alumnos activos" del Dashboard), así un plan que aún no empieza no
-     cuenta como "con plan". Correlacionada al usuario y al tenant del token. Sin
-     `plan` no se agrega nada. El helper NO excluye `es_prueba`: lo controla el
-     checkbox "Excluir cuentas de prueba" del padrón.
-  B. `GET /usuarios/conteo-plan` devuelve `{todos, con_plan, sin_plan}` en UNA sola
-     consulta con agregados condicionales, scoped al tenant del token, con la misma
-     base del padrón (rol alumno, sin bajas por defecto) y los mismos filtros
-     (estado, excluir_prueba, alta). El query `tenant_id` se ignora.
+  A. `GET /usuarios/?plan=con|vencido|sin`: `con` y `sin` usan EXISTS / NOT EXISTS
+     de una suscripción `estado='activo'` y vigente HOY con `vigente_hoy(...)` — la
+     MISMA regla que `ids_alumnos_activos` (tarjeta "Alumnos activos" del Dashboard).
+     `vencido` = tuvo un plan real (estado ∉ pendiente/rechazado) con expiración
+     pasada, sin plan vigente hoy ni futuro; ordena por la última expiración DESC.
+     `sin` NO cambia y sigue incluyendo a los vencidos. Correlacionado al usuario y
+     al tenant del token; sin `plan` no se agrega nada. El helper NO excluye
+     `es_prueba`: lo controla el checkbox "Excluir cuentas de prueba" del padrón.
+  B. `GET /usuarios/conteo-plan` devuelve `{todos, con_plan, vencidos, sin_plan}` en
+     UNA sola consulta con agregados condicionales, scoped al tenant del token, con
+     la misma base del padrón (rol alumno, sin bajas por defecto) y los mismos filtros
+     (estado, excluir_prueba, alta). `sin_plan` sigue siendo `todos - con_plan`
+     (incluye a los vencidos; los chips no suman). El query `tenant_id` se ignora.
      `alta=mes_sin_migracion` excluye `origen_adquisicion='migracion'` (compatible
      con `alta=mes`, que sigue incluyendo todos los orígenes).
   C. El endpoint se declara ANTES de `/{usuario_id}` (si no, FastAPI lo confunde con
@@ -48,10 +50,11 @@ def _sql(expr) -> str:
 class QueryFalsa:
     """Query mínima: anota los filtros y devuelve filas/conteos fijos."""
 
-    def __init__(self, resultado=(2, 1), filas=None):
+    def __init__(self, resultado=(2, 1, 0), filas=None):
         self.resultado = resultado
         self.filas = filas if filas is not None else list(FILAS)
         self.filtros = []
+        self.ordenes = []
 
     def filter(self, *expresiones):
         self.filtros.extend(expresiones)
@@ -61,6 +64,7 @@ class QueryFalsa:
         return len(self.filas)
 
     def order_by(self, *columnas, **kwargs):
+        self.ordenes.extend(columnas)
         return self
 
     def offset(self, n):
@@ -79,7 +83,7 @@ class QueryFalsa:
 class SesionFalsa:
     """Sesión mínima: guarda cada query armada (y sus argumentos)."""
 
-    def __init__(self, resultado=(2, 1), filas=None):
+    def __init__(self, resultado=(2, 1, 0), filas=None):
         self.resultado = resultado
         self.filas = filas
         self.queries = []
@@ -109,7 +113,7 @@ def _listar(plan=None, tenant_query=None, **overrides):
 
 
 def _contar(**overrides):
-    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25)))
+    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25, 7)))
     args = {
         "tenant_id": None, "estado": None, "alta": None, "excluir_prueba": False,
         "db": db, "current_user": ADMIN,
@@ -160,7 +164,7 @@ def test_a4_plan_invalido_en_llamada_directa_no_filtra_y_el_query_usa_literal():
     _, filtros, _ = _listar(plan="raro")
     assert "EXISTS" not in _filtros_sql(filtros)
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
-    assert 'plan: Optional[Literal["con", "sin"]] = Query(' in fuente, (
+    assert 'plan: Optional[Literal["con", "sin", "vencido"]] = Query(' in fuente, (
         "FastAPI valida con Literal: un valor raro en la URL da 422")
 
 
@@ -174,12 +178,57 @@ def test_a5_el_tenant_sale_del_token_y_no_del_query():
 
 def test_a6_la_vigencia_reutiliza_el_helper_compartido():
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
-    assert "from app.core.estados import da_acceso_hoy, dia_chile, vigente_hoy" in fuente
+    assert "from app.core.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES," in fuente
+    assert "da_acceso_hoy, dia_chile, vigente_hoy)" in fuente
     assert "vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy=hoy)" in fuente, (
         "el chip Con plan tiene que usar la MISMA vigencia que Alumnos activos "
         "(expiración e inicio, con el hoy de Chile)")
     assert "hoy = hoy or hoy_santiago()" in fuente
     assert 'Suscripcion.estado == "activo"' in fuente
+
+
+def test_a7b_plan_vencido_exige_plan_real_pasado_sin_vigente_ni_futuro():
+    _, filtros, _ = _listar(plan="vencido")
+    sql = _filtros_sql(filtros)
+    assert "EXISTS (SELECT" in sql, "tuvo un plan real con expiración pasada"
+    assert "suscripciones.usuario_id = usuarios.id" in sql
+    assert "suscripciones.tenant_id = 1" in sql
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql, (
+        "pendiente/rechazado no son un plan real")
+    assert "timezone('America/Santiago', suscripciones.fecha_expiracion)) < " in sql, (
+        "la expiración ya pasó (día chileno anterior a hoy)")
+    assert sql.count("EXISTS (SELECT") == 3, (
+        "tuvo plan pasado + NOT vigente hoy + NOT plan futuro")
+    assert sql.count("NOT (EXISTS (SELECT") == 2, (
+        "ni plan vigente hoy ni plan futuro real")
+    assert "timezone('America/Santiago', suscripciones.fecha_inicio)) > " in sql, (
+        "descarta suscripciones futuras (fecha_inicio > hoy)")
+    assert "suscripciones.estado = 'activo'" in sql, (
+        "la vigencia de hoy usa el mismo helper que Con plan")
+
+
+def test_a7c_plan_sin_no_cambia_y_sigue_incluyendo_vencidos():
+    _, filtros_sin, _ = _listar(plan="sin")
+    sql_sin = _filtros_sql(filtros_sin)
+    assert "NOT (EXISTS" in sql_sin or "NOT EXISTS" in sql_sin or "NOT (" in sql_sin
+    assert "fecha_inicio) > " not in sql_sin, "Sin plan no agrega el filtro Vencidos"
+    assert "estado NOT IN ('pendiente', 'rechazado')" not in sql_sin
+
+
+def test_a8_vencidos_ordena_por_la_expiracion_mas_reciente():
+    db = SesionFalsa()
+    response = Response()
+    listar_usuarios(
+        response=response, tenant_id=None, skip=0, limit=100, activo=None,
+        rol="alumno", buscar=None, estado=None, alta=None, con_membresia=False,
+        excluir_prueba=False, plan="vencido", db=db, current_user=ADMIN,
+    )
+    ordenes = db.queries[-1].ordenes
+    assert ordenes, "plan=vencido debe definir un orden por vencimiento"
+    sql_orden = _sql(ordenes[0])
+    assert "max(suscripciones.fecha_expiracion)" in sql_orden
+    assert "DESC" in sql_orden.upper()
+    assert "usuarios.id" in _sql(ordenes[1]), "desempate estable para paginar"
 
 
 def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
@@ -202,24 +251,32 @@ def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
 
 
 # ── B. Endpoint de conteo ────────────────────────────────────────────────────
-def test_b1_devuelve_todos_con_plan_y_sin_plan():
-    body, _ = _contar(resultado=(34, 25))
-    assert body == {"todos": 34, "con_plan": 25, "sin_plan": 9}
+def test_b1_devuelve_todos_con_plan_vencidos_y_sin_plan():
+    body, _ = _contar(resultado=(34, 25, 7))
+    assert body == {"todos": 34, "con_plan": 25, "vencidos": 7, "sin_plan": 9}
+    assert body["sin_plan"] >= body["vencidos"], (
+        "Sin plan sigue incluyendo a los vencidos (los chips no suman)")
 
 
 def test_b2_una_sola_consulta_con_agregados_condicionales():
     _, db = _contar()
     assert len(db.queries) == 1, "una sola consulta (sin N+1)"
     assert len(db.args) == 1
-    todos, con_plan = db.args[0]
+    todos, con_plan, vencidos = db.args[0]
     sql_todos = _sql(todos)
     sql_con_plan = _sql(con_plan)
+    sql_vencidos = _sql(vencidos)
     assert "count(usuarios.id)" in sql_todos
     assert "CASE WHEN (EXISTS" in sql_con_plan, "con_plan es un agregado condicional"
     assert "suscripciones.estado = 'activo'" in sql_con_plan
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_con_plan
     assert "timezone('America/Santiago', suscripciones.fecha_inicio)" in sql_con_plan, (
         "el conteo de los chips usa la misma vigencia completa que el listado")
+    assert "CASE WHEN (" in sql_vencidos and "EXISTS" in sql_vencidos, (
+        "vencidos es otro agregado condicional en la MISMA consulta")
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql_vencidos
+    assert "NOT (EXISTS (SELECT" in sql_vencidos
+    assert "timezone('America/Santiago', suscripciones.fecha_inicio)) > " in sql_vencidos
 
 
 def test_b3_base_del_padron_rol_alumno_sin_bajas_y_tenant_del_token():
@@ -255,10 +312,13 @@ def test_b5b_alta_mes_sin_migracion_excluye_traspasos_en_el_conteo():
 
 
 def test_b6_padron_vacio_y_sin_plan_no_negativo():
-    body, _ = _contar(resultado=(0, 0))
-    assert body == {"todos": 0, "con_plan": 0, "sin_plan": 0}
-    body2, _ = _contar(resultado=(0, 5))
-    assert body2 == {"todos": 0, "con_plan": 5, "sin_plan": 0}, "sin_plan nunca negativo"
+    body, _ = _contar(resultado=(0, 0, 0))
+    assert body == {"todos": 0, "con_plan": 0, "vencidos": 0, "sin_plan": 0}
+    body2, _ = _contar(resultado=(0, 5, 0))
+    assert body2 == {"todos": 0, "con_plan": 5, "vencidos": 0, "sin_plan": 0}, (
+        "sin_plan nunca negativo")
+    body3, _ = _contar(resultado=(2, 1, 1))
+    assert body3["sin_plan"] == 1 and body3["vencidos"] == 1
 
 
 # ── C. Seguridad y orden de rutas ────────────────────────────────────────────

@@ -8,7 +8,7 @@ de vencimiento COMPLETO y en días de Chile).
 """
 from sqlalchemy import and_, func
 
-from app.utils.santiago import hoy_santiago
+from app.utils.santiago import fecha_chile, hoy_santiago
 from shared import estados
 from shared.estados import (  # noqa: F401  (re-export: punto de importación de la app)
     COLUMNA_ES_COMERCIAL,
@@ -91,6 +91,52 @@ def vigente_hoy(columna_expiracion, columna_inicio=None, hoy=None):
     if columna_inicio is not None:
         predicado = and_(dia_chile(columna_inicio) <= hoy, predicado)
     return predicado
+
+
+def es_alumno_vencido(suscripciones, hoy=None) -> bool:
+    """Regla PURA de "alumno vencido" (espejo de `_suscripcion_vencida_existe`).
+
+    Un alumno está VENCIDO si:
+      * tiene al menos una suscripción REAL (estado ∉ `ESTADOS_SUSCRIPCION_NUNCA_VIGENTES`,
+        es decir, no es `pendiente` ni `rechazado`) cuyo día chileno de
+        `fecha_expiracion` ya pasó (anterior a `hoy`; el día de vencimiento vale
+        completo), y
+      * NO tiene ninguna suscripción vigente hoy (estado `activo` y
+        `vigente_hoy`: inicio <= hoy <= expiración, en días de Chile), ni
+      * una suscripción real futura (inicio > hoy y todavía no vencida).
+
+    `suscripciones` puede ser una lista de objetos o dicts con `estado`,
+    `fecha_inicio` y `fecha_expiracion` (date/datetime). Nunca tuvo plan -> False.
+    """
+    hoy = hoy or hoy_santiago()
+    paso = vigente = futura = False
+    for suscripcion in suscripciones or []:
+        if isinstance(suscripcion, dict):
+            estado = suscripcion.get("estado")
+            inicio = suscripcion.get("fecha_inicio")
+            expiracion = suscripcion.get("fecha_expiracion")
+        else:
+            estado = getattr(suscripcion, "estado", None)
+            inicio = getattr(suscripcion, "fecha_inicio", None)
+            expiracion = getattr(suscripcion, "fecha_expiracion", None)
+        estado = getattr(estado, "value", estado)
+        if estado in estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES:
+            continue
+        inicio = (fecha_chile(inicio)
+                  if hasattr(inicio, "hour") or (inicio is not None and hasattr(inicio, "tzinfo"))
+                  else inicio)
+        expiracion = (fecha_chile(expiracion)
+                      if hasattr(expiracion, "hour") or (expiracion is not None and hasattr(expiracion, "tzinfo"))
+                      else expiracion)
+        if expiracion is not None and expiracion < hoy:
+            paso = True
+        if (estado == "activo" and inicio is not None and expiracion is not None
+                and inicio <= hoy <= expiracion):
+            vigente = True
+        if (inicio is not None and expiracion is not None
+                and inicio > hoy and expiracion >= hoy):
+            futura = True
+    return paso and not vigente and not futura
 
 
 def da_acceso_hoy(estado, columna_expiracion, columna_inicio=None, hoy=None):

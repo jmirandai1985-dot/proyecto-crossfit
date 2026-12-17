@@ -6,7 +6,7 @@ from app.core.urls import url_frontend  # B.2
 import bcrypt
 from datetime import date, datetime, timezone, timedelta
 from pydantic import BaseModel, Field
-from sqlalchemy import case, exists, func, or_, text
+from sqlalchemy import and_, case, desc, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Literal, Optional
@@ -22,7 +22,8 @@ from app.models.suscripcion import Suscripcion
 from app.schemas.usuario import (UsuarioCreate, UsuarioUpdate, UsuarioResponse,
                                 UsuarioListItem, nombre_mostrado)
 from app.core.dependencies import get_current_user, get_current_admin
-from app.core.estados import da_acceso_hoy, dia_chile, vigente_hoy
+from app.core.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
+                              da_acceso_hoy, dia_chile, vigente_hoy)
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services.asignaciones_clases import (
     hay_que_liberar_coach,
@@ -649,6 +650,68 @@ def _suscripcion_vigente_existe(tenant_id: int, hoy: Optional[date] = None):
     )
 
 
+def _suscripcion_pasada_real_existe(tenant_id: int, hoy: date):
+    """EXISTS de una suscripción REAL con la expiración ya pasada (día Chile).
+
+    "Real" = estado ∉ `ESTADOS_SUSCRIPCION_NUNCA_VIGENTES` (`pendiente` y
+    `rechazado` no cuentan: nunca fueron plan). El día de vencimiento vale
+    completo, así que "ya pasó" es día chileno de expiración < hoy.
+    """
+    return exists().where(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == Usuario.id,
+        Suscripcion.estado.notin_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES),
+        dia_chile(Suscripcion.fecha_expiracion) < hoy,
+    )
+
+
+def _suscripcion_futura_existe(tenant_id: int, hoy: date):
+    """EXISTS de una suscripción REAL que aún no empieza y no está vencida."""
+    return exists().where(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == Usuario.id,
+        Suscripcion.estado.notin_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES),
+        dia_chile(Suscripcion.fecha_inicio) > hoy,
+        dia_chile(Suscripcion.fecha_expiracion) >= hoy,
+    )
+
+
+def _suscripcion_vencida_existe(tenant_id: int, hoy: Optional[date] = None):
+    """ALUMNO VENCIDO para el chip "Vencidos".
+
+    Tiene un plan real con la expiración pasada Y NO tiene ninguna suscripción
+    vigente hoy (misma `vigente_hoy` con expiración e inicio que "Con plan")
+    ni una suscripción futura (inicio > hoy, aún no vencida). Quien nunca tuvo
+    plan no cumple la primera condición. Si compra/le cargan un plan vigente o
+    futuro deja de cumplirla de inmediato. No excluye `es_prueba`: eso lo
+    controla el checkbox del padrón.
+    """
+    hoy = hoy or hoy_santiago()
+    return and_(
+        _suscripcion_pasada_real_existe(tenant_id, hoy),
+        ~_suscripcion_vigente_existe(tenant_id, hoy=hoy),
+        ~_suscripcion_futura_existe(tenant_id, hoy),
+    )
+
+
+def _ultima_expiracion_suscripcion(tenant_id: int):
+    """Subconsulta escalar: `max(fecha_expiracion)` de las suscripciones reales.
+
+    Ordena el chip "Vencidos" por la expiración del último plan, más reciente
+    primero. Es una subconsulta correlacionada con `Usuario.id` (sin N+1).
+    """
+    return (
+        select(func.max(Suscripcion.fecha_expiracion))
+        .where(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == Usuario.id,
+            Suscripcion.estado.notin_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES),
+        )
+        .correlate(Usuario)
+        .scalar_subquery()
+    )
+
+
 def _aplicar_alta_mes(query, alta, hoy: date):
     """Filtra el padrón por alta del MES EN CURSO (día chileno).
 
@@ -672,7 +735,7 @@ def _aplicar_alta_mes(query, alta, hoy: date):
     return query
 
 
-# ── Conteos de los chips Todos / Con plan / Sin plan (PADRÓN DE ALUMNOS) ──────
+# ── Conteos de los chips Todos / Con plan / Vencidos / Sin plan (PADRÓN) ─────
 # Declarado ANTES de `/{usuario_id}`: si no, FastAPI intenta leer "conteo-plan"
 # como un id numérico y responde 422.
 @router.get("/conteo-plan")
@@ -690,7 +753,7 @@ def contar_alumnos_por_plan(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Conteos para los chips "Todos / Con plan / Sin plan" del padrón de alumnos.
+    """Conteos para los chips "Todos / Con plan / Vencidos / Sin plan" del padrón.
 
     Misma base que `GET /usuarios/` cuando lo consume el padrón: rol `alumno`,
     tenant del token y, sin `estado`, excluye las bajas (`estado != 'baja'`).
@@ -698,16 +761,20 @@ def contar_alumnos_por_plan(
     cuentan el padrón completo y la búsqueda se aplica dentro del filtro elegido).
     "Con plan" = suscripción estado 'activo' y vigente hoy con la MISMA regla del
     Dashboard (`vigente_hoy` con expiración e inicio): un plan que aún no empieza
-    no cuenta; "Sin plan" = el resto del padrón. Una sola consulta con agregados
-    condicionales.
+    no cuenta; "Vencidos" = plan real con expiración pasada y sin plan vigente ni
+    futuro (ver `_suscripcion_vencida_existe`); "Sin plan" = el resto del padrón
+    (SIGUE incluyendo a los vencidos; los chips no suman). Una sola consulta con
+    agregados condicionales.
     """
     # 🔒 SEGURIDAD: tenant del token; el query param se ignora.
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
     con_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
+    vencido = _suscripcion_vencida_existe(tenant_id, hoy)
     query = db.query(
         func.count(Usuario.id).label("todos"),
         func.count(case((con_plan, Usuario.id))).label("con_plan"),
+        func.count(case((vencido, Usuario.id))).label("vencidos"),
     ).filter(
         Usuario.tenant_id == tenant_id,
         Usuario.rol == "alumno",
@@ -723,12 +790,16 @@ def contar_alumnos_por_plan(
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
 
-    todos, con_plan_total = query.one()
+    todos, con_plan_total, vencidos_total = query.one()
     todos = int(todos or 0)
     con_plan_total = int(con_plan_total or 0)
+    vencidos_total = int(vencidos_total or 0)
     return {
         "todos": todos,
         "con_plan": con_plan_total,
+        "vencidos": vencidos_total,
+        # "Sin plan" NO cambia: sigue siendo todo lo que no está vigente hoy,
+        # incluidos los vencidos.
         "sin_plan": max(0, todos - con_plan_total),
     }
 
@@ -868,9 +939,11 @@ def listar_usuarios(
                            "listados existentes no cambian ni pagan consultas extra."),
     excluir_prueba: bool = Query(
         False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
-    plan: Optional[Literal["con", "sin"]] = Query(
-        None, description="Filtra por plan vigente hoy: 'con' = suscripción activa "
-                          "y vigente (`vigente_hoy`); 'sin' = no tiene."),
+    plan: Optional[Literal["con", "sin", "vencido"]] = Query(
+        None, description="Filtra por estado del plan: 'con' = suscripción activa "
+                          "y vigente (`vigente_hoy`); 'vencido' = tuvo plan real "
+                          "con expiración pasada y no tiene vigente ni futuro; "
+                          "'sin' = no tiene plan vigente (incluye vencidos)."),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
@@ -915,11 +988,13 @@ def listar_usuarios(
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
 
-    # Filtro por plan vigente hoy (chips Todos / Con plan / Sin plan del padrón).
+    # Filtro por plan (chips Todos / Con plan / Vencidos / Sin plan del padrón).
     # Sin el parámetro no se agrega nada: contrato y X-Total-Count idénticos a hoy.
     if plan in ("con", "sin"):
         existe_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
         query = query.filter(existe_plan if plan == "con" else ~existe_plan)
+    elif plan == "vencido":
+        query = query.filter(_suscripcion_vencida_existe(tenant_id, hoy))
 
     if buscar and buscar.strip():
         # Sin mayúsculas NI tildes: el patrón y la columna se normalizan igual (kpis.py).
@@ -930,8 +1005,17 @@ def listar_usuarios(
         ))
 
     total = query.count()
-    # order_by(id): sin un orden estable, la paginación puede repetir/saltear filas.
-    usuarios = query.order_by(Usuario.id).offset(skip).limit(limit).all()
+    if plan == "vencido":
+        # Vencidos: por fecha_expiracion de su última suscripción, más reciente
+        # primero. `Usuario.id` como desempate mantiene estable la paginación.
+        usuarios = (
+            query.order_by(desc(_ultima_expiracion_suscripcion(tenant_id)),
+                           Usuario.id)
+            .offset(skip).limit(limit).all()
+        )
+    else:
+        # order_by(id): sin un orden estable, la paginación puede repetir/saltear filas.
+        usuarios = query.order_by(Usuario.id).offset(skip).limit(limit).all()
     response.headers["X-Total-Count"] = str(total)
 
     # Buscador móvil (<768px): la ficha rápida necesita plan, vencimiento, créditos y
