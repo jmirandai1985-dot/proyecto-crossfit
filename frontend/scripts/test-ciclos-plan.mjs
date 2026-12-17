@@ -11,8 +11,8 @@
 // suscripción y datos faltantes (no inventa fechas).
 import { readFileSync } from 'node:fs';
 import {
-    cicloActual, diasHastaFechaChile, esPlanExtendido, etapasDelPlan, fechaLargaChile,
-    nombreTipoPlan, totalCiclos,
+    cicloActual, diasHastaFechaChile, esPlanExtendido, esPlanFull, etapasDelPlan,
+    fechaLargaChile, nombreTipoPlan, totalCiclos,
 } from '../src/utils/ciclosPlan.js';
 
 let fallos = 0;
@@ -191,6 +191,32 @@ eq(eSinClases.find((e) => e.tipo === 'actual').ariaLabel, 'Ciclo 1, vence en 30 
 eq(eSinClases.find((e) => e.tipo === 'siguiente').clases, null,
     'clases_totales null -> siguiente sin número');
 
+console.log('\n== 6b. Especiales con 3/4/5 clases y Full (solo vencimiento) ==');
+for (const clases of [3, 4, 5]) {
+    const m = trimestral({ clases_totales: clases, clases_disponibles: clases });
+    const etapas = etapasDelPlan(m, HOY);
+    eq(etapas.find((e) => e.tipo === 'actual').clases, clases,
+        `plan especial: ciclo actual con ${clases} clases`);
+    eq(etapas.find((e) => e.tipo === 'siguiente').clases, clases,
+        `plan especial: ciclo siguiente con ${clases} clases`);
+    ok(esPlanExtendido(m), `plan especial con ${clases} clases es extendido`);
+}
+const full = {
+    ...PLAN_TRIMESTRAL, es_ilimitado: true, clases_disponibles: null,
+    clases_totales: null, recargas_pendientes: null, proxima_recarga: null,
+};
+ok(esPlanFull(full), 'Full (periodo extendido + ilimitado) es plan Full');
+ok(!esPlanFull(trimestral()), 'un extendido con cupo no es Full');
+ok(!esPlanExtendido(full), 'Full no entra en las etapas con recargas');
+eq(etapasDelPlan(full, HOY), [], 'Full no muestra etapas de recarga');
+const ETAPAS_FULL = readFileSync(
+    new URL('../src/components/alumno/EtapasPlan.jsx', import.meta.url), 'utf8');
+ok(ETAPAS_FULL.includes('esPlanFull(membresia)') && ETAPAS_FULL.includes('{!full && ('),
+    'EtapasPlan reconoce Full y no pinta etapas de recarga');
+ok(ETAPAS_FULL.includes('Clases ilimitadas, sin recargas') === false
+    && !ETAPAS_FULL.includes('ciclos-full'),
+    'en Full no hay bloques extra: sólo el encabezado con el vencimiento');
+
 console.log('\n== 7. Fechas legibles de Chile ==');
 eq(fechaLargaChile('2027-01-19T23:59:59-03:00'), '19 de enero', '"19 de enero" (encabezado)');
 eq(fechaLargaChile('2027-01-19'), '19 de enero', 'fecha sola anclada a mediodía');
@@ -218,6 +244,9 @@ ok(INICIO.includes("import EtapasPlan from '../../components/alumno/EtapasPlan'"
     'InicioMobile monta la tarjeta sólo con plan extendido activo');
 ok(INICIO.includes('{planExtendido && <EtapasPlan membresia={membresia} hoy={hoy} />}'),
     'la tarjeta se renderiza con la membresía y el día chileno');
+ok(INICIO.includes('const planFull = activa && esPlanFull(membresia)')
+    && INICIO.includes('{planFull && <EtapasPlan membresia={membresia} hoy={hoy} />}'),
+    'InicioMobile monta la tarjeta también para Full (sólo vencimiento)');
 ok(INICIO.indexOf('className="plan-discos"') < INICIO.indexOf('<EtapasPlan')
     && INICIO.indexOf('<EtapasPlan') < INICIO.indexOf('plan-grid ${planExtendido'),
     'EtapasPlan va entre la barra de discos y la fila de cuadros');

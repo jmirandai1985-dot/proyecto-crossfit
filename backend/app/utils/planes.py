@@ -41,6 +41,12 @@ DIAS_CICLO = 30
 PERIODOS_EXTENDIDOS = (3, 6, 12)
 SUFIJO_PERIODO = {3: "trimestral", 6: "semestral", 12: "anual"}
 
+# Planes ESPECIALES de migración (sin precio, ocultos, reutilizables):
+# 1..30 clases por ciclo, o Full (ilimitado). El nombre es determinista para
+# poder buscar/crear el mismo plan sin duplicarlo.
+CLASES_ESPECIAL_MIN = 1
+CLASES_ESPECIAL_MAX = 30
+
 
 def creditos_de_plan(plan) -> Optional[int]:
     """Clases que le corresponden a una suscripción de `plan` (`None` = ilimitado).
@@ -148,6 +154,20 @@ def nombre_plan_extendido(nombre_base: str, periodo_meses: int) -> str:
     return f"{base[:max_base].rstrip()} {sufijo}"
 
 
+def nombre_plan_especial_migracion(clases_por_ciclo=None,
+                                   periodo_meses: int = 3,
+                                   es_ilimitado: bool = False) -> str:
+    """Nombre determinista de un plan ESPECIAL de migración.
+
+    * Full (ilimitado): `Especial full trimestral` / `... semestral` / `... anual`.
+    * Con cupo: `Especial N clases trimestral` / `... semestral` / `... anual`.
+    """
+    sufijo = SUFIJO_PERIODO[int(periodo_meses)]
+    if es_ilimitado:
+        return f"Especial full {sufijo}"
+    return f"Especial {int(clases_por_ciclo)} clases {sufijo}"
+
+
 def _inicio_ciclo_siguiente(inicio) -> datetime:
     """00:00 hora de Chile del día `inicio + 30 días`."""
     dia = fecha_chile(inicio) if isinstance(inicio, datetime) else inicio
@@ -206,7 +226,8 @@ def _a_fecha_chile(valor, *, es_hoy=False):
     raise ValueError("La fecha de término es obligatoria.")
 
 
-def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None) -> dict:
+def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None,
+                                    sin_recargas: bool = False) -> dict:
     """Ciclos de una carga MANUAL de plan extendido (migrado), pura y sin BD.
 
     Del alumno migrado solo se conoce la fecha de término. Los ciclos se cuentan
@@ -220,6 +241,9 @@ def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None) -> d
       `None`.
     * `recargas_pendientes` = cantidad de límites desde `proxima_recarga` inclusive
       hasta el final (`0` si no hay límites futuros).
+    * `sin_recargas=True` (plan Full ilimitado especial): valida las mismas fechas
+      pero NO programa recargas: `proxima_recarga = None` y
+      `recargas_pendientes = None` (no se crean columnas de recarga).
     * Valida rango: `fecha_termino` no puede ser anterior a hoy ni superar
       `periodo_meses * 30` días desde hoy (ValueError -> el endpoint responde 400).
 
@@ -247,6 +271,12 @@ def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None) -> d
             f"periodo ({periodo} meses) desde hoy.")
 
     inicio_calculado = fin - timedelta(days=max_dias)
+    if sin_recargas:
+        return {
+            "inicio_calculado": inicio_calculado,
+            "proxima_recarga": None,
+            "recargas_pendientes": None,
+        }
     limites = [
         inicio_calculado + timedelta(days=DIAS_CICLO * k)
         for k in range(1, periodo)

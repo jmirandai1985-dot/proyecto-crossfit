@@ -39,6 +39,18 @@ export const esPlanExtendido = (membresia) => Boolean(
     && totalCiclos(membresia) > 0
 );
 
+/**
+ * ¿La membresía es un plan FULL especial de migración (periodo extendido +
+ * ilimitado)? En Full la tarjeta de etapas muestra SÓLO el vencimiento, sin
+ * ciclos de recarga (no tiene `recargas_pendientes` ni `proxima_recarga`).
+ */
+export const esPlanFull = (membresia) => Boolean(
+    membresia
+    && membresia.activa !== false
+    && membresia.es_ilimitado === true
+    && totalCiclos(membresia) > 0
+);
+
 /** Recargas pendientes como entero >= 0, o null si el dato no vino. */
 const pendientesDe = (membresia) => {
     const bruto = membresia?.recargas_pendientes;

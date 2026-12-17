@@ -20,7 +20,7 @@ from app.services import planes_extendidos_service as planes_ext_service
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
 from app.utils.planes import (calcular_carga_manual_extendida,
-                              clases_por_mes_de_plan, datos_suscripcion_plan)
+                              creditos_de_plan, datos_suscripcion_plan)
 from app.utils.santiago import (hoy_santiago, fin_de_plan_chile,
                                 fin_del_dia_chile, inicio_del_dia_chile)   # HOY en Chile (la TZ del proceso es UTC)
 
@@ -528,12 +528,16 @@ def cargar_plan_existente(
 class CargarPlanExtendidoIn(BaseModel):
     """Body del POST /suscripciones/cargar-extendido (carga manual, sin cobro).
 
-    Para alumnos migrados: se elige el plan base y el periodo (3, 6 o 12 meses)
-    y la fecha de término. NO hay "clases restantes": el ciclo se carga completo
-    (clases por mes del plan base).
+    Dos formas:
+      * Plan base normal: `plan_base_id` + periodo (3, 6 o 12 meses) + fecha de
+        término. El ciclo se carga completo (clases por mes del plan base).
+      * Plan ESPECIAL de migración (sin precio, oculto): sin `plan_base_id`;
+        se manda `clases_por_ciclo` (entero 1..30) o `es_ilimitado=true` (Full).
     """
     usuario_id: int
-    plan_base_id: int
+    plan_base_id: Optional[int] = None
+    clases_por_ciclo: Optional[int] = None
+    es_ilimitado: bool = False
     periodo_meses: int
     fecha_termino: str
 
@@ -576,20 +580,38 @@ def cargar_plan_extendido(
     if alumno is None:
         raise HTTPException(status_code=404, detail="Alumno no encontrado")
 
-    # ── Plan base: del box del token (validación compartida) ──
-    base = db.query(Plan).filter(
-        Plan.id == data.plan_base_id,
-        Plan.tenant_id == tenant_id,
-    ).first()
-    try:
-        planes_ext_service.validar_base_para_extendido(base)
-    except planes_ext_service.ErrorPlanExtendido as error:
-        raise HTTPException(status_code=error.status_code, detail=error.detail)
+    # ── Plan: normal (base del box) o ESPECIAL de migración (sin base) ──
+    es_especial = data.plan_base_id is None
+    base = None
+    if es_especial:
+        # Especial: no exige plan base activo/comercial/con precio. Valida
+        # clases 1..30 o Full y el periodo antes de tocar la suscripción.
+        try:
+            planes_ext_service.validar_especial_migracion(
+                data.clases_por_ciclo, data.periodo_meses, data.es_ilimitado)
+        except planes_ext_service.ErrorPlanExtendido as error:
+            raise HTTPException(status_code=error.status_code, detail=error.detail)
+    else:
+        if data.clases_por_ciclo is not None or data.es_ilimitado:
+            raise HTTPException(
+                status_code=400,
+                detail="No combines un plan base con un plan especial de migración.")
+        base = db.query(Plan).filter(
+            Plan.id == data.plan_base_id,
+            Plan.tenant_id == tenant_id,
+        ).first()
+        try:
+            planes_ext_service.validar_base_para_extendido(base)
+        except planes_ext_service.ErrorPlanExtendido as error:
+            raise HTTPException(status_code=error.status_code, detail=error.detail)
 
     # ── Ciclos: límites hacia atrás desde la fecha de término ──
+    # Full (especial ilimitado): mismas fechas, pero SIN recargas programadas.
+    sin_recargas = bool(es_especial and data.es_ilimitado)
     try:
         calculo = calcular_carga_manual_extendida(
-            data.periodo_meses, fecha_termino, hoy_santiago())
+            data.periodo_meses, fecha_termino, hoy_santiago(),
+            sin_recargas=sin_recargas)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
@@ -625,14 +647,20 @@ def cargar_plan_extendido(
 
     # ── Alta en UNA transacción: plan (o reutilizado) + suscripción + auditoría ──
     periodo = int(data.periodo_meses)
-    clases = clases_por_mes_de_plan(base)          # clases POR CICLO del plan base
     fecha_expiracion = fin_del_dia_chile(fecha_termino)
     fecha_inicio = inicio_del_dia_chile(calculo["inicio_calculado"])
     try:
-        plan_ext, plan_creado = (
-            planes_ext_service.obtener_o_crear_plan_extendido_oculto(
-                db, tenant_id, base=base, periodo_meses=periodo)
+        plan_ext, base_usada, plan_creado = (
+            planes_ext_service.resolver_plan_para_carga_extendida(
+                db, tenant_id,
+                plan_base_id=data.plan_base_id,
+                clases_por_ciclo=(data.clases_por_ciclo if es_especial else None),
+                periodo_meses=periodo,
+                es_ilimitado=sin_recargas,
+            )
         )
+        # Créditos del ciclo: en Full (ilimitado) son NULL; en el resto, N.
+        clases = creditos_de_plan(plan_ext)
         # `flush_o_4xx`: si el nombre/índice único choca, 409 sin dejar nada a medias.
         from app.utils.db_commit import flush_o_4xx
         flush_o_4xx(
@@ -688,8 +716,14 @@ def cargar_plan_extendido(
             "usuario_id": data.usuario_id,
             "plan_id": plan_ext.id,
             "plan_nombre": plan_ext.nombre,
-            "plan_base_id": base.id,
-            "plan_base_nombre": base.nombre,
+            # Se indica siempre si fue un plan especial de migración (sin base).
+            "es_especial": bool(es_especial),
+            "es_especial_ilimitado": bool(es_especial and data.es_ilimitado),
+            "especial_clases_por_ciclo": (
+                None if (not es_especial or data.es_ilimitado)
+                else plan_ext.creditos),
+            "plan_base_id": base_usada.id if base_usada else None,
+            "plan_base_nombre": base_usada.nombre if base_usada else None,
             "periodo_meses": periodo,
             "fecha_termino": fecha_termino.isoformat(),
             "inicio_calculado": calculo["inicio_calculado"].isoformat(),
@@ -719,8 +753,10 @@ def cargar_plan_extendido(
         "plan": plan_ext.nombre,
         "plan_creado": bool(plan_creado),
         "plan_activo": bool(plan_ext.activo),
-        "plan_base_id": base.id,
-        "plan_base": base.nombre,
+        "es_especial": bool(es_especial),
+        "es_ilimitado": bool(plan_ext.es_ilimitado),
+        "plan_base_id": base_usada.id if base_usada else None,
+        "plan_base": base_usada.nombre if base_usada else None,
         "periodo_meses": periodo,
         "creditos_totales": db_sus.creditos_totales,
         "creditos_disponibles": db_sus.creditos_disponibles,

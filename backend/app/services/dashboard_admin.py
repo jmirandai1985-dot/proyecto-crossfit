@@ -246,7 +246,9 @@ def agrupar_mrr_por_plan(filas: Sequence) -> dict:
             continue
         vistos.add(alumno_id)
         precio = int(getattr(plan, "precio_clp", 0) or 0)
-        if precio <= 0 or es_plan_de_prueba(getattr(plan, "nombre", None)):
+        if (precio <= 0
+                or getattr(plan, "es_comercial", True) is False
+                or es_plan_de_prueba(getattr(plan, "nombre", None))):
             continue
         periodo = getattr(plan, "periodo_meses", None)
         aporte = aporte_mensual_clp(precio, periodo)
@@ -449,6 +451,7 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
         .filter(Usuario.es_prueba.is_(False))
         .filter(Suscripcion.estado == "activo")
         .filter(Plan.precio_clp > 0)
+        .filter(Plan.es_comercial.is_(True))
         .filter(_no_es_plan_prueba(Plan.nombre))
         .filter(vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy))
         .filter(or_(

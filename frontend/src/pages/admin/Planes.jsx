@@ -7,8 +7,8 @@ import { fmtFechaChile } from '../../utils/fecha';
 // `scripts/test-planes-larga-duracion.mjs`). El ahorro NO se guarda: se recalcula.
 import {
     PERIODOS_EXTENDIDOS, ahorroDelPlan, clasesPorMesDelPlan,
-    creditosDesdeClasesPorMes, esPlanExtendidoBase, mesesDelPlan,
-    planesBaseParaExtendidos, resumenPlanExtendido,
+    creditosDesdeClasesPorMes, esPlanEspecialMigracion, esPlanExtendidoBase,
+    mesesDelPlan, planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
 import {
     useActivarPlanExtendido, useCrearPlanExtendido,
@@ -246,7 +246,10 @@ const Planes = () => {
 
     // ── Planes EXTENDIDOS: formulario, precio y activar/desactivar ──────────
     const planesBase = planesBaseParaExtendidos(planes);
-    const planesExtendidos = planes.filter(esPlanExtendidoBase);
+    // Los especiales de migración (sin precio, no comerciales, ocultos) van en la
+    // MISMA sección de extendidos, con su indicador claro "Especial de migración".
+    const planesExtendidos = planes.filter(
+        (p) => esPlanExtendidoBase(p) || esPlanEspecialMigracion(p));
 
     const openNewExtendido = () => {
         setFormExtendido({
@@ -601,6 +604,7 @@ const Planes = () => {
                                         {planesExtendidos.map((p) => {
                                             const ahorro = ahorroDeFila(p);
                                             const basePlan = planes.find((r) => r.id === p.plan_referencia_id);
+                                            const especial = esPlanEspecialMigracion(p);
                                             return (
                                                 <div key={p.id} data-testid={`fila-plan-extendido-${p.id}`}
                                                     className="flex flex-col gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors sm:flex-row sm:items-center sm:justify-between">
@@ -609,6 +613,13 @@ const Planes = () => {
                                                         <div className="min-w-0">
                                                             <div className="flex items-center gap-2 flex-wrap">
                                                                 <span className="font-semibold text-zinc-100">{p.nombre}</span>
+                                                                {especial && (
+                                                                    <span
+                                                                        data-testid={`badge-especial-${p.id}`}
+                                                                        className="bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">
+                                                                        Especial de migración
+                                                                    </span>
+                                                                )}
                                                                 {p.activo === false && (
                                                                     <span
                                                                         data-testid={`badge-sin-publicar-${p.id}`}
@@ -625,10 +636,14 @@ const Planes = () => {
                                                                 )}
                                                             </div>
                                                             <div className="text-sm text-zinc-400">
-                                                                {fmtCLP(p.precio_clp)} · {clasesPorMesDelPlan(p)} clases por mes · {p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses ({p.duracion_dias || 0} días)
+                                                                {especial
+                                                                    ? `Sin precio · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} clases por ciclo`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`
+                                                                    : `${fmtCLP(p.precio_clp)} · ${clasesPorMesDelPlan(p)} clases por mes · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`}
                                                             </div>
                                                             <div className="text-xs text-zinc-500">
-                                                                Plan base: {basePlan?.nombre || '—'}
+                                                                {especial
+                                                                    ? 'Plan base: — (especial de migración)'
+                                                                    : `Plan base: ${basePlan?.nombre || '—'}`}
                                                                 {ahorro && ` · vs. ${ahorro.meses} meses sueltos (${fmtCLP(ahorro.contra)})`}
                                                             </div>
                                                         </div>

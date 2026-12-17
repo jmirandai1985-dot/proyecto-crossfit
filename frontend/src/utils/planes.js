@@ -18,6 +18,60 @@ export const PERIODOS_EXTENDIDOS = [
     { meses: 12, nombre: 'Anual', etiqueta: 'Anual (12 meses)' },
 ];
 
+// Planes ESPECIALES de migración (sin precio, ocultos): 1..30 clases por ciclo
+// o Full ilimitado. Se eligen dentro del selector "Plan base" como grupo aparte.
+export const CLASES_ESPECIAL_MIN = 1;
+export const CLASES_ESPECIAL_MAX = 30;
+export const OPCIONES_ESPECIALES_MIGRACION = [
+    { valor: 'especial:3', etiqueta: '3 clases por ciclo', clases: 3 },
+    { valor: 'especial:4', etiqueta: '4 clases por ciclo', clases: 4 },
+    { valor: 'especial:5', etiqueta: '5 clases por ciclo', clases: 5 },
+    { valor: 'especial:otro', etiqueta: 'Otro número de clases...', clases: null },
+    { valor: 'especial:full', etiqueta: 'Full (ilimitado)', clases: null, ilimitado: true },
+];
+
+export const esSeleccionEspecial = (valor) => String(valor || '').startsWith('especial:');
+export const seleccionEspecialFull = (valor) => String(valor || '') === 'especial:full';
+export const seleccionEspecialOtro = (valor) => String(valor || '') === 'especial:otro';
+
+/** Entero 1..30 o `null` si el valor no sirve (vacío, fracción, fuera de rango). */
+export const normalizarClasesEspeciales = (valor) => {
+    if (valor === '' || valor === null || valor === undefined) return null;
+    const n = Number(valor);
+    return Number.isInteger(n) && n >= CLASES_ESPECIAL_MIN && n <= CLASES_ESPECIAL_MAX
+        ? n : null;
+};
+
+/** Clases por ciclo de una selección especial; `null` en Full o si es inválida. */
+export const clasesEspecialesDeSeleccion = (valor, otro = '') => {
+    const sel = String(valor || '');
+    if (!esSeleccionEspecial(sel) || seleccionEspecialFull(sel)) return null;
+    if (seleccionEspecialOtro(sel)) return normalizarClasesEspeciales(otro);
+    const opcion = OPCIONES_ESPECIALES_MIGRACION.find((o) => o.valor === sel);
+    if (opcion && Number.isInteger(opcion.clases)) return opcion.clases;
+    return normalizarClasesEspeciales(sel.split(':')[1]);
+};
+
+/** Nombre determinista del plan especial (mismo que el backend). */
+export const nombrePlanEspecialMigracion = ({
+    clasesPorCiclo, periodoMeses, esIlimitado = false,
+} = {}) => {
+    const periodo = PERIODOS_EXTENDIDOS.find((p) => p.meses === Number(periodoMeses));
+    const sufijo = (periodo?.nombre || '').toLowerCase();
+    if (!sufijo) return '';
+    return esIlimitado
+        ? `Especial full ${sufijo}`
+        : `Especial ${Number(clasesPorCiclo)} clases ${sufijo}`;
+};
+
+/** Plan especial de migración: extendido, SIN precio, no comercial, sin base (oculto). */
+export const esPlanEspecialMigracion = (plan) => Boolean(plan)
+    && Boolean(periodoMesesDelPlan(plan))
+    && (plan.plan_referencia_id === null || plan.plan_referencia_id === undefined)
+    && plan.es_comercial === false
+    && (Number(plan.precio_clp) || 0) === 0
+    && !plan.genero;
+
 /** Cuántos meses de 30 días representa la duración del plan (mínimo 1). */
 export const mesesDelPlan = (duracionDias) =>
     Math.max(1, Math.round((Number(duracionDias) || 30) / 30));
@@ -178,7 +232,9 @@ const _sumarDiasISO = (iso, dias) => {
     return _isoDesdeUTC(fecha);
 };
 
-export const calcularCargaManualExtendida = ({ periodoMeses, fechaTermino, hoy } = {}) => {
+export const calcularCargaManualExtendida = ({
+    periodoMeses, fechaTermino, hoy, sinRecargas = false,
+} = {}) => {
     const periodo = Number(periodoMeses);
     if (!PERIODOS_EXTENDIDOS.some((p) => p.meses === periodo)) {
         return { ok: false, error: 'periodo_invalido' };
@@ -195,6 +251,10 @@ export const calcularCargaManualExtendida = ({ periodoMeses, fechaTermino, hoy }
     if (diffDias > maxDias) return { ok: false, error: 'fecha_lejana' };
 
     const inicioCalculado = _sumarDiasISO(finISO, -maxDias);
+    // Full (ilimitado): mismas fechas, sin recargas programadas.
+    if (sinRecargas) {
+        return { ok: true, inicioCalculado, proximaRecarga: null, recargasPendientes: null };
+    }
     let proximaRecarga = null;
     let recargasPendientes = 0;
     for (let k = 1; k < periodo; k += 1) {

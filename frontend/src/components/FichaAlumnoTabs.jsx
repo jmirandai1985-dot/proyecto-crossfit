@@ -8,8 +8,11 @@ import { formatearRut } from '../utils/rut';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
 import { useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial } from '../hooks/queries';
 import {
-    PERIODOS_EXTENDIDOS, calcularCargaManualExtendida, clasesPorMesDelPlan,
-    planesBaseParaExtendidos,
+    OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
+    calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
+    clasesPorMesDelPlan, esSeleccionEspecial, nombrePlanEspecialMigracion,
+    normalizarClasesEspeciales, planesBaseParaExtendidos, seleccionEspecialFull,
+    seleccionEspecialOtro,
 } from '../utils/planes';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
 // como pestañas de esta ficha unificada. Se importan por separado para no montar el
@@ -283,6 +286,7 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
 // crea OCULTO el plan extendido de (plan base + periodo).
 const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancelar }) => {
     const [planBaseId, setPlanBaseId] = useState('');
+    const [clasesOtras, setClasesOtras] = useState('');
     const [periodo, setPeriodo] = useState('3');
     const [fechaTermino, setFechaTermino] = useState('');
     const [errores, setErrores] = useState({});
@@ -291,14 +295,21 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
 
     const bases = useMemo(() => planesBaseParaExtendidos(planes), [planes]);
     const baseElegida = bases.find((p) => String(p.id) === String(planBaseId)) || null;
+    const esEspecial = esSeleccionEspecial(planBaseId);
+    const esFull = esEspecial && seleccionEspecialFull(planBaseId);
+    const esOtroEspecial = esEspecial && seleccionEspecialOtro(planBaseId);
     const periodoNum = Number(periodo);
     const periodoInfo = PERIODOS_EXTENDIDOS.find((p) => p.meses === periodoNum) || null;
-    const clasesPorCiclo = baseElegida ? clasesPorMesDelPlan(baseElegida) : 0;
+    const clasesPorCiclo = esEspecial
+        ? (esFull ? null : clasesEspecialesDeSeleccion(planBaseId, clasesOtras))
+        : (baseElegida ? clasesPorMesDelPlan(baseElegida) : 0);
     const hoy = useMemo(() => hoyChileStr(), []);
     const preview = useMemo(() => {
         if (!fechaTermino) return null;
-        return calcularCargaManualExtendida({ periodoMeses: periodoNum, fechaTermino, hoy });
-    }, [fechaTermino, periodoNum, hoy]);
+        return calcularCargaManualExtendida({
+            periodoMeses: periodoNum, fechaTermino, hoy, sinRecargas: esFull,
+        });
+    }, [fechaTermino, periodoNum, hoy, esFull]);
 
     // Rango permitido: de hoy a hoy + periodo*30 días (misma regla del backend).
     const maxFecha = useMemo(() => {
@@ -310,8 +321,18 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
     const nombreCorto = String(alumnoNombre || 'El alumno').trim().split(/\s+/)[0];
     const fechaTxt = fechaTermino ? fechaTermino.split('-').reverse().join('/') : '';
     const periodoNombre = periodoInfo ? periodoInfo.nombre.toLowerCase() : '';
-    const resumen = (baseElegida && fechaTermino)
-        ? `${nombreCorto} tendrá ${baseElegida.nombre} ${periodoNombre} con recarga cada 30 días hasta el ${fechaTxt}.`
+    const nombreEspecial = esEspecial
+        ? nombrePlanEspecialMigracion({
+            clasesPorCiclo, periodoMeses: periodoNum, esIlimitado: esFull,
+        })
+        : '';
+    const nombrePlan = esEspecial
+        ? nombreEspecial
+        : (baseElegida ? `${baseElegida.nombre} ${periodoNombre}` : '');
+    const resumen = (planBaseId && fechaTermino && (!esOtroEspecial || clasesPorCiclo))
+        ? (esFull
+            ? `${nombreCorto} tendrá ${nombrePlan} sin recargas, con vencimiento el ${fechaTxt}.`
+            : `${nombreCorto} tendrá ${nombrePlan} con recarga cada 30 días hasta el ${fechaTxt}.`)
         : '';
     const proximaTxt = preview?.ok && preview.proximaRecarga
         ? preview.proximaRecarga.split('-').reverse().join('/')
@@ -319,7 +340,10 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
 
     const validar = () => {
         const e = {};
-        if (!planBaseId) e.planBase = 'Elige un plan base.';
+        if (!planBaseId) e.planBase = 'Elige un plan base o un plan especial.';
+        if (esOtroEspecial && normalizarClasesEspeciales(clasesOtras) === null) {
+            e.clases = 'Ingresa un número entero de clases por ciclo entre 1 y 30.';
+        }
         if (!fechaTermino) e.fecha = 'Elige la fecha de término.';
         else if (preview && !preview.ok) {
             if (preview.error === 'fecha_pasada') e.fecha = 'La fecha de término no puede ser anterior a hoy.';
@@ -333,12 +357,18 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
     const confirmar = async () => {
         setErrores({});
         try {
-            const data = await cargar.mutateAsync({
+            const payload = {
                 usuario_id: alumnoId,
-                plan_base_id: Number(planBaseId),
                 periodo_meses: periodoNum,
                 fecha_termino: fechaTermino,
-            });
+            };
+            if (esEspecial) {
+                if (esFull) payload.es_ilimitado = true;
+                else payload.clases_por_ciclo = clasesPorCiclo;
+            } else {
+                payload.plan_base_id = Number(planBaseId);
+            }
+            const data = await cargar.mutateAsync(payload);
             onExito(data, false);
         } catch (error) {
             const detalle = error?.response?.data?.detail
@@ -364,14 +394,43 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
                     className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                     <option value="">-- Elige un plan base --</option>
-                    {bases.map((p) => (
-                        <option key={p.id} value={p.id}>
-                            {p.nombre} — {clasesPorMesDelPlan(p)} clases por mes
-                        </option>
-                    ))}
+                    {bases.length > 0 && (
+                        <optgroup label="Planes base">
+                            {bases.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.nombre} — {clasesPorMesDelPlan(p)} clases por mes
+                                </option>
+                            ))}
+                        </optgroup>
+                    )}
+                    <optgroup label="Especiales de migración, sin precio">
+                        {OPCIONES_ESPECIALES_MIGRACION.map((o) => (
+                            <option key={o.valor} value={o.valor}>{o.etiqueta}</option>
+                        ))}
+                    </optgroup>
                 </select>
                 {errores.planBase && <p className="text-xs text-red-400 mt-1">{errores.planBase}</p>}
             </div>
+
+            {esOtroEspecial && (
+                <div>
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">
+                        Número de clases por ciclo
+                    </label>
+                    <input
+                        type="number"
+                        min="1"
+                        max="30"
+                        step="1"
+                        value={clasesOtras}
+                        disabled={confirmando}
+                        onChange={(e) => setClasesOtras(e.target.value)}
+                        data-testid="cargar-extendido-clases-especial"
+                        className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                    {errores.clases && <p className="text-xs text-red-400 mt-1">{errores.clases}</p>}
+                </div>
+            )}
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Periodo</label>
@@ -388,11 +447,20 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
                 </select>
             </div>
 
-            {baseElegida && (
+            {(baseElegida || esEspecial) && (esFull || !esOtroEspecial || clasesPorCiclo) && (
                 <div className="rounded-lg bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300 space-y-1"
                     data-testid="cargar-extendido-info">
-                    <p>{`Clases por ciclo: ${clasesPorCiclo} (ciclo completo)`}</p>
-                    <p>Recarga cada 30 días</p>
+                    {esFull ? (
+                        <>
+                            <p>Clases ilimitadas (plan Full)</p>
+                            <p>Sin recargas: sólo vencimiento</p>
+                        </>
+                    ) : (
+                        <>
+                            <p>{`Clases por ciclo: ${clasesPorCiclo} (ciclo completo)`}</p>
+                            <p>Recarga cada 30 días</p>
+                        </>
+                    )}
                 </div>
             )}
 
@@ -414,7 +482,9 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
             {preview?.ok && (
                 <p className="text-sm text-zinc-300 bg-zinc-800/60 rounded-lg px-3 py-2"
                     data-testid="cargar-extendido-preview">
-                    {`Próxima recarga: ${proximaTxt} - recargas pendientes: ${preview.recargasPendientes}`}
+                    {esFull
+                        ? `Sin recargas - vencimiento: ${fechaTxt}`
+                        : `Próxima recarga: ${proximaTxt} - recargas pendientes: ${preview.recargasPendientes}`}
                 </p>
             )}
 

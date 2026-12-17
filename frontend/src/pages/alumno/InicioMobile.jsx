@@ -27,7 +27,7 @@ import { rotuloCreditos } from '../../utils/rotuloCreditos';
 import { textoBannerPlan } from '../../utils/bannerPlan';
 // Etapas (ciclos) de un plan extendido: tarjeta "Plan trimestral/semestral/anual".
 import EtapasPlan from '../../components/alumno/EtapasPlan';
-import { esPlanExtendido } from '../../utils/ciclosPlan';
+import { esPlanExtendido, esPlanFull } from '../../utils/ciclosPlan';
 // Barra olímpica de discos: pares a dibujar según el tipo de plan y aviso de renovación.
 import BarraDiscos from '../../components/BarraDiscos';
 import {
@@ -231,6 +231,9 @@ const InicioMobile = ({
     // Plan extendido activo (trimestral/semestral/anual): agrega la tarjeta de ciclos y
     // deja la fila superior en 2 cuadros (sin "Del plan"). Normales e ilimitados no cambian.
     const planExtendido = activa && esPlanExtendido(membresia);
+    // Full de migración (periodo extendido + ilimitado): tarjeta de etapas con sólo
+    // el vencimiento. Mantiene la fila de 3 cuadros de los ilimitados.
+    const planFull = activa && esPlanFull(membresia);
     const creditos = activa ? (Number(membresia?.clases_disponibles) || 0) : 0;
     const diasRestantes = activa ? (Number(membresia?.dias_restantes) || 0) : 0;
     // Ritmo ideal: clases/semana para consumir los créditos antes del
@@ -537,6 +540,7 @@ const InicioMobile = ({
                                 </div>
                             </div>
                             {planExtendido && <EtapasPlan membresia={membresia} hoy={hoy} />}
+                            {planFull && <EtapasPlan membresia={membresia} hoy={hoy} />}
                             <div className={`plan-grid ${planExtendido ? 'plan-grid-2 plan-grid-top' : 'plan-grid-3'}`}>
                                 <div className="plan-box">
                                     <span className="plan-box-rot">Asististe a</span>

@@ -117,3 +117,21 @@ def test_periodo_invalido_es_error():
         with pytest.raises(ValueError, match="Periodo inválido"):
             calcular_carga_manual_extendida(periodo, date(2027, 3, 1),
                                             date(2026, 12, 16))
+
+
+def test_full_sin_recargas_conserva_fechas_y_no_programa_recarga():
+    """Full (ilimitado): valida las mismas fechas, pero sin recargas."""
+    hoy = date(2026, 12, 16)
+    termino = date(2027, 3, 1)
+    r = calcular_carga_manual_extendida(3, termino, hoy, sin_recargas=True)
+    assert r["inicio_calculado"] == date(2026, 12, 1)
+    assert r["proxima_recarga"] is None
+    assert r["recargas_pendientes"] is None
+
+    # Las validaciones de fecha siguen siendo las mismas.
+    with pytest.raises(ValueError, match="anterior a hoy"):
+        calcular_carga_manual_extendida(
+            3, date(2026, 12, 15), hoy, sin_recargas=True)
+    with pytest.raises(ValueError, match="superar"):
+        calcular_carga_manual_extendida(
+            3, hoy + timedelta(days=91), hoy, sin_recargas=True)

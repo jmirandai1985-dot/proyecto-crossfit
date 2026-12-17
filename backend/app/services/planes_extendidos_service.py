@@ -25,8 +25,10 @@ from app.models.suscripcion import Suscripcion
 from app.services.auditoria_service import registrar_auditoria
 # `app.utils.db_commit` importa fastapi: se carga DENTRO de las funciones que lo
 # usan (no acá) porque la imagen de los crons (Dockerfile.jobs) no instala fastapi.
-from app.utils.planes import (DIAS_CICLO, PERIODOS_EXTENDIDOS,
+from app.utils.planes import (CLASES_ESPECIAL_MAX, CLASES_ESPECIAL_MIN,
+                              DIAS_CICLO, PERIODOS_EXTENDIDOS,
                               calcular_recarga_ciclo, clases_por_mes_de_plan,
+                              nombre_plan_especial_migracion,
                               nombre_plan_extendido)
 from app.utils.santiago import ahora_santiago, fecha_chile
 
@@ -200,6 +202,137 @@ def obtener_o_crear_plan_extendido_oculto(db, tenant_id: int, *, base: Plan,
     # La carga manual crea el plan OCULTO (no se publica a los alumnos).
     plan.activo = False
     return plan, True
+
+
+def validar_especial_migracion(clases_por_ciclo, periodo_meses: int,
+                                es_ilimitado: bool = False):
+    """Valida un plan ESPECIAL de migración y devuelve `(periodo, clases)`.
+
+    * `periodo_meses` debe ser 3, 6 o 12.
+    * Full (`es_ilimitado=True`): sin número de clases (`clases=None`).
+    * Con cupo: `clases_por_ciclo` entero entre 1 y 30 (no bool, no fracción).
+    """
+    try:
+        periodo = int(periodo_meses)
+    except (TypeError, ValueError):
+        raise ErrorPlanExtendido(
+            "Periodo inválido: usa 3 (trimestral), 6 (semestral) o 12 (anual).",
+            400, "periodo_invalido")
+    if periodo not in PERIODOS_EXTENDIDOS:
+        raise ErrorPlanExtendido(
+            "Periodo inválido: usa 3 (trimestral), 6 (semestral) o 12 (anual).",
+            400, "periodo_invalido")
+    if es_ilimitado:
+        if clases_por_ciclo is not None:
+            raise ErrorPlanExtendido(
+                "Un plan Full (ilimitado) no lleva número de clases.",
+                400, "clases_invalidas")
+        return periodo, None
+    mensaje = ("Las clases por ciclo deben ser un entero entre "
+               f"{CLASES_ESPECIAL_MIN} y {CLASES_ESPECIAL_MAX}.")
+    if isinstance(clases_por_ciclo, bool) or clases_por_ciclo is None:
+        raise ErrorPlanExtendido(mensaje, 400, "clases_invalidas")
+    try:
+        clases = int(clases_por_ciclo)
+    except (TypeError, ValueError):
+        raise ErrorPlanExtendido(mensaje, 400, "clases_invalidas")
+    if isinstance(clases_por_ciclo, float) and not clases_por_ciclo.is_integer():
+        raise ErrorPlanExtendido(mensaje, 400, "clases_invalidas")
+    if clases < CLASES_ESPECIAL_MIN or clases > CLASES_ESPECIAL_MAX:
+        raise ErrorPlanExtendido(mensaje, 400, "clases_invalidas")
+    return periodo, clases
+
+
+def obtener_o_crear_plan_especial_migracion(
+        db, tenant_id: int, *, clases_por_ciclo=None, periodo_meses: int,
+        es_ilimitado: bool = False):
+    """Plan ESPECIAL de migración reutilizable y OCULTO. Devuelve `(plan, creado)`.
+
+    No depende de un plan base ni exige precio/comercialidad: son planes de
+    traspaso sin cobro (para alumnos migrados). Se busca por la MISMA huella
+    (tenant, créditos, periodo, ilimitado, `es_comercial=false`,
+    `plan_referencia_id=NULL`) porque el índice `uq_planes_extendidos_activo` no
+    cubre los planes ocultos con referencia NULL: si existe se reutiliza sin
+    tocar `activo` ni precio; si no, se crea con `activo=false`, `es_comercial=false`,
+    `precio_clp=0`, `plan_referencia_id=NULL`, `periodo_meses=3/6/12`,
+    `creditos=N` (o `NULL` en Full) y `es_ilimitado=true` sólo en Full.
+
+    No commitea ni hace flush: la transacción la controla el llamador.
+    """
+    periodo, clases = validar_especial_migracion(
+        clases_por_ciclo, periodo_meses, es_ilimitado)
+    ilimitado = bool(es_ilimitado)
+    filtros = [
+        Plan.tenant_id == tenant_id,
+        Plan.plan_referencia_id.is_(None),
+        Plan.periodo_meses == periodo,
+        Plan.es_comercial.is_(False),
+        Plan.es_ilimitado.is_(ilimitado),
+        Plan.creditos.is_(None) if ilimitado else Plan.creditos == clases,
+    ]
+    existente = (
+        db.query(Plan)
+        .filter(*filtros)
+        .order_by(Plan.activo.desc(), Plan.id.desc())
+        .first()
+    )
+    if existente is not None:
+        return existente, False
+
+    plan = Plan(
+        tenant_id=tenant_id,
+        nombre=nombre_plan_especial_migracion(
+            clases, periodo, es_ilimitado=ilimitado),
+        creditos=None if ilimitado else clases,
+        es_ilimitado=ilimitado,
+        genero=None,
+        es_estudiante=False,
+        requiere_certificado_estudiante=False,
+        precio_clp=0,
+        duracion_dias=periodo * DIAS_CICLO,
+        activo=False,
+        plan_referencia_id=None,
+        periodo_meses=periodo,
+        es_comercial=False,
+    )
+    db.add(plan)
+    return plan, True
+
+
+def resolver_plan_para_carga_extendida(
+        db, tenant_id: int, *, plan_base_id=None, clases_por_ciclo=None,
+        periodo_meses: int, es_ilimitado: bool = False):
+    """Resuelve el plan de una carga manual y devuelve `(plan_ext, base, creado)`.
+
+    * Con `plan_base_id`: flujo de siempre; valida el base con
+      `validar_base_para_extendido` (activo, comercial, precio > 0, con clases) y
+      reutiliza/crea el extendido oculto de (base + periodo).
+    * Sin `plan_base_id`: plan ESPECIAL de migración (sin base ni precio); exige
+      `clases_por_ciclo` (1..30) o `es_ilimitado=True` (Full). Devuelve `base=None`.
+    """
+    if plan_base_id is not None:
+        if clases_por_ciclo is not None or es_ilimitado:
+            raise ErrorPlanExtendido(
+                "No combines un plan base con un plan especial de migración.",
+                400, "opciones_incompatibles")
+        base = db.query(Plan).filter(
+            Plan.id == plan_base_id,
+            Plan.tenant_id == tenant_id,
+        ).first()
+        validar_base_para_extendido(base)
+        plan, creado = obtener_o_crear_plan_extendido_oculto(
+            db, tenant_id, base=base, periodo_meses=periodo_meses)
+        return plan, base, creado
+
+    if clases_por_ciclo is None and not es_ilimitado:
+        raise ErrorPlanExtendido(
+            "Elige un plan base o un plan especial de migración "
+            "(clases por ciclo o Full).",
+            400, "plan_requerido")
+    plan, creado = obtener_o_crear_plan_especial_migracion(
+        db, tenant_id, clases_por_ciclo=clases_por_ciclo,
+        periodo_meses=periodo_meses, es_ilimitado=es_ilimitado)
+    return plan, None, creado
 
 
 def _plan_extendido_del_box(db, tenant_id: int, plan_id: int) -> Plan:

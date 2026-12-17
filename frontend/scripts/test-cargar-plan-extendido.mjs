@@ -9,7 +9,11 @@
 //   3. Planes.jsx: los extendidos ocultos se ven como "Sin publicar".
 //   4. queries.js: hook useCargarPlanExtendido -> POST cargar-extendido.
 import { readFileSync } from 'node:fs';
-import { calcularCargaManualExtendida } from '../src/utils/planes.js';
+import {
+    OPCIONES_ESPECIALES_MIGRACION, calcularCargaManualExtendida,
+    clasesEspecialesDeSeleccion, esPlanEspecialMigracion,
+    esSeleccionEspecial, nombrePlanEspecialMigracion, normalizarClasesEspeciales,
+} from '../src/utils/planes.js';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
@@ -135,6 +139,67 @@ coincide(queriesSrc, /export function useCargarPlanExtendido\(\)/, 'hook useCarg
 coincide(queriesSrc, /\/api\/v1\/suscripciones\/cargar-extendido/, 'POST /api/v1/suscripciones/cargar-extendido');
 coincide(queriesSrc, /invalidateQueries\(\{ queryKey: \['planes'\] \}\)/,
     'invalida los planes (el plan oculto puede haberse creado/reutilizado)');
+
+console.log('\n== 5. Especiales de migración: grupo, opciones y preview ==');
+eq(OPCIONES_ESPECIALES_MIGRACION.map((o) => o.valor),
+    ['especial:3', 'especial:4', 'especial:5', 'especial:otro', 'especial:full'],
+    'opciones: 3, 4, 5, otro y Full');
+eq(OPCIONES_ESPECIALES_MIGRACION.map((o) => o.etiqueta),
+    ['3 clases por ciclo', '4 clases por ciclo', '5 clases por ciclo',
+     'Otro número de clases...', 'Full (ilimitado)'],
+    'etiquetas del grupo especial');
+ok(esSeleccionEspecial('especial:3') && !esSeleccionEspecial('12'),
+    'reconoce la selección especial vs un plan base');
+eq(clasesEspecialesDeSeleccion('especial:3'), 3, '3 clases');
+eq(clasesEspecialesDeSeleccion('especial:4'), 4, '4 clases');
+eq(clasesEspecialesDeSeleccion('especial:5'), 5, '5 clases');
+eq(clasesEspecialesDeSeleccion('especial:otro', '7'), 7, 'otro: entero válido');
+eq(clasesEspecialesDeSeleccion('especial:otro', '0'), null, 'otro: 0 inválido');
+eq(clasesEspecialesDeSeleccion('especial:otro', '31'), null, 'otro: 31 inválido');
+eq(clasesEspecialesDeSeleccion('especial:otro', '2.5'), null, 'otro: fracción inválida');
+eq(clasesEspecialesDeSeleccion('especial:full'), null, 'Full no lleva número de clases');
+eq([normalizarClasesEspeciales(1), normalizarClasesEspeciales(30)],
+    [1, 30], 'límites 1 y 30 válidos');
+eq(nombrePlanEspecialMigracion({ clasesPorCiclo: 4, periodoMeses: 3 }),
+    'Especial 4 clases trimestral', 'nombre especial con cupo');
+eq(nombrePlanEspecialMigracion({ periodoMeses: 6, esIlimitado: true }),
+    'Especial full semestral', 'nombre especial Full');
+
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-01', hoy: '2026-12-16', sinRecargas: true,
+}), { ok: true, inicioCalculado: '2026-12-01', proximaRecarga: null, recargasPendientes: null },
+'preview Full: sin próxima recarga ni pendientes');
+eq(calcularCargaManualExtendida({
+    periodoMeses: 3, fechaTermino: '2027-03-01', hoy: '2026-12-16',
+}), { ok: true, inicioCalculado: '2026-12-01', proximaRecarga: '2026-12-31', recargasPendientes: 2 },
+'preview con cupo se mantiene igual');
+
+const especialPlan = {
+    id: 50, nombre: 'Especial 3 clases trimestral', periodo_meses: 3,
+    plan_referencia_id: null, es_comercial: false, precio_clp: 0, genero: null,
+};
+ok(esPlanEspecialMigracion(especialPlan), 'clasifica el plan especial de migración');
+ok(!esPlanEspecialMigracion({ ...especialPlan, es_comercial: true }),
+    'un plan comercial no es especial de migración');
+
+coincide(fichaSrc, /Especiales de migración, sin precio/, 'grupo separado en el selector');
+coincide(fichaSrc, /OPCIONES_ESPECIALES_MIGRACION\.map/,
+    'opciones especiales del grupo');
+coincide(fichaSrc, /data-testid="cargar-extendido-clases-especial"/,
+    'input de "Otro número de clases"');
+coincide(fichaSrc, /min="1"[\s\S]{0,80}?max="30"/, 'input entero 1 a 30');
+coincide(fichaSrc, /payload\.es_ilimitado = true/, 'Full manda es_ilimitado=true');
+coincide(fichaSrc, /payload\.clases_por_ciclo = clasesPorCiclo/,
+    'especial con cupo manda clases_por_ciclo');
+coincide(fichaSrc, /Clases ilimitadas \(plan Full\)/, 'info de Full');
+coincide(fichaSrc, /Sin recargas - vencimiento: \$\{fechaTxt\}/, 'preview de Full con vencimiento');
+coincide(planesSrc, /esPlanEspecialMigracion/, 'Planes.jsx reconoce el especial');
+coincide(planesSrc, /Especial de migración/, 'indicador claro en el listado del admin');
+coincide(planesSrc, /badge-especial-\$\{p\.id\}/, 'badge del plan especial');
+ok(!/[\u{1F300}-\u{1FAFF}]/u.test(
+    fichaSrc.slice(fichaSrc.indexOf('const CargarPlanExtendidoForm'),
+                   fichaSrc.indexOf('const CargarPlanPanel'))),
+'sin emojis en el flujo de carga extendida');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);
