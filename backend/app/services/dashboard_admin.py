@@ -42,6 +42,7 @@ aislados en `tests/test_dashboard_admin.py`.
 import calendar
 from collections.abc import Sequence
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session, aliased
@@ -246,12 +247,16 @@ def agrupar_mrr_por_plan(filas: Sequence) -> dict:
             continue
         vistos.add(alumno_id)
         precio = int(getattr(plan, "precio_clp", 0) or 0)
-        if (precio <= 0
+        pagado = getattr(suscripcion, "precio_pagado_clp", None)
+        precio_efectivo = (
+            int(pagado) if pagado is not None else precio)
+        if (precio_efectivo <= 0
                 or getattr(plan, "es_comercial", True) is False
                 or es_plan_de_prueba(getattr(plan, "nombre", None))):
             continue
         periodo = getattr(plan, "periodo_meses", None)
-        aporte = aporte_mensual_clp(precio, periodo)
+        aporte = aporte_mensual_clp(precio, periodo,
+                                    precio_pagado_clp=precio_efectivo)
         fila = por_plan.setdefault(plan.id, {
             "plan_id": plan.id,
             "plan_nombre": getattr(plan, "nombre", None),
@@ -286,15 +291,37 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
     usuario asociado se conserva (la plata entró).
     """
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
+    plan_solicitud = aliased(Plan)
+    plan_suscripcion = aliased(Plan)
+    suscripcion_ref = aliased(Suscripcion)
+    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre)
     filas = (
-        db.query(Pago, SolicitudPlan, Usuario, Plan)
+        db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"))
         .outerjoin(SolicitudPlan, and_(
             SolicitudPlan.id == Pago.referencia_id,
             SolicitudPlan.tenant_id == Pago.tenant_id,
+            or_(Pago.referencia_tipo == "solicitud_plan",
+                Pago.referencia_tipo.is_(None)),
+            Pago.concepto == CONCEPTO_MEMBRESIA,
         ))
-        .outerjoin(Usuario, Usuario.id == Pago.usuario_id)
+        .outerjoin(plan_solicitud, and_(
+            plan_solicitud.id == SolicitudPlan.plan_id,
+            plan_solicitud.tenant_id == Pago.tenant_id,
+        ))
+        .outerjoin(suscripcion_ref, and_(
+            suscripcion_ref.id == Pago.referencia_id,
+            suscripcion_ref.tenant_id == Pago.tenant_id,
+            Pago.referencia_tipo == "suscripcion",
+        ))
+        .outerjoin(plan_suscripcion, and_(
+            plan_suscripcion.id == suscripcion_ref.plan_id,
+            plan_suscripcion.tenant_id == Pago.tenant_id,
+        ))
+        .outerjoin(Usuario, and_(
+            Usuario.id == Pago.usuario_id,
+            Usuario.tenant_id == Pago.tenant_id,
+        ))
         .filter(_pagador_no_es_prueba())
-        .outerjoin(Plan, Plan.id == SolicitudPlan.plan_id)
         .filter(Pago.tenant_id == tenant_id)
         .filter(Pago.concepto.in_(CONCEPTOS_DEL_DIA))
         .filter(Pago.estado == ESTADO_APROBADO)
@@ -315,10 +342,15 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
     productos = productos_por_pedido(db, tenant_id, pedidos_bazar)
 
     pagos, cobros = [], []
-    for pago, solicitud, alumno, plan in filas:
+    for pago, solicitud, alumno, plan_info in filas:
         referencia = getattr(pago, "referencia_id", None)
+        if plan_info is None or isinstance(plan_info, str):
+            plan_obj = SimpleNamespace(nombre=plan_info) if plan_info else None
+        else:
+            plan_obj = plan_info
         pagos.append(serializar_pago(
-            pago, solicitud, alumno, plan, vigencias.get(pago.id),
+            pago, solicitud, alumno, plan_obj,
+            vigencias.get(pago.id),
             origen_detalle=productos.get(referencia),
         ))
         instante = pago.pagado_en or pago.created_at
@@ -450,10 +482,11 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
         .filter(Usuario.rol == "alumno")
         .filter(Usuario.es_prueba.is_(False))
         .filter(Suscripcion.estado == "activo")
-        .filter(Plan.precio_clp > 0)
+        .filter(func.coalesce(Suscripcion.precio_pagado_clp, Plan.precio_clp) > 0)
         .filter(Plan.es_comercial.is_(True))
         .filter(_no_es_plan_prueba(Plan.nombre))
-        .filter(vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy))
+        .filter(vigente_hoy(Suscripcion.fecha_expiracion,
+                            Suscripcion.fecha_inicio, hoy=hoy))
         .filter(or_(
             Suscripcion.creditos_disponibles.is_(None),
             Suscripcion.creditos_disponibles > 0,

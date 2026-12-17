@@ -76,7 +76,8 @@ def test_mrr_sql_mensualiza_con_numerico_y_redondea_al_final():
     assert metricas.mrr(db, TENANT, CORTE) == 50000.0
 
     sql, params = db.consultas[0]
-    assert "p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)" in sql
+    assert ("COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric" in sql
+            and "/ COALESCE(p.periodo_meses, 1)" in sql)
     assert "ROUND(COALESCE(SUM(" in sql
     assert params == {"tid": TENANT, "hasta": CORTE}
 

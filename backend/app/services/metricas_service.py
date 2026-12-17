@@ -193,8 +193,13 @@ def _vigente_sql(param_fecha):
     )
 
 
-def aporte_mensual_clp(precio_clp, periodo_meses=None) -> Decimal:
-    """Aporte MENSUAL al MRR de un plan: precio de lista dividido por su periodo.
+def aporte_mensual_clp(precio_clp, periodo_meses=None,
+                       precio_pagado_clp=None) -> Decimal:
+    """Aporte MENSUAL al MRR de una suscripcion: precio / periodo.
+
+    El precio es el REALMENTE COBRADO (`precio_pagado_clp`) si existe; si es
+    NULL usa el precio de lista del plan (`precio_clp`). Una cortesia
+    (`precio_pagado_clp=0`) aporta 0.
 
     Los planes extendidos (trimestral/semestral/anual) guardan en `precio_clp` el
     precio TOTAL del periodo y el numero de meses en `periodo_meses` (3/6/12). Los
@@ -202,8 +207,9 @@ def aporte_mensual_clp(precio_clp, periodo_meses=None) -> Decimal:
     completo. Se usa aritmetica Decimal (nunca division entera) y se redondea AL
     FINAL del total, no plan por plan: asi la suma de aportes no pierde centavos.
     """
+    valor = precio_pagado_clp if precio_pagado_clp is not None else precio_clp
     try:
-        precio = Decimal(str(precio_clp if precio_clp is not None else 0))
+        precio = Decimal(str(valor if valor is not None else 0))
     except (InvalidOperation, ValueError):
         precio = Decimal(0)
     try:
@@ -225,10 +231,12 @@ def redondear_monto_clp(valor) -> float:
 
 
 def mrr(db: Session, tenant_id: int, hasta: date) -> float:
-    """Precio de lista MENSUALIZADO de los planes con suscripcion vigente EN LA FECHA `hasta`.
+    """MRR MENSUALIZADO de las suscripciones vigentes EN LA FECHA `hasta`.
 
-    Es ingreso recurrente por precio de lista, no flujo cobrado: no descuenta
-    egresos ni descuentos puntuales. Se comparan FECHAS (::date) porque las
+    El precio de cada suscripcion es el REALMENTE COBRADO (`precio_pagado_clp`)
+    o, si es NULL, el precio de lista del plan (`planes.precio_clp`). Una
+    cortesia (`precio_pagado_clp=0`) no aporta. Los planes extendidos dividen
+    su precio total entre `periodo_meses`. Se comparan FECHAS (::date) porque las
     columnas son timestamptz: asi una suscripcion que empieza o vence el mismo
     dia cuenta como vigente ese dia. Se exige fecha_inicio <= hasta para no
     contar suscripciones futuras.
@@ -268,7 +276,8 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     valor = db.execute(text("""
-        SELECT ROUND(COALESCE(SUM(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)
+        SELECT ROUND(COALESCE(SUM(COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric
+                                 / COALESCE(p.periodo_meses, 1)), 0), 2)
         FROM suscripciones s
         JOIN planes p ON s.plan_id = p.id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
@@ -280,6 +289,7 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
           AND """ + sql_suscripcion_vigente("s", ":hasta") + """
           AND """ + sql_plan_comercial("p") + """
           AND """ + sql_plan_no_prueba("p") + """
+          AND COALESCE(s.precio_pagado_clp, p.precio_clp) > 0
     """), {"tid": tenant_id, "hasta": hasta}).scalar() or 0
     return float(valor)
 

@@ -296,8 +296,8 @@ def test_la_fuente_es_pagos_aprobados_y_no_la_caja():
     assert "Pago.concepto == CONCEPTO_MEMBRESIA" in fuente
     assert "plan_precio > 0" in fuente, (
         "el plan de prueba gratis no entra en el ranking")
-    assert "Plan.precio_clp > 0" in fuente, (
-        "el plan de prueba gratis no entra en el MRR")
+    assert "func.coalesce(Suscripcion.precio_pagado_clp, Plan.precio_clp) > 0" in fuente, (
+        "el plan de prueba gratis y las cortesías (precio pagado 0) no entran en el MRR")
     assert "plan_suscripcion" in fuente, (
         "el ranking también resuelve los cobros recurrentes (referencia=suscripción)")
 

@@ -85,6 +85,20 @@ class Pago(Base):
     moneda = Column(String(3), nullable=False, server_default="CLP")
     estado = Column(String(20), nullable=False, server_default="pendiente")
     proveedor = Column(String(20), nullable=False, server_default="mercadopago")
+    # ── Origen del cobro (migración 102) ─────────────────────────────────────
+    # 'mercadopago' = pasarela (Checkout Pro o cobro recurrente).
+    # 'manual_admin' = cobro registrado a mano desde la ficha del alumno
+    # ("Cargar plan con cobro"): transferencia, efectivo u otro.
+    origen = Column(String(20), nullable=False, server_default="mercadopago",
+                    default="mercadopago")
+    # Administrador que registró un cobro manual (NULL en los cobros de MP).
+    registrado_por = Column(Integer, ForeignKey(
+        "usuarios.id", ondelete="SET NULL"), nullable=True)
+    # Precio de LISTA del plan y descuento aplicado sobre el plan (ambos CLP,
+    # enteros). `monto_clp` sigue siendo el monto que se cobró (en Checkout Pro
+    # incluye la matrícula; el descuento de estas columnas es sólo del plan).
+    precio_lista_clp = Column(Integer, nullable=True)
+    descuento_clp = Column(Integer, nullable=True)
     # ids de MP. NULL hasta que existan; UNIQUE para que dos filas no puedan
     # reclamar el mismo cobro.
     preference_id = Column(String(64), nullable=True, unique=True)
@@ -121,6 +135,13 @@ class Pago(Base):
             "estado IN ('iniciado', 'pendiente', 'en_proceso', 'aprobado', "
             "'rechazado', 'cancelado', 'reembolsado', 'expirado')",
             name="ck_pagos_estado"),
+        CheckConstraint(
+            "origen IN ('mercadopago', 'manual_admin')",
+            name="ck_pagos_origen"),
+        CheckConstraint(
+            "(precio_lista_clp IS NULL OR precio_lista_clp >= 0) AND "
+            "(descuento_clp IS NULL OR descuento_clp >= 0)",
+            name="ck_pagos_montos_descuento"),
     )
 
     def __repr__(self):

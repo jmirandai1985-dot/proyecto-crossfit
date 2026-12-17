@@ -2,7 +2,8 @@
 Modelo SQLAlchemy para la tabla usuarios
 """
 from sqlalchemy import (Column, Integer, Float, String, Boolean, Date,
-                        ForeignKey, Enum as SQLEnum, SmallInteger, Index, text)
+                        ForeignKey, Enum as SQLEnum, SmallInteger, Index,
+                        CheckConstraint, Numeric, text)
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.sql import func
 import enum
@@ -47,6 +48,12 @@ class Usuario(Base):
     # excluyen `es_prueba = true`. Default false: ninguna fila existente cambia.
     es_prueba = Column(Boolean, nullable=False, default=False,
                        server_default=text("false"))
+    # ── Descuento por convenio (migración 102) ────────────────────────────────
+    # Porcentaje exacto (0..100) que el box acordó con el alumno/empresa. Se
+    # guarda con 4 decimales (p. ej. 16,6667 %) y se muestra redondeado (17 %).
+    # NULL = sin convenio. El precio de compra se calcula en el backend con
+    # ROUND(precio_lista * (100 - pct) / 100).
+    descuento_convenio_pct = Column(Numeric(7, 4), nullable=True)
     # ── Reactivación (correo "sin plan") ──
     # Opt-out específico de ESTE tipo de notificación (no de todas): si False,
     # no se le envían correos de reactivación aunque siga sin plan.
@@ -120,6 +127,11 @@ class Usuario(Base):
         # por box y agrupar por origen en un solo índice.
         Index("ix_usuarios_tenant_origen_adquisicion",
               "tenant_id", "origen_adquisicion"),
+        CheckConstraint(
+            "descuento_convenio_pct IS NULL OR "
+            "(descuento_convenio_pct >= 0 AND descuento_convenio_pct <= 100)",
+            name="ck_usuarios_descuento_convenio_pct",
+        ),
     )
 
     # Relaciones

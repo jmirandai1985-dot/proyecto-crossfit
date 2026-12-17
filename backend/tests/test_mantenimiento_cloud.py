@@ -1052,9 +1052,14 @@ def test_bc_el_mrr_usa_el_precio_de_lista_de_los_planes_vigentes():
     """
     for clave in ("mrr", "mrr_mes_anterior"):
         sql = men.SQL_REPORTE[clave]
-        assert "sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1))" in sql, clave
+        assert ("sum(COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric "
+                "/ COALESCE(p.periodo_meses, 1))") in sql, clave
+        assert "COALESCE(s.precio_pagado_clp, p.precio_clp) > 0" in sql, clave
         assert "ROUND(COALESCE(" in sql, clave
         assert "JOIN planes p" in sql, clave
+        assert "JOIN usuarios u" in sql, clave
+        assert "NOT u.es_prueba" in sql, clave
+        assert "LOWER(p.nombre) NOT LIKE '%prueba%'" in sql, clave
         assert "estado = 'activo'" not in sql, clave  # el estado de HOY no define la vigencia
     assert estados.sql_suscripcion_vigente("s", "current_date") in men.SQL_REPORTE["mrr"]
     assert ("'{fin_ant}'::date" in men.SQL_REPORTE["mrr_mes_anterior"])

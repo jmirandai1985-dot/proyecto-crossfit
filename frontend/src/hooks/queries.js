@@ -2876,6 +2876,45 @@ export function useCargarPlanExtendido() {
     });
 }
 
+// "Cargar plan con cobro" (ficha del alumno): alta manual CON cobro. El backend
+// calcula el inicio (hoy o al vencer el plan actual), valida el precio, crea la
+// suscripción + pago aprobado + transacción y guarda el descuento si se pidió.
+// Invalida lo mismo que las otras cargas MÁS los desgloses de plata (la caja,
+// el MRR y los pagos del día cambian con este alta).
+export function useCargarPlanConCobro() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.post(
+            '/api/v1/suscripciones/cargar-con-cobro', payload,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: ['reportes'] });
+            qc.invalidateQueries({ queryKey: ['kpis'] });
+            qc.invalidateQueries({ queryKey: ['historial-alumno'] });
+            qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+        },
+    });
+}
+
+// Descuento por convenio del alumno (`PUT /usuarios/{id}/descuento-convenio`).
+// `pct = null` (o 0) lo quita. La ficha actualiza su estado local con la
+// respuesta; se invalida `['usuarios']` para que el padrón no quede viejo.
+export function useActualizarDescuentoConvenio() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ alumnoId, pct }) => api.put(
+            `/api/v1/usuarios/${alumnoId}/descuento-convenio`, { pct },
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: ['beneficios'] });
+        },
+    });
+}
+
 // CANCELAR el COBRO AUTOMÁTICO de una suscripción
 // (`POST /suscripciones/{id}/cancelar-recurrente`). Sólo le pide a Mercado Pago que
 // deje de cobrar: NO da de baja al alumno ni le quita el acceso (conserva el periodo

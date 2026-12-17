@@ -4,7 +4,7 @@ Modelo SQLAlchemy para la tabla suscripciones
 import enum
 
 from sqlalchemy import (Column, Integer, String, Boolean, ForeignKey, Index,
-                        Enum as SQLEnum, text)
+                        CheckConstraint, Enum as SQLEnum, text)
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.sql import func
 
@@ -99,6 +99,14 @@ class Suscripcion(Base):
     # las suscripciones nacidas de una aprobación manual o del mesón.
     pago_id = Column(Integer, ForeignKey(
         "pagos.id", ondelete="SET NULL"), nullable=True)
+    # ── Valor REALMENTE cobrado por el plan (migración 102) ───────────────────
+    # CLP entero. NULL = se usa `planes.precio_clp` (comportamiento histórico).
+    # 0 = cortesía: la suscripción existe pero no aporta al MRR. El MRR de esta
+    # suscripción es COALESCE(precio_pagado_clp, planes.precio_clp) / periodo.
+    precio_pagado_clp = Column(Integer, nullable=True)
+    # Clave de idempotencia de la carga manual con cobro (incluye cortesías, que
+    # no tienen fila en `pagos`). Única por tenant cuando no es NULL.
+    idempotencia_carga = Column(String(64), nullable=True)
     # ── Vínculo con Mercado Pago "Planes y suscripciones" (migración 068) ──
     # `mp_preapproval_id` es el id del `preapproval` (la suscripción recurrente
     # en MP). UNIQUE: dos suscripciones del box no pueden reclamar el mismo
@@ -149,5 +157,15 @@ class Suscripcion(Base):
             'usuario_id', 'plan_id',
             unique=True,
             postgresql_where=text(PREDICADO_PENDIENTE),
+        ),
+        CheckConstraint(
+            "precio_pagado_clp IS NULL OR precio_pagado_clp >= 0",
+            name="ck_suscripciones_precio_pagado_no_negativo",
+        ),
+        Index(
+            "uq_suscripciones_idempotencia_carga",
+            "tenant_id", "idempotencia_carga",
+            unique=True,
+            postgresql_where=text("idempotencia_carga IS NOT NULL"),
         ),
     )

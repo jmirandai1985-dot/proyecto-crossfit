@@ -12,6 +12,7 @@ from app.models.usuario import RolUsuario, Usuario
 from app.core.dependencies import get_current_admin
 from app.core.estados import da_acceso_hoy
 from app.core.rate_limit import limiter, LIMIT_CRITICO
+from app.services import carga_con_cobro as carga_cobro
 from app.services import churn_service
 from app.services import email_service
 from app.services import referidos_service
@@ -224,6 +225,9 @@ def crear_suscripcion(
         proxima_recarga=(datos_plan["proxima_recarga"] if es_extendido else None),
         recargas_pendientes=(datos_plan["recargas_pendientes"] if es_extendido else None),
     )
+    # El alta del mesón cobra el precio de lista (o el final con descuento de
+    # referido, que se conoce tras `confirmar_compra`). Se guarda el valor real
+    # en la suscripción para que el MRR no use la lista si se cobró distinto.
     db.add(db_sus)
 
     # ── Fase 3b: la compra queda CONFIRMADA con esta suscripción ──
@@ -239,6 +243,8 @@ def crear_suscripcion(
         precio_lista_clp=int(plan.precio_clp or 0),
         suscripcion_id=db_sus.id,
     )
+    if descuento_referido is not None:
+        db_sus.precio_pagado_clp = int(descuento_referido["precio_final_clp"])
 
     db.commit()
     db.refresh(db_sus)
@@ -443,6 +449,20 @@ def cargar_plan_existente(
                 estado=getattr(recurrente.estado, "value", recurrente.estado)),
         )
 
+    # ── Opciones SIN cobro: solo si el alumno NUNCA tuvo una suscripción real ──
+    # Misma regla que el chip "Vencidos": pendiente y rechazado no cuentan.
+    historial = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == data.usuario_id,
+    ).all()
+    if carga_cobro.tuvo_suscripcion_real(historial):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=("Este alumno ya tuvo una suscripción: usa la opción "
+                    "\"Cargar plan con cobro\" o edita su plan vigente."),
+        )
+
     # ── El alumno NO debe tener ya un plan VIGENTE (misma regla que reservas/acceso) ──
     vigente = db.query(Suscripcion).filter(
         Suscripcion.tenant_id == tenant_id,
@@ -631,6 +651,19 @@ def cargar_plan_extendido(
                 estado=getattr(recurrente.estado, "value", recurrente.estado)),
         )
 
+    # ── Opciones SIN cobro: solo si el alumno NUNCA tuvo una suscripción real ──
+    historial = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == data.usuario_id,
+    ).all()
+    if carga_cobro.tuvo_suscripcion_real(historial):
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=("Este alumno ya tuvo una suscripción: usa la opción "
+                    "\"Cargar plan con cobro\" o edita su plan vigente."),
+        )
+
     # ── El alumno NO debe tener ya un plan VIGENTE ──
     vigente = db.query(Suscripcion).filter(
         Suscripcion.tenant_id == tenant_id,
@@ -769,6 +802,60 @@ def cargar_plan_extendido(
                             if db_sus.proxima_recarga else None),
         "recargas_pendientes": db_sus.recargas_pendientes,
     }
+
+
+class CargarPlanConCobroIn(BaseModel):
+    """Body del POST /suscripciones/cargar-con-cobro (carga manual CON cobro).
+
+    `valor_cobrado_clp` es lo que el admin recibio de verdad (0 = cortesia).
+    `idempotencia` la genera el front por intento para que un doble clic o un
+    reintento devuelva el mismo resultado en vez de duplicar plan y cobro.
+    """
+    usuario_id: int = Field(..., gt=0)
+    plan_id: int = Field(..., gt=0)
+    valor_cobrado_clp: int = Field(..., ge=0)
+    medio_pago: str = Field(..., pattern="^(transferencia|efectivo|otro)$")
+    nota: Optional[str] = Field(None, max_length=200)
+    guardar_descuento: bool = False
+    idempotencia: Optional[str] = Field(None, max_length=48)
+    avisar_por_correo: bool = False
+
+
+@router.post("/suscripciones/cargar-con-cobro", status_code=201)
+@limiter.limit(LIMIT_CRITICO)
+def cargar_plan_con_cobro_endpoint(
+    request: Request,
+    data: CargarPlanConCobroIn,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Carga un plan al alumno y registra el cobro real (solo admin del box).
+
+    La logica vive en `services/carga_con_cobro.py`: inicio sin pisar el plan
+    vigente, validacion del precio, suscripcion (normal/extendida/ilimitada),
+    pago aprobado con origen manual_admin, transaccion de caja, cortesia sin
+    pago, descuento por convenio opcional, auditoria e idempotencia.
+
+    🔒 SEGURIDAD: tenant y actor salen SIEMPRE del JWT (el body no los manda).
+    """
+    try:
+        return carga_cobro.cargar_plan_con_cobro(
+            db,
+            tenant_id=current_user["tenant_id"],
+            actor_id=current_user["usuario_id"],
+            alumno_id=data.usuario_id,
+            plan_id=data.plan_id,
+            valor_cobrado_clp=data.valor_cobrado_clp,
+            medio_pago=data.medio_pago,
+            nota=data.nota,
+            guardar_descuento=data.guardar_descuento,
+            idempotencia=data.idempotencia,
+            avisar_por_correo=data.avisar_por_correo,
+            background_tasks=background_tasks,
+        )
+    except carga_cobro.ErrorCargaConCobro as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
 
 
 @router.put("/suscripciones/{suscripcion_id}")

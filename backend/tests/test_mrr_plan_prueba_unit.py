@@ -103,8 +103,10 @@ def test_la_consulta_del_mrr_pide_la_exclusion_por_nombre():
     assert "LOWER(p.nombre) NOT LIKE '%test%'" in sql
     assert "LOWER(p.nombre) NOT LIKE '%trial%'" in sql
     assert "p.es_comercial = true" in sql
-    assert "p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)" in sql, (
-        "el MRR tiene que mensualizar los planes extendidos con división numérica")
+    assert ("COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric" in sql
+            and "/ COALESCE(p.periodo_meses, 1)" in sql), (
+        "el MRR tiene que usar el precio pagado real (o lista) y mensualizar "
+        "los planes extendidos con división numérica")
     assert "ROUND(COALESCE(SUM(" in sql, "y redondear AL FINAL del SUM"
     assert params == {"tid": TENANT, "hasta": CORTE}
 

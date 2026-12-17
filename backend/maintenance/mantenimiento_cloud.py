@@ -171,7 +171,8 @@ from maintenance.backup_cloud import (  # helpers existentes: no se duplican
 )
 # Paquete neutral (sin imports) compartido con la app: la lista de estados "cancelada" es UNA.
 # `app/` sigue sin importarse: `shared/estados.py` no arrastra nada (lo copia Dockerfile.cron).
-from shared.estados import (lista_sql, sql_fecha_en_chile, sql_plan_comercial,
+from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql, sql_fecha_en_chile,
+                            sql_plan_comercial,
                             sql_suscripcion_vigente)
 
 # ── Códigos de salida (Render marca fallido el run si != 0) ──
@@ -1246,16 +1247,30 @@ SQL_REPORTE = {
         # División NUMÉRICA y redondeo al final. Aplica sólo a lo calculado de
         # ahora en adelante: las filas históricas de monthly_kpis/daily_kpis no
         # se reescriben (snapshots del cierre con la definición de ese momento).
-        "SELECT ROUND(COALESCE(sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_hoy "
+        "SELECT ROUND(COALESCE(sum(COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_hoy "
         "FROM suscripciones s JOIN planes p ON p.id = s.plan_id "
-        "WHERE s.tenant_id = {tid} AND " + sql_suscripcion_vigente("s", "current_date") +
-        " AND " + sql_plan_comercial("p")
+        "JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id "
+        "WHERE s.tenant_id = {tid} AND u.rol = 'alumno' AND NOT u.es_prueba "
+        "AND u.estado NOT IN (" + lista_sql(ESTADOS_USUARIO_SIN_MRR) + ") "
+        "AND " + sql_suscripcion_vigente("s", "current_date") +
+        " AND " + sql_plan_comercial("p") +
+        " AND LOWER(p.nombre) NOT LIKE '%prueba%' "
+        "AND LOWER(p.nombre) NOT LIKE '%test%' "
+        "AND LOWER(p.nombre) NOT LIKE '%trial%' "
+        "AND COALESCE(s.precio_pagado_clp, p.precio_clp) > 0"
     ),
     "mrr_mes_anterior": (
-        "SELECT ROUND(COALESCE(sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_mes_anterior "
+        "SELECT ROUND(COALESCE(sum(COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_mes_anterior "
         "FROM suscripciones s JOIN planes p ON p.id = s.plan_id "
-        "WHERE s.tenant_id = {tid} AND " + sql_suscripcion_vigente("s", "'{fin_ant}'::date") +
-        " AND " + sql_plan_comercial("p")
+        "JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id "
+        "WHERE s.tenant_id = {tid} AND u.rol = 'alumno' AND NOT u.es_prueba "
+        "AND u.estado NOT IN (" + lista_sql(ESTADOS_USUARIO_SIN_MRR) + ") "
+        "AND " + sql_suscripcion_vigente("s", "'{fin_ant}'::date") +
+        " AND " + sql_plan_comercial("p") +
+        " AND LOWER(p.nombre) NOT LIKE '%prueba%' "
+        "AND LOWER(p.nombre) NOT LIKE '%test%' "
+        "AND LOWER(p.nombre) NOT LIKE '%trial%' "
+        "AND COALESCE(s.precio_pagado_clp, p.precio_clp) > 0"
     ),
     "alumnos_vigentes": (
         "SELECT count(*)::text AS alumnos_vigentes FROM usuarios u "

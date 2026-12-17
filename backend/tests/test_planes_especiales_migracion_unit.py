@@ -269,7 +269,8 @@ def test_metricas_mrr_filtra_plan_comercial():
     db = _SesionSql()
     assert metricas.mrr(db, 7, date(2026, 12, 31)) == 0.0
     assert "p.es_comercial = true" in db.sql
-    assert "p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)" in db.sql
+    assert "COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric" in db.sql
+    assert "/ COALESCE(p.periodo_meses, 1)" in db.sql
 
 
 # ── E. Endpoint: contrato y auditoría ────────────────────────────────────────

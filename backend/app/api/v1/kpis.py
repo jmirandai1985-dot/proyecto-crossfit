@@ -1588,11 +1588,13 @@ def _paginar_desglose(filas: list, pagina, por_pagina):
 
 def _origen_movimiento(alias: str = "t") -> str:
     """Etiqueta del ORIGEN del movimiento (columna, NO suma). `s` = join a
-    suscripciones (se resuelve por `referencia_tipo`/`referencia_id`)."""
+    suscripciones y `pg` = join a pagos (se resuelve por suscripcion.pago_id)."""
     return (
         f"CASE "
         f" WHEN {alias}.referencia_tipo = 'suscripcion' THEN "
-        f"   CASE WHEN s.mp_preapproval_id IS NOT NULL OR s.pago_id IS NOT NULL "
+        f"   CASE WHEN pg.id IS NOT NULL AND pg.origen = 'manual_admin' "
+        f"        THEN 'Cobro manual' "
+        f"        WHEN s.mp_preapproval_id IS NOT NULL OR s.pago_id IS NOT NULL "
         f"        THEN 'Mercado Pago' "
         f"        WHEN s.id IS NOT NULL THEN 'Alta manual' ELSE 'Carga manual' END "
         f" WHEN {alias}.referencia_tipo = 'solicitud_plan' THEN 'Solicitud de plan' "
@@ -1639,6 +1641,7 @@ def desglose_ingresos(
         FROM transacciones_financieras t
         LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
                AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
+        LEFT JOIN pagos pg ON pg.id = s.pago_id AND pg.tenant_id = t.tenant_id
         LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
         LEFT JOIN planes pl ON pl.id = s.plan_id
         LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'
@@ -1778,13 +1781,15 @@ def desglose_mrr(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """Desglose del MRR MENSUALIZADO al CIERRE del mes (precio de lista). SOLO LECTURA.
+    """Desglose del MRR MENSUALIZADO al CIERRE del mes. SOLO LECTURA.
 
     Mismos filtros que `metricas_service.mrr` (suscripciones comerciales vigentes
     por fecha al cierre, alumno real, estado ∉ sin-MRR y SIN planes de prueba por
-    nombre); cada fila muestra el APORTE MENSUAL del plan (`precio_clp /
-    COALESCE(periodo_meses, 1)`) y su periodo, y la suma de los aportes ==
-    `mrr_helper` (la tarjeta). Un alumno con 2 planes vigentes cuenta 2.
+    nombre); cada fila muestra el APORTE MENSUAL REAL de la suscripción
+    (`COALESCE(precio_pagado_clp, precio_clp) / COALESCE(periodo_meses, 1)`), su
+    precio de lista y el pagado, y la suma de los aportes == `mrr_helper` (la
+    tarjeta). Una cortesía (`precio_pagado_clp=0`) no suma ni aparece. Un alumno
+    con 2 planes vigentes cuenta 2.
     """
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
@@ -1794,7 +1799,8 @@ def desglose_mrr(
     motivos = ", ".join(f"'{e}'" for e in ESTADOS_USUARIO_SIN_MRR)
     rows = db.execute(sql_text(f"""
         SELECT u.nombre AS alumno, pl.nombre AS plan, pl.precio_clp,
-               pl.periodo_meses, s.fecha_inicio, s.fecha_expiracion
+               s.precio_pagado_clp, pl.periodo_meses, s.fecha_inicio,
+               s.fecha_expiracion
         FROM suscripciones s
         JOIN planes pl ON pl.id = s.plan_id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
@@ -1804,18 +1810,27 @@ def desglose_mrr(
           AND {sql_suscripcion_vigente('s', ':fin')}
           AND {sql_plan_comercial('pl')}
           AND {sql_plan_no_prueba('pl')}
+          AND COALESCE(s.precio_pagado_clp, pl.precio_clp) > 0
         ORDER BY u.nombre
     """), {"tid": tenant_id, "fin": fin}).fetchall()  # nosec B608
     filas = []
     aportes = []
     for r in rows:
         periodo = int(r.periodo_meses) if r.periodo_meses else None
-        aporte = aporte_mensual_clp(r.precio_clp, periodo)
+        pagado = getattr(r, "precio_pagado_clp", None)
+        pagado = int(pagado) if pagado is not None else None
+        efectivo = pagado if pagado is not None else int(r.precio_clp or 0)
+        if efectivo <= 0:
+            continue
+        aporte = aporte_mensual_clp(
+            r.precio_clp, periodo, precio_pagado_clp=efectivo)
         aportes.append(aporte)
         filas.append({
             "alumno": r.alumno, "plan": r.plan,
             "periodo": f"{periodo} meses" if periodo else "Mensual",
             "periodo_meses": periodo,
+            "precio_lista_clp": int(r.precio_clp or 0),
+            "precio_pagado_clp": pagado,
             "monto": redondear_monto_clp(aporte),
             "fecha_inicio": r.fecha_inicio.isoformat() if r.fecha_inicio else None,
             "fecha_expiracion": r.fecha_expiracion.isoformat() if r.fecha_expiracion else None,
@@ -2142,6 +2157,7 @@ def desglose_ingresos_membresia(
         FROM transacciones_financieras t
         LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
                AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
+        LEFT JOIN pagos pg ON pg.id = s.pago_id AND pg.tenant_id = t.tenant_id
         LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
         LEFT JOIN planes pl ON pl.id = s.plan_id
         LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'

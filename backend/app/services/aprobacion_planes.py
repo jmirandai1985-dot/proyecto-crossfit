@@ -349,6 +349,15 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
                 and descuento_referido["descuento_clp"] > 0):
             solicitud.precio_final_clp = descuento_referido["precio_final_clp"]
 
+    # Precio que se cobra: el FINAL con descuento (fidelización, referido o
+    # convenio) o el de lista. Se guarda en la suscripción: el MRR usa este valor
+    # real en vez del precio de lista del plan (`precio_pagado_clp`).
+    lista = precio_lista(solicitud, plan)
+    cobrado = (solicitud.precio_final_clp
+               if solicitud.precio_final_clp is not None
+               else lista)
+    suscripcion.precio_pagado_clp = cobrado
+
     db.commit()
 
 
@@ -357,13 +366,9 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
     churn_service.programar_recalculo(
         background_tasks, solicitud.tenant_id, solicitud.alumno_id)
 
-    # Precio que se cobra: el FINAL con descuento (fidelización, referido o el
-    # monto que confirmó la pasarela) o el de lista. Se calcula UNA vez y lo usan
-    # el ingreso y la respuesta del endpoint.
-    lista = precio_lista(solicitud, plan)
-    cobrado = (solicitud.precio_final_clp
-               if solicitud.precio_final_clp is not None
-               else lista)
+    # El precio final (`lista`/`cobrado`) se calculó antes del commit para
+    # guardarlo en `suscripcion.precio_pagado_clp`; acá se reusa para el ingreso y
+    # la respuesta.
 
     # ── FIX 4: registrar la transacción financiera del pago aprobado ──
     # Mismo formato que POST /suscripciones para mantener consistencia. No debe
@@ -895,6 +900,10 @@ def activar_planes_en_cola(db: Session) -> list[int]:
             fecha_expiracion=datos_plan["fecha_expiracion"],
             proxima_recarga=datos_plan["proxima_recarga"],
             recargas_pendientes=datos_plan["recargas_pendientes"],
+            precio_pagado_clp=(
+                solicitud.precio_final_clp
+                if getattr(solicitud, "precio_final_clp", None) is not None
+                else precio_lista(solicitud, plan)),
         )
         if solicitud.pago_id is not None:
             suscripcion.pago_id = solicitud.pago_id

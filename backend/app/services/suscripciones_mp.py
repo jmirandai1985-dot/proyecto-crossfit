@@ -1237,6 +1237,7 @@ def procesar_cobro(db: Session, cobro: dict) -> str:
         moneda=str(cobro.get("currency_id") or "CLP")[:3].upper(),
         estado=estado,
         proveedor="mercadopago",
+        origen="mercadopago",
         external_reference=referencia,
     )
     _completar_pago(pago, cobro, estado)

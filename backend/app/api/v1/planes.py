@@ -163,6 +163,12 @@ def listar_planes(
     tenant_id = current_user["tenant_id"]
 
     query = db.query(Plan).filter(Plan.tenant_id == tenant_id)
+    # El ALUMNO solo puede ver planes activos y comerciales: un plan oculto o no
+    # comercial (p. ej. el Pase de regreso o un especial de migración) no se
+    # filtra a la app aunque se pida sin `activo=true`. El staff sí ve todos
+    # (Plan es la pantalla de administración).
+    if current_user.get("rol") not in ("administrador", "admin", "coach"):
+        query = query.filter(Plan.activo.is_(True), Plan.es_comercial.is_(True))
     if activo is not None:
         query = query.filter(Plan.activo == activo)
     if genero is not None:

@@ -166,6 +166,8 @@ class UsuarioResponse(UsuarioBase):
     peso_kg: Optional[float] = None
     estatura_cm: Optional[int] = None
     genero: Optional[str] = None
+    # Descuento por convenio (migración 102): porcentaje exacto 0..100 o NULL.
+    descuento_convenio_pct: Optional[float] = None
     fecha_nacimiento: Optional[date] = Field(
         None, description="Fecha de nacimiento YYYY-MM-DD")
     # Consentimientos del alta (T&C + declaración de salud): fecha y versión.

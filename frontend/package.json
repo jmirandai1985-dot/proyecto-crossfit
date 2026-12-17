@@ -82,6 +82,7 @@
     "test:ciclos-plan": "node scripts/test-ciclos-plan.mjs",
     "test:planes-extendidos": "node scripts/test-planes-extendidos.mjs",
     "test:cargar-plan-extendido": "node scripts/test-cargar-plan-extendido.mjs",
+    "test:carga-con-cobro": "node scripts/test-carga-con-cobro.mjs",
     "test:registro-aceptaciones": "node scripts/test-registro-aceptaciones.mjs",
     "test:migracion": "node scripts/test-migracion-activacion.mjs",
     "test:origen": "node scripts/test-origen-adquisicion.mjs",

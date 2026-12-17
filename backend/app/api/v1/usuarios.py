@@ -30,6 +30,7 @@ from app.services.asignaciones_clases import (
     liberar_coach,
 )
 from app.services.asistencia_real import ultima_asistencia_por_alumno
+from app.services import descuento_convenio
 from app.services.auditoria_service import registrar_auditoria
 # Cancelación del cobro automático (preapproval) al dar de baja: el cliente de MP
 # vive en un solo lugar y la baja REUSA su `cancelar_preapproval` (lo mismo que hace
@@ -825,6 +826,81 @@ def obtener_usuario(
         )
 
     return usuario
+
+
+class DescuentoConvenioUpdate(BaseModel):
+    """Body del PUT /usuarios/{id}/descuento-convenio (NULL = quitar)."""
+    pct: Optional[float] = Field(
+        None, description="Porcentaje de convenio 0..100 (NULL o 0 = sin descuento)")
+
+
+@router.put("/{usuario_id}/descuento-convenio")
+def actualizar_descuento_convenio(
+    usuario_id: int,
+    datos: DescuentoConvenioUpdate,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Guarda o quita el descuento por convenio de un alumno (solo admin del box).
+
+    El porcentaje se guarda EXACTO con 4 decimales en `usuarios.descuento_convenio_pct`
+    (p. ej. 16,6667) y se muestra redondeado en la respuesta. `null` o 0 lo quita.
+    """
+    tenant_id = current_user["tenant_id"]
+    usuario = db.query(Usuario).filter(
+        Usuario.id == usuario_id,
+        Usuario.tenant_id == tenant_id,
+    ).first()
+    if usuario is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Usuario con ID {usuario_id} no encontrado",
+        )
+    if usuario.rol != RolUsuario.alumno:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El descuento por convenio solo aplica a alumnos.",
+        )
+
+    antes = (float(usuario.descuento_convenio_pct)
+             if usuario.descuento_convenio_pct is not None else None)
+    nuevo = None
+    if datos.pct is not None:
+        try:
+            normalizado = descuento_convenio.normalizar_porcentaje(datos.pct)
+        except descuento_convenio.DescuentoConvenioInvalido as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(error),
+            )
+        if normalizado > 0:
+            nuevo = normalizado
+    usuario.descuento_convenio_pct = nuevo
+    db.commit()
+    db.refresh(usuario)
+
+    registrar_auditoria(
+        db,
+        tenant_id=tenant_id,
+        usuario_id=current_user["usuario_id"],
+        accion="UPDATE",
+        entidad="usuario",
+        entidad_id=usuario.id,
+        detalle={
+            "accion": "descuento_convenio",
+            "antes": antes,
+            "despues": float(nuevo) if nuevo is not None else None,
+        },
+    )
+    return {
+        "usuario_id": usuario.id,
+        "descuento_convenio_pct": (
+            float(usuario.descuento_convenio_pct)
+            if usuario.descuento_convenio_pct is not None else None),
+        "descuento_pct_mostrado": (
+            descuento_convenio.porcentaje_mostrado(usuario.descuento_convenio_pct)
+            if usuario.descuento_convenio_pct is not None else None),
+    }
 
 
 # ── Extras del buscador móvil: plan/vigencia del alumno + última asistencia ────

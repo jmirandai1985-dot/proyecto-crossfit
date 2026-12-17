@@ -22,10 +22,11 @@ bordes de `utils/santiago`: un cobro de las 21:30 de Chile es del día chileno,
 no del día UTC del servidor.
 """
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from typing import Optional, Sequence
 
-from sqlalchemy import and_, func
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import Session, aliased
 
 from app.models.pago import Pago
 from app.models.pedido import Pedido
@@ -81,13 +82,16 @@ def origen_del_pago(pago) -> str:
 def canal_del_pago(pago) -> tuple:
     """`(canal, detalle)`: por dónde entró la plata.
 
-    Los cobros de `pagos` son SIEMPRE del checkout de Mercado Pago (no hay cobros en
-    efectivo en esta tabla), así que el canal es fijo; el `metodo_pago` que informa MP
-    ("visa", "debit_card", …) va como detalle.
+    Los cobros de `pagos` pueden venir del checkout de Mercado Pago o de una carga
+    manual del admin (`origen='manual_admin'`). El canal lo dice `origen`; el
+    `metodo_pago` (visa, debit_card, transferencia, efectivo…) va como detalle.
     """
     metodo = getattr(pago, "metodo_pago", None)
     tipo = getattr(pago, "tipo_pago", None)
     detalle = metodo or tipo
+    if str(getattr(pago, "origen", "") or "").lower() == "manual_admin" \
+            or str(getattr(pago, "proveedor", "") or "").lower() == "manual_admin":
+        return "Cobro manual", detalle
     return "Mercado Pago", detalle
 
 
@@ -103,6 +107,10 @@ TIPOS_COBRO = {
     "bank_transfer": ("transferencia", "Transferencia"),
     "ticket": ("efectivo", "Efectivo"),
     "atm": ("efectivo", "Efectivo"),
+    # Cobros manuales de la ficha (`pagos.tipo_pago` = medio elegido).
+    "transferencia": ("transferencia", "Transferencia"),
+    "efectivo": ("efectivo", "Efectivo"),
+    "otro": ("otro", "Otro"),
 }
 CLAVE_CANAL = "canal"
 
@@ -172,7 +180,10 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
         "fecha": instante.isoformat() if instante else None,
         "estado": estado_negocio,
         "estado_pago": pago.estado,
-        "metodo": "mercadopago",
+        "metodo": ("manual_admin"
+                   if str(getattr(pago, "origen", "") or "").lower() == "manual_admin"
+                   else "mercadopago"),
+        "origen_cobro": (getattr(pago, "origen", None) or "mercadopago"),
         "canal": canal,
         "canal_detalle": canal_detalle,
         "tipo_cobro": tipo_etiqueta,
@@ -239,20 +250,43 @@ def resumen_del_dia(db: Session, tenant_id: int,
     """
     dia, inicio, fin = rango_del_dia(dia)
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
+    plan_solicitud = aliased(Plan)
+    plan_suscripcion = aliased(Plan)
+    suscripcion_ref = aliased(Suscripcion)
+    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre)
     filas = (
-        db.query(Pago, SolicitudPlan, Usuario, Plan)
+        db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"))
         # La solicitud se busca por `referencia_id` (el id de la solicitud) y no
         # por `solicitudes_planes.pago_id`: es el vínculo que escribe
         # `crear_pago_membresia` y no depende de que el pago se haya enlazado
-        # después. El tenant va en el ON para no cruzar boxes. Un cobro del Bazar
-        # tiene `referencia_id` = id del pedido, así que este JOIN queda en NULL
-        # (el producto se resuelve en `productos_por_pedido`).
+        # después. El tipo de referencia evita cruzar un pago de suscripción con
+        # una solicitud que tenga el mismo id. El tenant va en el ON para no
+        # cruzar boxes. Un cobro del Bazar tiene `referencia_id` = id del pedido,
+        # así que ambos JOIN quedan en NULL (el producto se resuelve aparte).
         .outerjoin(SolicitudPlan, and_(
             SolicitudPlan.id == Pago.referencia_id,
             SolicitudPlan.tenant_id == Pago.tenant_id,
+            or_(Pago.referencia_tipo == "solicitud_plan",
+                Pago.referencia_tipo.is_(None)),
+            Pago.concepto == CONCEPTO_MEMBRESIA,
         ))
-        .outerjoin(Usuario, Usuario.id == Pago.usuario_id)
-        .outerjoin(Plan, Plan.id == SolicitudPlan.plan_id)
+        .outerjoin(plan_solicitud, and_(
+            plan_solicitud.id == SolicitudPlan.plan_id,
+            plan_solicitud.tenant_id == Pago.tenant_id,
+        ))
+        .outerjoin(suscripcion_ref, and_(
+            suscripcion_ref.id == Pago.referencia_id,
+            suscripcion_ref.tenant_id == Pago.tenant_id,
+            Pago.referencia_tipo == "suscripcion",
+        ))
+        .outerjoin(plan_suscripcion, and_(
+            plan_suscripcion.id == suscripcion_ref.plan_id,
+            plan_suscripcion.tenant_id == Pago.tenant_id,
+        ))
+        .outerjoin(Usuario, and_(
+            Usuario.id == Pago.usuario_id,
+            Usuario.tenant_id == Pago.tenant_id,
+        ))
         .filter(Pago.tenant_id == tenant_id)
         .filter(Pago.concepto.in_(CONCEPTOS_DEL_DIA))
         .filter(Pago.estado.in_(ESTADOS_DEL_DIA))
@@ -271,12 +305,18 @@ def resumen_del_dia(db: Session, tenant_id: int,
         and getattr(pago, "referencia_id", None)
     ]
     productos = productos_por_pedido(db, tenant_id, pedidos_bazar)
-    pagos = [
-        serializar_pago(pago, solicitud, alumno, plan, vigencias.get(pago.id),
-                        origen_detalle=productos.get(
-                            getattr(pago, "referencia_id", None)))
-        for pago, solicitud, alumno, plan in filas
-    ]
+    pagos = []
+    for pago, solicitud, alumno, plan_info in filas:
+        # En produccion llega el nombre (coalesce); los dobles de test pueden
+        # devolver un objeto con `.nombre`. Se acepta cualquiera de los dos.
+        if plan_info is None or isinstance(plan_info, str):
+            plan_obj = SimpleNamespace(nombre=plan_info) if plan_info else None
+        else:
+            plan_obj = plan_info
+        pagos.append(serializar_pago(
+            pago, solicitud, alumno, plan_obj, vigencias.get(pago.id),
+            origen_detalle=productos.get(
+                getattr(pago, "referencia_id", None))))
     return {
         "fecha": dia.isoformat(),
         "resumen": {

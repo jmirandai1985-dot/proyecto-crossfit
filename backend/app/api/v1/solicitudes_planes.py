@@ -37,6 +37,7 @@ from app.services import mercadopago_cliente as mp
 # F2: el descuento vigente del alumno se aplica al SOLICITAR un plan. La aritmética (`desglose`)
 # y el ciclo de vida del beneficio (`vigente`/`usar`) viven en su servicio, no acá.
 from app.services import beneficios_service as beneficios
+from app.services import descuento_convenio
 
 # Matrícula configurable: el monto del alumno NUEVO se congela en la solicitud
 # (una sola función decide activa + alumno nuevo; ver `services/matricula_service`).
@@ -170,6 +171,8 @@ def solicitar_plan(
     # guarda el % y el precio final: la aprobación cobra el FINAL, no el de lista. La aritmética es
     # del servicio (`desglose`): un `%` calculado en dos lados es un `%` que se desincroniza.
     descuento = {}
+    origen_descuento = None
+    pct_convenio = None
     lista = plan.precio_clp
     if isinstance(lista, int) and not isinstance(lista, bool) and lista > 0:
         vigente = beneficios.vigente(db, data.alumno_id, tipo=beneficios.TIPO_DESCUENTO)
@@ -180,6 +183,7 @@ def solicitar_plan(
                 "descuento_pct": aritmetica["descuento_pct"],
                 "precio_final_clp": aritmetica["precio_final_clp"],
             }
+            origen_descuento = "fidelizacion"
 
     # ── Fase 3b: el descuento del REFERIDO también se congela AL SOLICITAR ──
     # Antes se resolvía al aprobar: el alumno transfería el precio de lista y el
@@ -200,6 +204,24 @@ def solicitar_plan(
                 "descuento_pct": int(round(premio["porcentaje"])),
                 "precio_final_clp": premio["precio_final_clp"],
             }
+            origen_descuento = "referido"
+
+    # ── Descuento por convenio (sin apilar con F2/referidos) ──
+    # El porcentaje exacto vive en el alumno; la solicitud guarda el % redondeado
+    # para mostrar y el precio final exacto (que es lo que se cobra y luego
+    # registra el ingreso/la suscripción).
+    if not descuento and isinstance(lista, int) and not isinstance(lista, bool) \
+            and lista > 0:
+        alumno_descuento = db.query(Usuario).filter(
+            Usuario.id == data.alumno_id).first()
+        pct_convenio = descuento_convenio.porcentaje_de_alumno(alumno_descuento)
+        if pct_convenio is not None:
+            aritmetica = descuento_convenio.desglose_convenio(lista, pct_convenio)
+            descuento = {
+                "descuento_pct": aritmetica["descuento_pct_mostrado"],
+                "precio_final_clp": aritmetica["precio_final_clp"],
+            }
+            origen_descuento = "convenio"
 
     solicitud = SolicitudPlan(
         tenant_id=data.tenant_id,
@@ -282,6 +304,10 @@ def solicitar_plan(
         "descuento_pct": solicitud.descuento_pct,
         "precio_final_clp": solicitud.precio_final_clp,
         "beneficio_id": solicitud.beneficio_id,
+        # Origen informativo del descuento (fidelizacion | referido | convenio | None).
+        "descuento_origen": origen_descuento,
+        "descuento_convenio_pct": (
+            float(pct_convenio) if origen_descuento == "convenio" else None),
         # Matrícula congelada en ESTA solicitud (None = no aplica).
         "matricula_clp": solicitud.matricula_clp_snapshot,
     }

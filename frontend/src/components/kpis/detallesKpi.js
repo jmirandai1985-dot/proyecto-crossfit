@@ -163,12 +163,12 @@ export const DETALLES_KPI = {
     ),
     'mensual:mrr': kpi(
         'Ingresos Recurrentes Mensuales (MRR)',
-        'Plan al mes a precio de lista, al cierre (mensualizado)',
-        'Cuánto factura el box al mes por los planes vigentes, a precio de lista.',
-        'Suma del aporte mensual de los planes vigentes al cierre del mes: los planes extendidos '
-        + '(trimestral/semestral/anual) aportan su precio total dividido por los meses del período; '
-        + 'los normales, su precio de lista. NO descuenta descuentos puntuales ni egresos (es ingreso '
-        + 'recurrente, no caja) y no cuenta los planes internos de regalo.',
+        'Plan al mes por valor cobrado (o lista si no hay cobro), al cierre (mensualizado)',
+        'Cuánto factura el box al mes por los planes vigentes, según el valor realmente cobrado.',
+        'Suma del aporte mensual de las suscripciones vigentes al cierre del mes: cada una aporta '
+        + 'el valor realmente cobrado (precio pagado) o, si no hay cobro registrado, el precio de '
+        + 'lista; una cortesía no aporta. Los planes extendidos (trimestral/semestral/anual) '
+        + 'dividen su precio total por los meses del período. No cuenta los planes internos de regalo.',
         'Es la medida estable del tamaño del negocio: sube cuando entran alumnos o cuando sube el '
         + 'precio, baja cuando se van. Comparado con el mes anterior dice si el box crece.',
         'Si baja dos meses seguidos, cruzarlo con el riesgo de abandono y con la conversión de pruebas: '
@@ -270,11 +270,12 @@ export const DETALLES_KPI = {
     ),
     'bi:mrr': kpi(
         'Ingresos Recurrentes Mensuales',
-        'Plan al mes a precio de lista del MES CERRADO (mensualizado)',
+        'Plan al mes por valor cobrado del MES CERRADO (mensualizado)',
         'Cuánto facturaba el box al mes por los planes vigentes al cierre del último mes con datos.',
-        'Suma del aporte mensual de los planes comerciales vigentes al cierre del mes cerrado (los '
-        + 'planes extendidos dividen su precio total por los meses del período; los normales aportan '
-        + 'su precio de lista). No cuenta las cuentas de prueba ni los usuarios rechazados. El MRR '
+        'Suma del aporte mensual de las suscripciones comerciales vigentes al cierre del mes cerrado '
+        + '(cada una aporta el valor realmente cobrado o, si no hay cobro registrado, el precio de '
+        + 'lista; los planes extendidos dividen su precio total por los meses del período; una '
+        + 'cortesía no aporta). No cuenta las cuentas de prueba ni los usuarios rechazados. El MRR '
         + 'de HOY puede diferir y se consulta en la pestaña Mensual.',
         'Es el tamaño del negocio medido en ingreso recurrente del mes cerrado. Conviene leerlo junto '
         + 'con la vida promedio: crecer sin retener sólo infla el número de un mes.',

@@ -39,6 +39,7 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.usuario import Usuario
 from app.services import aprobacion_planes, pedidos_estado
 from app.services import beneficios_service as beneficios
+from app.services import descuento_convenio
 from app.services import certificado_estudiante
 from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
@@ -560,6 +561,21 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
                 "precio_final_clp": premio["precio_final_clp"],
             }
 
+    # ── Descuento por convenio (sin apilar con F2/referidos) ──
+    # Se calcula SIEMPRE en el backend y sobre el precio de lista: el monto que
+    # viaja a la preferencia de Mercado Pago es este, nunca uno enviado por el
+    # front. El % exacto queda en el alumno; la solicitud guarda el redondeado y
+    # el precio final exacto.
+    if lista > 0 and not descuento:
+        alumno = db.query(Usuario).filter(Usuario.id == alumno_id).first()
+        pct_convenio = descuento_convenio.porcentaje_de_alumno(alumno)
+        if pct_convenio is not None:
+            aritmetica = descuento_convenio.desglose_convenio(lista, pct_convenio)
+            descuento = {
+                "descuento_pct": aritmetica["descuento_pct_mostrado"],
+                "precio_final_clp": aritmetica["precio_final_clp"],
+            }
+
     monto = mp.monto_clp(descuento.get("precio_final_clp") or lista)
     if monto <= 0:
         raise ErrorPago(
@@ -624,6 +640,11 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
         # Lo que cobra MP: plan + matrícula. El webhook compara el monto aprobado
         # de MP con `pago.monto_clp`, así que incluirla acá es lo que la cobra.
         monto_clp=monto_total,
+        # Precio de LISTA del plan y descuento aplicado SÓLO al plan (la
+        # matrícula no es descuento; el monto total puede superar la lista).
+        precio_lista_clp=lista,
+        descuento_clp=max(0, lista - monto),
+        origen="mercadopago",
         estado="iniciado",
         # UUID: el id secuencial de la fila no se filtra a un tercero.
         external_reference=str(uuid.uuid4()),

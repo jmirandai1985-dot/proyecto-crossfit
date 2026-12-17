@@ -3,10 +3,16 @@ import api from '../services/api';
 // Vigente/Finalizado de la pestaña Planes (regla pura, testeada en `test:ficha-alumno`).
 import { esSuscripcionVigente } from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
-import { suscripcionVigente } from '../utils/alumnos';
 import { formatearRut } from '../utils/rut';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
-import { useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial } from '../hooks/queries';
+import {
+    useActualizarDescuentoConvenio, useCargarPlanConCobro,
+    useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial,
+} from '../hooks/queries';
+import {
+    calcularDescuento, calcularInicioPlan, fechaCortaISO,
+    planesParaCargaConCobro, tuvoSuscripcionReal,
+} from '../utils/descuentoConvenio';
 import {
     OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
     calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
@@ -538,14 +544,327 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
     );
 };
 
-// Selector de modo: el formulario de planes normales queda igual y la carga de
-// plan extendido vive como una opción APARTE.
+// ── "Cargar plan con cobro" (admin, ficha del alumno) ─────────────────────────
+// Registra un cobro real (transferencia / efectivo / otro) o una cortesía (0).
+// El inicio lo decide el backend: si hay plan vigente, el día siguiente a su
+// vencimiento; si no, hoy. El formulario muestra ese inicio y el descuento en
+// vivo; el monto final se calcula en el BACKEND, nunca se confía en el front.
+const crearClaveIdempotencia = () => {
+    const raw = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    return raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || `manual_${Date.now()}`;
+};
+
+const sumarDiasISO = (iso, dias) => {
+    if (!iso) return null;
+    const [y, m, d] = String(iso).split('-').map(Number);
+    const fecha = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+    fecha.setUTCDate(fecha.getUTCDate() + (Number(dias) || 0));
+    return fecha.toISOString().slice(0, 10);
+};
+
+const CargarPlanConCobroForm = ({
+    alumnoId, alumnoNombre, planes = [], suscripciones = [], onExito, onCancelar,
+}) => {
+    const [planId, setPlanId] = useState('');
+    const [valorCobrado, setValorCobrado] = useState('');
+    const [medioPago, setMedioPago] = useState('transferencia');
+    const [nota, setNota] = useState('');
+    const [guardarDescuento, setGuardarDescuento] = useState(true);
+    const [avisar, setAvisar] = useState(false);
+    const [errores, setErrores] = useState({});
+    const [confirmando, setConfirmando] = useState(false);
+    const [idempotencia, setIdempotencia] = useState(null);
+    const cargar = useCargarPlanConCobro();
+
+    const planesCobrables = useMemo(
+        () => planesParaCargaConCobro(planes),
+        [planes],
+    );
+    const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
+    const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
+    const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
+    const calc = useMemo(
+        () => calcularDescuento({ precioLista, valorCobrado: valorNum }),
+        [precioLista, valorNum],
+    );
+    const inicioPlan = useMemo(
+        () => calcularInicioPlan({ suscripciones }),
+        [suscripciones],
+    );
+    const fechaFin = planElegido && inicioPlan.fechaInicio
+        ? sumarDiasISO(inicioPlan.fechaInicio, planElegido.duracion_dias || 30)
+        : null;
+    const nombreCorto = String(alumnoNombre || 'El alumno').trim().split(/\s+/)[0];
+
+    // Si cambian los datos del formulario, el próximo envío es un intento nuevo;
+    // un reintento sin cambios conserva la clave (idempotencia del backend).
+    const cambiarCampo = (setter) => (e) => {
+        setIdempotencia(null);
+        setter(e.target.value);
+    };
+
+    const elegirPlan = (valor) => {
+        setIdempotencia(null);
+        setPlanId(valor);
+        const plan = planesCobrables.find((p) => String(p.id) === String(valor));
+        setValorCobrado(plan ? String(plan.precio_clp) : '');
+    };
+
+    const descuentoVisible = calc.ok && calc.descuentoClp > 0;
+    const guardarVisible = descuentoVisible;
+
+    const validar = () => {
+        const e = {};
+        if (!planId) e.plan = 'Elige un plan.';
+        if (valorCobrado === '') e.valor = 'Ingresa el valor cobrado.';
+        else if (!calc.ok) {
+            if (calc.error === 'cobrado_mayor_que_lista') {
+                e.valor = `El valor cobrado no puede superar el precio de lista ($ ${precioLista.toLocaleString('es-CL')}).`;
+            } else {
+                e.valor = 'Ingresa un valor entero en CLP (0 o más).';
+            }
+        }
+        if (inicioPlan.futura) {
+            e.inicio = `El alumno ya tiene una suscripción futura (empieza el ${fechaCortaISO(inicioPlan.fechaFutura)}). No se apilan dos planes futuros.`;
+        }
+        if (nota.length > 200) e.nota = 'La nota no puede superar 200 caracteres.';
+        setErrores(e);
+        return Object.keys(e).length === 0;
+    };
+
+    const confirmar = async () => {
+        if (!planElegido || !calc.ok) return;
+        setErrores({});
+        const clave = idempotencia || crearClaveIdempotencia();
+        if (!idempotencia) setIdempotencia(clave);
+        try {
+            const data = await cargar.mutateAsync({
+                usuario_id: alumnoId,
+                plan_id: Number(planId),
+                valor_cobrado_clp: Number(valorCobrado),
+                medio_pago: medioPago,
+                nota: nota.trim() ? nota.trim() : null,
+                guardar_descuento: Boolean(guardarDescuento && guardarVisible),
+                idempotencia: clave,
+                avisar_por_correo: avisar,
+            });
+            onExito(data, avisar);
+        } catch (error) {
+            const detalle = error?.response?.data?.detail
+                || 'No se pudo cargar el plan con cobro. Intenta nuevamente.';
+            setErrores({ general: detalle });
+            setConfirmando(false);
+        }
+    };
+
+    const inicioTexto = inicioPlan.futura
+        ? null
+        : (inicioPlan.vigenteHasta
+            ? `Empieza el ${fechaCortaISO(inicioPlan.fechaInicio)}, al vencer su plan actual (${fechaCortaISO(inicioPlan.vigenteHasta)}).`
+            : `Empieza hoy (${fechaCortaISO(inicioPlan.fechaInicio)}).`);
+    const resumen = planElegido && calc.ok && !inicioPlan.futura
+        ? `${nombreCorto}: ${planElegido.nombre} · cobrado $${Number(valorCobrado).toLocaleString('es-CL')}`
+          + (descuentoVisible
+              ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
+              : '')
+          + ` · ${medioPago}`
+          + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
+          + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : '')
+        : '';
+    return (
+        <div className="space-y-4" data-testid="form-cargar-plan-con-cobro">
+            <p className="text-sm text-zinc-400">
+                Registra un plan con cobro real (transferencia, efectivo u otro) o una cortesía con valor 0.
+            </p>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
+                <select
+                    value={planId}
+                    disabled={confirmando}
+                    onChange={(e) => elegirPlan(e.target.value)}
+                    data-testid="cargar-cobro-plan"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="">-- Elige un plan --</option>
+                    {planesCobrables.map((p) => (
+                        <option key={p.id} value={p.id}>
+                            {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
+                            {p.activo === false ? ' (oculto)' : ''}
+                        </option>
+                    ))}
+                </select>
+                {planElegido && (
+                    <p className="text-xs text-zinc-500 mt-1" data-testid="cargar-cobro-precio-lista">
+                        Precio de lista: $ {precioLista.toLocaleString('es-CL')}
+                    </p>
+                )}
+                {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
+            </div>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">
+                    Valor cobrado (CLP)
+                </label>
+                <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={valorCobrado}
+                    disabled={confirmando}
+                    onChange={cambiarCampo(setValorCobrado)}
+                    data-testid="cargar-cobro-valor"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+                {descuentoVisible && (
+                    <p className="text-xs font-semibold text-emerald-400 mt-1" data-testid="cargar-cobro-descuento">
+                        Descuento: ${calc.descuentoClp.toLocaleString('es-CL')} ({calc.porcentajeMostrado} %)
+                    </p>
+                )}
+                {planElegido && valorCobrado !== '' && !calc.ok && calc.error === 'cobrado_mayor_que_lista' && (
+                    <p className="text-xs text-red-400 mt-1">El valor cobrado no puede superar el precio de lista.</p>
+                )}
+                {errores.valor && <p className="text-xs text-red-400 mt-1">{errores.valor}</p>}
+            </div>
+
+            {guardarVisible && (
+                <label className="flex items-start gap-2 cursor-pointer text-sm text-zinc-300">
+                    <input
+                        type="checkbox"
+                        checked={guardarDescuento}
+                        disabled={confirmando}
+                        onChange={(e) => { setIdempotencia(null); setGuardarDescuento(e.target.checked); }}
+                        data-testid="cargar-cobro-guardar-descuento"
+                        className="mt-0.5"
+                    />
+                    <span>
+                        Guardar este descuento para sus próximas compras ({calc.porcentajeMostrado} %)
+                    </span>
+                </label>
+            )}
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Medio de pago</label>
+                <select
+                    value={medioPago}
+                    disabled={confirmando}
+                    onChange={cambiarCampo(setMedioPago)}
+                    data-testid="cargar-cobro-medio"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="transferencia">Transferencia</option>
+                    <option value="efectivo">Efectivo</option>
+                    <option value="otro">Otro</option>
+                </select>
+            </div>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">
+                    Nota (opcional)
+                </label>
+                <input
+                    type="text"
+                    maxLength={200}
+                    value={nota}
+                    disabled={confirmando}
+                    onChange={cambiarCampo(setNota)}
+                    data-testid="cargar-cobro-nota"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+                {errores.nota && <p className="text-xs text-red-400 mt-1">{errores.nota}</p>}
+            </div>
+
+            <div className="rounded-lg bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300"
+                data-testid="cargar-cobro-inicio">
+                {inicioPlan.futura ? (
+                    <p className="text-amber-300">
+                        El alumno ya tiene una suscripción futura (empieza el {fechaCortaISO(inicioPlan.fechaFutura)}).
+                        No se apilan dos planes futuros.
+                    </p>
+                ) : <p>{inicioTexto}</p>}
+                {errores.inicio && <p className="text-xs text-red-400 mt-1">{errores.inicio}</p>}
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer text-sm text-zinc-300">
+                <input
+                    type="checkbox"
+                    checked={avisar}
+                    disabled={confirmando}
+                    onChange={(e) => { setIdempotencia(null); setAvisar(e.target.checked); }}
+                    data-testid="cargar-cobro-avisar"
+                />
+                Avisar al alumno por correo
+            </label>
+
+            {errores.general && <p className="text-sm text-red-400" data-testid="cargar-cobro-error">{errores.general}</p>}
+            {confirmando ? (
+                <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-4 text-sm text-amber-200"
+                    data-testid="cargar-cobro-confirmar">
+                    <p>¿Confirmas cargar este plan y registrar el cobro?</p>
+                    <p className="mt-1 text-amber-100" data-testid="cargar-cobro-resumen">{resumen}</p>
+                    <div className="flex gap-3 pt-3">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmando(false)}
+                            disabled={cargar.isPending}
+                            className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                        >
+                            Volver
+                        </button>
+                        <button
+                            type="button"
+                            onClick={confirmar}
+                            disabled={cargar.isPending}
+                            data-testid="cargar-cobro-confirmar-si"
+                            className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            {cargar.isPending ? 'Cargando...' : 'Confirmar carga y cobro'}
+                        </button>
+                    </div>
+                </div>
+            ) : (
+                <div className="flex gap-3 pt-2">
+                    <button
+                        type="button"
+                        onClick={onCancelar}
+                        className="flex-1 px-4 py-2 border border-zinc-700 text-zinc-300 rounded-lg hover:bg-zinc-800/50 transition-colors font-medium"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => { if (validar()) setConfirmando(true); }}
+                        disabled={inicioPlan.futura}
+                        data-testid="cargar-cobro-enviar"
+                        className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                        Cargar plan y registrar cobro
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+};
+
+// Selector de modo: el formulario de planes normales queda igual, la carga de
+// plan extendido vive como una opción APARTE y "Con cobro" es la tercera.
+// Las opciones SIN cobro (traspaso BoxMagic) solo se muestran si el alumno
+// NUNCA tuvo una suscripción real; si ya tuvo, solo se ve "Con cobro". El
+// backend valida la misma regla.
 const CargarPlanPanel = (props) => {
     const [modo, setModo] = useState('normal');
     const baseBoton = 'flex-1 px-3 py-2 rounded-lg border text-sm font-medium transition-colors';
+    const tuvoPlanReal = useMemo(
+        () => tuvoSuscripcionReal(props.suscripciones || []),
+        [props.suscripciones],
+    );
+    if (tuvoPlanReal) {
+        return <CargarPlanConCobroForm {...props} />;
+    }
     return (
         <div className="space-y-4">
-            <div className="flex gap-2" role="tablist" aria-label="Tipo de carga de plan">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de carga de plan">
                 <button
                     type="button"
                     role="tab"
@@ -570,10 +889,130 @@ const CargarPlanPanel = (props) => {
                 >
                     Cargar plan extendido
                 </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={modo === 'con_cobro'}
+                    data-testid="modo-cargar-con-cobro"
+                    onClick={() => setModo('con_cobro')}
+                    className={`${baseBoton} ${modo === 'con_cobro'
+                        ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                        : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                >
+                    Con cobro
+                </button>
             </div>
             {modo === 'normal'
                 ? <CargarPlanForm {...props} />
-                : <CargarPlanExtendidoForm {...props} />}
+                : modo === 'extendido'
+                    ? <CargarPlanExtendidoForm {...props} />
+                    : <CargarPlanConCobroForm {...props} />}
+        </div>
+    );
+};
+
+// ── Descuento por convenio (pestaña Beneficios de la ficha) ───────────────────
+// Sección propia ARRIBA de los regalos de fidelización. Solo el admin del box
+// puede editarla (la ficha es una vista de admin). El porcentaje se guarda
+// exacto (4 decimales) y se muestra redondeado; "Quitar" lo deja sin convenio.
+const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
+    const inicial = pctActual !== null && pctActual !== undefined ? String(Number(pctActual)) : '';
+    const [valor, setValor] = useState(inicial);
+    const [error, setError] = useState('');
+    const [mensaje, setMensaje] = useState('');
+    const actualizar = useActualizarDescuentoConvenio();
+
+    const pctNum = valor === '' ? null : Number(valor);
+    const invalido = valor !== '' && (!Number.isFinite(pctNum) || pctNum < 0 || pctNum > 100);
+
+    const guardar = async () => {
+        setError('');
+        setMensaje('');
+        if (valor === '' || invalido) {
+            setError('Ingresa un porcentaje entre 0 y 100.');
+            return;
+        }
+        try {
+            const resp = await actualizar.mutateAsync({
+                alumnoId,
+                pct: pctNum === 0 ? null : pctNum,
+            });
+            onActualizado?.(resp?.descuento_convenio_pct ?? null);
+            setMensaje(resp?.descuento_convenio_pct
+                ? `Descuento guardado: ${resp.descuento_pct_mostrado} % (${resp.descuento_convenio_pct} % exacto).`
+                : 'Descuento por convenio quitado.');
+        } catch (e) {
+            setError(e?.response?.data?.detail || 'No se pudo guardar el descuento.');
+        }
+    };
+
+    const quitar = async () => {
+        setError('');
+        setMensaje('');
+        try {
+            const resp = await actualizar.mutateAsync({ alumnoId, pct: null });
+            onActualizado?.(resp?.descuento_convenio_pct ?? null);
+            setMensaje('Descuento por convenio quitado.');
+        } catch (e) {
+            setError(e?.response?.data?.detail || 'No se pudo quitar el descuento.');
+        }
+    };
+
+    return (
+        <div className="bg-zinc-800/60 border border-zinc-700 rounded-lg shadow-sm p-5"
+            data-testid="descuento-convenio">
+            <h3 className="text-sm font-bold uppercase tracking-wide text-orange-400 mb-1">
+                Descuento por convenio
+            </h3>
+            <p className="text-xs text-zinc-500 mb-3">
+                Aplica al precio de lista de los planes que compre el alumno en la app.
+                Se guarda exacto y se muestra redondeado.
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+                <div>
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1"
+                        htmlFor="descuento-convenio-pct">
+                        Porcentaje (0 a 100)
+                    </label>
+                    <input
+                        id="descuento-convenio-pct"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.0001"
+                        value={valor}
+                        disabled={actualizar.isPending}
+                        onChange={(e) => setValor(e.target.value)}
+                        data-testid="descuento-convenio-input"
+                        className="w-40 px-3 py-2 border border-zinc-700 bg-zinc-900 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                </div>
+                <button
+                    type="button"
+                    onClick={guardar}
+                    disabled={actualizar.isPending || invalido}
+                    data-testid="descuento-convenio-guardar"
+                    className="px-4 py-2 rounded-lg bg-orange-600 text-white text-sm font-bold hover:bg-orange-700 disabled:opacity-50"
+                >
+                    {actualizar.isPending ? 'Guardando...' : 'Guardar'}
+                </button>
+                <button
+                    type="button"
+                    onClick={quitar}
+                    disabled={actualizar.isPending || pctActual == null}
+                    data-testid="descuento-convenio-quitar"
+                    className="px-4 py-2 rounded-lg border border-zinc-600 text-zinc-200 text-sm font-medium hover:bg-zinc-700 disabled:opacity-50"
+                >
+                    Quitar
+                </button>
+            </div>
+            {pctActual !== null && pctActual !== undefined && (
+                <p className="mt-3 text-sm text-emerald-300" data-testid="descuento-convenio-actual">
+                    Descuento vigente: {Math.round(Number(pctActual))} % ({Number(pctActual)} % exacto)
+                </p>
+            )}
+            {error && <p className="mt-2 text-sm text-red-400" data-testid="descuento-convenio-error">{error}</p>}
+            {mensaje && <p className="mt-2 text-sm text-emerald-300" data-testid="descuento-convenio-mensaje">{mensaje}</p>}
         </div>
     );
 };
@@ -700,28 +1139,30 @@ const FichaAlumnoTabs = ({
 
     const fmtFecha = (v) => (v ? (fmtFechaChile(v) || '—') : '—');
 
-    // ¿Tiene un plan VIGENTE hoy? MISMA detección que el padrón de Alumnos
-    // (`suscripcionVigente`): si ya tiene uno, la pestaña "Cargar plan" no aparece
-    // (se usa la edición/renovación que ya existe).
-    const planVigente = useMemo(() => suscripcionVigente(suscripciones), [suscripciones]);
-    const tabsVisibles = useMemo(
-        () => ((loading || planVigente)
-            ? TABS
-            : [...TABS, { key: 'cargar', label: 'Cargar plan' }]),
-        [loading, planVigente],
-    );
+    // La pestaña "Cargar plan" está SIEMPRE visible para cualquier alumno: dentro
+    // se ofrecen las opciones sin cobro (solo si nunca tuvo plan real) y "Con cobro".
+    const tabsVisibles = [...TABS, { key: 'cargar', label: 'Cargar plan' }];
 
-    // Al cargar el plan: se agrega a la lista local para que la ficha muestre el plan
-    // y la pestaña desaparezca; se deja un aviso de éxito arriba.
+    // Al cargar el plan: se agrega a la lista local; se deja un aviso de éxito.
+    // Si el nuevo plan empieza al vencer el actual, no se reemplaza la membresía
+    // vigente que muestra el Resumen.
     const onCargarExito = (data, avisar) => {
         const nueva = {
             id: data.id, plan_id: data.plan_id, estado: 'activo',
             creditos_totales: data.creditos_totales,
             creditos_disponibles: data.creditos_disponibles,
-            fecha_inicio: new Date().toISOString(),
+            fecha_inicio: data.fecha_inicio || new Date().toISOString(),
             fecha_expiracion: data.fecha_expiracion,
+            precio_pagado_clp: data.precio_final_clp,
         };
         setSuscripciones((prev) => [...prev, nueva]);
+        if (data.motivo_inicio === 'al_vencer_plan_actual') {
+            const inicioTxt = fmtFechaChile(data.fecha_inicio) || '';
+            setMensajeCarga(
+                `Plan cargado con cobro. Empieza el ${inicioTxt}, al vencer su plan actual.`);
+            setTab('resumen');
+            return;
+        }
         setSuscripcion(nueva);
         setMensajeCarga(avisar && !data.correo_enviado
             ? 'Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.'
@@ -950,9 +1391,18 @@ const FichaAlumnoTabs = ({
                         <SeccionRms datos={panel?.datos || {}} onPagina={setPagina} />
                     </SeccionPanel>
                 ) : tab === 'beneficios' ? (
-                    <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
-                        <SeccionBeneficios datos={panel?.datos || {}} onPagina={setPagina} />
-                    </SeccionPanel>
+                    <div className="space-y-5">
+                        <DescuentoConvenioSection
+                            key={`${alumnoId}-${data?.descuento_convenio_pct ?? ''}`}
+                            alumnoId={alumnoId}
+                            pctActual={data?.descuento_convenio_pct ?? null}
+                            onActualizado={(pct) => setData((prev) => (
+                                prev ? { ...prev, descuento_convenio_pct: pct } : prev))}
+                        />
+                        <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
+                            <SeccionBeneficios datos={panel?.datos || {}} onPagina={setPagina} />
+                        </SeccionPanel>
+                    </div>
                 ) : tab === 'referidos' ? (
                     <div className="space-y-4">
                         <div className="bg-zinc-800/50 rounded-lg p-4">
@@ -986,6 +1436,7 @@ const FichaAlumnoTabs = ({
                         alumnoId={alumnoId}
                         alumnoNombre={data?.nombre}
                         planes={planes}
+                        suscripciones={suscripciones}
                         onExito={onCargarExito}
                         onCancelar={() => setTab('resumen')}
                     />

@@ -33,13 +33,15 @@ export const COLS_BAZAR = [
     { key: 'monto', label: 'Monto', tipo: 'clp' },
 ];
 
-// MRR mensualizado: `monto` es el APORTE MENSUAL del plan (precio total del
-// periodo / `periodo_meses`; los planes normales, su precio de lista). La suma
-// de `monto` es exactamente la cifra de la tarjeta.
+// MRR mensualizado: `monto` es el APORTE MENSUAL REAL de la suscripción
+// (precio cobrado o, si no hay cobro registrado, precio de lista; dividido por
+// `periodo_meses`). La suma de `monto` es exactamente la cifra de la tarjeta.
 export const COLS_MRR = [
     { key: 'alumno', label: 'Alumno', tipo: 'texto' },
     { key: 'plan', label: 'Plan', tipo: 'texto' },
     { key: 'periodo', label: 'Período', tipo: 'texto' },
+    { key: 'precio_lista_clp', label: 'Precio lista', tipo: 'clp' },
+    { key: 'precio_pagado_clp', label: 'Cobrado', tipo: 'clp' },
     { key: 'monto', label: 'Aporte mensual', tipo: 'clp' },
     { key: 'fecha_expiracion', label: 'Vence', tipo: 'fecha' },
 ];

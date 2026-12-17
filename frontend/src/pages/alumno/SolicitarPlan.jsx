@@ -157,7 +157,7 @@ const SolicitarPlan = () => {
         // `Boolean(p.genero)`: los planes legados unisex (`genero = NULL` sin
         // `periodo_meses`, p. ej. los antiguos 28/29/30) NO se mezclan con los
         // regulares/estudiantes de la categoría.
-        ).filter((p) => !esPlanLargo(p) && Boolean(p.genero))
+        ).filter((p) => !esPlanLargo(p) && Boolean(p.genero) && p.es_comercial !== false)
     ), [mostrarTodos, categoriaSeleccionada, planes]);
 
     // Separar planes regulares y de estudiante
@@ -318,7 +318,9 @@ const SolicitarPlan = () => {
                         {formatearPrecio(conDescuento.precio_final_clp)}
                     </p>
                     <p className="text-xs font-semibold text-emerald-700">
-                        con tu −{descuento.descuento_pct} % de descuento · {motivoDescuento()}
+                        {descuento.descuento_origen === 'convenio'
+                            ? `Descuento ${descuento.descuento_pct} %`
+                            : `con tu −${descuento.descuento_pct} % de descuento · ${motivoDescuento()}`}
                     </p>
                 </div>
             ) : (
@@ -399,14 +401,22 @@ const SolicitarPlan = () => {
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4"
             data-testid="aviso-descuento">
             <p className="text-emerald-800 font-semibold">
-                🎁 Tienes un {descuento.descuento_pct} % de descuento en tu próximo plan
+                {descuento.descuento_origen === 'convenio'
+                    ? `Descuento ${descuento.descuento_pct} %`
+                    : `🎁 Tienes un ${descuento.descuento_pct} % de descuento en tu próximo plan`}
             </p>
             <p className="text-sm text-emerald-700">
-                {descuento.descuento_hasta
-                    ? `Válido hasta el ${vigenciaDescuento()}.`
-                    : 'Por la invitación de un alumno del box.'}
-                {' '}Se aplica al solicitar: los precios de abajo ya están con el
-                descuento hecho.
+                {descuento.descuento_origen === 'convenio'
+                    ? 'Se aplica al precio de lista de los planes de abajo.'
+                    : (descuento.descuento_hasta
+                        ? `Válido hasta el ${vigenciaDescuento()}.`
+                        : 'Por la invitación de un alumno del box.')}
+                {descuento.descuento_origen !== 'convenio' && (
+                    <>
+                        {' '}Se aplica al solicitar: los precios de abajo ya están con el
+                        descuento hecho.
+                    </>
+                )}
             </p>
         </div>
     );
@@ -574,8 +584,9 @@ const SolicitarPlan = () => {
                             {precioConDescuento(planSeleccionado) && (
                                 <p className="mt-2 text-xs font-semibold text-emerald-700"
                                     data-testid="resumen-descuento">
-                                    Descuento aplicado: −{descuento.descuento_pct} % · {motivoDescuento()}
-                                    {' '}· paga el precio final
+                                    {descuento.descuento_origen === 'convenio'
+                                        ? `Descuento ${descuento.descuento_pct} % · paga el precio final`
+                                        : `Descuento aplicado: −${descuento.descuento_pct} % · ${motivoDescuento()} · paga el precio final`}
                                 </p>
                             )}
                             {/* Matrícula: SÓLO si el backend dice que aplica (activa +
