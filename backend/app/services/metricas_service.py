@@ -13,6 +13,7 @@ historica. La formula es la misma; el periodo es distinto y legitimo.
 """
 import calendar
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -192,8 +193,39 @@ def _vigente_sql(param_fecha):
     )
 
 
+def aporte_mensual_clp(precio_clp, periodo_meses=None) -> Decimal:
+    """Aporte MENSUAL al MRR de un plan: precio de lista dividido por su periodo.
+
+    Los planes extendidos (trimestral/semestral/anual) guardan en `precio_clp` el
+    precio TOTAL del periodo y el numero de meses en `periodo_meses` (3/6/12). Los
+    planes normales tienen `periodo_meses = NULL` (o 1) y aportan su precio
+    completo. Se usa aritmetica Decimal (nunca division entera) y se redondea AL
+    FINAL del total, no plan por plan: asi la suma de aportes no pierde centavos.
+    """
+    try:
+        precio = Decimal(str(precio_clp if precio_clp is not None else 0))
+    except (InvalidOperation, ValueError):
+        precio = Decimal(0)
+    try:
+        meses = int(periodo_meses) if periodo_meses else 1
+    except (TypeError, ValueError):
+        meses = 1
+    if meses < 1:
+        meses = 1
+    return precio / Decimal(meses)
+
+
+def redondear_monto_clp(valor) -> float:
+    """Monto CLP a 2 decimales con HALF_UP (mismo criterio que SQL ROUND numeric)."""
+    try:
+        numero = valor if isinstance(valor, Decimal) else Decimal(str(valor or 0))
+    except (InvalidOperation, ValueError):
+        numero = Decimal(0)
+    return float(numero.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def mrr(db: Session, tenant_id: int, hasta: date) -> float:
-    """Precio de lista de los planes con suscripcion vigente EN LA FECHA `hasta`.
+    """Precio de lista MENSUALIZADO de los planes con suscripcion vigente EN LA FECHA `hasta`.
 
     Es ingreso recurrente por precio de lista, no flujo cobrado: no descuenta
     egresos ni descuentos puntuales. Se comparan FECHAS (::date) porque las
@@ -221,10 +253,22 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
     recurrente. Es la MISMA exclusión que ya hacía el ranking del Dashboard
     (`dashboard_admin._no_es_plan_prueba`) y que `/kpis/desglose/mrr` aplica para
     que la tarjeta y su detalle cuadren.
+
+    MENSUALIZACION (planes extendidos): `planes.precio_clp` es el precio TOTAL del
+    periodo cuando `planes.periodo_meses` = 3/6/12; un plan trimestral de 150.000
+    aporta 50.000 al MRR. Se divide con aritmetica NUMERICA (`::numeric`, nunca
+    division entera) por `COALESCE(periodo_meses, 1)` (los planes normales con
+    NULL quedan identicos a como estaban) y se redondea al final del SUM.
+
+    HISTORICO: este cambio aplica SOLO a lo que se calcule de ahora en adelante.
+    Las filas ya guardadas en `monthly_kpis` / `daily_kpis` NO se recalculan ni se
+    reescriben: son snapshots del cierre tomados con la definicion vigente en ese
+    momento; reescribirlas cambiaria la historia (variacion de MRR, reportes,
+    series del BI) sin que haya pasado nada en el negocio ese mes.
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     valor = db.execute(text("""
-        SELECT COALESCE(SUM(p.precio_clp), 0)
+        SELECT ROUND(COALESCE(SUM(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)
         FROM suscripciones s
         JOIN planes p ON s.plan_id = p.id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id

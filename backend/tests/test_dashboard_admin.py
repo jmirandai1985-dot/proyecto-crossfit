@@ -131,8 +131,9 @@ def _suscripcion(usuario_id, suscripcion_id=1):
     return SimpleNamespace(id=suscripcion_id, usuario_id=usuario_id)
 
 
-def _plan(plan_id, nombre, precio):
-    return SimpleNamespace(id=plan_id, nombre=nombre, precio_clp=precio)
+def _plan(plan_id, nombre, precio, periodo_meses=None):
+    return SimpleNamespace(id=plan_id, nombre=nombre, precio_clp=precio,
+                           periodo_meses=periodo_meses)
 
 
 def test_mrr_cuenta_un_plan_por_alumno_y_suma_por_plan():
@@ -150,8 +151,37 @@ def test_mrr_cuenta_un_plan_por_alumno_y_suma_por_plan():
     assert mrr["total_clp"] == 80000
     assert mrr["planes"] == [{
         "plan_id": 2, "plan_nombre": "Plan Full", "precio_clp": 40000,
-        "alumnos": 2, "total_clp": 80000,
+        "periodo_meses": None, "alumnos": 2, "total_clp": 80000,
     }]
+
+
+def test_mrr_mensualiza_plan_extendido():
+    """Un trimestral de 150.000 aporta 50.000 al mes (precio total / 3 meses)."""
+    mrr = svc.agrupar_mrr_por_plan([
+        (_suscripcion(3, 10), _plan(7, "Plan Trimestral", 150000, periodo_meses=3)),
+    ])
+
+    assert mrr["alumnos"] == 1
+    assert mrr["total_clp"] == 50000
+    assert mrr["planes"] == [{
+        "plan_id": 7, "plan_nombre": "Plan Trimestral", "precio_clp": 150000,
+        "periodo_meses": 3, "alumnos": 1, "total_clp": 50000,
+    }]
+
+
+def test_mrr_suma_normal_y_extendido_redondeando_al_final():
+    """Normal (40.000) + extendido (100.000 / 3): redondeo al final = 73.333,33."""
+    mrr = svc.agrupar_mrr_por_plan([
+        (_suscripcion(3, 10), _plan(2, "Plan Full", 40000)),
+        (_suscripcion(4, 11), _plan(8, "Plan Semestral", 100000, periodo_meses=3)),
+    ])
+
+    assert mrr["alumnos"] == 2
+    assert mrr["total_clp"] == 73333.33
+    por_plan = {p["plan_id"]: p for p in mrr["planes"]}
+    assert por_plan[2]["total_clp"] == 40000
+    assert por_plan[8]["total_clp"] == 33333.33
+    assert por_plan[8]["periodo_meses"] == 3
 
 
 def test_mrr_no_cuenta_planes_gratis():

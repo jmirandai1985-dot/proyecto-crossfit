@@ -19,10 +19,10 @@ import { readFileSync } from 'node:fs';
 import {
     actualizarPlanEnUrl, badgeEstado, cambioFiltroPlan, conteoPlanDe, estadoSolicitudPlan,
     etiquetaFiltroPlan, etiquetasPlanAlumnos, fechaBajaProgramada, fechaVenceTexto,
-    nombrePlan, normalizarFiltroPlan, paginaFueraDeRango, paginaValida, paramsAlumnos,
-    paramsConteoPlan, planEsIlimitado, rangoMostrado, solicitudConComprobante,
-    suscripcionDeAlumno, suscripcionEsIlimitada, suscripcionVigente, suscripcionVigenteHoy,
-    textoCreditos, totalPaginas,
+    nombrePlan, normalizarAlta, normalizarFiltroPlan, paginaFueraDeRango, paginaValida,
+    paramsAlumnos, paramsConteoPlan, planEsIlimitado, rangoMostrado,
+    solicitudConComprobante, suscripcionDeAlumno, suscripcionEsIlimitada,
+    suscripcionVigente, suscripcionVigenteHoy, textoCreditos, totalPaginas,
 } from '../src/utils/alumnos.js';
 import { sumarDiasInstante } from '../src/utils/fecha.js';
 
@@ -327,6 +327,17 @@ eq(paramsConteoPlan({ estado: 'activo', excluirPrueba: true, alta: 'mes' }),
     'el conteo manda estado, alta y excluir_prueba');
 eq(paramsConteoPlan({ alta: 'raro' }).alta, undefined, 'alta inválida no viaja');
 ok(!('buscar' in paramsConteoPlan()), 'el conteo NO manda buscar (chips = padrón completo)');
+console.log('\n== 14b. Filtro de alta sin migración (tarjeta "Nuevos del mes") ==');
+eq(normalizarAlta('mes'), 'mes', 'alta=mes válido (contrato anterior)');
+eq(normalizarAlta('mes_sin_migracion'), 'mes_sin_migracion',
+    'alta=mes_sin_migracion válido (sin traspasos)');
+eq(normalizarAlta(''), '', 'alta vacío -> sin filtro');
+eq(normalizarAlta('otro'), '', 'alta inválido -> sin filtro');
+eq(paramsAlumnos({ alta: 'mes_sin_migracion' }).alta, 'mes_sin_migracion',
+    'paramsAlumnos manda alta=mes_sin_migracion');
+eq(paramsAlumnos({ alta: 'mes' }).alta, 'mes', 'paramsAlumnos conserva alta=mes');
+eq(paramsConteoPlan({ alta: 'mes_sin_migracion' }).alta, 'mes_sin_migracion',
+    'el conteo también respeta alta=mes_sin_migracion (chips = lista)');
 
 console.log('\n== 15. Pantalla: chips, URL, conteo y estilos ==');
 const filtrosSrc = readFileSync(new URL('../src/components/FiltrosPlanAlumnos.jsx', import.meta.url), 'utf8');

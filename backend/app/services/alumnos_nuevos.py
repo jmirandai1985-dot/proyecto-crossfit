@@ -19,7 +19,7 @@ canal y campaña — nunca correo, teléfono ni RUT.
 from datetime import date
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.estados import dia_chile
@@ -29,21 +29,40 @@ from app.models.usuario import RolUsuario, Usuario
 ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
 
 
-def _filtro_nuevos(db: Session, tenant_id: int, desde: date, hasta: date):
-    """Query base de "alumno nuevo" en `[desde, hasta)` (días de Chile)."""
-    return db.query(Usuario).filter(
+def _filtro_nuevos(db: Session, tenant_id: int, desde: date, hasta: date,
+                   excluir_migracion: bool = False):
+    """Query base de "alumno nuevo" en `[desde, hasta)` (días de Chile).
+
+    `excluir_migracion=True` deja fuera los traspasos del sistema viejo
+    (`origen_adquisicion = 'migracion'`), que NO son alumnos nuevos del negocio.
+    Los orígenes NULL (cuentas anteriores al campo) SÍ cuentan. El default es
+    False para no cambiar la definición del data mart ni de los KPIs históricos.
+    """
+    query = db.query(Usuario).filter(
         Usuario.tenant_id == tenant_id,
         Usuario.rol == RolUsuario.alumno,
         Usuario.es_prueba.is_(False),
         dia_chile(Usuario.created_at) >= desde,
         dia_chile(Usuario.created_at) < hasta,
     )
+    if excluir_migracion:
+        query = query.filter(or_(
+            Usuario.origen_adquisicion.is_(None),
+            Usuario.origen_adquisicion != "migracion",
+        ))
+    return query
 
 
 def contar_alumnos_nuevos(db: Session, tenant_id: int,
-                          desde: date, hasta: date) -> int:
-    """Cantidad de alumnos NUEVOS en `[desde, hasta)`. Incluye migración."""
-    return int(_filtro_nuevos(db, tenant_id, desde, hasta)
+                          desde: date, hasta: date,
+                          excluir_migracion: bool = False) -> int:
+    """Cantidad de alumnos NUEVOS en `[desde, hasta)`.
+
+    Por defecto incluye migración (definición única del data mart y de los KPIs
+    diario/mensual); con `excluir_migracion=True` deja fuera los traspasos.
+    """
+    return int(_filtro_nuevos(db, tenant_id, desde, hasta,
+                              excluir_migracion=excluir_migracion)
                .with_entities(func.count(Usuario.id)).scalar() or 0)
 
 
@@ -66,11 +85,14 @@ def contar_por_origen(db: Session, tenant_id: int,
 
 
 def listar_alumnos_nuevos(db: Session, tenant_id: int, desde: date, hasta: date,
-                          origen: Optional[str] = None) -> list[dict]:
+                          origen: Optional[str] = None,
+                          excluir_migracion: bool = False) -> list[dict]:
     """Filas de alumnos nuevos (nombre, fecha, origen, canal, campaña).
 
     Sin `origen` lista TODOS (migración incluida); con `origen` filtra a ese
-    origen. Nunca expone correo, teléfono ni RUT."""
+    origen. `excluir_migracion=True` saca los traspasos del sistema viejo (lo usa
+    el desglose de "Nuevos del mes" del Dashboard). Nunca expone correo, teléfono
+    ni RUT."""
     query = db.query(
         Usuario.nombre, Usuario.created_at, Usuario.origen_adquisicion,
         Usuario.canal_entrada, Usuario.campana, Usuario.id,
@@ -83,6 +105,11 @@ def listar_alumnos_nuevos(db: Session, tenant_id: int, desde: date, hasta: date,
     )
     if origen:
         query = query.filter(Usuario.origen_adquisicion == origen)
+    if excluir_migracion:
+        query = query.filter(or_(
+            Usuario.origen_adquisicion.is_(None),
+            Usuario.origen_adquisicion != "migracion",
+        ))
     filas = query.order_by(Usuario.created_at.desc(), Usuario.id.desc()).all()
     return [{
         "nombre": nombre,

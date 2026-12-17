@@ -12,8 +12,9 @@ QUÉ FIJA Y POR QUÉ:
     subtítulo `admin-activos` del encabezado de asistencia. Ese subtítulo se había
     quedado como TEXTO PLANO: en el teléfono se veía el número pero no se podía
     llegar a la lista. Ahora los DOS números son botones con el MISMO destino que
-    el escritorio —`?estado=activo` y `?alta=mes`, no se inventan rutas nuevas: la
-    paridad es el contrato—.
+    el escritorio —`?estado=activo` y `?alta=mes_sin_migracion` para "nuevos este
+    mes" (la tarjeta "Nuevos del mes" excluye los traspasos de migración), no se
+    inventan rutas nuevas: la paridad es el contrato—.
   * Los dos botones son HERMANOS, nunca anidados: un `<button>` dentro de otro no
     es HTML válido y el lector de pantalla anuncia mal qué se puede tocar.
   * Cada botón lleva `aria-label`: el texto visible arranca con un número
@@ -59,8 +60,9 @@ def test_a2_los_dos_numeros_del_subtitulo_movil_navegan_igual_que_el_escritorio(
     bloque = _bloque_subtitulo(_fuente(MOVIL))
     assert "navigate('/admin/alumnos?estado=activo')" in bloque, (
         "el número de alumnos activos del móvil no lleva al padrón filtrado")
-    assert "navigate('/admin/alumnos?alta=mes')" in bloque, (
-        "el '+N nuevos este mes' del móvil no lleva a los alumnos nuevos del mes")
+    assert "navigate('/admin/alumnos?alta=mes_sin_migracion')" in bloque, (
+        "el '+N nuevos este mes' del móvil no lleva a los alumnos nuevos del mes "
+        "sin traspasos de migración (mismo número que la tarjeta)")
 
 
 def test_a3_son_dos_botones_hermanos_no_anidados():

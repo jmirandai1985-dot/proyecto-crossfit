@@ -22,11 +22,12 @@
  *    (`kpis_populate.calcular_asistencia_mes`). Son dos denominadores distintos:
  *    ocupación mide uso del cupo; asistencia real mide cumplimiento de reservas.
  *    El panel de ocupación usa exactamente la misma fórmula que la tarjeta.
- *  - Ingreso del mes, Ventas Bazar, Membresías del mes y MRR: `pagos` aprobados
- *    del mes (misma fuente que "Pagos del día") y membresías activas por plan.
- *    NUNCA `transacciones_financieras` (esa es la caja). Los planes de prueba
- *    (nombre con "prueba"/"test"/"trial", incluido el de $1.500) NO son
- *    membresías: quedan fuera del ranking y del MRR.
+ *  - Ingreso del mes, Ventas Bazar y Membresías del mes: `pagos` aprobados del
+ *    mes (misma fuente que "Pagos del día"). El MRR sale de `/kpis/desglose/mrr`
+ *    (misma fuente que Kpis) y es MENSUALIZADO: los planes extendidos aportan
+ *    su precio total dividido por `periodo_meses`. NUNCA `transacciones_financieras`
+ *    (esa es la caja). Los planes de prueba (nombre con "prueba"/"test"/"trial",
+ *    incluido el de $1.500) NO son membresías: quedan fuera del ranking y del MRR.
  */
 import { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';

@@ -625,20 +625,51 @@ def crear_usuario(
     return db_usuario
 
 
-def _suscripcion_vigente_existe(tenant_id: int):
+def _suscripcion_vigente_existe(tenant_id: int, hoy: Optional[date] = None):
     """EXISTS de una suscripción ACTIVA y VIGENTE HOY del alumno.
 
-    Usa la MISMA regla de vigencia que el resto del sistema (`vigente_hoy`: día de
-    vencimiento en Chile >= hoy, el día de vencimiento vale completo) y el mismo
-    estado `activo` que `obtener_membresia_activa` y la columna "Plan activo"/"Vence".
-    Se correlaciona con `Usuario.id` y filtra por el tenant del token.
+    Usa la MISMA regla de vigencia que `dashboard_admin.ids_alumnos_activos`
+    (tarjeta "Alumnos activos" del Dashboard): `vigente_hoy` con fecha de
+    expiración Y fecha de inicio, en día chileno, de modo que un plan que AÚN NO
+    EMPIEZA no cuenta como "con plan". Estado `activo` igual que
+    `obtener_membresia_activa` y la columna "Plan activo"/"Vence". Se correlaciona
+    con `Usuario.id` y filtra por el tenant del token.
+
+    NO excluye cuentas `es_prueba`: eso lo controla el checkbox "Excluir cuentas
+    de prueba" (`excluir_prueba=true`) que ya existe en el padrón. Con ese
+    checkbox marcado, "Con plan" debe coincidir con "Alumnos activos" del
+    Dashboard (misma vigencia, mismo `es_prueba=false`).
     """
+    hoy = hoy or hoy_santiago()
     return exists().where(
         Suscripcion.tenant_id == tenant_id,
         Suscripcion.usuario_id == Usuario.id,
         Suscripcion.estado == "activo",
-        vigente_hoy(Suscripcion.fecha_expiracion),
+        vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy=hoy),
     )
+
+
+def _aplicar_alta_mes(query, alta, hoy: date):
+    """Filtra el padrón por alta del MES EN CURSO (día chileno).
+
+    `alta='mes'` incluye todos los orígenes (contrato actual). `alta='mes_sin_migracion'`
+    excluye además `origen_adquisicion = 'migracion'` (traspasos del sistema viejo,
+    que no son alumnos nuevos del negocio): es el filtro que usa el enlace de la
+    tarjeta "Nuevos del mes" del Dashboard para que la lista coincida con la tarjeta
+    y su desglose. Los orígenes NULL (altas anteriores al campo) SÍ cuentan.
+    """
+    if alta not in ("mes", "mes_sin_migracion"):
+        return query
+    # Día CHILENO del alta (no el de la sesión UTC de Postgres): el 1° de mes a
+    # las 00:30 de Chile es el mes anterior en UTC y no puede quedar fuera.
+    query = query.filter(
+        dia_chile(Usuario.created_at) >= date(hoy.year, hoy.month, 1))
+    if alta == "mes_sin_migracion":
+        query = query.filter(or_(
+            Usuario.origen_adquisicion.is_(None),
+            Usuario.origen_adquisicion != "migracion",
+        ))
+    return query
 
 
 # ── Conteos de los chips Todos / Con plan / Sin plan (PADRÓN DE ALUMNOS) ──────
@@ -650,9 +681,10 @@ def contar_alumnos_por_plan(
     estado: Optional[str] = Query(
         None, description="Filtra por estado: activo | pendiente_activacion | "
                           "rechazado | baja"),
-    alta: Optional[Literal["mes"]] = Query(
+    alta: Optional[Literal["mes", "mes_sin_migracion"]] = Query(
         None, description="Filtra por fecha de alta: 'mes' = creados este mes "
-                          "(America/Santiago)"),
+                          "(America/Santiago); 'mes_sin_migracion' = además sin "
+                          "traspasos de migración"),
     excluir_prueba: bool = Query(
         False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
     db: Session = Depends(get_db),
@@ -664,13 +696,15 @@ def contar_alumnos_por_plan(
     tenant del token y, sin `estado`, excluye las bajas (`estado != 'baja'`).
     Respeta `estado`, `excluir_prueba` y `alta`; NO depende de `buscar` (los chips
     cuentan el padrón completo y la búsqueda se aplica dentro del filtro elegido).
-    "Con plan" = suscripción estado 'activo' y vigente hoy (`vigente_hoy`, la misma
-    regla de `obtener_membresia_activa` y de la columna Plan activo/Vence);
-    "Sin plan" = el resto del padrón. Una sola consulta con agregados condicionales.
+    "Con plan" = suscripción estado 'activo' y vigente hoy con la MISMA regla del
+    Dashboard (`vigente_hoy` con expiración e inicio): un plan que aún no empieza
+    no cuenta; "Sin plan" = el resto del padrón. Una sola consulta con agregados
+    condicionales.
     """
     # 🔒 SEGURIDAD: tenant del token; el query param se ignora.
     tenant_id = current_user["tenant_id"]
-    con_plan = _suscripcion_vigente_existe(tenant_id)
+    hoy = hoy_santiago()
+    con_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
     query = db.query(
         func.count(Usuario.id).label("todos"),
         func.count(case((con_plan, Usuario.id))).label("con_plan"),
@@ -684,11 +718,7 @@ def contar_alumnos_por_plan(
     else:
         query = query.filter(Usuario.estado != "baja")
 
-    if alta == "mes":
-        # Día CHILENO del alta (mismo criterio que el listado).
-        hoy = hoy_santiago()
-        query = query.filter(
-            dia_chile(Usuario.created_at) >= date(hoy.year, hoy.month, 1))
+    query = _aplicar_alta_mes(query, alta, hoy)
 
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
@@ -826,9 +856,12 @@ def listar_usuarios(
     # Alta del MES EN CURSO (Chile). Lo usa la tarjeta "Nuevos del mes" del
     # Dashboard: antes abría `/admin/alumnos-prueba`, que es otra lista (pruebas
     # vigentes), y el número del KPI no coincidía con las filas.
-    alta: Optional[Literal["mes"]] = Query(
+    # `mes_sin_migracion` excluye además los traspasos del sistema viejo para
+    # que la lista coincida con la tarjeta "Nuevos del mes" y su desglose.
+    alta: Optional[Literal["mes", "mes_sin_migracion"]] = Query(
         None, description="Filtra por fecha de alta: 'mes' = creados este mes "
-                          "(America/Santiago)"),
+                          "(America/Santiago); 'mes_sin_migracion' = además sin "
+                          "traspasos de migración"),
     con_membresia: bool = Query(
         False, description="Agrega `membresia` (plan, cupo, vencimiento) y "
                            "`ultima_asistencia` a cada fila. Default false: los "
@@ -876,13 +909,8 @@ def listar_usuarios(
     if rol is not None:
         query = query.filter(Usuario.rol == rol)
 
-    if alta == "mes":
-        # Día CHILENO del alta (no el de la sesión UTC de Postgres): el 1° de
-        # mes a las 00:30 de Chile es el mes anterior en UTC y no puede quedar
-        # fuera del listado.
-        hoy = hoy_santiago()
-        query = query.filter(
-            dia_chile(Usuario.created_at) >= date(hoy.year, hoy.month, 1))
+    hoy = hoy_santiago()
+    query = _aplicar_alta_mes(query, alta, hoy)
 
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
@@ -890,7 +918,7 @@ def listar_usuarios(
     # Filtro por plan vigente hoy (chips Todos / Con plan / Sin plan del padrón).
     # Sin el parámetro no se agrega nada: contrato y X-Total-Count idénticos a hoy.
     if plan in ("con", "sin"):
-        existe_plan = _suscripcion_vigente_existe(tenant_id)
+        existe_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
         query = query.filter(existe_plan if plan == "con" else ~existe_plan)
 
     if buscar and buscar.strip():

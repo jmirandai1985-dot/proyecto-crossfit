@@ -113,11 +113,14 @@ const AdminDashboard = () => {
     // pueden discrepar. Antes la tarjeta mostraba el KPI DIARIO del BI y el
     // detalle abría el acumulado del mes.
     const nuevosMesQ = useAlumnosNuevosMes();
-    // "Nuevos del mes" (tarjeta): MISMA definición compartida que Kpis
-    // (/kpis/desglose/alumnos). El listado de la sección sigue usando el endpoint
-    // operativo; la tarjeta y su desglose cuadran con la función compartida.
+    // "Nuevos del mes" (tarjeta): MISMA fuente que Kpis (/kpis/desglose/alumnos)
+    // pero SIN los traspasos de migración (`excluir_migracion=true`): no son alumnos
+    // nuevos del negocio. El modal de desglose usa EXACTAMENTE los mismos parámetros,
+    // así tarjeta y detalle cuadran.
     const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
-    const desgloseNuevosMesQ = useDesgloseAlumnos({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
+    const desgloseNuevosMesQ = useDesgloseAlumnos({
+        periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true,
+    });
     const [desgloseNuevos, setDesgloseNuevos] = useState(false);
     // "Membresías del mes": MISMA definición que "Ingresos por membresía" (sin
     // cuentas de prueba). El número es la cantidad de cobros de membresía del mes.
@@ -524,9 +527,9 @@ const AdminDashboard = () => {
                             abierto={panelActivo === 'mrr'}
                             panel={(
                                 <KpiDesgloseModal
-                                    titulo="MRR al cierre (precio de lista)"
+                                    titulo="MRR al cierre (mensualizado)"
                                     subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Un alumno con 2 planes cuenta 2. Misma fuente que Kpis."
+                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes. Los planes extendidos (trimestral/semestral/anual) aportan su precio total dividido por los meses del período; los normales, su precio de lista. Un alumno con 2 planes cuenta 2. Misma fuente que Kpis."
                                     endpoint="/api/v1/kpis/desglose/mrr"
                                     params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_MRR}
@@ -534,14 +537,14 @@ const AdminDashboard = () => {
                                 />
                             )}>
                             <KpiCard
-                                label="MRR al cierre (precio de lista)"
+                                label="MRR al cierre (mensualizado)"
                                 value={resumenAdmin.mrrCargando ? '…'
                                     : (resumenAdmin.mrr?.total_clp ?? null)}
                                 unit={resumenAdmin.mrrCargando ? '' : 'CLP'}
                                 icon={Banknote}
                                 color="border-emerald-500"
                                 hint={resumenAdmin.mrrError
-                                    || `MRR ${(resumenAdmin.periodoAnio === Number(hoyChileStr().slice(0, 4)) && resumenAdmin.periodoMes === Number(hoyChileStr().slice(5, 7))) ? 'a hoy' : 'al cierre'} (precio de lista) · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes — Clic para ver el desglose`}
+                                    || `MRR ${(resumenAdmin.periodoAnio === Number(hoyChileStr().slice(0, 4)) && resumenAdmin.periodoMes === Number(hoyChileStr().slice(5, 7))) ? 'a hoy' : 'al cierre'} (mensualizado) · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes — Clic para ver el desglose`}
                                 onDetalle={() => alternarPanel('mrr')}
                                 chevron
                             />
@@ -643,7 +646,7 @@ const AdminDashboard = () => {
                             value={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                             icon={UserPlus}
                             color="border-green-500"
-                            hint="Mes en curso · alumnos nuevos (misma definición que Kpis) — Clic para ver el desglose"
+                            hint="Mes en curso · alumnos nuevos sin traspasos de migración — Clic para ver el desglose"
                             onDetalle={() => setDesgloseNuevos(true)}
                             chevron
                         />
@@ -651,9 +654,9 @@ const AdminDashboard = () => {
                             <KpiDesgloseModal
                                 titulo="Alumnos nuevos"
                                 subtitulo={resumenAdmin.periodoTexto || ''}
-                                nota="Alumnos dados de alta en el mes (todos los orígenes, incluida migración). Las tarjetas por origen NO cuentan migración ni cuentas de prueba."
+                                nota="Alumnos dados de alta en el mes, excluidos los traspasos de migración (no son alumnos nuevos del negocio). Las cuentas de prueba no se cuentan."
                                 endpoint="/api/v1/kpis/desglose/alumnos"
-                                params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos }}
+                                params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true }}
                                 columnas={COLS_ALUMNOS}
                                 onCerrar={() => setDesgloseNuevos(false)}
                             />

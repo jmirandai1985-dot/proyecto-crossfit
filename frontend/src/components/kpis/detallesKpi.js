@@ -162,11 +162,12 @@ export const DETALLES_KPI = {
     ),
     'mensual:mrr': kpi(
         'Ingresos Recurrentes Mensuales (MRR)',
-        'Plan al mes a precio de lista, al cierre',
+        'Plan al mes a precio de lista, al cierre (mensualizado)',
         'Cuánto factura el box al mes por los planes vigentes, a precio de lista.',
-        'Suma del precio de lista de los planes vigentes al cierre del mes. NO descuenta descuentos '
-        + 'puntuales ni egresos (es ingreso recurrente, no caja) y no cuenta los planes internos de '
-        + 'regalo.',
+        'Suma del aporte mensual de los planes vigentes al cierre del mes: los planes extendidos '
+        + '(trimestral/semestral/anual) aportan su precio total dividido por los meses del período; '
+        + 'los normales, su precio de lista. NO descuenta descuentos puntuales ni egresos (es ingreso '
+        + 'recurrente, no caja) y no cuenta los planes internos de regalo.',
         'Es la medida estable del tamaño del negocio: sube cuando entran alumnos o cuando sube el '
         + 'precio, baja cuando se van. Comparado con el mes anterior dice si el box crece.',
         'Si baja dos meses seguidos, cruzarlo con el riesgo de abandono y con la conversión de pruebas: '
@@ -268,11 +269,12 @@ export const DETALLES_KPI = {
     ),
     'bi:mrr': kpi(
         'Ingresos Recurrentes Mensuales',
-        'Plan al mes a precio de lista del MES CERRADO',
+        'Plan al mes a precio de lista del MES CERRADO (mensualizado)',
         'Cuánto facturaba el box al mes por los planes vigentes al cierre del último mes con datos.',
-        'Suma del precio de lista de los planes comerciales vigentes al cierre del mes cerrado. No '
-        + 'cuenta las cuentas de prueba ni los usuarios rechazados. El MRR de HOY puede diferir y se '
-        + 'consulta en la pestaña Mensual.',
+        'Suma del aporte mensual de los planes comerciales vigentes al cierre del mes cerrado (los '
+        + 'planes extendidos dividen su precio total por los meses del período; los normales aportan '
+        + 'su precio de lista). No cuenta las cuentas de prueba ni los usuarios rechazados. El MRR '
+        + 'de HOY puede diferir y se consulta en la pestaña Mensual.',
         'Es el tamaño del negocio medido en ingreso recurrente del mes cerrado. Conviene leerlo junto '
         + 'con la vida promedio: crecer sin retener sólo infla el número de un mes.',
         'Si baja, mirar el riesgo de abandono; si sube, revisar que la vida promedio no esté cayendo '

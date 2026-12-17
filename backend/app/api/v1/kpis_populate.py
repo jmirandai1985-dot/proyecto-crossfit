@@ -629,6 +629,11 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
     # MRR e ingresos: definicion COMPARTIDA con Reportes (metricas_service), asi
     # no hay dos versiones del mismo numero. El periodo si es distinto: aca se
     # calcula el mes cerrado que se persiste en monthly_kpis.
+    # El MRR es MENSUALIZADO (los planes extendidos dividen su precio total por
+    # `periodo_meses`). El cambio aplica solo a lo que se calcule de ahora en
+    # adelante: NO se reescriben ni recalculan las filas historicas ya guardadas
+    # en monthly_kpis / daily_kpis (son snapshots del cierre; cambiarlas alteraria
+    # la serie historica y la variacion de MRR de meses que ya pasaron).
     mrr = metricas.mrr(db, tenant_id, fin)
     ingresos_total = metricas.ingresos_netos(db, tenant_id, inicio, fin)
     # Ventas del Bazar del mes: MISMA definición que Reportes y que el historial del alumno

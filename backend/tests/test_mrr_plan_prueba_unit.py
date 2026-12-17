@@ -103,6 +103,9 @@ def test_la_consulta_del_mrr_pide_la_exclusion_por_nombre():
     assert "LOWER(p.nombre) NOT LIKE '%test%'" in sql
     assert "LOWER(p.nombre) NOT LIKE '%trial%'" in sql
     assert "p.es_comercial = true" in sql
+    assert "p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)" in sql, (
+        "el MRR tiene que mensualizar los planes extendidos con división numérica")
+    assert "ROUND(COALESCE(SUM(" in sql, "y redondear AL FINAL del SUM"
     assert params == {"tid": TENANT, "hasta": CORTE}
 
 
@@ -116,6 +119,8 @@ def test_el_desglose_del_mrr_pide_la_misma_exclusion_y_cuadra_con_el_helper():
     sql_helper, _ = db.consultas[-1]
     assert "LOWER(pl.nombre) NOT LIKE '%prueba%'" in sql_filas
     assert "LOWER(p.nombre) NOT LIKE '%prueba%'" in sql_helper
+    assert "pl.periodo_meses" in sql_filas, (
+        "el desglose tiene que traer el periodo del plan para mostrar el aporte mensual")
     assert datos["total_cuadre"] == 0
     assert datos["mrr_helper"] == 0
     assert datos["corte"] == "2026-12-31"

@@ -35,9 +35,12 @@ from app.services import alumnos_nuevos as alumnos_svc
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_activos
-from app.services.metricas_service import (MIN_BASE_RETENCION, ingresos_brutos,
+from app.services.metricas_service import (MIN_BASE_RETENCION,
+                                           aporte_mensual_clp,
+                                           ingresos_brutos,
                                            ingresos_categoria, ingresos_netos,
                                            mrr as mrr_metrica, ocupacion_promedio,
+                                           redondear_monto_clp,
                                            sql_plan_no_prueba, sql_usuario_real,
                                            sql_transaccion_real, ventas_bazar)
 # El embudo prueba→plan y la asistencia real del MES EN CURSO se calculan con las MISMAS
@@ -1773,12 +1776,13 @@ def desglose_mrr(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """Desglose del MRR al CIERRE del mes (precio de lista). SOLO LECTURA.
+    """Desglose del MRR MENSUALIZADO al CIERRE del mes (precio de lista). SOLO LECTURA.
 
     Mismos filtros que `metricas_service.mrr` (suscripciones comerciales vigentes
     por fecha al cierre, alumno real, estado ∉ sin-MRR y SIN planes de prueba por
-    nombre); la suma de `precio_clp` == `monthly_kpis.mrr` / `bi:mrr`. Un alumno
-    con 2 planes vigentes cuenta 2.
+    nombre); cada fila muestra el APORTE MENSUAL del plan (`precio_clp /
+    COALESCE(periodo_meses, 1)`) y su periodo, y la suma de los aportes ==
+    `mrr_helper` (la tarjeta). Un alumno con 2 planes vigentes cuenta 2.
     """
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
@@ -1788,7 +1792,7 @@ def desglose_mrr(
     motivos = ", ".join(f"'{e}'" for e in ESTADOS_USUARIO_SIN_MRR)
     rows = db.execute(sql_text(f"""
         SELECT u.nombre AS alumno, pl.nombre AS plan, pl.precio_clp,
-               s.fecha_inicio, s.fecha_expiracion
+               pl.periodo_meses, s.fecha_inicio, s.fecha_expiracion
         FROM suscripciones s
         JOIN planes pl ON pl.id = s.plan_id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
@@ -1800,17 +1804,26 @@ def desglose_mrr(
           AND {sql_plan_no_prueba('pl')}
         ORDER BY u.nombre
     """), {"tid": tenant_id, "fin": fin}).fetchall()  # nosec B608
-    filas = [{
-        "alumno": r.alumno, "plan": r.plan, "monto": float(r.precio_clp or 0),
-        "fecha_inicio": r.fecha_inicio.isoformat() if r.fecha_inicio else None,
-        "fecha_expiracion": r.fecha_expiracion.isoformat() if r.fecha_expiracion else None,
-    } for r in rows]
-    total = round(sum(f["monto"] for f in filas), 2)
+    filas = []
+    aportes = []
+    for r in rows:
+        periodo = int(r.periodo_meses) if r.periodo_meses else None
+        aporte = aporte_mensual_clp(r.precio_clp, periodo)
+        aportes.append(aporte)
+        filas.append({
+            "alumno": r.alumno, "plan": r.plan,
+            "periodo": f"{periodo} meses" if periodo else "Mensual",
+            "periodo_meses": periodo,
+            "monto": redondear_monto_clp(aporte),
+            "fecha_inicio": r.fecha_inicio.isoformat() if r.fecha_inicio else None,
+            "fecha_expiracion": r.fecha_expiracion.isoformat() if r.fecha_expiracion else None,
+        })
+    total = redondear_monto_clp(sum(aportes)) if aportes else 0.0
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {
         "year": anio, "month": mes, "corte": fin.isoformat(),
         "total_cuadre": total, "unidad": "plata",
-        "mrr_helper": round(mrr_metrica(db, tenant_id, fin), 2),
+        "mrr_helper": redondear_monto_clp(mrr_metrica(db, tenant_id, fin)),
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
@@ -1824,6 +1837,10 @@ def desglose_alumnos(
     month: Optional[int] = Query(None),
     origen: Optional[str] = Query(
         None, description="referido|instagram|facebook|directo (opcional)"),
+    excluir_migracion: bool = Query(
+        False, description="Si true, excluye origen_adquisicion='migracion' "
+                           "(traspasos del sistema viejo: no son alumnos nuevos "
+                           "del negocio). Default false: contrato actual."),
     pagina: int = Query(1),
     por_pagina: int = Query(DESGLOSE_MAX_FILAS),
     current_user: dict = Depends(get_current_admin),
@@ -1833,8 +1850,10 @@ def desglose_alumnos(
 
     Filas = alumnos (nombre, fecha de registro, origen, canal, campaña) dados de
     alta en el período. `total_cuadre` = número de filas = la cifra de la tarjeta
-    (§11.4). Sin `origen` lista TODOS (migración incluida); con `origen` filtra a
-    uno de los 4 del KPI. NO expone correo, teléfono ni RUT.
+    (§11.4). Sin `origen` lista TODOS (migración incluida), salvo
+    `excluir_migracion=true`, que deja fuera los traspasos del sistema viejo (lo
+    usa la tarjeta "Nuevos del mes" del Dashboard y su desglose). Con `origen`
+    filtra a uno de los 4 del KPI. NO expone correo, teléfono ni RUT.
     """
     tenant_id = current_user["tenant_id"]
     if periodo == "dia":
@@ -1848,13 +1867,16 @@ def desglose_alumnos(
         inicio = date(anio, mes, 1)
         fin = inicio + timedelta(days=calendar.monthrange(anio, mes)[1])
     origen = origen if origen in alumnos_svc.ORIGENES_NUEVO_KPI else None
-    todas = alumnos_svc.listar_alumnos_nuevos(db, tenant_id, inicio, fin, origen)
+    todas = alumnos_svc.listar_alumnos_nuevos(
+        db, tenant_id, inicio, fin, origen,
+        excluir_migracion=excluir_migracion)
     total = len(todas)
     pg, pp, page_filas = _paginar_desglose(todas, pagina, por_pagina)
     return {
         "periodo": periodo, "desde": inicio.isoformat(),
         "hasta": (fin - timedelta(days=1)).isoformat(),
-        "origen": origen, "total_cuadre": total, "unidad": "alumnos",
+        "origen": origen, "excluir_migracion": excluir_migracion,
+        "total_cuadre": total, "unidad": "alumnos",
         "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }

@@ -3,13 +3,18 @@
 Qué fija este archivo
 ---------------------
   A. `GET /usuarios/?plan=con|sin` agrega EXISTS / NOT EXISTS de una suscripción
-     `estado='activo'` y vigente HOY con `vigente_hoy(Suscripcion.fecha_expiracion)`
-     (la MISMA regla que `obtener_membresia_activa` y la columna Vence), correlacionada
-     al usuario y al tenant del token. Sin `plan` no se agrega nada.
+     `estado='activo'` y vigente HOY con `vigente_hoy(Suscripcion.fecha_expiracion,
+     Suscripcion.fecha_inicio, hoy=hoy)` — la MISMA regla que `ids_alumnos_activos`
+     (tarjeta "Alumnos activos" del Dashboard), así un plan que aún no empieza no
+     cuenta como "con plan". Correlacionada al usuario y al tenant del token. Sin
+     `plan` no se agrega nada. El helper NO excluye `es_prueba`: lo controla el
+     checkbox "Excluir cuentas de prueba" del padrón.
   B. `GET /usuarios/conteo-plan` devuelve `{todos, con_plan, sin_plan}` en UNA sola
      consulta con agregados condicionales, scoped al tenant del token, con la misma
      base del padrón (rol alumno, sin bajas por defecto) y los mismos filtros
      (estado, excluir_prueba, alta). El query `tenant_id` se ignora.
+     `alta=mes_sin_migracion` excluye `origen_adquisicion='migracion'` (compatible
+     con `alta=mes`, que sigue incluyendo todos los orígenes).
   C. El endpoint se declara ANTES de `/{usuario_id}` (si no, FastAPI lo confunde con
      un id y responde 422).
 
@@ -128,6 +133,10 @@ def test_a1_plan_con_agrega_exists_de_suscripcion_activa_vigente_hoy():
     assert "suscripciones.estado = 'activo'" in sql, "sólo suscripciones activas"
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql
     assert ">=" in sql, "vigente_hoy: día de vencimiento inclusivo en Chile"
+    assert "timezone('America/Santiago', suscripciones.fecha_inicio)" in sql, (
+        "vigente_hoy también exige que el plan ya haya empezado (misma regla que "
+        "ids_alumnos_activos del Dashboard)")
+    assert "<=" in sql, "vigente_hoy: fecha_inicio <= hoy en Chile"
 
 
 def test_a2_plan_sin_es_not_exists():
@@ -166,8 +175,30 @@ def test_a5_el_tenant_sale_del_token_y_no_del_query():
 def test_a6_la_vigencia_reutiliza_el_helper_compartido():
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
     assert "from app.core.estados import da_acceso_hoy, dia_chile, vigente_hoy" in fuente
-    assert "vigente_hoy(Suscripcion.fecha_expiracion)" in fuente
+    assert "vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy=hoy)" in fuente, (
+        "el chip Con plan tiene que usar la MISMA vigencia que Alumnos activos "
+        "(expiración e inicio, con el hoy de Chile)")
+    assert "hoy = hoy or hoy_santiago()" in fuente
     assert 'Suscripcion.estado == "activo"' in fuente
+
+
+def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
+    _, filtros_mes, _ = _listar(alta="mes")
+    sql_mes = _filtros_sql(filtros_mes)
+    assert "timezone('America/Santiago', usuarios.created_at)" in sql_mes
+    assert "origen_adquisicion" not in sql_mes, "alta=mes conserva el contrato: todos los orígenes"
+
+    _, filtros_sin, _ = _listar(alta="mes_sin_migracion")
+    sql_sin = _filtros_sql(filtros_sin)
+    assert "timezone('America/Santiago', usuarios.created_at)" in sql_sin
+    assert "usuarios.origen_adquisicion IS NULL" in sql_sin, (
+        "los orígenes NULL (cuentas anteriores al campo) sí cuentan")
+    assert "usuarios.origen_adquisicion != 'migracion'" in sql_sin
+
+    _, filtros_raro, _ = _listar(alta="otro")
+    assert "origen_adquisicion" not in _filtros_sql(filtros_raro)
+    fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
+    assert 'alta: Optional[Literal["mes", "mes_sin_migracion"]] = Query(' in fuente
 
 
 # ── B. Endpoint de conteo ────────────────────────────────────────────────────
@@ -187,6 +218,8 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     assert "CASE WHEN (EXISTS" in sql_con_plan, "con_plan es un agregado condicional"
     assert "suscripciones.estado = 'activo'" in sql_con_plan
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_con_plan
+    assert "timezone('America/Santiago', suscripciones.fecha_inicio)" in sql_con_plan, (
+        "el conteo de los chips usa la misma vigencia completa que el listado")
 
 
 def test_b3_base_del_padron_rol_alumno_sin_bajas_y_tenant_del_token():
@@ -210,6 +243,15 @@ def test_b5_respeta_excluir_prueba_y_alta_del_mes():
     sql = _filtros_sql(db.queries[0].filtros)
     assert "usuarios.es_prueba IS false" in sql
     assert "timezone('America/Santiago', usuarios.created_at)" in sql
+    assert "origen_adquisicion" not in sql, "alta=mes no filtra origen"
+
+
+def test_b5b_alta_mes_sin_migracion_excluye_traspasos_en_el_conteo():
+    _, db = _contar(alta="mes_sin_migracion")
+    sql = _filtros_sql(db.queries[0].filtros)
+    assert "timezone('America/Santiago', usuarios.created_at)" in sql
+    assert "usuarios.origen_adquisicion IS NULL" in sql
+    assert "usuarios.origen_adquisicion != 'migracion'" in sql
 
 
 def test_b6_padron_vacio_y_sin_plan_no_negativo():

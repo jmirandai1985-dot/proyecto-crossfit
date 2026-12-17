@@ -1240,13 +1240,19 @@ SQL_REPORTE = {
     # El alias de cada consulta (`AS mrr_hoy`, …) es el marcador que el doble de psql usa en
     # los tests para responderle a cada una: no se toca sin tocar el test.
     "mrr": (
-        "SELECT COALESCE(sum(p.precio_clp), 0)::text AS mrr_hoy "
+        # MENSUALIZADO (mismo criterio que `metricas_service.mrr`): los planes
+        # extendidos traen en `precio_clp` el precio TOTAL de `periodo_meses`
+        # (3/6/12), así que aportan precio / periodo; los normales (NULL) / 1.
+        # División NUMÉRICA y redondeo al final. Aplica sólo a lo calculado de
+        # ahora en adelante: las filas históricas de monthly_kpis/daily_kpis no
+        # se reescriben (snapshots del cierre con la definición de ese momento).
+        "SELECT ROUND(COALESCE(sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_hoy "
         "FROM suscripciones s JOIN planes p ON p.id = s.plan_id "
         "WHERE s.tenant_id = {tid} AND " + sql_suscripcion_vigente("s", "current_date") +
         " AND " + sql_plan_comercial("p")
     ),
     "mrr_mes_anterior": (
-        "SELECT COALESCE(sum(p.precio_clp), 0)::text AS mrr_mes_anterior "
+        "SELECT ROUND(COALESCE(sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)), 0), 2)::text AS mrr_mes_anterior "
         "FROM suscripciones s JOIN planes p ON p.id = s.plan_id "
         "WHERE s.tenant_id = {tid} AND " + sql_suscripcion_vigente("s", "'{fin_ant}'::date") +
         " AND " + sql_plan_comercial("p")

@@ -14,10 +14,12 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   membresía deja de contar cuando vence su fecha O cuando se agotan sus
   créditos: se exige `estado='activo'`, fecha vigente en día chileno,
   `creditos_disponibles > 0` (o `NULL` si es ilimitada),
-  `planes.precio_clp > 0` y se excluyen los planes de prueba. No hay
-  comparación con meses anteriores porque no existe snapshot histórico de
-  créditos. Se cuenta UN plan por alumno (el que vence más tarde) para no sumar
-  dos veces a la misma persona.
+  `planes.precio_clp > 0` y se excluyen los planes de prueba. El MRR es
+  MENSUALIZADO: los planes extendidos (`periodo_meses` 3/6/12) aportan su
+  precio total dividido por los meses del periodo; los normales (NULL) aportan
+  su precio completo. No hay comparación con meses anteriores porque no existe
+  snapshot histórico de créditos. Se cuenta UN plan por alumno (el que vence
+  más tarde) para no sumar dos veces a la misma persona.
 * **Cuentas de prueba** (`usuarios.es_prueba = true`): sus cobros NO son negocio.
   Se excluyen del ingreso del mes, de "Ventas Bazar", de "Membresías del mes" y
   del ranking de planes; el MRR ya las excluía. Un pago SIN usuario se conserva
@@ -54,7 +56,9 @@ from app.services.clases_service import sql_clase_realizada
 # "Plan de prueba" y "membresía comercial": UNA sola definición compartida con
 # Reportes (`metricas_service`). Antes cada módulo tenía su copia de la lista.
 from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
-                                           es_plan_de_prueba)
+                                           aporte_mensual_clp,
+                                           es_plan_de_prueba,
+                                           redondear_monto_clp)
 from app.services.pagos_del_dia import (
     CONCEPTO_BAZAR,
     CONCEPTO_MEMBRESIA,
@@ -220,15 +224,22 @@ def serializar_ranking(filas: Sequence) -> dict:
 
 
 def agrupar_mrr_por_plan(filas: Sequence) -> dict:
-    """MRR agrupado por plan, contando UN plan por alumno (el que vence más tarde).
+    """MRR MENSUALIZADO agrupado por plan, contando UN plan por alumno (el que vence más tarde).
 
     `filas` = `[(Suscripcion, Plan)]` ya filtradas por la consulta (activas,
     pagadas, vigentes y con créditos). La consulta viene ordenada por alumno y
     vencimiento descendente, así que "el primero de cada alumno" es la
     membresía que vence más tarde.
+
+    Los planes extendidos (`plan.periodo_meses` = 3/6/12) traen en `precio_clp`
+    el precio TOTAL del periodo: su aporte mensual es precio / periodo (Plan de
+    150.000 trimestral = 50.000 al mes). Los planes normales (`periodo_meses`
+    NULL/1) aportan su precio completo. Se acumula con Decimal exacto y se
+    redondea al final (no por fila) para que la suma cuadre con `metricas.mrr`.
     """
     vistos = set()
     por_plan = {}
+    total_exacto = 0
     for suscripcion, plan in filas:
         alumno_id = getattr(suscripcion, "usuario_id", None)
         if alumno_id in vistos:
@@ -237,20 +248,27 @@ def agrupar_mrr_por_plan(filas: Sequence) -> dict:
         precio = int(getattr(plan, "precio_clp", 0) or 0)
         if precio <= 0 or es_plan_de_prueba(getattr(plan, "nombre", None)):
             continue
+        periodo = getattr(plan, "periodo_meses", None)
+        aporte = aporte_mensual_clp(precio, periodo)
         fila = por_plan.setdefault(plan.id, {
             "plan_id": plan.id,
             "plan_nombre": getattr(plan, "nombre", None),
             "precio_clp": precio,
+            "periodo_meses": int(periodo) if periodo else None,
             "alumnos": 0,
-            "total_clp": 0,
+            "total_clp": aporte_mensual_clp(0),
         })
         fila["alumnos"] += 1
-        fila["total_clp"] += precio
-    planes = sorted(por_plan.values(),
-                    key=lambda p: (-p["total_clp"], p["plan_nombre"] or ""))
+        fila["total_clp"] += aporte
+        total_exacto += aporte
+    planes = []
+    for fila in por_plan.values():
+        fila["total_clp"] = redondear_monto_clp(fila["total_clp"])
+        planes.append(fila)
+    planes.sort(key=lambda p: (-p["total_clp"], p["plan_nombre"] or ""))
     return {
         "alumnos": sum(p["alumnos"] for p in planes),
-        "total_clp": sum(p["total_clp"] for p in planes),
+        "total_clp": redondear_monto_clp(total_exacto),
         "planes": planes,
     }
 

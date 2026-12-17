@@ -211,6 +211,18 @@ export const cambioFiltroPlan = (searchParams, valor) => ({
     pagina: 1,
 });
 
+// ── Filtro de alta (URL `?alta=`) ────────────────────────────────────────────
+// Valores que acepta `GET /usuarios/` (Literal del backend):
+//   * `mes` = creados en el mes en curso (Chile), todos los orígenes.
+//   * `mes_sin_migracion` = igual, pero SIN los traspasos del sistema viejo
+//     (`origen_adquisicion='migracion'`); es el enlace de la tarjeta "Nuevos del
+//     mes" del Dashboard para que la lista coincida con la tarjeta y su desglose.
+// Cualquier otro texto (o vacío) no viaja y la tabla queda como siempre.
+export const normalizarAlta = (valor) => {
+    const limpio = String(valor || '').trim();
+    return limpio === 'mes' || limpio === 'mes_sin_migracion' ? limpio : '';
+};
+
 /**
  * Parámetros de `GET /usuarios/conteo-plan`: los MISMOS filtros que el padrón
  * (`estado`, `excluir_prueba`, `alta`) y SIN `buscar` (los chips cuentan el padrón
@@ -218,7 +230,7 @@ export const cambioFiltroPlan = (searchParams, valor) => ({
  */
 export const paramsConteoPlan = ({ estado = '', excluirPrueba = false, alta = '' } = {}) => ({
     estado: String(estado || '').trim() || undefined,
-    alta: String(alta || '').trim() === 'mes' ? 'mes' : undefined,
+    alta: normalizarAlta(alta) || undefined,
     excluir_prueba: excluirPrueba ? true : undefined,
 });
 
@@ -239,10 +251,11 @@ export const paramsAlumnos = ({
     // `estado` es el filtro server-side del padrón (`GET /usuarios/?estado=`).
     // Sin filtro viaja `undefined` para no cambiar el request de siempre.
     estado: String(estado || '').trim() || undefined,
-    // `alta=mes` = creados en el mes en curso (Chile). Lo abre la tarjeta
-    // "Nuevos del mes" del Dashboard. Sólo se manda el valor que el backend
-    // valida (`Literal["mes"]`): un valor raro no viaja.
-    alta: String(alta || '').trim() === 'mes' ? 'mes' : undefined,
+    // `alta=mes` (creados en el mes en curso, Chile) o `alta=mes_sin_migracion`
+    // (sin traspasos del sistema viejo; lo abre la tarjeta "Nuevos del mes" del
+    // Dashboard). Sólo se manda el valor que el backend valida
+    // (`Literal["mes", "mes_sin_migracion"]`): un valor raro no viaja.
+    alta: normalizarAlta(alta) || undefined,
     // `plan=con|sin` = filtro por plan vigente hoy. Sin filtro (o valor raro) no viaja.
     plan: normalizarFiltroPlan(plan) || undefined,
     // Opt-in: no altera los listados que ya consumen este helper.

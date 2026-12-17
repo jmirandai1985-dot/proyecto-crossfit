@@ -544,9 +544,13 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // el propio `PagosDelDia` (misma queryKey que el escritorio), así que acá no
     // hace falta el hook.
     const [mostrarPagos, setMostrarPagos] = useState(false);
-    // "Nuevos del mes" (móvil): MISMA definición compartida que Kpis/Dashboard.
+    // "Nuevos del mes" (móvil): MISMA fuente que el Dashboard de escritorio, SIN
+    // los traspasos de migración (`excluir_migracion=true`). El enlace al padrón
+    // usa `alta=mes_sin_migracion` para que la lista muestre el mismo número.
     const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
-    const desgloseNuevosMesQ = useDesgloseAlumnos({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
+    const desgloseNuevosMesQ = useDesgloseAlumnos({
+        periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true,
+    });
 
     // ── Paneles de Negocio del mes y Ocupación (mismos del escritorio) ────────
     // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
@@ -816,9 +820,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             abierto={panelNegocio === 'mrr'}
                             panel={(
                                 <KpiDesgloseModal
-                                    titulo="MRR al cierre (precio de lista)"
+                                    titulo="MRR al cierre (mensualizado)"
                                     subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes, a precio de lista. Misma fuente que Kpis."
+                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes. Los planes extendidos (trimestral/semestral/anual) aportan su precio total dividido por los meses del período; los normales, su precio de lista. Misma fuente que Kpis."
                                     endpoint="/api/v1/kpis/desglose/mrr"
                                     params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_MRR}
@@ -826,7 +830,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 />
                             )}>
                             <Kpi
-                                clase="k-activos" icono="chart" label="MRR al cierre (precio de lista)" dinero
+                                clase="k-activos" icono="chart" label="MRR al cierre (mensualizado)" dinero
                                 valor={resumenAdmin.mrr?.total_clp ?? null}
                                 error={resumenAdmin.mrrError}
                                 cargando={resumenAdmin.mrrCargando}
@@ -903,11 +907,11 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 <b className="num">{resumenAdmin.alumnosActivosCargando ? '…' : (resumenAdmin.alumnosActivos ?? 'n/d')}</b> alumnos activos
                             </button>
                         )}
-                        {!resumenAdmin.cargando && stats?.nuevosAlumnosMes != null && (
+                        {!resumenAdmin.cargando && desgloseNuevosMesQ.data?.total_cuadre != null && (
                             <button type="button" className="att-link"
-                                onClick={() => navigate('/admin/alumnos?alta=mes')}
+                                onClick={() => navigate('/admin/alumnos?alta=mes_sin_migracion')}
                                 aria-label="Ver los alumnos nuevos de este mes">
-                                · <em>+{stats.nuevosAlumnosMes}</em> nuevos este mes
+                                · <em>+{desgloseNuevosMesQ.data.total_cuadre}</em> nuevos este mes
                             </button>
                         )}
                     </p>
@@ -945,8 +949,8 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             clase="k-prueba" icono="users" label="Nuevos del mes"
                             valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                             error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
-                            sub="Mes en curso · alumnos nuevos (misma definición que Kpis) · Clic para ver el padrón"
-                            chevron onClick={() => navigate('/admin/alumnos?alta=mes')}
+                            sub="Mes en curso · alumnos nuevos sin traspasos de migración · Clic para ver el padrón"
+                            chevron onClick={() => navigate('/admin/alumnos?alta=mes_sin_migracion')}
                         />
                     </div>
                 </section>

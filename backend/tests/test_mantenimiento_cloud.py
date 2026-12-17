@@ -1044,12 +1044,20 @@ def test_bb_churn_no_se_publica_con_base_chica(monkeypatch, mails):
 
 
 def test_bc_el_mrr_usa_el_precio_de_lista_de_los_planes_vigentes():
-    """Misma definición que `app/services/metricas_service.py::mrr` (una sola fórmula)."""
-    sql = men.SQL_REPORTE["mrr"]
+    """Misma definición que `app/services/metricas_service.py::mrr` (una sola fórmula).
 
-    assert "sum(p.precio_clp)" in sql and "JOIN planes p" in sql
-    assert estados.sql_suscripcion_vigente("s", "current_date") in sql
-    assert "estado = 'activo'" not in sql       # el estado de HOY no define la vigencia
+    El MRR es MENSUALIZADO: los planes extendidos (periodo_meses 3/6/12) dividen su
+    precio total por el periodo; los normales (NULL) quedan en precio/1. División
+    NUMÉRICA y redondeo al final, igual que `metricas_service.mrr`.
+    """
+    for clave in ("mrr", "mrr_mes_anterior"):
+        sql = men.SQL_REPORTE[clave]
+        assert "sum(p.precio_clp::numeric / COALESCE(p.periodo_meses, 1))" in sql, clave
+        assert "ROUND(COALESCE(" in sql, clave
+        assert "JOIN planes p" in sql, clave
+        assert "estado = 'activo'" not in sql, clave  # el estado de HOY no define la vigencia
+    assert estados.sql_suscripcion_vigente("s", "current_date") in men.SQL_REPORTE["mrr"]
+    assert ("'{fin_ant}'::date" in men.SQL_REPORTE["mrr_mes_anterior"])
 
 
 def test_cr_el_mrr_del_mes_anterior_y_el_churn_son_de_fecha_no_del_estado_de_hoy():

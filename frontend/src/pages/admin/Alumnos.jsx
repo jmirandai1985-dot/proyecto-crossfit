@@ -36,8 +36,8 @@ import {
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
     badgeEstado, cambioFiltroPlan, estadoSolicitudPlan, etiquetaFiltroPlan,
-    fechaBajaProgramada, fechaVenceTexto, nombrePlan, normalizarFiltroPlan,
-    paginaFueraDeRango, paginaValida, rangoMostrado,
+    fechaBajaProgramada, fechaVenceTexto, nombrePlan, normalizarAlta,
+    normalizarFiltroPlan, paginaFueraDeRango, paginaValida, rangoMostrado,
     solicitudConComprobante, suscripcionDeAlumno, textoCreditos,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
@@ -118,9 +118,10 @@ const Alumnos = () => {
     const estadoSolicitado = searchParams.get('estado');
     const estadoFiltro = ESTADOS_PADRON.has(estadoSolicitado) ? estadoSolicitado : '';
     // Alta del MES EN CURSO: la abre la tarjeta "Nuevos del mes" del Dashboard
-    // (`?alta=mes`). Sólo se acepta el valor que valida el backend: otro texto
-    // en la URL no se manda y la tabla queda como siempre.
-    const altaFiltro = searchParams.get('alta') === 'mes' ? 'mes' : '';
+    // (`?alta=mes_sin_migracion` excluye traspasos; `?alta=mes` es el contrato
+    // anterior con todos los orígenes). Sólo se acepta lo que valida el backend:
+    // otro texto en la URL no se manda y la tabla queda como siempre.
+    const altaFiltro = normalizarAlta(searchParams.get('alta'));
     // Filtro rápido por plan (`?plan=con|sin`; sin parámetro o valor inválido = Todos).
     // Es server-side (como la búsqueda): cambiar el chip vuelve a la página 1.
     const planFiltro = normalizarFiltroPlan(searchParams.get('plan'));
@@ -514,7 +515,9 @@ const Alumnos = () => {
                             )}
                             {altaFiltro && (
                                 <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-medium text-emerald-300">
-                                    Alta: este mes
+                                    {altaFiltro === 'mes_sin_migracion'
+                                        ? 'Alta: este mes (sin migración)'
+                                        : 'Alta: este mes'}
                                     <button
                                         type="button"
                                         onClick={quitarAlta}
