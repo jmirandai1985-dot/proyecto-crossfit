@@ -139,7 +139,8 @@ eq(calcularInicioPlan({
 }), {
     futura: false, fechaFutura: null, vigenteHasta: '2026-12-20', fechaInicio: '2026-12-21',
 }, 'misma disciplina sí se encola al día siguiente');
-coincide(fichaSrc, /<optgroup label="Otros planes">/, 'selector Cargar plan y Con cobro agrupan Otros planes');
+coincide(fichaSrc, /<SelectorPlanes/, 'selector Cargar plan y Con cobro usan el selector de tarjetas');
+coincide(fichaSrc, /contexto="admin"/, 'el selector de la ficha usa el contexto admin');
 const planesSrc = leer('../src/pages/admin/Planes.jsx');
 coincide(planesSrc, /seccion-otros-planes/, 'Planes.jsx tiene la sección Otros planes');
 coincide(planesSrc, /data-testid="plan-disciplina"/, 'Otros planes permite elegir disciplina');

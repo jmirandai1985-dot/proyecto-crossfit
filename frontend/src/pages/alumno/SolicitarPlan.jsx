@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import Layout from '../../components/Layout';
 import BotonVolver from '../../components/BotonVolver';
+import SelectorPlanes from '../../components/planes/SelectorPlanes';
 import { useAuth } from '../../context/AuthContext';
 // Fase 2 (Bloque 1): planes, perfil, datos bancarios, descuento vigente y subida de
 // documentos salen de la caché compartida (`hooks/queries.js`), no de un `useEffect` que
@@ -12,16 +13,6 @@ import {
     useSolicitarPlan, useSubirArchivoPrivado,
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
-// Los planes EXTENDIDOS (trimestral / semestral / anual) tienen su propia
-// sección: la regla de qué es un plan extendido y su ahorro viven en
-// `utils/planes.js` (la comparte el panel del admin).
-import {
-    ahorroDelPlan, clasesPorMesDelPlan, esPlanLargo, periodoMesesDelPlan,
-} from '../../utils/planes';
-import {
-    BarChart3, CalendarDays, CheckCircle2, GraduationCap, Infinity as InfinityIcon,
-    Medal,
-} from 'lucide-react';
 
 const SolicitarPlan = () => {
     const { usuario_id, tenant_id } = useAuth();
@@ -129,40 +120,10 @@ const SolicitarPlan = () => {
     const [mensajeExito, setMensajeExito] = useState('');
     const [mensajeError, setMensajeError] = useState('');
 
-    // Categoría visible: la propone el sexo del perfil y el alumno la puede cambiar. Se
-    // DERIVA de las consultas (antes se sincronizaba con un `setCategoriaSeleccionada`
-    // dentro del fetch); si el alumno elige "Todos", su elección manda.
-    //
-    // `'todas'` es el sentinel de "Todos": NO se puede usar `null`, porque `null` ya
-    // significa "todavía no hay una categoría elegida" y el render caería al sexo del alumno. Con
-    // `'todas'` el filtro por género se apaga de verdad.
-    const [categoriaElegida, setCategoriaElegida] = useState(null);
-    const mostrarTodos = categoriaElegida === 'todas';
-    const categoriaSeleccionada = mostrarTodos
-        ? null
-        : categoriaElegida !== null
-            ? categoriaElegida
-            : (sexoAlumno === 'M' ? 'masculino' : sexoAlumno === 'F' ? 'femenino' : null);
-
-    // Los planes de LARGA DURACIÓN (unisex) van en su PROPIA sección, al mismo nivel
-    // visual que las otras dos: si quedaran en `planesFiltrados` se mezclarían con los
-    // mensuales de la categoría elegida.
-    const planesExtendidos = React.useMemo(
-        () => planes.filter(esPlanLargo), [planes]);
-
-    const planesFiltrados = React.useMemo(() => (
-        (mostrarTodos || !categoriaSeleccionada
-            ? planes
-            : planes.filter((p) => !p.genero || p.genero === categoriaSeleccionada)
-        // `Boolean(p.genero)`: los planes legados unisex (`genero = NULL` sin
-        // `periodo_meses`, p. ej. los antiguos 28/29/30) NO se mezclan con los
-        // regulares/estudiantes de la categoría.
-        ).filter((p) => !esPlanLargo(p) && Boolean(p.genero) && p.es_comercial !== false)
-    ), [mostrarTodos, categoriaSeleccionada, planes]);
-
-    // Separar planes regulares y de estudiante
-    const planesRegulares = planesFiltrados.filter(p => !p.requiere_certificado_estudiante);
-    const planesEstudiante = planesFiltrados.filter(p => p.requiere_certificado_estudiante);
+    // Plan/periodo elegido en el selector de tarjetas (aún no enviado al paso 2).
+    // La barra inferior "Plan elegido" muestra esta opción y su botón "Seleccionar"
+    // ejecuta el mismo `handleSeleccionarPlan` que antes abría el paso de pago.
+    const [opcionElegida, setOpcionElegida] = useState(null);
 
     /** Precio final del plan si tiene un descuento vigente (o `null`). */
     const precioConDescuento = (plan) => descuento?.precios?.[String(plan?.id)] || null;
@@ -283,116 +244,10 @@ const SolicitarPlan = () => {
     };
 
     const formatearPrecio = (precio) => {
-        if (!precio) return '—';
-        return '$' + precio.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    };
-
-    const renderPlanCard = (plan) => {
-        const conDescuento = precioConDescuento(plan);
-        const esExtendido = esPlanLargo(plan);
-        const baseExtendido = esExtendido
-            ? (planes.find((p) => p.id === plan.plan_referencia_id) || null)
-            : null;
-        const ahorroExtendido = esExtendido ? ahorroDelPlan(plan, baseExtendido) : null;
-        const clasesPorCiclo = clasesPorMesDelPlan(plan);
-        const mesesExtendido = periodoMesesDelPlan(plan)
-            || Math.max(1, Math.round((Number(plan.duracion_dias) || 30) / 30));
-        return (
-        <button
-            key={plan.id}
-            onClick={() => handleSeleccionarPlan(plan)}
-            className="bg-white rounded-xl border-2 border-gray-200 p-6 shadow-sm hover:border-emerald-400 hover:shadow-md transition-all text-left group"
-        >
-            <div className="flex items-center gap-2 mb-3">
-                <Medal className="h-6 w-6 shrink-0 text-amber-500" aria-hidden="true" />
-                <h3 className="text-lg font-bold text-gray-800 group-hover:text-emerald-600 transition-colors">
-                    {plan.nombre}
-                </h3>
-            </div>
-            {conDescuento ? (
-                <div className="mb-4" data-testid={`precio-descuento-${plan.id}`}>
-                    <p className="text-sm text-gray-400 line-through">
-                        {formatearPrecio(conDescuento.precio_lista_clp)}
-                    </p>
-                    <p className="text-3xl font-bold text-emerald-600">
-                        {formatearPrecio(conDescuento.precio_final_clp)}
-                    </p>
-                    <p className="text-xs font-semibold text-emerald-700">
-                        {descuento.descuento_origen === 'convenio'
-                            ? `Descuento ${descuento.descuento_pct} %`
-                            : `con tu −${descuento.descuento_pct} % de descuento · ${motivoDescuento()}`}
-                    </p>
-                </div>
-            ) : (
-                <p className="text-3xl font-bold text-emerald-600 mb-4">
-                    {formatearPrecio(plan.precio_clp)}
-                </p>
-            )}
-            <div className="space-y-2 text-sm text-gray-600">
-                {esExtendido ? (
-                    <>
-                        <div className="flex items-center gap-2">
-                            <BarChart3 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                            <span data-testid={`plan-extendido-detalle-${plan.id}`}>
-                                {`${clasesPorCiclo} clases por mes durante ${mesesExtendido} meses - pago único`}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <CalendarDays className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                            <span>Recarga automática cada 30 días</span>
-                        </div>
-                        {ahorroExtendido && (
-                            <span
-                                data-testid={`badge-ahorro-extendido-${plan.id}`}
-                                className="inline-block rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
-                                Ahorra {formatearPrecio(ahorroExtendido.ahorro)} ({ahorroExtendido.pct}%)
-                            </span>
-                        )}
-                    </>
-                ) : (
-                    <>
-                        <div className="flex items-center gap-2">
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                            <span className="inline-flex items-center gap-1.5">
-                                {plan.es_ilimitado ? (
-                                    <>
-                                        <InfinityIcon className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                                        Clases ilimitadas
-                                    </>
-                                ) : (
-                                    <>
-                                        <BarChart3 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                                        {`${plan.creditos || plan.clases_por_mes || '—'} créditos`}
-                                    </>
-                                )}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
-                            <span className="inline-flex items-center gap-1.5">
-                                <CalendarDays className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                                Duración: {plan.duracion_dias || 30} días
-                            </span>
-                        </div>
-                    </>
-                )}
-                {plan.requiere_certificado_estudiante && (
-                    <div className="flex items-center gap-2 mt-2">
-                        <GraduationCap className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
-                        <span className="text-amber-700 font-semibold">Plan Estudiante</span>
-                    </div>
-                )}
-                {plan.descripcion && (
-                    <p className="text-gray-400 italic mt-2 text-xs">{plan.descripcion}</p>
-                )}
-            </div>
-            <div className="mt-5 text-center">
-                <span className="inline-block px-6 py-2 bg-emerald-500 text-white rounded-lg text-sm font-bold group-hover:bg-emerald-600 transition-colors">
-                    Seleccionar
-                </span>
-            </div>
-        </button>
-        );
+        if (precio === null || precio === undefined || precio === '') return '—';
+        const numero = Number(precio);
+        if (!Number.isFinite(numero)) return '—';
+        return '$' + Math.round(numero).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     };
 
     // Aviso del descuento que se va a aplicar en esta compra (F2 o referidos): el alumno lo
@@ -480,80 +335,58 @@ const SolicitarPlan = () => {
                     ══════════════════════════════════════════════════════ */}
                 {paso === 1 && (
                     <>
-                        {/* ─── TOGGLE: FEMENINO / MASCULINO / TODOS ── */}
-                        <div className="flex gap-2 p-1 bg-gray-100 rounded-xl w-fit mx-auto">
-                            <button onClick={() => setCategoriaElegida('femenino')}
-                                className={`px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${categoriaSeleccionada === 'femenino'
-                                    ? 'bg-pink-500 text-white shadow-md'
-                                    : 'text-gray-600 hover:bg-pink-50 hover:text-pink-600'}`}>
-                                ♀️ Femeninos
-                            </button>
-                            <button onClick={() => setCategoriaElegida('masculino')}
-                                className={`px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${categoriaSeleccionada === 'masculino'
-                                    ? 'bg-blue-500 text-white shadow-md'
-                                    : 'text-gray-600 hover:bg-blue-50 hover:text-blue-600'}`}>
-                                ♂️ Masculinos
-                            </button>
-                            <button onClick={() => setCategoriaElegida('todas')}
-                                className={`px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${mostrarTodos
-                                    ? 'bg-gray-500 text-white shadow-md'
-                                    : 'text-gray-600 hover:bg-gray-200'}`}>
-                                Todos
-                            </button>
-                        </div>
-
                         {/* ── El descuento vigente, antes de elegir (F2) ── */}
                         {avisoDescuento}
 
-                        {planesRegulares.length === 0 && planesEstudiante.length === 0
-                            && planesExtendidos.length === 0 && (
-                            <div className="col-span-full text-center py-12">
-                                <p className="text-gray-400 text-lg mb-2">📋 No hay planes disponibles</p>
-                                <p className="text-gray-400 text-sm">Prueba seleccionando otra categoría arriba</p>
-                            </div>
-                        )}
+                        <SelectorPlanes
+                            planes={planes}
+                            contexto="alumno"
+                            generoAlumno={sexoAlumno}
+                            seleccionado={opcionElegida?.planId ?? null}
+                            onSeleccionar={(opcion) => setOpcionElegida(opcion)}
+                            precios={descuento?.precios || null}
+                        />
 
-                        {/* ─── PLANES REGULARES ───────────────────── */}
-                        {planesRegulares.length > 0 && (
-                            <div>
-                                <h3 className="text-sm font-bold text-gray-500 uppercase tracking-wider mb-3 flex items-center gap-2">
-                                    <span>⭐</span> PLANES REGULARES
-                                </h3>
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                                    {planesRegulares.map(renderPlanCard)}
-                                </div>
+                        {/* Barra inferior fija dentro de la sección: "Seleccionar" ejecuta
+                            el MISMO flujo que abría el paso de pago (handleSeleccionarPlan). */}
+                        <div
+                            className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/95 px-4 py-3 shadow-lg backdrop-blur"
+                            data-testid="barra-plan-elegido"
+                        >
+                            <div className="min-w-0">
+                                <p className="text-[11px] font-semibold tracking-wide text-zinc-500">Plan elegido</p>
+                                {opcionElegida ? (
+                                    <p className="truncate text-sm font-semibold text-zinc-100" data-testid="plan-elegido-nombre">
+                                        {opcionElegida.basePlan?.nombre || opcionElegida.plan.nombre}, {opcionElegida.etiquetaPeriodo}
+                                    </p>
+                                ) : (
+                                    <p className="text-sm text-zinc-500">Elige un plan y periodo</p>
+                                )}
                             </div>
-                        )}
-
-                        {/* ─── PLANES PARA ESTUDIANTES ────────────── */}
-                        {planesEstudiante.length > 0 && (
-                            <div className="mt-6">
-                                <h3 className="text-sm font-bold text-amber-600 uppercase tracking-wider mb-3 flex items-center gap-2">
-                                    <span>🎓</span> PLANES PARA ESTUDIANTES
-                                </h3>
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                                    {planesEstudiante.map(renderPlanCard)}
-                                </div>
+                            <div className="flex flex-wrap items-center gap-3">
+                                {opcionElegida && (
+                                    <div className="text-right">
+                                        {opcionElegida.tieneDescuento && (
+                                            <p className="text-[11px] text-zinc-500 line-through">
+                                                {formatearPrecio(opcionElegida.precioLista)}
+                                            </p>
+                                        )}
+                                        <p className="text-base font-bold text-orange-400" data-testid="plan-elegido-precio">
+                                            {formatearPrecio(opcionElegida.precioFinal)}
+                                        </p>
+                                    </div>
+                                )}
+                                <button
+                                    type="button"
+                                    disabled={!opcionElegida}
+                                    onClick={() => opcionElegida && handleSeleccionarPlan(opcionElegida.plan)}
+                                    data-testid="btn-seleccionar-plan"
+                                    className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-bold text-zinc-950 transition-colors hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Seleccionar
+                                </button>
                             </div>
-                        )}
-                        {/* ─── PLANES EXTENDIDOS (larga duración) ───
-                            Sección PROPIA, al mismo nivel que las otras dos: NO depende
-                            de la categoría elegida (un plan unisex sirve para todos) y
-                            no se mezcla con los mensuales de la categoría. */}
-                        {planesExtendidos.length > 0 && (
-                            <div className="mt-6" data-testid="planes-extendidos">
-                                <h3 className="text-sm font-bold text-emerald-600 uppercase tracking-wider mb-3">
-                                    PLANES EXTENDIDOS
-                                </h3>
-                                <p className="text-xs text-gray-500 mb-3">
-                                    Trimestral, semestral o anual: pagas el periodo completo y
-                                    recargas tus clases cada 30 días.
-                                </p>
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                                    {planesExtendidos.map(renderPlanCard)}
-                                </div>
-                            </div>
-                        )}
+                        </div>
                     </>
                 )}
 

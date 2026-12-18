@@ -123,14 +123,9 @@ coincide(planesSrc, /btn-editar-precio-\$\{p\.id\}/, 'lista: editar precio');
 coincide(planesSrc, /btn-toggle-extendido-\$\{p\.id\}/, 'lista: activar/desactivar');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(planesSrc), 'el panel nuevo no agrega emojis');
 
-console.log('\n== 8. SolicitarPlan.jsx: "Planes extendidos" + matrícula ==');
-coincide(solicitarSrc, /const planesExtendidos = React\.useMemo\([\s\S]{0,120}?planes\.filter\(esPlanLargo\)/,
-    'los largos salen en su propia lista');
-coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)/,
-    'y NO se mezclan con los regulares/estudiantes de la categoría');
-coincide(solicitarSrc, /data-testid="planes-extendidos"/, 'sección propia en la pantalla');
-coincide(solicitarSrc, /planesExtendidos\.length === 0/,
-    'el "no hay planes" contempla la sección nueva');
+console.log('\n== 8. SolicitarPlan.jsx: selector compartido + matrícula ==');
+coincide(solicitarSrc, /<SelectorPlanes/, 'la lista usa el selector compartido de tarjetas');
+coincide(solicitarSrc, /planes=\{planes\}/, 'el selector recibe el catálogo completo');
 coincide(solicitarSrc, /data-testid="resumen-matricula"/, 'línea "Matrícula (alumno nuevo)"');
 coincide(solicitarSrc, /data-testid="resumen-total"/, 'total sumado en el resumen');
 coincide(solicitarSrc, /Matrícula \(alumno nuevo\)/, 'el alumno ve el concepto');

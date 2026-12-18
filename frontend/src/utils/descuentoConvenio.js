@@ -75,7 +75,7 @@ export const calcularDescuento = ({ precioLista, valorCobrado } = {}) => {
     };
 };
 
-const esPlanDePrueba = (nombre) => {
+export const esPlanDePrueba = (nombre) => {
     const texto = String(nombre || '').toLowerCase();
     return ['prueba', 'test', 'trial'].some((f) => texto.includes(f));
 };

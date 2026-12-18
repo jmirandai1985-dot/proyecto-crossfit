@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import api from '../services/api';
+import SelectorPlanes from './planes/SelectorPlanes';
 // Vigente/Finalizado de la pestaña Planes y copy del aviso/recuadro del Resumen
 // (reglas puras, testeadas en `test:ficha-alumno`).
 import {
@@ -20,9 +21,10 @@ import {
 import {
     OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
     calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
-    clasesPorMesDelPlan, esSeleccionEspecial, nombrePlanEspecialMigracion,
-    normalizarClasesEspeciales, planesBaseParaExtendidos, seleccionEspecialFull,
-    seleccionEspecialOtro,
+    clasesPorMesDelPlan, esSeleccionEspecial,
+    etiquetaPeriodoPlan, nombrePlanEspecialMigracion,
+    normalizarClasesEspeciales, periodoMesesDelPlan, planesBaseParaExtendidos,
+    seleccionEspecialFull, seleccionEspecialOtro,
 } from '../utils/planes';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
 // como pestañas de esta ficha unificada. Se importan por separado para no montar el
@@ -103,8 +105,12 @@ const CargarPlanForm = ({
         () => (planes || []).filter((p) => p.activo !== false),
         [planes],
     );
-    const planesGenerales = planesActivos.filter((p) => Boolean(p.genero));
-    const planesOtros = planesActivos.filter((p) => !p.genero);
+    // "Cargar plan" (sin cobro) es solo para planes de 1 mes: los extendidos
+    // (periodo_meses no nulo) van exclusivamente por "Cargar plan extendido".
+    const planesSinExtendidos = useMemo(
+        () => (planes || []).filter((p) => periodoMesesDelPlan(p) === null),
+        [planes],
+    );
     const planElegido = planesActivos.find((p) => String(p.id) === String(planId)) || null;
     const esIlimitado = Boolean(planElegido && (planElegido.es_ilimitado || planElegido.creditos == null));
     const maxClases = planElegido && !esIlimitado ? Number(planElegido.creditos) : null;
@@ -177,34 +183,35 @@ const CargarPlanForm = ({
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
-                <select
-                    value={planId}
-                    disabled={confirmando}
-                    onChange={(e) => setPlanId(e.target.value)}
-                    data-testid="cargar-plan-select"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                <div data-testid="cargar-plan-select">
+                    <SelectorPlanes
+                        planes={planesSinExtendidos}
+                        contexto="admin"
+                        seleccionado={planId}
+                        onSeleccionar={(opcion) => setPlanId(String(opcion.planId))}
+                        deshabilitado={confirmando}
+                    />
+                </div>
+                <p
+                    className="mt-2 text-[11px] text-zinc-500"
+                    data-testid="cargar-plan-nota-extendidos"
                 >
-                    <option value="">-- Elige un plan --</option>
-                    {planesGenerales.length > 0 && (
-                        <optgroup label="Planes">
-                            {planesGenerales.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
-                                </option>
-                            ))}
-                        </optgroup>
-                    )}
-                    {planesOtros.length > 0 && (
-                        <optgroup label="Otros planes">
-                            {planesOtros.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
-                                </option>
-                            ))}
-                        </optgroup>
-                    )}
-                </select>
+                    Para trimestrales, semestrales y anuales usa Cargar plan extendido.
+                </p>
                 {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
+                {planElegido && (
+                    <div
+                        className="mt-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-sm"
+                        data-testid="cargar-plan-resumen-elegido"
+                    >
+                        <p className="font-medium text-zinc-100">{planElegido.nombre}</p>
+                        <p className="text-xs text-zinc-400">
+                            {etiquetaPeriodoPlan(Number(planElegido.periodo_meses) || 1)}
+                            {' · '}
+                            Precio de lista: ${Number(planElegido.precio_clp || 0).toLocaleString('es-CL')}
+                        </p>
+                    </div>
+                )}
             </div>
 
             {!esIlimitado && (
@@ -615,8 +622,6 @@ const CargarPlanConCobroForm = ({
         () => planesParaCargaConCobro(planes),
         [planes],
     );
-    const planesCobrablesGenerales = planesCobrables.filter((p) => Boolean(p.genero));
-    const planesCobrablesOtros = planesCobrables.filter((p) => !p.genero);
     const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
     const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
     const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
@@ -640,11 +645,10 @@ const CargarPlanConCobroForm = ({
         setter(e.target.value);
     };
 
-    const elegirPlan = (valor) => {
+    const elegirPlan = (opcion) => {
         setIdempotencia(null);
-        setPlanId(valor);
-        const plan = planesCobrables.find((p) => String(p.id) === String(valor));
-        setValorCobrado(plan ? String(plan.precio_clp) : '');
+        setPlanId(String(opcion.planId));
+        setValorCobrado(String(opcion.precioLista));
     };
 
     const descuentoVisible = calc.ok && calc.descuentoClp > 0;
@@ -716,41 +720,29 @@ const CargarPlanConCobroForm = ({
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
-                <select
-                    value={planId}
-                    disabled={confirmando}
-                    onChange={(e) => elegirPlan(e.target.value)}
-                    data-testid="cargar-cobro-plan"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                    <option value="">-- Elige un plan --</option>
-                    {planesCobrablesGenerales.length > 0 && (
-                        <optgroup label="Planes">
-                            {planesCobrablesGenerales.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
-                                    {p.activo === false ? ' (oculto)' : ''}
-                                </option>
-                            ))}
-                        </optgroup>
-                    )}
-                    {planesCobrablesOtros.length > 0 && (
-                        <optgroup label="Otros planes">
-                            {planesCobrablesOtros.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
-                                    {p.activo === false ? ' (oculto)' : ''}
-                                </option>
-                            ))}
-                        </optgroup>
-                    )}
-                </select>
-                {planElegido && (
-                    <p className="text-xs text-zinc-500 mt-1" data-testid="cargar-cobro-precio-lista">
-                        Precio de lista: $ {precioLista.toLocaleString('es-CL')}
-                    </p>
-                )}
+                <div data-testid="cargar-cobro-plan">
+                    <SelectorPlanes
+                        planes={planesCobrables}
+                        contexto="admin"
+                        seleccionado={planId}
+                        onSeleccionar={elegirPlan}
+                        deshabilitado={confirmando}
+                    />
+                </div>
                 {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
+                {planElegido && (
+                    <div
+                        className="mt-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-sm"
+                        data-testid="cargar-cobro-resumen-elegido"
+                    >
+                        <p className="font-medium text-zinc-100">{planElegido.nombre}</p>
+                        <p className="text-xs text-zinc-400" data-testid="cargar-cobro-precio-lista">
+                            {etiquetaPeriodoPlan(Number(planElegido.periodo_meses) || 1)}
+                            {' · '}
+                            Precio de lista: $ {precioLista.toLocaleString('es-CL')}
+                        </p>
+                    </div>
+                )}
             </div>
 
             <div>

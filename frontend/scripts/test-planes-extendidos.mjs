@@ -117,18 +117,14 @@ ok(!/planReferenciaId|comparables/.test(planesSrc),
     'sin el selector viejo de comparación manual');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(planesSrc), 'sin emojis agregados al panel');
 
-console.log('\n== 5. SolicitarPlan.jsx: sección automática ==');
-coincide(solicitarSrc, /planes\.filter\(esPlanLargo\)/,
-    'los extendidos activos salen automáticamente');
-coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)/,
-    'no se mezclan con regulares/estudiantes (y los legados unisex no se filtran)');
-coincide(solicitarSrc, /data-testid="planes-extendidos"/, 'sección propia');
-coincide(solicitarSrc, /clases por mes durante[\s\S]{0,80}?meses - pago único/,
-    'detalle "N clases por mes durante M meses - pago único"');
-coincide(solicitarSrc, /badge-ahorro-extendido-\$\{plan\.id\}/, 'badge de ahorro');
-coincide(solicitarSrc, /ahorroDelPlan\(plan, baseExtendido\)/,
-    'ahorro calculado contra el plan base');
-coincide(solicitarSrc, /Recarga automática cada 30 días/, 'texto de recarga');
+console.log('\n== 5. SolicitarPlan.jsx: selector de tarjetas con periodos ==');
+const selectorSrc = leer('../src/components/planes/SelectorPlanes.jsx');
+coincide(solicitarSrc, /<SelectorPlanes/, 'SolicitarPlan usa el selector compartido');
+coincide(selectorSrc, /agruparPlanesSelector/, 'el selector agrupa con los helpers puros');
+coincide(selectorSrc, /tarjeta\.periodos\.map/, 'los periodos se pintan como botones');
+coincide(selectorSrc, /ahorro-plan-\$\{opcion\.planId\}/, 'cada periodo largo muestra su ahorro');
+coincide(solicitarSrc, /data-testid="barra-plan-elegido"/, 'barra "Plan elegido"');
+coincide(solicitarSrc, /btn-seleccionar-plan/, 'botón "Seleccionar" de la barra');
 
 console.log('\n== 6. queries.js: hooks de planes extendidos ==');
 coincide(queriesSrc, /export function useCrearPlanExtendido\(\)/, 'hook de creación');
