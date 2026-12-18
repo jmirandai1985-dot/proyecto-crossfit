@@ -65,6 +65,9 @@ from app.services.email_service import (
 # Recuperación (migración BoxMagic): el alta aplica la oferta que se le mandó a ese
 # correo cuando el alumno vuelve (liga la oferta a la cuenta y crea el Beneficio real).
 from app.services import promociones_recuperacion_service
+# Guardia contra el auto-registro de alumnos que ya están en el padrón de BoxMagic
+# (candidatos_boxmagic del mismo tenant, estado_boxmagic != 'Completado').
+from app.services import guardia_padron
 
 router = APIRouter()
 
@@ -296,6 +299,20 @@ def registrar_alumno_nuevo(
     if not datos.acepta_salud:
         raise HTTPException(status_code=400, detail="Debes aceptar la declaración de salud.")
 
+    # ── Guardia contra el PADRÓN de BoxMagic ───────────────────────────────
+    # Antes de escribir NADA (plan de prueba, Usuario, suscripción, invitación):
+    #   * correo (normalizado, con regla Gmail) en el padrón -> 409 y no se crea nada;
+    #   * solo nombre fuerte -> el registro sigue y más abajo se avisa al admin;
+    #   * nada -> flujo idéntico al de siempre.
+    # Se evalúa SIEMPRE, también si viene con `token_invitacion` (el token no exime).
+    guardia = guardia_padron.evaluar_registro(
+        db, datos.tenant_id, datos.correo, datos.nombre)
+    if guardia.veredicto == guardia_padron.VEREDICTO_BLOQUEAR_CORREO:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=guardia_padron.mensaje_bloqueo(guardia.candidato),
+        )
+
     # ── Invitación de un ALUMNO (migración 054) ─────────────────────────────
     # Se busca ANTES de escribir nada: si el token no existe, es de otro box o
     # ya se usó, la invitación es `None` y el registro sigue exactamente igual.
@@ -425,6 +442,18 @@ def registrar_alumno_nuevo(
                 detail=("No se pudo completar el registro: falló la "
                         "generación del código de referido"),
             )
+
+    # ── Aviso al ADMIN por posible alumno del padrón (caso AVISAR_NOMBRE) ──
+    # Va en la MISMA transacción del alta (`commit=False`): si el commit falla
+    # no queda un aviso de un usuario que no existe. Usa la campana del panel
+    # (mismo tipo `alumno_nuevo` que "Nuevo alumno de prueba").
+    if (guardia.veredicto == guardia_padron.VEREDICTO_AVISAR_NOMBRE
+            and guardia.candidato is not None):
+        notificar_admins_del_tenant(
+            db, datos.tenant_id, "alumno_nuevo",
+            guardia_padron.mensaje_aviso_admin(usuario, guardia.candidato),
+            commit=False,
+        )
 
     db.commit()
 

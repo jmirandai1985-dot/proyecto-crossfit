@@ -6,7 +6,9 @@ Qué cubre, visto desde HTTP (la app real, sin levantar servidor):
     `telefono=None` y nadie escribía nunca `fecha_nacimiento`);
   * 422 si falta `telefono`;
   * 422 si falta `fecha_nacimiento`;
-  * 422 si `fecha_nacimiento` es futura o da una edad fuera de rango (10–100).
+  * 422 si `fecha_nacimiento` es futura o da una edad fuera de rango (10–100);
+  * un candidato del padrón `candidatos_boxmagic` (no `Completado`) con el mismo
+    correo se BLOQUEA con 409 antes de crear nada (guardia `guardia_padron`).
 
 Reglas de test del proyecto: se escribe y se BORRA en TEST (nunca PROD); el
 escenario se crea solo y no depende de datos previos. `EMAIL_MODO=noop` no manda
@@ -206,11 +208,11 @@ def test_422_si_fecha_nacimiento_da_edad_fuera_de_rango(cliente):
     assert respuesta.status_code == 422, respuesta.text
 
 
-# ── Recuperación (migración BoxMagic): el alta aplica la oferta enviada ──────
-# `promociones_recuperacion` guardaba la promesa del correo ("4 clases gratis hasta el
-# 31/12") pero el regalo no existía en el sistema: el alumno volvía y no había nada que
-# usar. Ahora el alta liga la oferta a la cuenta nueva, crea el `Beneficio` real y marca
-# la oferta como `recuperado`.
+# ── Recuperación (migración BoxMagic): la guardia del padrón bloquea el alta ─
+# `promociones_recuperacion` guarda la promesa del correo para candidatos de
+# recuperación, pero la guardia del padrón bloquea el auto-registro cuando el correo
+# coincide con un candidato no `Completado`. La oferta queda intacta para que el box
+# coordine el regreso por el flujo de migración.
 
 @pytest.fixture
 def oferta_de_recuperacion(db):
@@ -244,40 +246,34 @@ def oferta_de_recuperacion(db):
     db.commit()
 
 
-def test_registro_aplica_la_oferta_de_recuperacion(cliente, db, escenario,
-                                                    oferta_de_recuperacion):
-    """El alta hace REAL el regalo que el correo de recuperación había prometido.
+def test_registro_bloquea_candidato_de_recuperacion_del_padron(cliente, db, escenario,
+                                                               oferta_de_recuperacion):
+    """Un candidato de RECUPERACIÓN del padrón ya no puede auto-registrarse.
 
-    Es la MISMA puerta a la que apunta el CTA de ese correo: `/landing` envía este POST
-    (`/alumnos/registro/alumno-nuevo`). No importa por dónde entró el alumno —la oferta se
-    engancha por el CORREO, no por la pantalla—; por eso el botón puede llevarlo directo
-    al formulario de alumno nuevo en vez de a `/login`, donde no tiene cuenta todavía.
+    La guardia del padrón bloquea (409) cualquier correo que ya está en
+    `candidatos_boxmagic` con estado distinto de `Completado`, en cualquiera de
+    los dos grupos. El mensaje de `recuperacion` manda a coordinar el regreso con
+    el box; no se crea usuario ni se aplica la oferta (`promociones_recuperacion`).
     """
+    from app.services.guardia_padron import MENSAJE_BLOQUEO_RECUPERACION
+
     correo = oferta_de_recuperacion["correo"]
     escenario.append(correo)
 
     respuesta = cliente.post(BASE_REGISTRO, json=_payload(correo))
 
-    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.status_code == 409, respuesta.text
+    assert respuesta.json()["detail"] == MENSAJE_BLOQUEO_RECUPERACION
     usuario_id = db.execute(text(
         "SELECT id FROM usuarios WHERE correo = :c AND tenant_id = :t"),
         {"c": correo, "t": TENANT_ID}).scalar()
-    assert usuario_id is not None, "el alta no creó el usuario"
+    assert usuario_id is None, "el registro bloqueado no debe crear el usuario"
 
     promo = db.execute(text(
         "SELECT usuario_id, estado FROM promociones_recuperacion WHERE id = :p"),
         {"p": oferta_de_recuperacion["promocion_id"]}).first()
-    assert promo.usuario_id == usuario_id, \
-        "la oferta quedó ligada a la cuenta nueva (usuario_id)"
-    assert promo.estado == "recuperado", \
-        "el panel de Recuperación no la sigue mostrando como 'enviada'"
-
-    beneficio = db.execute(text(
-        "SELECT tipo::text AS tipo, valor FROM beneficios WHERE alumno_id = :u"),
-        {"u": usuario_id}).first()
-    assert beneficio is not None, "el alta no creó el Beneficio real"
-    assert beneficio.tipo == "clases_gratis"
-    assert beneficio.valor == 4
+    assert promo.usuario_id is None and promo.estado == "enviada", (
+        "la oferta sigue intacta: el alta bloqueada no la toca")
 
 
 def test_registro_sin_oferta_no_crea_ningun_beneficio(cliente, db, escenario):
