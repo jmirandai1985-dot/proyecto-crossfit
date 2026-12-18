@@ -183,30 +183,79 @@ export const fechaBajaProgramada = (usuario) => {
     return `${dia}/${mes}/${anio}`;
 };
 
-// ── Filtros rápidos por plan (chips Todos / Con plan / Sin plan) ───────────────
+// ── Filtros rápidos (chips Todos / Con plan / Vencidos / Sin plan + beneficios) ─
 // El filtro y los conteos son SERVER-SIDE: con paginación, filtrar en el cliente
 // sólo alcanzaría la página actual. `plan` viaja a `GET /usuarios/` y los chips se
 // alimentan de `GET /usuarios/conteo-plan` (mismos filtros que el padrón, sin buscar).
+// Los chips "Con beneficio" y "En cola" van separados por una línea divisoria
+// (`grupo: 'beneficio'`) y comparten la misma selección única que los de plan.
 export const OPCIONES_PLAN_ALUMNOS = [
-    { valor: '', clave: 'todos', etiqueta: 'Todos' },
-    { valor: 'con', clave: 'con_plan', etiqueta: 'Con plan' },
-    { valor: 'vencido', clave: 'vencidos', etiqueta: 'Vencidos' },
-    { valor: 'sin', clave: 'sin_plan', etiqueta: 'Sin plan' },
+    { valor: '', clave: 'todos', etiqueta: 'Todos', grupo: 'plan' },
+    { valor: 'con', clave: 'con_plan', etiqueta: 'Con plan', grupo: 'plan' },
+    { valor: 'vencido', clave: 'vencidos', etiqueta: 'Vencidos', grupo: 'plan' },
+    { valor: 'sin', clave: 'sin_plan', etiqueta: 'Sin plan', grupo: 'plan' },
+    { valor: 'beneficio', clave: 'con_beneficio', etiqueta: 'Con beneficio', grupo: 'beneficio' },
+    { valor: 'en_cola', clave: 'en_cola', etiqueta: 'En cola', grupo: 'beneficio' },
 ];
 
 /**
- * Normaliza `?plan=` de la URL: 'con' | 'vencido' | 'sin' válidos; cualquier
- * otro valor = Todos (''). "Vencidos" es un filtro extra: "Sin plan" NO cambia
- * y sigue incluyendo a los vencidos (los chips no suman).
+ * Normaliza `?plan=` de la URL: 'con' | 'vencido' | 'sin' | 'beneficio' |
+ * 'en_cola' válidos; cualquier otro valor = Todos (''). "Vencidos" es un filtro
+ * extra: "Sin plan" NO cambia y sigue incluyendo a los vencidos (los chips no
+ * suman). "Con beneficio" = convenio activo o beneficio de fidelización sin usar.
  */
 export const normalizarFiltroPlan = (valor) => (
-    valor === 'con' || valor === 'vencido' || valor === 'sin' ? valor : ''
+    valor === 'con' || valor === 'vencido' || valor === 'sin'
+        || valor === 'beneficio' || valor === 'en_cola'
+        ? valor : ''
 );
 
-/** Etiqueta legible del filtro de plan ("Todos" / "Con plan" / "Sin plan"). */
+/** Etiqueta legible del filtro activo ("Todos" / "Con plan" / "Con beneficio"...). */
 export const etiquetaFiltroPlan = (valor) => {
     const opcion = OPCIONES_PLAN_ALUMNOS.find((o) => o.valor === normalizarFiltroPlan(valor));
     return opcion ? opcion.etiqueta : 'Todos';
+};
+
+// ── Íconos de beneficios / plan en cola en la fila del padrón ─────────────────
+// Regla PURA: devuelve los íconos que le corresponden a un alumno según las
+// banderas que entrega `GET /usuarios/?con_beneficios=true`. El mismo texto es
+// `title` (tooltip) y `aria-label`. Sin banderas -> lista vacía (la fila queda
+// exactamente igual que antes).
+export const ICONOS_BENEFICIO_ALUMNO = {
+    convenio: 'descuento',
+    beneficio: 'regalo',
+    cola: 'reloj',
+};
+
+export const iconosBeneficiosAlumno = (alumno = {}) => {
+    const iconos = [];
+    if (alumno?.tiene_convenio) {
+        const mostrado = alumno?.descuento_pct_mostrado;
+        const exacto = Number(alumno?.descuento_convenio_pct);
+        const pct = mostrado !== null && mostrado !== undefined && mostrado !== ''
+            ? Number(mostrado)
+            : (Number.isFinite(exacto) ? Math.round(exacto) : null);
+        iconos.push({
+            clave: 'convenio',
+            icono: ICONOS_BENEFICIO_ALUMNO.convenio,
+            etiqueta: pct === null ? 'Convenio activo' : `Convenio ${pct}%`,
+        });
+    }
+    if (alumno?.tiene_beneficio) {
+        iconos.push({
+            clave: 'beneficio',
+            icono: ICONOS_BENEFICIO_ALUMNO.beneficio,
+            etiqueta: 'Beneficio de fidelización sin usar',
+        });
+    }
+    if (alumno?.en_cola) {
+        iconos.push({
+            clave: 'cola',
+            icono: ICONOS_BENEFICIO_ALUMNO.cola,
+            etiqueta: 'Plan en cola',
+        });
+    }
+    return iconos;
 };
 
 /** Conteo de una clave de `conteo-plan` como entero >= 0, o null si aún no llegó. */
@@ -281,7 +330,7 @@ export const paramsConteoPlan = ({ estado = '', excluirPrueba = false, alta = ''
  */
 export const paramsAlumnos = ({
     rol = 'alumno', porPagina = 25, pagina = 1, buscar = '', estado = '',
-    excluirPrueba = false, alta = '', plan = '',
+    excluirPrueba = false, alta = '', plan = '', conBeneficios = false,
 } = {}) => ({
     rol,
     limit: porPagina,
@@ -295,10 +344,15 @@ export const paramsAlumnos = ({
     // Dashboard). Sólo se manda el valor que el backend valida
     // (`Literal["mes", "mes_sin_migracion"]`): un valor raro no viaja.
     alta: normalizarAlta(alta) || undefined,
-    // `plan=con|sin` = filtro por plan vigente hoy. Sin filtro (o valor raro) no viaja.
+    // `plan=con|sin|vencido|beneficio|en_cola` = filtro rápido del padrón. Sin
+    // filtro (o valor raro) no viaja.
     plan: normalizarFiltroPlan(plan) || undefined,
     // Opt-in: no altera los listados que ya consumen este helper.
     excluir_prueba: excluirPrueba ? true : undefined,
+    // Opt-in del padrón: pide a cada fila las banderas de beneficios/cola
+    // (`tiene_convenio`, `descuento_pct_mostrado`, `tiene_beneficio`, `en_cola`).
+    // Sin el flag el backend no paga las consultas extra.
+    con_beneficios: conBeneficios ? true : undefined,
 });
 
 /** Cuántas páginas tiene el padrón (el total viene del header X-Total-Count). */

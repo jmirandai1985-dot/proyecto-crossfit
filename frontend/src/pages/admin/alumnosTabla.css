@@ -65,6 +65,17 @@
     -webkit-overflow-scrolling: touch;
 }
 
+/* Línea divisoria vertical sutil entre los filtros de plan y los de beneficios
+   (Con beneficio / En cola). Mismo alto que los chips, gris discreto. */
+.ub-planfiltros-sep {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 1px;
+    min-height: 44px;
+    margin: 0 4px;
+    background-color: #3f3f46;
+}
+
 .ub-planfiltro {
     flex: 0 0 auto;
     min-height: 44px;

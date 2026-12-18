@@ -45,6 +45,7 @@
     "test:coach-api": "node scripts/test-coach-sin-api.mjs",
     "test:alumnos": "node scripts/test-alumnos.mjs",
     "test:alumnos-movil": "node scripts/test-alumnos-movil.mjs",
+    "test:alumnos-beneficios": "node scripts/test-alumnos-beneficios.mjs",
     "test:title": "node scripts/test-admin-sin-title.mjs",
     "test:marketing": "node scripts/test-marketing.mjs",
     "test:referidos": "node scripts/test-referidos.mjs",

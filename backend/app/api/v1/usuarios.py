@@ -19,6 +19,10 @@ from app.db.database import get_db
 from app.models.usuario import Usuario, RolUsuario
 from app.models.plan import Plan
 from app.models.suscripcion import Suscripcion
+# Banderas del padrón (`?con_beneficios=true` y chips "Con beneficio" / "En cola"):
+# beneficios de fidelización vigentes y solicitudes de plan en cola.
+from app.models.beneficio import Beneficio, EstadoBeneficio
+from app.models.solicitud_plan import SolicitudPlan
 from app.schemas.usuario import (UsuarioCreate, UsuarioUpdate, UsuarioResponse,
                                 UsuarioListItem, nombre_mostrado)
 from app.core.dependencies import get_current_user, get_current_admin
@@ -42,6 +46,7 @@ from app.services.email_service import send_solicitud_prueba_clase
 # Fase 2 del Sistema de Referidos: el alta del alumno le asigna su código.
 from app.services.referidos_service import asignar_codigo_referido
 from app.utils.santiago import (
+    ahora_santiago,        # instante actual en Chile (misma ventana que beneficios)
     hoy_santiago,          # HOY en Chile (la TZ del proceso es UTC)
     dias_para_vencer,      # días que le quedan al plan (día de Chile, 0 = vence hoy)
     vigente_el_dia,        # el día de vencimiento vale COMPLETO
@@ -713,6 +718,124 @@ def _ultima_expiracion_suscripcion(tenant_id: int):
     )
 
 
+# ── Beneficios vigentes y plan en cola (chips y banderas del padrón) ──────────
+# Las reglas son las MISMAS que usan la pantalla de Beneficios y la ficha:
+#   * convenio: `usuarios.descuento_convenio_pct` > 0 (`porcentaje_de_alumno`);
+#   * fidelización: beneficio `ofrecido` cuya ventana no pasó (`esta_vivo` de
+#     `beneficios_service`: estado ofrecido + vigente_hasta > ahora);
+#   * plan en cola: `solicitudes_planes.estado = 'en_cola'`.
+# Los EXISTS se correlacionan con `Usuario.id` y el tenant del token.
+def _convenio_activo_existe():
+    """Condición SQL: el alumno tiene un descuento por convenio vigente."""
+    return and_(
+        Usuario.descuento_convenio_pct.isnot(None),
+        Usuario.descuento_convenio_pct > 0,
+    )
+
+
+def _beneficio_fidelizacion_existe(tenant_id: int, ahora: Optional[datetime] = None):
+    """EXISTS de un beneficio de fidelización usable HOY (mismo criterio que `esta_vivo`)."""
+    momento = ahora or ahora_santiago()
+    return exists().where(
+        Beneficio.tenant_id == tenant_id,
+        Beneficio.alumno_id == Usuario.id,
+        Beneficio.estado == EstadoBeneficio.ofrecido,
+        Beneficio.vigente_hasta > momento,
+    )
+
+
+def _con_beneficio_existe(tenant_id: int, ahora: Optional[datetime] = None):
+    """EXISTS de "Con beneficio": convenio activo O beneficio de fidelización sin usar."""
+    return or_(
+        _convenio_activo_existe(),
+        _beneficio_fidelizacion_existe(tenant_id, ahora=ahora),
+    )
+
+
+def _plan_en_cola_existe(tenant_id: int):
+    """EXISTS de una solicitud de plan pagada y esperando que termine el plan actual."""
+    return exists().where(
+        SolicitudPlan.tenant_id == tenant_id,
+        SolicitudPlan.alumno_id == Usuario.id,
+        SolicitudPlan.estado == "en_cola",
+    )
+
+
+def _banderas_beneficios_alumno(usuario, con_beneficio_ids, en_cola_ids) -> dict:
+    """Banderas de UN alumno a partir de los ids ya resueltos en lote (sin consultas).
+
+    El convenio sale de la fila (`descuento_convenio_pct`, misma regla de
+    `descuento_convenio.porcentaje_de_alumno`) y los otros dos de los conjuntos
+    `con_beneficio_ids` / `en_cola_ids` que arma `_banderas_beneficios_en_lote`.
+    """
+    pct = descuento_convenio.porcentaje_de_alumno(usuario)
+    return {
+        "tiene_convenio": pct is not None,
+        "descuento_convenio_pct": float(pct) if pct is not None else None,
+        "descuento_pct_mostrado": (
+            descuento_convenio.porcentaje_mostrado(pct)
+            if pct is not None else None),
+        "tiene_beneficio": usuario.id in con_beneficio_ids,
+        "en_cola": usuario.id in en_cola_ids,
+    }
+
+
+def _banderas_beneficios_en_lote(db: Session, tenant_id: int, usuarios,
+                                 ahora: Optional[datetime] = None) -> dict:
+    """`{usuario_id: banderas}` para la página entera: DOS consultas en lote, sin N+1.
+
+    Las consultas traen sólo los `alumno_id` distintos de los ids pedidos; el
+    resultado se indexa en un `set` y el armado final es en memoria.
+    """
+    ids = [u.id for u in usuarios]
+    con_beneficio_ids, en_cola_ids = set(), set()
+    if ids:
+        momento = ahora or ahora_santiago()
+        con_beneficio_ids = {
+            fila[0] for fila in db.query(Beneficio.alumno_id).filter(
+                Beneficio.tenant_id == tenant_id,
+                Beneficio.alumno_id.in_(ids),
+                Beneficio.estado == EstadoBeneficio.ofrecido,
+                Beneficio.vigente_hasta > momento,
+            ).distinct().all()
+        }
+        en_cola_ids = {
+            fila[0] for fila in db.query(SolicitudPlan.alumno_id).filter(
+                SolicitudPlan.tenant_id == tenant_id,
+                SolicitudPlan.alumno_id.in_(ids),
+                SolicitudPlan.estado == "en_cola",
+            ).distinct().all()
+        }
+    return {
+        u.id: _banderas_beneficios_alumno(u, con_beneficio_ids, en_cola_ids)
+        for u in usuarios
+    }
+
+
+def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
+    """Filas del listado + banderas de beneficios/cola (solo con `?con_beneficios=true`).
+
+    Las banderas se calculan en lote (`_banderas_beneficios_en_lote`: 2 consultas
+    para toda la página), así que el listado no se convierte en un N+1.
+    """
+    banderas = _banderas_beneficios_en_lote(db, tenant_id, usuarios)
+    return [
+        {
+            "id": u.id,
+            "nombre": u.nombre,
+            "correo": u.correo,
+            "telefono": u.telefono,
+            "rol": u.rol,
+            "activo": u.activo,
+            "estado": u.estado,
+            "baja_programada_en": getattr(u, "baja_programada_en", None),
+            "created_at": getattr(u, "created_at", None),
+            **banderas.get(u.id, {}),
+        }
+        for u in usuarios
+    ]
+
+
 def _aplicar_alta_mes(query, alta, hoy: date):
     """Filtra el padrón por alta del MES EN CURSO (día chileno).
 
@@ -772,10 +895,14 @@ def contar_alumnos_por_plan(
     hoy = hoy_santiago()
     con_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
     vencido = _suscripcion_vencida_existe(tenant_id, hoy)
+    con_beneficio = _con_beneficio_existe(tenant_id)
+    en_cola = _plan_en_cola_existe(tenant_id)
     query = db.query(
         func.count(Usuario.id).label("todos"),
         func.count(case((con_plan, Usuario.id))).label("con_plan"),
         func.count(case((vencido, Usuario.id))).label("vencidos"),
+        func.count(case((con_beneficio, Usuario.id))).label("con_beneficio"),
+        func.count(case((en_cola, Usuario.id))).label("en_cola"),
     ).filter(
         Usuario.tenant_id == tenant_id,
         Usuario.rol == "alumno",
@@ -791,7 +918,8 @@ def contar_alumnos_por_plan(
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
 
-    todos, con_plan_total, vencidos_total = query.one()
+    (todos, con_plan_total, vencidos_total, con_beneficio_total,
+     en_cola_total) = query.one()
     todos = int(todos or 0)
     con_plan_total = int(con_plan_total or 0)
     vencidos_total = int(vencidos_total or 0)
@@ -799,6 +927,10 @@ def contar_alumnos_por_plan(
         "todos": todos,
         "con_plan": con_plan_total,
         "vencidos": vencidos_total,
+        # "Con beneficio" = convenio activo o beneficio de fidelización sin usar.
+        "con_beneficio": int(con_beneficio_total or 0),
+        # "En cola" = solicitud de plan en estado `en_cola`.
+        "en_cola": int(en_cola_total or 0),
         # "Sin plan" NO cambia: sigue siendo todo lo que no está vigente hoy,
         # incluidos los vencidos.
         "sin_plan": max(0, todos - con_plan_total),
@@ -1015,11 +1147,18 @@ def listar_usuarios(
                            "listados existentes no cambian ni pagan consultas extra."),
     excluir_prueba: bool = Query(
         False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
-    plan: Optional[Literal["con", "sin", "vencido"]] = Query(
+    plan: Optional[Literal["con", "sin", "vencido", "beneficio", "en_cola"]] = Query(
         None, description="Filtra por estado del plan: 'con' = suscripción activa "
                           "y vigente (`vigente_hoy`); 'vencido' = tuvo plan real "
                           "con expiración pasada y no tiene vigente ni futuro; "
-                          "'sin' = no tiene plan vigente (incluye vencidos)."),
+                          "'sin' = no tiene plan vigente (incluye vencidos); "
+                          "'beneficio' = convenio activo o beneficio de fidelización "
+                          "sin usar; 'en_cola' = tiene una solicitud en cola."),
+    con_beneficios: bool = Query(
+        False, description="Agrega a cada fila las banderas de beneficios vigentes "
+                           "(tiene_convenio, descuento_pct_mostrado, tiene_beneficio) "
+                           "y plan en cola (`en_cola`). Default false: los listados "
+                           "existentes no cambian ni pagan consultas extra."),
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
@@ -1064,13 +1203,18 @@ def listar_usuarios(
     if excluir_prueba:
         query = query.filter(Usuario.es_prueba.is_(False))
 
-    # Filtro por plan (chips Todos / Con plan / Vencidos / Sin plan del padrón).
-    # Sin el parámetro no se agrega nada: contrato y X-Total-Count idénticos a hoy.
+    # Filtro rápido del padrón (Todos / Con plan / Vencidos / Sin plan / Con
+    # beneficio / En cola). Sin el parámetro no se agrega nada: contrato y
+    # X-Total-Count idénticos a hoy.
     if plan in ("con", "sin"):
         existe_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
         query = query.filter(existe_plan if plan == "con" else ~existe_plan)
     elif plan == "vencido":
         query = query.filter(_suscripcion_vencida_existe(tenant_id, hoy))
+    elif plan == "beneficio":
+        query = query.filter(_con_beneficio_existe(tenant_id))
+    elif plan == "en_cola":
+        query = query.filter(_plan_en_cola_existe(tenant_id))
 
     if buscar and buscar.strip():
         # Sin mayúsculas NI tildes: el patrón y la columna se normalizan igual (kpis.py).
@@ -1099,6 +1243,13 @@ def listar_usuarios(
     # que ya consumen Alumnos, Coaches y el selector de clases.
     if con_membresia:
         return _items_con_membresia(db, tenant_id, usuarios)
+
+    # Banderas de beneficios/cola para el padrón (`?con_beneficios=true`): la
+    # página se enriquece en lote (2 consultas, sin N+1). Se exige `is True`
+    # porque una llamada directa (tests) sin el parámetro recibe el objeto
+    # `Query(False)`, que es truthy.
+    if con_beneficios is True:
+        return _items_con_beneficios(db, tenant_id, usuarios)
 
     return usuarios
 

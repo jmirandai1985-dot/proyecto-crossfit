@@ -105,7 +105,7 @@ def _listar(plan=None, tenant_query=None, **overrides):
         "skip": 0, "limit": 100, "activo": None, "rol": "alumno",
         "buscar": None, "estado": None, "alta": None,
         "con_membresia": False, "excluir_prueba": False, "plan": plan,
-        "db": db, "current_user": ADMIN,
+        "con_beneficios": False, "db": db, "current_user": ADMIN,
     }
     args.update(overrides)
     filas = listar_usuarios(**args)
@@ -113,7 +113,7 @@ def _listar(plan=None, tenant_query=None, **overrides):
 
 
 def _contar(**overrides):
-    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25, 7)))
+    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25, 7, 0, 0)))
     args = {
         "tenant_id": None, "estado": None, "alta": None, "excluir_prueba": False,
         "db": db, "current_user": ADMIN,
@@ -164,7 +164,8 @@ def test_a4_plan_invalido_en_llamada_directa_no_filtra_y_el_query_usa_literal():
     _, filtros, _ = _listar(plan="raro")
     assert "EXISTS" not in _filtros_sql(filtros)
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
-    assert 'plan: Optional[Literal["con", "sin", "vencido"]] = Query(' in fuente, (
+    assert ('plan: Optional[Literal["con", "sin", "vencido", "beneficio", "en_cola"]]'
+            ' = Query(' in fuente), (
         "FastAPI valida con Literal: un valor raro en la URL da 422")
 
 
@@ -252,8 +253,11 @@ def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
 
 # ── B. Endpoint de conteo ────────────────────────────────────────────────────
 def test_b1_devuelve_todos_con_plan_vencidos_y_sin_plan():
-    body, _ = _contar(resultado=(34, 25, 7))
-    assert body == {"todos": 34, "con_plan": 25, "vencidos": 7, "sin_plan": 9}
+    body, _ = _contar(resultado=(34, 25, 7, 5, 3))
+    assert body == {
+        "todos": 34, "con_plan": 25, "vencidos": 7,
+        "con_beneficio": 5, "en_cola": 3, "sin_plan": 9,
+    }
     assert body["sin_plan"] >= body["vencidos"], (
         "Sin plan sigue incluyendo a los vencidos (los chips no suman)")
 
@@ -262,10 +266,12 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     _, db = _contar()
     assert len(db.queries) == 1, "una sola consulta (sin N+1)"
     assert len(db.args) == 1
-    todos, con_plan, vencidos = db.args[0]
+    todos, con_plan, vencidos, con_beneficio, en_cola = db.args[0]
     sql_todos = _sql(todos)
     sql_con_plan = _sql(con_plan)
     sql_vencidos = _sql(vencidos)
+    sql_con_beneficio = _sql(con_beneficio)
+    sql_en_cola = _sql(en_cola)
     assert "count(usuarios.id)" in sql_todos
     assert "CASE WHEN (EXISTS" in sql_con_plan, "con_plan es un agregado condicional"
     assert "suscripciones.estado = 'activo'" in sql_con_plan
@@ -277,6 +283,14 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql_vencidos
     assert "NOT (EXISTS (SELECT" in sql_vencidos
     assert "timezone('America/Santiago', suscripciones.fecha_inicio)) > " in sql_vencidos
+    assert "CASE WHEN (" in sql_con_beneficio, (
+        "'Con beneficio' es otro agregado condicional de la MISMA consulta")
+    assert "usuarios.descuento_convenio_pct > 0" in sql_con_beneficio
+    assert "beneficios.estado = 'ofrecido'" in sql_con_beneficio
+    assert "beneficios.vigente_hasta >" in sql_con_beneficio
+    assert "CASE WHEN (" in sql_en_cola, (
+        "'En cola' es otro agregado condicional de la MISMA consulta")
+    assert "solicitudes_planes.estado = 'en_cola'" in sql_en_cola
 
 
 def test_b3_base_del_padron_rol_alumno_sin_bajas_y_tenant_del_token():
@@ -312,13 +326,19 @@ def test_b5b_alta_mes_sin_migracion_excluye_traspasos_en_el_conteo():
 
 
 def test_b6_padron_vacio_y_sin_plan_no_negativo():
-    body, _ = _contar(resultado=(0, 0, 0))
-    assert body == {"todos": 0, "con_plan": 0, "vencidos": 0, "sin_plan": 0}
-    body2, _ = _contar(resultado=(0, 5, 0))
-    assert body2 == {"todos": 0, "con_plan": 5, "vencidos": 0, "sin_plan": 0}, (
-        "sin_plan nunca negativo")
-    body3, _ = _contar(resultado=(2, 1, 1))
+    body, _ = _contar(resultado=(0, 0, 0, 0, 0))
+    assert body == {
+        "todos": 0, "con_plan": 0, "vencidos": 0,
+        "con_beneficio": 0, "en_cola": 0, "sin_plan": 0,
+    }
+    body2, _ = _contar(resultado=(0, 5, 0, 0, 0))
+    assert body2 == {
+        "todos": 0, "con_plan": 5, "vencidos": 0,
+        "con_beneficio": 0, "en_cola": 0, "sin_plan": 0,
+    }, "sin_plan nunca negativo"
+    body3, _ = _contar(resultado=(2, 1, 1, 1, 1))
     assert body3["sin_plan"] == 1 and body3["vencidos"] == 1
+    assert body3["con_beneficio"] == 1 and body3["en_cola"] == 1
 
 
 # ── C. Seguridad y orden de rutas ────────────────────────────────────────────

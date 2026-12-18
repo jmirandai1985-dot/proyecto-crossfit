@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+// Íconos de beneficios vigentes / plan en cola junto al nombre (set del proyecto:
+// lucide-react). Todos del mismo tono gris, sin relleno y con tooltip + aria-label.
+import { BadgePercent, Clock, Gift } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -36,10 +39,10 @@ import {
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
     badgeEstado, cambioFiltroPlan, estadoSolicitudPlan, etiquetaFiltroPlan,
-    fechaBajaProgramada, fechaVenceTexto, nombrePlan, normalizarAlta,
-    normalizarFiltroPlan, paginaFueraDeRango, paginaValida, rangoMostrado,
-    solicitudConComprobante, suscripcionDeAlumno, suscripcionesParaMostrar,
-    textoCreditos,
+    fechaBajaProgramada, fechaVenceTexto, iconosBeneficiosAlumno, nombrePlan,
+    normalizarAlta, normalizarFiltroPlan, paginaFueraDeRango, paginaValida,
+    rangoMostrado, solicitudConComprobante, suscripcionDeAlumno,
+    suscripcionesParaMostrar, textoCreditos,
 } from '../../utils/alumnos';
 // Flag compartido: el cobro recurrente está en standby (ver `config/features.js`).
 import { COBRO_RECURRENTE_ACTIVO } from '../../config/features';
@@ -60,6 +63,14 @@ const MSG_BAJA_DUDOSA = 'Revisa la lista: la baja pudo aplicarse';
 // del encabezado, la zebra y el hover viven en `alumnosTabla.css` (scope `.ub-alumnos-tabla`).
 const TH = 'px-3.5 py-3.5 text-left text-sm font-bold';
 const TD = 'px-3.5 py-3.5 text-sm text-zinc-200';
+
+// Ícono de cada bandera que devuelve `GET /usuarios/?con_beneficios=true`
+// (`utils/alumnos.iconosBeneficiosAlumno` decide cuáles y con qué etiqueta).
+const ICONO_BENEFICIO = {
+    descuento: BadgePercent,
+    regalo: Gift,
+    reloj: Clock,
+};
 
 // Pestañas superiores de la pantalla. La baja de un alumno NO tiene pestaña propia:
 // se hace desde "Alumnos" → Dar de baja. (La pestaña "Dar de baja alumno" era un
@@ -154,7 +165,7 @@ const Alumnos = () => {
     // mientras llega la nueva (sin parpadeo).
     const { data: datos, isPending: cargandoAlumnos } = useAlumnosPaginados({
         porPagina, pagina, buscar: busqueda, estado: estadoFiltro, excluirPrueba,
-        alta: altaFiltro, plan: planFiltro,
+        alta: altaFiltro, plan: planFiltro, conBeneficios: true,
     });
     const alumnos = datos?.lista ?? SIN_DATOS;
     const totalAlumnos = datos?.total ?? 0;
@@ -651,6 +662,7 @@ const Alumnos = () => {
                                     alumnos.map((alumno) => {
                                         const sus = getSuscripcionAlumno(alumno.id);
                                         const estado = badgeEstado(alumno);
+                                        const iconosBeneficio = iconosBeneficiosAlumno(alumno);
                                         return (
                                             <tr
                                                 key={alumno.id}
@@ -658,20 +670,44 @@ const Alumnos = () => {
                                                 onClick={() => abrirFicha(alumno)}
                                             >
                                                 <td className={TD}>
-                                                    {/* El nombre es un botón (Enter lo abre) y toda la fila
-                                                        también abre la ficha; al cerrar vuelve el foco acá. */}
-                                                    <button
-                                                        type="button"
-                                                        ref={(el) => {
-                                                            if (el) nombreRefs.current.set(alumno.id, el);
-                                                            else nombreRefs.current.delete(alumno.id);
-                                                        }}
-                                                        onClick={(e) => { e.stopPropagation(); abrirFicha(alumno); }}
-                                                        data-testid={`btn-ver-ficha-${alumno.id}`}
-                                                        className="text-left font-bold text-base text-orange-400 hover:text-orange-300 underline underline-offset-2 cursor-pointer break-words whitespace-normal rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
-                                                    >
-                                                        {alumno.nombre}
-                                                    </button>
+                                                    <div className="flex items-start gap-1.5">
+                                                        {/* El nombre es un botón (Enter lo abre) y toda la fila
+                                                            también abre la ficha; al cerrar vuelve el foco acá. */}
+                                                        <button
+                                                            type="button"
+                                                            ref={(el) => {
+                                                                if (el) nombreRefs.current.set(alumno.id, el);
+                                                                else nombreRefs.current.delete(alumno.id);
+                                                            }}
+                                                            onClick={(e) => { e.stopPropagation(); abrirFicha(alumno); }}
+                                                            data-testid={`btn-ver-ficha-${alumno.id}`}
+                                                            className="text-left font-bold text-base text-orange-400 hover:text-orange-300 underline underline-offset-2 cursor-pointer break-words whitespace-normal rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+                                                        >
+                                                            {alumno.nombre}
+                                                        </button>
+                                                        {/* Beneficios vigentes / plan en cola: íconos pequeños,
+                                                            mismo gris, sin relleno ni texto. Si no tiene
+                                                            ninguno, la fila queda igual que antes. */}
+                                                        {iconosBeneficio.length > 0 && (
+                                                            <span className="inline-flex shrink-0 items-center gap-1 pt-1 text-zinc-500">
+                                                                {iconosBeneficio.map((beneficio) => {
+                                                                    const Icono = ICONO_BENEFICIO[beneficio.icono];
+                                                                    return (
+                                                                        <span
+                                                                            key={beneficio.clave}
+                                                                            role="img"
+                                                                            title={beneficio.etiqueta}
+                                                                            aria-label={beneficio.etiqueta}
+                                                                            data-testid={`icono-beneficio-${beneficio.clave}-${alumno.id}`}
+                                                                            className="inline-flex"
+                                                                        >
+                                                                            <Icono aria-hidden="true" className="h-3.5 w-3.5" />
+                                                                        </span>
+                                                                    );
+                                                                })}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td className={`${TD} text-zinc-300`}>
                                                     {/* Correo truncado con "..." y `title` con el correo completo. */}

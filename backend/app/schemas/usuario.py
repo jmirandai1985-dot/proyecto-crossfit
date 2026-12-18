@@ -228,6 +228,15 @@ class UsuarioListItem(BaseModel):
     # contrato de los consumidores existentes no cambia.
     membresia: Optional[MembresiaResumenItem] = None
     ultima_asistencia: Optional[date] = None
+    # ── Extras OPTATIVOS (solo con `?con_beneficios=true`) ─────────────────────
+    # Banderas del padrón para mostrar los íconos de beneficios vigentes y plan
+    # en cola. Aditivas y en False/None por defecto: los consumidores existentes
+    # (Coaches, ModalClase, paso1.py) no cambian.
+    tiene_convenio: bool = False
+    descuento_convenio_pct: Optional[float] = None
+    descuento_pct_mostrado: Optional[int] = None
+    tiene_beneficio: bool = False
+    en_cola: bool = False
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True, serialize_by_alias=True)
 

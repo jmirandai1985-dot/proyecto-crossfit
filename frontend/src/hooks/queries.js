@@ -253,9 +253,11 @@ export const claves = {
     // alumno refresca la tabla sin que la pantalla vuelva a pedirla a mano. El rol,
     // el tamaño de página, la página y el término de búsqueda van en la clave porque
     // cambian el resultado; el tenant lo pone el token.
-    alumnosPaginados: (rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan) =>
+    alumnosPaginados: (rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan,
+        conBeneficios) =>
         ['usuarios', 'alumnos', rol, porPagina, pagina, buscar || '', estado || '',
-         excluirPrueba ? 'sin-prueba' : 'con-prueba', alta || '', plan || ''],
+         excluirPrueba ? 'sin-prueba' : 'con-prueba', alta || '', plan || '',
+         conBeneficios ? 'con-beneficios' : 'sin-beneficios'],
     // Conteo de los chips Todos / Con plan / Sin plan del padrón: mismos filtros que
     // el listado (estado, excluir_prueba, alta) y SIN `buscar` (los chips cuentan el
     // padrón completo). Cuelga de `['usuarios']` para que las mismas invalidaciones
@@ -2749,15 +2751,17 @@ export function useDescargarReporteVentas() {
 // es el que alimentan el pie ("Mostrando A-B de N") y el cálculo de páginas.
 export function useAlumnosPaginados({
     rol = 'alumno', porPagina = 25, pagina = 1, buscar = '', estado = '',
-    excluirPrueba = false, alta = '', plan = '',
+    excluirPrueba = false, alta = '', plan = '', conBeneficios = false,
 } = {}) {
     return useQuery({
         queryKey: claves.alumnosPaginados(
-            rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan),
+            rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan,
+            conBeneficios),
         queryFn: async () => {
             const resp = await api.get('/api/v1/usuarios/', {
                 params: paramsAlumnos({
                     rol, porPagina, pagina, buscar, estado, excluirPrueba, alta, plan,
+                    conBeneficios,
                 }),
             });
             return {

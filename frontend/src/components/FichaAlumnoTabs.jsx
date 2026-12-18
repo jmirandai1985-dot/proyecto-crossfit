@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Clock } from 'lucide-react';
 import api from '../services/api';
-// Vigente/Finalizado de la pestaña Planes (regla pura, testeada en `test:ficha-alumno`).
-import { esSuscripcionVigente } from '../utils/fichaAlumno';
+// Vigente/Finalizado de la pestaña Planes y copy del aviso/recuadro del Resumen
+// (reglas puras, testeadas en `test:ficha-alumno`).
+import {
+    detallePlanEnCola, esSuscripcionVigente, filasBeneficiosVigentes,
+} from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
@@ -1277,6 +1281,12 @@ const FichaAlumnoTabs = ({
     const estadoBadge = data ? etiquetaEstado(data) : null;
     const nombreAlumno = data?.nombre || nombre || 'Ficha del alumno';
     const correoAlumno = data?.correo || '';
+    // Aviso "Plan en cola" y recuadro "Beneficios vigentes" del Resumen: salen del
+    // MISMO panel que ya carga la pestaña (sin una consulta extra). Sólo se pintan
+    // si hay algo (sin solicitud en cola / sin beneficios, quedan ocultos).
+    const planEnCola = panel?.datos?.plan_en_cola || null;
+    const detalleCola = planEnCola ? detallePlanEnCola(planEnCola) : '';
+    const filasBeneficios = filasBeneficiosVigentes(panel?.datos?.beneficios_vigentes);
 
     return (
         <div className="flex flex-col flex-1 min-h-0 bg-zinc-900" data-testid="ficha-alumno-contenido">
@@ -1385,6 +1395,73 @@ const FichaAlumnoTabs = ({
                     <div className="py-6 text-center text-red-400 text-sm">⚠️ {errores.usuario || 'Alumno no encontrado'}</div>
                 ) : tab === 'resumen' ? (
                     <div className="space-y-4">
+                        {/* Aviso de plan en cola: visible SÓLO si hay una solicitud en
+                            `en_cola`. Ocupa todo el ancho también en móvil. */}
+                        {planEnCola && (
+                            <div
+                                className="w-full rounded-lg border border-zinc-700 bg-zinc-800/50 p-4"
+                                data-testid="aviso-plan-en-cola"
+                            >
+                                <div className="flex items-start gap-2">
+                                    <Clock aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+                                    <div className="min-w-0">
+                                        <p
+                                            className="text-sm font-semibold text-zinc-100 break-words"
+                                            data-testid="aviso-plan-en-cola-titulo"
+                                        >
+                                            Plan en cola: {planEnCola.plan_nombre}
+                                        </p>
+                                        {detalleCola && (
+                                            <p
+                                                className="mt-1 text-xs text-zinc-400 break-words"
+                                                data-testid="aviso-plan-en-cola-detalle"
+                                            >
+                                                {detalleCola}
+                                            </p>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Recuadro "Beneficios vigentes": visible SÓLO si hay al menos uno.
+                            Lista compacta; cada fila aparece sólo si aplica. */}
+                        {filasBeneficios.length > 0 && (
+                            <div
+                                className="w-full rounded-lg border border-zinc-700 bg-zinc-800/50 p-4"
+                                data-testid="beneficios-vigentes"
+                            >
+                                <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide mb-2">
+                                    Beneficios vigentes
+                                </p>
+                                <ul className="space-y-2">
+                                    {filasBeneficios.map((fila) => (
+                                        <li
+                                            key={fila.clave}
+                                            className="text-sm"
+                                            data-testid={`beneficio-vigente-${fila.clave}`}
+                                        >
+                                            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                                                <span className="text-xs text-zinc-500">{fila.etiqueta}</span>
+                                                <span className="text-zinc-200 font-medium">{fila.valor}</span>
+                                            </div>
+                                            {fila.detalle && (
+                                                <p className="text-xs text-zinc-400 break-words">{fila.detalle}</p>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                                <button
+                                    type="button"
+                                    onClick={() => { setPagina(1); setTab('beneficios'); }}
+                                    data-testid="btn-ver-beneficios"
+                                    className="mt-3 inline-flex items-center rounded-lg border border-zinc-600 px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors"
+                                >
+                                    Ver beneficios
+                                </button>
+                            </div>
+                        )}
+
                         <div className="bg-zinc-800/50 rounded-lg p-4">
                             <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide mb-3">
                                 {planesVigentes.length > 1 ? 'Planes activos' : 'Membresía activa'}

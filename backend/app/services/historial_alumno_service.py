@@ -88,13 +88,17 @@ from app.models.pedido import Pedido
 from app.models.plan import Plan
 from app.models.predictions_churn import PredictionsChurn
 from app.models.producto import Producto
+from app.models.referidos import CreditoReferido, EstadoCreditoReferido
 from app.models.reserva import Reserva
 from app.models.segmentacion_alumno import SegmentacionAlumno
+from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
+from app.services import descuento_convenio
 from app.services.beneficios_service import esta_vivo as beneficio_esta_vivo
 from app.services.beneficios_service import etiqueta as beneficio_etiqueta
+from app.services.beneficios_service import vivos as beneficios_vivos
 from app.services.rms_service import mejor_rm_por_movimiento
 from app.utils.santiago import SANTIAGO, ahora_santiago, fecha_chile, hoy_santiago
 from shared.estados import ESTADOS_PAGO_BAZAR, ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
@@ -1038,6 +1042,83 @@ def _hitos(db: Session, alumno_id: int, tenant_id: int) -> dict:
     }
 
 
+# ── Plan en cola y beneficios vigentes (Resumen de la ficha) ──────────────────
+def _plan_en_cola(db: Session, alumno_id: int, tenant_id: int):
+    """Aviso "Plan en cola": la solicitud pagada que espera que termine el plan actual.
+
+    Hay a lo sumo una por alumno (regla del negocio). El "medio de pago" reutiliza
+    `mis_pagos.metodo_de` (misma regla del panel de compras: mercadopago | voucher |
+    efectivo). `fecha_aprobacion` es el `updated_at` de la solicitud: no existe una
+    columna `aprobado_en` y ese es el instante en que la fila pasó a `en_cola`.
+    """
+    fila = (
+        db.query(SolicitudPlan, Plan.nombre)
+        .outerjoin(Plan, Plan.id == SolicitudPlan.plan_id)
+        .filter(
+            SolicitudPlan.tenant_id == tenant_id,
+            SolicitudPlan.alumno_id == alumno_id,
+            SolicitudPlan.estado == "en_cola",
+        )
+        .order_by(SolicitudPlan.created_at.desc(), SolicitudPlan.id.desc())
+        .first()
+    )
+    if fila is None:
+        return None
+    solicitud, plan_nombre = fila
+    from app.services import mis_pagos as mis_pagos_svc
+    aprobado_en = (getattr(solicitud, "updated_at", None)
+                   or getattr(solicitud, "created_at", None))
+    return {
+        "solicitud_id": solicitud.id,
+        "plan_id": solicitud.plan_id,
+        "plan_nombre": plan_nombre or f"Plan ID {solicitud.plan_id}",
+        "medio_pago": mis_pagos_svc.metodo_de(solicitud),
+        "fecha_aprobacion": fecha_chile(aprobado_en),
+    }
+
+
+def _beneficios_vigentes(db: Session, alumno, tenant_id: int) -> dict:
+    """Bloque "Beneficios vigentes" del Resumen, con las MISMAS reglas del panel.
+
+    * Convenio: `descuento_convenio.porcentaje_de_alumno` (pct > 0) y el mostrado
+      redondeado (`porcentaje_mostrado`).
+    * Fidelización: `beneficios_service.vivos` (estado `ofrecido` + ventana vigente:
+      la única definición de "se puede usar hoy").
+    * Referidos: créditos `pendiente` de `creditos_referido` (los que se consumen en
+      la próxima compra del alumno).
+    """
+    pct = descuento_convenio.porcentaje_de_alumno(alumno)
+    convenio = None
+    if pct is not None:
+        convenio = {
+            "descuento_convenio_pct": float(pct),
+            "descuento_pct_mostrado": descuento_convenio.porcentaje_mostrado(pct),
+        }
+    fidelizacion = [
+        {
+            "id": b.id,
+            "tipo": (b.tipo.value if hasattr(b.tipo, "value") else b.tipo),
+            "tipo_label": beneficio_etiqueta(b.tipo),
+            "valor": b.valor,
+            "unidad": "pct" if b.tipo == TipoBeneficio.descuento else "clases",
+            "vigente_hasta": fecha_chile(b.vigente_hasta),
+        }
+        for b in beneficios_vivos(db, alumno.id)
+    ]
+    descuentos_referidos = int(
+        db.query(func.count(CreditoReferido.id)).filter(
+            CreditoReferido.tenant_id == tenant_id,
+            CreditoReferido.usuario_id == alumno.id,
+            CreditoReferido.estado == EstadoCreditoReferido.pendiente,
+        ).scalar() or 0
+    )
+    return {
+        "convenio": convenio,
+        "fidelizacion": fidelizacion,
+        "referidos": {"descuentos_disponibles": descuentos_referidos},
+    }
+
+
 # ── Resumen ───────────────────────────────────────────────────────────────────
 def _seccion_resumen(db, alumno, tenant_id, pagina, por_pagina,
                      incluir_privado=True, inicio=None) -> dict:
@@ -1088,6 +1169,10 @@ def _seccion_resumen(db, alumno, tenant_id, pagina, por_pagina,
         "pagos": _seccion_pagos(db, alumno, tenant_id, 1, 1)["totales"],
         "rms": _seccion_rms(db, alumno, tenant_id, 1, 1)["totales"],
         "hitos": _hitos(db, alumno.id, tenant_id),
+        # Aviso "Plan en cola" y recuadro "Beneficios vigentes" de la ficha:
+        # lectura pura de las tablas existentes (no crea ni modifica nada).
+        "plan_en_cola": _plan_en_cola(db, alumno.id, tenant_id),
+        "beneficios_vigentes": _beneficios_vigentes(db, alumno, tenant_id),
     }
     if incluir_privado:
         datos["gestion"] = _datos_gestion(db, alumno.id, tenant_id,
