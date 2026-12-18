@@ -26,6 +26,7 @@ from app.models.transaccion_financiera import TransaccionFinanciera  # noqa: E40
 from app.models.usuario import RolUsuario, Usuario  # noqa: E402
 from app.services import pagos as pagos_svc  # noqa: E402
 from app.utils.santiago import hoy_santiago  # noqa: E402
+from tests.limpieza_test import borrar_tenant as _borrar_tenant  # noqa: E402
 
 
 @pytest.fixture
@@ -70,16 +71,6 @@ def _crear_tenant(db, etiqueta="cobro"):
            "p": str(uuid.uuid4())}).scalar()
     db.commit()
     return tid
-
-
-def _borrar_tenant(db, tenant_id):
-    try:
-        db.rollback()
-        db.execute(text("DELETE FROM tenants WHERE id = :t"), {"t": tenant_id})
-        db.commit()
-    except Exception as error:  # pragma: no cover
-        db.rollback()
-        print(f"\n[WARN] no se pudo limpiar el tenant {tenant_id}: {error}\n")
 
 
 def _crear_usuario(db, tenant_id, rol, nombre="Test"):
@@ -336,9 +327,10 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
             "test_buyer_email": "buyer@test.local", "webhook_secret": "s",
             "notification_url": "", "back_url_base": "https://app.test",
         })
+        preference_id = f"pref-test-{uuid.uuid4().hex}"
         monkeypatch.setattr(
             mp, "crear_preferencia",
-            lambda **kwargs: ("pref-test", "https://mp.test/init"))
+            lambda **kwargs: (preference_id, "https://mp.test/init"))
         r = cliente.post("/api/v1/pagos/membresia", headers=headers_alumna,
                          json={"plan_id": plan.id})
         assert r.status_code == 200, r.text
@@ -347,6 +339,7 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
         solicitud = db.query(SolicitudPlan).filter(
             SolicitudPlan.alumno_id == alumna.id).one()
         pago = db.query(Pago).filter(Pago.usuario_id == alumna.id).one()
+        assert pago.preference_id == preference_id
         assert solicitud.precio_final_clp == 50000
         assert pago.monto_clp == 50000
         assert pago.precio_lista_clp == 60000
@@ -354,8 +347,9 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
 
         solicitud.estado = "pending"
         db.commit()
+        payment_id = f"mp-test-{uuid.uuid4().hex}"
         detalle = {
-            "id": "mp-123456", "status": "approved",
+            "id": payment_id, "status": "approved",
             "transaction_amount": 50000, "payment_method_id": "visa",
             "payment_type_id": "credit_card",
             "date_approved": datetime.now(timezone.utc).isoformat(),
@@ -367,6 +361,7 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
             Suscripcion.usuario_id == alumna.id).one()
         assert sus.precio_pagado_clp == 50000
         pago = db.query(Pago).filter(Pago.id == pago.id).one()
+        assert pago.payment_id == payment_id
         assert pago.estado == "aprobado"
         assert pago.precio_lista_clp == 60000
         assert pago.descuento_clp == 10000

@@ -18,6 +18,13 @@ class Plan(Base):
     creditos = Column(Integer, nullable=True)      # NULL = ilimitado
     es_ilimitado = Column(Boolean, nullable=False, default=False)
     genero = Column(String(20), nullable=True)
+    # ── Restricción por disciplina (migración 103) ──
+    # NULL = el plan permite reservar cualquier disciplina (comportamiento de
+    # siempre). Un id = sólo permite reservar clases de esa disciplina (p. ej.
+    # Musculación u Open Box). La reserva elige, entre los planes vigentes del
+    # alumno, el que corresponde a la disciplina de la clase.
+    disciplina_id = Column(Integer, ForeignKey(
+        "disciplinas.id", ondelete="SET NULL"), nullable=True)
     es_estudiante = Column(Boolean, nullable=False, default=False)
     requiere_certificado_estudiante = Column(
         Boolean, nullable=False, default=False)
@@ -57,6 +64,7 @@ class Plan(Base):
     # (run_setup_test_db.py) y un nombre distinto dejaría dos objetos para la misma regla.
     __table_args__ = (
         Index('planes_tenant_nombre', 'tenant_id', 'nombre', unique=True),
+        Index('ix_planes_disciplina_id', 'disciplina_id'),
         # Un solo plan extendido ACTIVO por (box, plan base, periodo). Los planes
         # normales y los legados (periodo_meses NULL) quedan fuera del índice.
         Index(

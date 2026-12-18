@@ -35,6 +35,7 @@ from app.utils.santiago import (  # noqa: E402
     SANTIAGO, fecha_chile, fin_del_dia_chile, hoy_santiago,
     inicio_del_dia_chile,
 )
+from tests.limpieza_test import borrar_tenant as _borrar_tenant  # noqa: E402
 
 RUTA = "/api/v1/suscripciones/cargar-extendido"
 CLASES_CICLO = 12
@@ -82,16 +83,6 @@ def _crear_tenant(db, etiqueta="ext"):
            "p": str(uuid.uuid4())}).scalar()
     db.commit()
     return tid
-
-
-def _borrar_tenant(db, tenant_id):
-    try:
-        db.rollback()
-        db.execute(text("DELETE FROM tenants WHERE id = :t"), {"t": tenant_id})
-        db.commit()
-    except Exception as error:  # pragma: no cover
-        db.rollback()
-        print(f"\n[WARN] no se pudo limpiar el tenant {tenant_id}: {error}\n")
 
 
 def _crear_usuario(db, tenant_id, rol, nombre):

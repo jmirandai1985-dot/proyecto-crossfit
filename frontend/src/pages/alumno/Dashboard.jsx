@@ -10,7 +10,7 @@ import {
 } from '../../hooks/queries';
 // TZ Chile: "hoy" y el calendario de la semana salen de utils/fecha.js (el navegador
 // puede estar en otra zona: con la fecha local, entre 20:00 y 23:59 CLT ya era mañana).
-import { hoyChileStr } from '../../utils/fecha';
+import { fmtFechaChile, hoyChileStr } from '../../utils/fecha';
 // Rótulo del cupo de créditos (NULL = cupo desconocido, nunca en blanco): una
 // sola regla para esta tarjeta y el Inicio móvil.
 import { rotuloCupo } from '../../utils/rotuloCreditos';
@@ -51,6 +51,14 @@ const AlumnoDashboard = () => {
     const wodHoy = wodQ.data || null;
     const membresia = membresiaQ.data || null;
     const asistenciaMes = asistenciaQ.data || null;
+    // Planes vigentes de distintas disciplinas (p. ej. CrossFit + Musculación):
+    // se listan en una sección aparte, cada uno con su vencimiento. Con un solo
+    // plan (o dos del mismo tipo) la vista de siempre queda igual.
+    const planesMembresia = Array.isArray(membresia?.planes) ? membresia.planes : [];
+    const disciplinasPlanes = new Set(planesMembresia.map(
+        (p) => (p.disciplina_id == null ? 'general' : `d-${p.disciplina_id}`)));
+    const mostrarPlanesSeparados = planesMembresia.length > 1
+        && disciplinasPlanes.size > 1;
 
     // Clases agrupadas por día para el calendario de la semana (misma regla que
     // `utils/grillaReserva.js`: `fecha` o `fecha_clase`). En `useMemo` para no recrear
@@ -298,6 +306,25 @@ const AlumnoDashboard = () => {
                         </div>
                     </div>
                 </div>
+
+                {mostrarPlanesSeparados && (
+                    <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm" data-testid="planes-separados">
+                        <h2 className="text-base font-bold text-gray-800 mb-3">Tus planes</h2>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {planesMembresia.map((p) => (
+                                <div key={p.id ?? p.plan_id} className="rounded-lg border border-gray-200 p-3">
+                                    <p className="text-sm font-bold text-gray-800">{p.plan_nombre}</p>
+                                    <p className="text-xs text-gray-500">
+                                        {p.disciplina_nombre || 'Todas las disciplinas'}
+                                    </p>
+                                    <p className="text-xs text-gray-600 mt-1">
+                                        Vence el {fmtFechaChile(p.fecha_vencimiento)}
+                                    </p>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
 
                 {/* ─── WOD DEL DÍA ─────────────────────────────────────── */}
                 <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">

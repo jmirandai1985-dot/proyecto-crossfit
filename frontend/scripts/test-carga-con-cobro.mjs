@@ -119,6 +119,31 @@ const idxConv = fichaSrc.indexOf('DescuentoConvenioSection');
 const idxBenef = fichaSrc.indexOf('<SeccionBeneficios datos={panel?.datos', idxConv);
 ok(idxConv >= 0 && idxBenef > idxConv, 'la sección de convenio va ARRIBA de los regalos');
 
+console.log('\n== 4b. Planes con disciplina: inicio y selectores ==');
+const planesDisciplina = [
+    { id: 1, nombre: 'CrossFit', genero: 'masculino', disciplina_id: null, activo: true },
+    { id: 2, nombre: 'Musculación', genero: null, disciplina_id: 5, activo: true, es_comercial: true, precio_clp: 39000 },
+];
+const crossfitVigente = [{
+    estado: 'activo', plan_id: 1, fecha_inicio: '2026-12-01', fecha_expiracion: '2026-12-20',
+}];
+eq(calcularInicioPlan({
+    suscripciones: crossfitVigente, hoy: HOY,
+    plan: planesDisciplina[1], planes: planesDisciplina,
+}), {
+    futura: false, fechaFutura: null, vigenteHasta: null, fechaInicio: HOY,
+}, 'Musculación empieza hoy aunque CrossFit siga vigente');
+eq(calcularInicioPlan({
+    suscripciones: [{ ...crossfitVigente[0], plan_id: 2 }], hoy: HOY,
+    plan: planesDisciplina[1], planes: planesDisciplina,
+}), {
+    futura: false, fechaFutura: null, vigenteHasta: '2026-12-20', fechaInicio: '2026-12-21',
+}, 'misma disciplina sí se encola al día siguiente');
+coincide(fichaSrc, /<optgroup label="Otros planes">/, 'selector Cargar plan y Con cobro agrupan Otros planes');
+const planesSrc = leer('../src/pages/admin/Planes.jsx');
+coincide(planesSrc, /seccion-otros-planes/, 'Planes.jsx tiene la sección Otros planes');
+coincide(planesSrc, /data-testid="plan-disciplina"/, 'Otros planes permite elegir disciplina');
+
 console.log('\n== 5. SolicitarPlan y hooks ==');
 coincide(solicitarSrc, /descuento\.descuento_origen === 'convenio'/, 'SolicitarPlan distingue convenio');
 coincide(solicitarSrc, /`Descuento \$\{descuento\.descuento_pct\} %`/, 'etiqueta Descuento 17 %');

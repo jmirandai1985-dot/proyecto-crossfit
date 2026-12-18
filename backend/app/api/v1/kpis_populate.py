@@ -165,13 +165,12 @@ def populate_daily_kpis(
 
     # Sólo planes COMERCIALES: el "Pase de regreso" da acceso pero no es un alumno de pago
     # (misma columna y mismo criterio que el BI y el ML: `shared.estados.sql_plan_comercial`).
-    # ⚠️ Cuenta MEMBRESÍAS (una por suscripción vigente), no alumnos distintos: un alumno con
-    # dos planes vigentes cuenta 2. Así está documentado en la UI (`detallesKpi`,
-    # `diario:alumnos_activos`), mientras el Dashboard y `/desglose/activos` cuentan alumnos
-    # (`dashboard_admin.listar_alumnos_activos`, que deduplica). Unificar la base cambia el
-    # significado de la tarjeta: queda PENDIENTE DE DECISIÓN (ver el reporte), por eso NO se
-    # toca acá.
-    alumnos_activos = db.query(func.count(Suscripcion.id)).join(
+    # Cuenta ALUMNOS DISTINTOS: un alumno con dos planes vigentes (p. ej.
+    # CrossFit + Musculación) cuenta una sola vez, igual que el Dashboard
+    # (`dashboard_admin.listar_alumnos_activos`) y `/desglose/activos`.
+    alumnos_activos = db.query(
+        func.count(func.distinct(Suscripcion.usuario_id))
+    ).join(
         Plan, Suscripcion.plan_id == Plan.id
     ).join(
         Usuario, Usuario.id == Suscripcion.usuario_id

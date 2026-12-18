@@ -11,6 +11,9 @@ from app.models.clase import Clase
 from app.models.coach_disciplina import CoachDisciplina
 from app.models.disciplina import Disciplina
 from app.models.horario_base import HorarioBase
+from app.models.plan import Plan
+from app.models.suscripcion import Suscripcion
+from app.core.estados import da_acceso_hoy
 from app.services import asignaciones_clases as asignaciones
 from app.services.asignaciones_clases import (
     ORIGEN_ADMIN,
@@ -186,6 +189,37 @@ def listar_clases(
         conditions.append(
             "(c.cupo_maximo IS NULL"
             " OR c.asistentes_confirmados < c.cupo_maximo)")
+    # ── Alumno: sólo ve clases que sus planes vigentes permiten reservar ────
+    # Si tiene algún plan sin disciplina (o no tiene planes), no se filtra nada:
+    # la vista de siempre queda igual. Si todos sus planes vigentes restringen
+    # disciplina, sólo se muestran clases de esas disciplinas.
+    rol_actual = current_user.get("rol")
+    rol_actual = getattr(rol_actual, "value", rol_actual)
+    if str(rol_actual or "").lower() == "alumno":
+        filas_planes = db.query(Plan.disciplina_id).join(
+            Suscripcion, Suscripcion.plan_id == Plan.id
+        ).filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == current_user["usuario_id"],
+            da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+        ).all()
+        if filas_planes:
+            tiene_general = any(disciplina_id is None
+                                for (disciplina_id,) in filas_planes)
+            if not tiene_general:
+                permitidas = sorted({int(disciplina_id)
+                                     for (disciplina_id,) in filas_planes
+                                     if disciplina_id is not None})
+                if permitidas:
+                    marcadores = []
+                    for indice, disciplina_id in enumerate(permitidas):
+                        clave = f"disc_alumno_{indice}"
+                        marcadores.append(f":{clave}")
+                        query_params[clave] = disciplina_id
+                    conditions.append(
+                        f"c.disciplina_id IN ({', '.join(marcadores)})")
+                else:
+                    conditions.append("1 = 0")
     where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     query = text(f"""

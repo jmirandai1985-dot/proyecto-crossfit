@@ -83,7 +83,9 @@ const SeccionPanel = ({ cargando, error, onReintentar, children }) => {
 // ya se cobro alla). Es la alternativa a "Aprobar Pago" cuando NO hay un cobro
 // nuevo que registrar. Vive en la ficha solo si el alumno no tiene plan vigente.
 // Validacion EN LINEA (sin alert/confirm del navegador) + confirmacion propia.
-const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancelar }) => {
+const CargarPlanForm = ({
+    alumnoId, alumnoNombre, planes = [], suscripciones = [], onExito, onCancelar,
+}) => {
     const [planId, setPlanId] = useState('');
     const [clases, setClases] = useState('');
     const [fecha, setFecha] = useState('');
@@ -97,9 +99,15 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
         () => (planes || []).filter((p) => p.activo !== false),
         [planes],
     );
+    const planesGenerales = planesActivos.filter((p) => Boolean(p.genero));
+    const planesOtros = planesActivos.filter((p) => !p.genero);
     const planElegido = planesActivos.find((p) => String(p.id) === String(planId)) || null;
     const esIlimitado = Boolean(planElegido && (planElegido.es_ilimitado || planElegido.creditos == null));
     const maxClases = planElegido && !esIlimitado ? Number(planElegido.creditos) : null;
+    const inicioPlan = useMemo(
+        () => calcularInicioPlan({ suscripciones, planes, plan: planElegido }),
+        [suscripciones, planes, planElegido],
+    );
 
     // La fecha minima es MAÑANA (dia de Chile), en 'YYYY-MM-DD'. Se arma con
     // aritmetica en UTC para no depender de la zona del navegador.
@@ -113,6 +121,8 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
     const clasesTxt = (!esIlimitado && clases) ? `${clases} ${Number(clases) === 1 ? 'clase' : 'clases'}, ` : '';
     const resumen = (planElegido && fecha)
         ? `${nombreCorto} tendrá ${planElegido.nombre}, ${clasesTxt}hasta el ${fechaTxt}.`
+          + (inicioPlan.fechaInicio
+              ? ` Empieza el ${fechaCortaISO(inicioPlan.fechaInicio)}.` : '')
         : '';
 
     const validar = () => {
@@ -125,6 +135,12 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
         }
         if (!fecha) e.fecha = 'Elige la fecha de vencimiento.';
         else if (fecha < minFecha) e.fecha = 'La fecha debe ser futura.';
+        else if (inicioPlan.fechaInicio && fecha < inicioPlan.fechaInicio) {
+            e.fecha = `La fecha debe ser igual o posterior al inicio del plan (${fechaCortaISO(inicioPlan.fechaInicio)}).`;
+        }
+        if (inicioPlan.futura) {
+            e.fecha = `El alumno ya tiene una suscripción futura (empieza el ${fechaCortaISO(inicioPlan.fechaFutura)}). No se apilan dos planes futuros.`;
+        }
         setErrores(e);
         return Object.keys(e).length === 0;
     };
@@ -165,11 +181,24 @@ const CargarPlanForm = ({ alumnoId, alumnoNombre, planes = [], onExito, onCancel
                     className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                     <option value="">-- Elige un plan --</option>
-                    {planesActivos.map((p) => (
-                        <option key={p.id} value={p.id}>
-                            {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
-                        </option>
-                    ))}
+                    {planesGenerales.length > 0 && (
+                        <optgroup label="Planes">
+                            {planesGenerales.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
+                                </option>
+                            ))}
+                        </optgroup>
+                    )}
+                    {planesOtros.length > 0 && (
+                        <optgroup label="Otros planes">
+                            {planesOtros.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.nombre} — {p.es_ilimitado || p.creditos == null ? 'ilimitado' : `${p.creditos} clases`}
+                                </option>
+                            ))}
+                        </optgroup>
+                    )}
                 </select>
                 {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
             </div>
@@ -582,6 +611,8 @@ const CargarPlanConCobroForm = ({
         () => planesParaCargaConCobro(planes),
         [planes],
     );
+    const planesCobrablesGenerales = planesCobrables.filter((p) => Boolean(p.genero));
+    const planesCobrablesOtros = planesCobrables.filter((p) => !p.genero);
     const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
     const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
     const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
@@ -590,8 +621,8 @@ const CargarPlanConCobroForm = ({
         [precioLista, valorNum],
     );
     const inicioPlan = useMemo(
-        () => calcularInicioPlan({ suscripciones }),
-        [suscripciones],
+        () => calcularInicioPlan({ suscripciones, planes, plan: planElegido }),
+        [suscripciones, planes, planElegido],
     );
     const fechaFin = planElegido && inicioPlan.fechaInicio
         ? sumarDiasISO(inicioPlan.fechaInicio, planElegido.duracion_dias || 30)
@@ -689,12 +720,26 @@ const CargarPlanConCobroForm = ({
                     className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                     <option value="">-- Elige un plan --</option>
-                    {planesCobrables.map((p) => (
-                        <option key={p.id} value={p.id}>
-                            {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
-                            {p.activo === false ? ' (oculto)' : ''}
-                        </option>
-                    ))}
+                    {planesCobrablesGenerales.length > 0 && (
+                        <optgroup label="Planes">
+                            {planesCobrablesGenerales.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
+                                    {p.activo === false ? ' (oculto)' : ''}
+                                </option>
+                            ))}
+                        </optgroup>
+                    )}
+                    {planesCobrablesOtros.length > 0 && (
+                        <optgroup label="Otros planes">
+                            {planesCobrablesOtros.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                    {p.nombre} — ${Number(p.precio_clp).toLocaleString('es-CL')}
+                                    {p.activo === false ? ' (oculto)' : ''}
+                                </option>
+                            ))}
+                        </optgroup>
+                    )}
                 </select>
                 {planElegido && (
                     <p className="text-xs text-zinc-500 mt-1" data-testid="cargar-cobro-precio-lista">
@@ -854,13 +899,51 @@ const CargarPlanConCobroForm = ({
 // backend valida la misma regla.
 const CargarPlanPanel = (props) => {
     const [modo, setModo] = useState('normal');
+    const [modoReal, setModoReal] = useState('con_cobro');
     const baseBoton = 'flex-1 px-3 py-2 rounded-lg border text-sm font-medium transition-colors';
     const tuvoPlanReal = useMemo(
         () => tuvoSuscripcionReal(props.suscripciones || []),
         [props.suscripciones],
     );
     if (tuvoPlanReal) {
-        return <CargarPlanConCobroForm {...props} />;
+        const conCobro = <CargarPlanConCobroForm {...props} />;
+        // Si el alumno ya tuvo plan, "Cargar plan" sin cobro sigue oculto salvo
+        // que existan planes con disciplina (p. ej. Musculación/Open), que se
+        // pueden agregar a un alumno que ya tiene CrossFit.
+        const hayPlanConDisciplina = (props.planes || []).some(
+            (p) => p.activo !== false && p.disciplina_id != null);
+        if (!hayPlanConDisciplina) return conCobro;
+        return (
+            <div className="space-y-4">
+                <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de carga de plan">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={modoReal === 'normal'}
+                        data-testid="modo-cargar-normal"
+                        onClick={() => setModoReal('normal')}
+                        className={`${baseBoton} ${modoReal === 'normal'
+                            ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                            : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                    >
+                        Cargar plan
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={modoReal === 'con_cobro'}
+                        data-testid="modo-cargar-con-cobro"
+                        onClick={() => setModoReal('con_cobro')}
+                        className={`${baseBoton} ${modoReal === 'con_cobro'
+                            ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                            : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
+                    >
+                        Con cobro
+                    </button>
+                </div>
+                {modoReal === 'con_cobro' ? conCobro : <CargarPlanForm {...props} />}
+            </div>
+        );
     }
     return (
         <div className="space-y-4">
@@ -1050,6 +1133,7 @@ const FichaAlumnoTabs = ({
     const [pagina, setPagina] = useState(1);
     const [data, setData] = useState(null);
     const [suscripcion, setSuscripcion] = useState(null);
+    const [suscripcionesActivas, setSuscripcionesActivas] = useState([]);
     const [planes, setPlanes] = useState([]);
     const [codigoReferido, setCodigoReferido] = useState(null);
     const [suscripciones, setSuscripciones] = useState([]);
@@ -1101,8 +1185,11 @@ const FichaAlumnoTabs = ({
             if (usr.status === 'fulfilled') setData(usr.value.data || {});
             else { setData(null); errs.usuario = det(usr); }
 
-            if (sus.status === 'fulfilled') setSuscripcion((sus.value.data || [])[0] || null);
-            else errs.suscripcion = det(sus);
+            if (sus.status === 'fulfilled') {
+                const activas = Array.isArray(sus.value.data) ? sus.value.data : [];
+                setSuscripcionesActivas(activas);
+                setSuscripcion(activas[0] || null);
+            } else errs.suscripcion = det(sus);
 
             if (plan.status === 'fulfilled') {
                 const d = plan.value.data;
@@ -1131,7 +1218,9 @@ const FichaAlumnoTabs = ({
     // Al cambiar de alumno se vuelve a Resumen y se limpia el aviso de carga.
     useEffect(() => { setTab('resumen'); setMensajeCarga(null); }, [alumnoId]);
 
-    const planActivo = planes.find((p) => p.id === suscripcion?.plan_id);
+    const planesVigentes = suscripcionesActivas.length > 0
+        ? suscripcionesActivas
+        : (suscripcion ? [suscripcion] : []);
     const suscripcionesOrdenadas = useMemo(
         () => [...suscripciones].sort((a, b) => new Date(b.fecha_inicio || 0) - new Date(a.fecha_inicio || 0)),
         [suscripciones],
@@ -1158,12 +1247,17 @@ const FichaAlumnoTabs = ({
         setSuscripciones((prev) => [...prev, nueva]);
         if (data.motivo_inicio === 'al_vencer_plan_actual') {
             const inicioTxt = fmtFechaChile(data.fecha_inicio) || '';
+            const conCobro = data.precio_final_clp !== undefined;
             setMensajeCarga(
-                `Plan cargado con cobro. Empieza el ${inicioTxt}, al vencer su plan actual.`);
+                `${conCobro ? 'Plan cargado con cobro' : 'Plan cargado'}. `
+                + `Empieza el ${inicioTxt}, al vencer su plan actual.`);
             setTab('resumen');
             return;
         }
         setSuscripcion(nueva);
+        setSuscripcionesActivas((prev) => [
+            ...prev.filter((s) => s.id !== nueva.id), nueva,
+        ]);
         setMensajeCarga(avisar && !data.correo_enviado
             ? 'Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.'
             : 'Plan cargado. El alumno ya puede reservar.');
@@ -1292,14 +1386,23 @@ const FichaAlumnoTabs = ({
                 ) : tab === 'resumen' ? (
                     <div className="space-y-4">
                         <div className="bg-zinc-800/50 rounded-lg p-4">
-                            <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide mb-3">Membresía activa</p>
+                            <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide mb-3">
+                                {planesVigentes.length > 1 ? 'Planes activos' : 'Membresía activa'}
+                            </p>
                             {errores.suscripcion && <p className="text-sm text-red-400 mb-2">⚠️ {errores.suscripcion}</p>}
-                            {suscripcion ? (
-                                <div className="grid grid-cols-2 gap-3 text-sm">
-                                    <div><p className="text-xs text-zinc-500">Plan</p><p className="text-zinc-200">{planActivo ? planActivo.nombre : `Plan ID ${suscripcion.plan_id}`}</p></div>
-                                    <div><p className="text-xs text-zinc-500">Créditos</p><p className="text-zinc-200">{suscripcion.creditos_disponibles === null || suscripcion.creditos_disponibles === undefined ? <span className="text-orange-500">∞</span> : suscripcion.creditos_disponibles}</p></div>
-                                    <div><p className="text-xs text-zinc-500">Vence el</p><p className="text-zinc-200">{fmtFecha(suscripcion.fecha_expiracion)}</p></div>
-                                    <div><p className="text-xs text-zinc-500">Estado</p><p className="text-zinc-200 capitalize">{suscripcion.estado || '—'}</p></div>
+                            {planesVigentes.length > 0 ? (
+                                <div className="space-y-3">
+                                    {planesVigentes.map((sus) => {
+                                        const plan = planes.find((p) => p.id === sus.plan_id);
+                                        return (
+                                            <div key={sus.id} className="grid grid-cols-2 gap-3 text-sm border-b border-zinc-700/60 pb-3 last:border-b-0 last:pb-0">
+                                                <div><p className="text-xs text-zinc-500">Plan</p><p className="text-zinc-200">{plan ? plan.nombre : `Plan ID ${sus.plan_id}`}</p></div>
+                                                <div><p className="text-xs text-zinc-500">Créditos</p><p className="text-zinc-200">{sus.creditos_disponibles === null || sus.creditos_disponibles === undefined ? <span className="text-orange-500">∞</span> : sus.creditos_disponibles}</p></div>
+                                                <div><p className="text-xs text-zinc-500">Vence el</p><p className="text-zinc-200">{fmtFecha(sus.fecha_expiracion)}</p></div>
+                                                <div><p className="text-xs text-zinc-500">Estado</p><p className="text-zinc-200 capitalize">{sus.estado || '—'}</p></div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             ) : (
                                 <p className="text-sm text-zinc-400">Sin suscripción activa.</p>

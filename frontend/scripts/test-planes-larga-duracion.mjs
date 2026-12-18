@@ -126,7 +126,7 @@ ok(!/[\u{1F300}-\u{1FAFF}]/u.test(planesSrc), 'el panel nuevo no agrega emojis')
 console.log('\n== 8. SolicitarPlan.jsx: "Planes extendidos" + matrícula ==');
 coincide(solicitarSrc, /const planesExtendidos = React\.useMemo\([\s\S]{0,120}?planes\.filter\(esPlanLargo\)/,
     'los largos salen en su propia lista');
-coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)\)/,
+coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)/,
     'y NO se mezclan con los regulares/estudiantes de la categoría');
 coincide(solicitarSrc, /data-testid="planes-extendidos"/, 'sección propia en la pantalla');
 coincide(solicitarSrc, /planesExtendidos\.length === 0/,

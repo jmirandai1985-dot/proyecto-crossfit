@@ -28,11 +28,11 @@ export const DETALLES_KPI = {
     // ── Pestaña DIARIO: el día del dato (el job puebla AYER) ─────────────────────
     'diario:alumnos_activos': kpi(
         'Alumnos activos',
-        'Membresías vigentes ese día',
-        'Cuántas membresías seguían vigentes el día del dato: es la foto del tamaño del box ese día.',
-        'Se cuentan las membresías de alumno vigentes al cerrar ese día y de un plan que se vende. '
-        + 'Los planes internos de regalo dan acceso pero NO cuentan como cliente, y un alumno con dos '
-        + 'membresías activas cuenta dos veces.',
+        'Alumnos con plan vigente ese día',
+        'Cuántos alumnos tenían un plan vigente el día del dato: es la foto del tamaño del box ese día.',
+        'Se cuentan alumnos distintos con al menos una membresía de pago vigente al cerrar ese día de un '
+        + 'plan que se vende. Los planes internos de regalo dan acceso pero NO cuentan como cliente, y un '
+        + 'alumno con dos planes vigentes (p. ej. CrossFit + Musculación) cuenta una sola vez.',
         'Más alto es mejor, pero lo que importa es la tendencia: si baja varios días seguidos, se están '
         + 'yendo más alumnos de los que entran.',
         'Si viene bajando, abrir Fidelización y revisar el riesgo de abandono de esos alumnos: ahí están '

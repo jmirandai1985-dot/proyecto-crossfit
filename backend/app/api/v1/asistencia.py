@@ -683,24 +683,40 @@ def desmarcar_asistencia(
 VIA_SIN_CARGO = "sin_cargo"   # `asistencia_via` (String(10)) del camino sin cobro
 
 
-def _planes_que_dan_acceso(db: Session, tenant_id: int, alumno_ids) -> dict:
+def _planes_que_dan_acceso(db: Session, tenant_id: int, alumno_ids,
+                           disciplina_id=None) -> dict:
     """El mejor plan vigente de cada alumno, en UNA consulta (sin N+1).
 
     "Mejor" es el MISMO orden que usa `POST /reservas` para elegir la membresía que va
-    a consumir: más créditos primero y, a igualdad, el que vence más tarde
-    (`creditos_disponibles.desc().nulls_last()`, `fecha_expiracion DESC`).
+    a consumir: plan específico de la disciplina de la clase (si corresponde), más
+    créditos primero y, a igualdad, el que vence más tarde. Los planes con
+    `disciplina_id` solo aplican a clases de esa disciplina; los planes sin
+    disciplina siguen aplicando a cualquier clase.
     """
+    from app.services.plan_disciplina import (
+        filtrar_planes_para_clase, orden_prioridad_plan,
+    )
+
     mejores = {}
     if not alumno_ids:
         return mejores
-    filas = db.query(Suscripcion).filter(
+    consulta = db.query(Suscripcion).join(
+        Plan, Plan.id == Suscripcion.plan_id
+    ).filter(
         Suscripcion.tenant_id == tenant_id,
         Suscripcion.usuario_id.in_(list(alumno_ids)),
         da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
-    ).order_by(
+    )
+    orden = []
+    if disciplina_id is not None:
+        orden.append(orden_prioridad_plan(disciplina_id))
+    orden.extend([
         Suscripcion.creditos_disponibles.desc().nulls_last(),
         Suscripcion.fecha_expiracion.desc(),
-    ).all()
+    ])
+    filas = filtrar_planes_para_clase(
+        consulta, disciplina_id
+    ).order_by(*orden).all()
     for s in filas:
         mejores.setdefault(s.usuario_id, s)   # el primero ya es el mejor
     return mejores
@@ -757,7 +773,8 @@ def alumnos_elegibles_clase(
         Usuario.estado == "activo",
     ).order_by(Usuario.nombre.asc()).all()
 
-    planes = _planes_que_dan_acceso(db, tenant_id, [a.id for a in alumnos])
+    planes = _planes_que_dan_acceso(
+        db, tenant_id, [a.id for a in alumnos], clase.disciplina_id)
     presentes = {
         fila[0] for fila in db.query(Reserva.alumno_id).filter(
             Reserva.clase_id == clase_id,
@@ -860,7 +877,8 @@ def registrar_presente_sin_reserva(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="El alumno ya tiene una reserva activa para esta clase")
 
-    plan = _planes_que_dan_acceso(db, tenant_id, [alumno.id]).get(alumno.id)
+    plan = _planes_que_dan_acceso(
+        db, tenant_id, [alumno.id], clase.disciplina_id).get(alumno.id)
     # Opción A (nunca generar deuda pendiente): SIN plan vigente no hay walk-in. Antes este
     # caso entraba como "sin cargo" y el alumno entrenaba gratis; ahora se bloquea y se le
     # dice qué hacer. Va ANTES de escribir nada (aforo incluido).
@@ -1076,7 +1094,8 @@ def qr_checkin_alumno(
         # al RESERVAR; acá sólo se LEE el saldo vigente (no se toca). Misma "mejor"
         # suscripción que `POST /reservas` y `GET /planes/membresia-activa`.
         suscripcion = _planes_que_dan_acceso(
-            db, tenant.id, [current_user["usuario_id"]]).get(current_user["usuario_id"])
+            db, tenant.id, [current_user["usuario_id"]],
+            c.disciplina_id).get(current_user["usuario_id"])
         creditos = suscripcion.creditos_disponibles if suscripcion is not None else None
         ilimitado = False
         if suscripcion is not None:

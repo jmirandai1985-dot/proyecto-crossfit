@@ -154,8 +154,22 @@ export const suscripcionesVigentes = (suscripciones = [], hoy = hoyChileStr()) =
  * Inicio del nuevo plan: si hay plan vigente, el dia siguiente a su
  * vencimiento; si no, hoy. Devuelve tambien cualquier futura existente para
  * avisar/bloquear en el formulario.
+ *
+ * Con disciplina (`plan.disciplina_id` o `disciplinaPlan`): solo encola detras
+ * de los planes vigentes de ESA MISMA disciplina. Si el alumno solo tiene un
+ * plan de otra disciplina (p. ej. CrossFit) y se carga Musculacion, empieza hoy;
+ * si ya tiene una de la misma disciplina, empieza al dia siguiente de su
+ * vencimiento. `planes` (o `disciplinaPorPlan`) permite resolver la disciplina
+ * de cada suscripcion por su `plan_id`.
  */
-export const calcularInicioPlan = ({ suscripciones = [], hoy = hoyChileStr() } = {}) => {
+export const calcularInicioPlan = ({
+    suscripciones = [],
+    hoy = hoyChileStr(),
+    plan = null,
+    planes = [],
+    disciplinaPlan = undefined,
+    disciplinaPorPlan = undefined,
+} = {}) => {
     const futuras = suscripcionesFuturas(suscripciones, hoy);
     if (futuras.length > 0) {
         return {
@@ -165,7 +179,19 @@ export const calcularInicioPlan = ({ suscripciones = [], hoy = hoyChileStr() } =
             fechaInicio: null,
         };
     }
-    const vigentes = suscripcionesVigentes(suscripciones, hoy);
+    const discPlan = disciplinaPlan !== undefined
+        ? disciplinaPlan
+        : (plan?.disciplina_id ?? null);
+    let vigentes = suscripcionesVigentes(suscripciones, hoy);
+    if (discPlan !== null && discPlan !== undefined) {
+        const mapa = disciplinaPorPlan || Object.fromEntries(
+            (planes || []).map((p) => [p.id, p.disciplina_id ?? null]),
+        );
+        vigentes = vigentes.filter((v) => {
+            const planId = v.suscripcion?.plan_id;
+            return mapa[planId] != null && Number(mapa[planId]) === Number(discPlan);
+        });
+    }
     if (vigentes.length === 0) {
         return { futura: false, fechaFutura: null, vigenteHasta: null, fechaInicio: hoy };
     }

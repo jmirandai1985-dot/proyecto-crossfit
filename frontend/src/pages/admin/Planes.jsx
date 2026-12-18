@@ -11,7 +11,7 @@ import {
     mesesDelPlan, planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
 import {
-    useActivarPlanExtendido, useCrearPlanExtendido,
+    useActivarPlanExtendido, useCrearPlanExtendido, useDisciplinas,
     useEditarPrecioPlanExtendido, useEliminarPlan, useGuardarMatriculaConfig,
     useGuardarPlan, useMatriculaConfig, usePlanes, SIN_DATOS,
 } from '../../hooks/queries';
@@ -32,6 +32,16 @@ const SECCION_EXTENDIDOS = {
     label: 'Planes extendidos',
     barColor: 'border-l-orange-500',
     textColor: 'text-orange-400',
+};
+
+// Planes SIN GÉNERO (p. ej. Open y Musculación): se crean/editan acá con una
+// disciplina opcional que restringe qué clases pueden reservar. No se siembran
+// ni se les agrega compra online: el admin los crea desde esta sección.
+const SECCION_OTROS = {
+    key: 'otros',
+    label: 'Otros planes',
+    barColor: 'border-l-emerald-500',
+    textColor: 'text-emerald-400',
 };
 
 // Campos numéricos del modal y su default cuando el valor queda vacío o inválido.
@@ -68,6 +78,8 @@ const Planes = () => {
     const planes = data || SIN_DATOS;
     const guardar = useGuardarPlan();
     const eliminar = useEliminarPlan();
+    const { data: disciplinasData } = useDisciplinas();
+    const disciplinas = Array.isArray(disciplinasData) ? disciplinasData : [];
     const crearExtendido = useCrearPlanExtendido();
     const editarPrecioExtendido = useEditarPrecioPlanExtendido();
     const activarExtendido = useActivarPlanExtendido();
@@ -79,7 +91,7 @@ const Planes = () => {
     const [editandoPrecio, setEditandoPrecio] = useState(null);
     const [formData, setFormData] = useState({
         nombre: '', precio_clp: 0, creditos: 0, duracion_dias: 30,
-        genero: 'masculino', activo: true, es_estudiante: false,
+        genero: 'masculino', disciplina_id: '', activo: true, es_estudiante: false,
         requiere_certificado_estudiante: false, es_ilimitado: false,
     });
     // "Clases por mes" es una CALCULADORA del formulario: no es una columna. Mientras
@@ -90,7 +102,7 @@ const Planes = () => {
     const [editingId, setEditingId] = useState(null);
     const [showForm, setShowForm] = useState(false);
     // Acordeón de categorías: arranca solo la primera abierta; se pueden abrir varias a la vez.
-    const [openCategories, setOpenCategories] = useState({ masculino: true, extendida: true });
+    const [openCategories, setOpenCategories] = useState({ masculino: true, extendida: true, otros: true });
     const toggleCategory = (key) => setOpenCategories(prev => ({ ...prev, [key]: !prev[key] }));
 
     // ── Matrícula del box (panel superior) ──────────────────────────────────
@@ -156,13 +168,14 @@ const Planes = () => {
         setEditingId(null);
         setFormData({
             nombre: '', precio_clp: 0, creditos: 0, duracion_dias: 30,
-            genero: tarjeta.genero,
+            genero: tarjeta.genero || '',
+            disciplina_id: '',
             activo: true,
-            es_estudiante: tarjeta.soloEstudiante,
+            es_estudiante: Boolean(tarjeta.soloEstudiante),
             // Al dar "Añadir" en una tarjeta de estudiante, el plan nuevo se crea
             // como estudiantil (requiere certificado) de una — consistente con el
             // criterio real de filtrado.
-            requiere_certificado_estudiante: tarjeta.soloEstudiante,
+            requiere_certificado_estudiante: Boolean(tarjeta.soloEstudiante),
             es_ilimitado: false,
         });
         setClasesPorMes('');
@@ -182,7 +195,10 @@ const Planes = () => {
             // la marca de "ilimitado" vive aparte, en `es_ilimitado`).
             nombre: p.nombre, precio_clp: p.precio_clp, creditos: p.creditos ?? '',
             duracion_dias: p.duracion_dias,
-            genero: p.genero === 'femenino' ? 'femenino' : 'masculino',
+            // `''` = plan sin género (sección "Otros planes"); los planes de las
+            // 4 tarjetas siempre traen masculino/femenino.
+            genero: p.genero || '',
+            disciplina_id: p.disciplina_id != null ? String(p.disciplina_id) : '',
             activo: p.activo ?? true,
             es_estudiante: esEstudiante,
             requiere_certificado_estudiante: esEstudiante,
@@ -224,7 +240,12 @@ const Planes = () => {
                 duracion_dias: formNormalizado.duracion_dias,
                 creditos: formNormalizado.es_ilimitado ? 0 : creditosFinal,
                 es_ilimitado: Boolean(formNormalizado.es_ilimitado),
-                genero: formNormalizado.genero,
+                // `''` = plan sin género ("Otros planes") -> viaja como null.
+                genero: formNormalizado.genero || null,
+                disciplina_id: formNormalizado.genero
+                    ? null
+                    : (formNormalizado.disciplina_id
+                        ? Number(formNormalizado.disciplina_id) : null),
                 es_estudiante: esEstudiante,
                 requiere_certificado_estudiante: esEstudiante,
                 activo: Boolean(formNormalizado.activo),
@@ -326,6 +347,16 @@ const Planes = () => {
         p.genero === tarjeta.genero
         && esPlanEstudiante(p) === tarjeta.soloEstudiante
         && p.activo !== false));
+
+    // "Otros planes": planes sin género que NO son extendidos (los extendidos
+    // viven en su propia sección). Incluye los ocultos para poder editarlos.
+    const planesOtros = planes.filter(p => !p.genero && !p.periodo_meses);
+    const nombreDisciplina = (p) => {
+        if (p.disciplina_id == null) return 'Sin disciplina';
+        const disciplina = disciplinas.find(
+            (d) => Number(d.id) === Number(p.disciplina_id));
+        return disciplina?.nombre || `Disciplina #${p.disciplina_id}`;
+    };
 
     // Vista previa del formulario (misma aritmética que se guarda).
     const duracionFormulario = aEntero(formData.duracion_dias, 30);
@@ -488,6 +519,71 @@ const Planes = () => {
                 </div>
 
                 <div className="space-y-3">
+                    {/* ── OTROS PLANES (sin género; p. ej. Open y Musculación) ── */}
+                    {(() => {
+                        const abierta = !!openCategories[SECCION_OTROS.key];
+                        return (
+                            <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40"
+                                data-testid="seccion-otros-planes">
+                                <div className={`flex items-stretch border-l-4 ${SECCION_OTROS.barColor} bg-zinc-900/50`}>
+                                    <button
+                                        type="button"
+                                        onClick={() => toggleCategory(SECCION_OTROS.key)}
+                                        className="flex-1 flex items-center justify-between px-4 py-3 text-left hover:bg-zinc-800/40 transition-colors"
+                                    >
+                                        <span className={`text-base font-bold ${SECCION_OTROS.textColor}`}>
+                                            {SECCION_OTROS.label}
+                                            <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOtros.length})</span>
+                                        </span>
+                                        <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${abierta ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                        </svg>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        data-testid="btn-crear-otro-plan"
+                                        onClick={() => openNew({ key: 'otros', genero: null, soloEstudiante: false })}
+                                        className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap"
+                                    >+ Añadir</button>
+                                </div>
+                                {abierta && (
+                                    <div className="border-t border-zinc-800">
+                                        {planesOtros.length === 0 ? (
+                                            <div className="px-5 py-6 text-center text-zinc-500 text-sm">
+                                                No hay otros planes creados
+                                            </div>
+                                        ) : (
+                                            <div className="divide-y divide-zinc-800">
+                                                {planesOtros.map(p => (
+                                                    <div key={p.id} data-testid={`fila-otro-plan-${p.id}`}
+                                                        className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
+                                                        <div className="flex items-center gap-3 min-w-0">
+                                                            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Oculto'} />
+                                                            <div className="min-w-0">
+                                                                <div className="flex items-center gap-2 flex-wrap">
+                                                                    <span className="font-semibold text-zinc-100">{p.nombre}</span>
+                                                                    {p.activo === false && (
+                                                                        <span className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">Oculto</span>
+                                                                    )}
+                                                                </div>
+                                                                <div className="text-sm text-zinc-400">
+                                                                    {fmtCLP(p.precio_clp)} · {p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · {p.duracion_dias || 0} días · {nombreDisciplina(p)}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div className="flex items-center gap-3 shrink-0">
+                                                            <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
+                                                            <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
                     {TARJETAS.map(tarjeta => {
                         const planesTarjeta = planesPorTarjeta(tarjeta);
                         const abierta = !!openCategories[tarjeta.key];
@@ -729,10 +825,31 @@ const Planes = () => {
                                 )}
                                 <div><label className="block text-sm font-medium text-zinc-300 mb-1">Duración (días)</label>
                                     <input type="number" value={formData.duracion_dias} onChange={e => setFormData({ ...formData, duracion_dias: e.target.value })} onBlur={() => normalizarCampo('duracion_dias')} className="w-full border rounded px-3 py-2" /></div>
-                                <div><label className="block text-sm font-medium text-zinc-300 mb-1">Género</label>
-                                    <select value={formData.genero} onChange={e => setFormData({ ...formData, genero: e.target.value })} className="w-full border rounded px-3 py-2">
-                                        <option value="masculino">Masculino</option><option value="femenino">Femenino</option>
-                                    </select></div>
+                                {formData.genero ? (
+                                    <div><label className="block text-sm font-medium text-zinc-300 mb-1">Género</label>
+                                        <select value={formData.genero} onChange={e => setFormData({ ...formData, genero: e.target.value })} className="w-full border rounded px-3 py-2">
+                                            <option value="masculino">Masculino</option><option value="femenino">Femenino</option>
+                                        </select></div>
+                                ) : (
+                                    <div>
+                                        <label htmlFor="plan-disciplina" className="block text-sm font-medium text-zinc-300 mb-1">Disciplina (opcional)</label>
+                                        <select
+                                            id="plan-disciplina"
+                                            data-testid="plan-disciplina"
+                                            value={formData.disciplina_id}
+                                            onChange={e => setFormData({ ...formData, disciplina_id: e.target.value })}
+                                            className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
+                                        >
+                                            <option value="">Sin restricción de disciplina</option>
+                                            {disciplinas.filter(d => d.activo !== false).map(d => (
+                                                <option key={d.id} value={d.id}>{d.nombre}</option>
+                                            ))}
+                                        </select>
+                                        <p className="mt-1 text-xs text-zinc-500">
+                                            Si eliges una disciplina, este plan solo permite reservar clases de esa disciplina.
+                                        </p>
+                                    </div>
+                                )}
                                 {formData.es_estudiante && (
                                     <>
                                         <div className="flex items-center gap-2 mt-2">

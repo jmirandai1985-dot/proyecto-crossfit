@@ -225,12 +225,14 @@ def serializar_ranking(filas: Sequence) -> dict:
 
 
 def agrupar_mrr_por_plan(filas: Sequence) -> dict:
-    """MRR MENSUALIZADO agrupado por plan, contando UN plan por alumno (el que vence más tarde).
+    """MRR MENSUALIZADO agrupado por plan, contando CADA suscripción/plan vigente.
 
     `filas` = `[(Suscripcion, Plan)]` ya filtradas por la consulta (activas,
-    pagadas, vigentes y con créditos). La consulta viene ordenada por alumno y
-    vencimiento descendente, así que "el primero de cada alumno" es la
-    membresía que vence más tarde.
+    pagadas, vigentes y con créditos). Un alumno puede tener más de un plan
+    vigente a la vez (p. ej. CrossFit + Musculación): cada plan cobrado aporta
+    su parte, igual que `metricas_service.mrr`. `alumnos` cuenta las
+    suscripciones/planes vigentes (el Dashboard lo rotula "planes vigentes"),
+    no alumnos distintos.
 
     Los planes extendidos (`plan.periodo_meses` = 3/6/12) traen en `precio_clp`
     el precio TOTAL del periodo: su aporte mensual es precio / periodo (Plan de
@@ -238,14 +240,9 @@ def agrupar_mrr_por_plan(filas: Sequence) -> dict:
     NULL/1) aportan su precio completo. Se acumula con Decimal exacto y se
     redondea al final (no por fila) para que la suma cuadre con `metricas.mrr`.
     """
-    vistos = set()
     por_plan = {}
     total_exacto = 0
     for suscripcion, plan in filas:
-        alumno_id = getattr(suscripcion, "usuario_id", None)
-        if alumno_id in vistos:
-            continue
-        vistos.add(alumno_id)
         precio = int(getattr(plan, "precio_clp", 0) or 0)
         pagado = getattr(suscripcion, "precio_pagado_clp", None)
         precio_efectivo = (
@@ -470,8 +467,9 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
     y `creditos_disponibles > 0` (o `NULL` si el plan es ilimitado). También se
     excluyen los planes de prueba por nombre.
 
-    Se ordena por alumno y vencimiento descendente para que el primer registro
-    de cada alumno sea el que "manda" (el que vence más tarde).
+    Un alumno puede tener varios planes vigentes: se devuelven TODOS (cada uno
+    suma su aporte al MRR). El orden es sólo estable para que el detalle sea
+    determinista.
     """
     return (
         db.query(Suscripcion, Plan)

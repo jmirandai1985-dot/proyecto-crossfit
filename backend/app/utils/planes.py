@@ -58,7 +58,7 @@ def creditos_de_plan(plan) -> Optional[int]:
     """
     if plan is None or getattr(plan, "es_ilimitado", False):
         return None
-    return plan.creditos
+    return getattr(plan, "creditos", None)
 
 
 def creditos_de_emergencia(plan, tokens_sobrantes=0) -> Optional[int]:

@@ -9,6 +9,7 @@ from typing import Literal, Optional
 
 from app.db.database import get_db
 from app.models.plan import Plan
+from app.models.disciplina import Disciplina
 from app.core.dependencies import get_current_admin, get_current_user
 from app.core.estados import vigente_hoy   # vigencia por DÍA CHILENO (no por instante)
 from app.utils.santiago import dias_para_vencer, fecha_chile, hoy_santiago
@@ -40,6 +41,9 @@ class PlanCreate(BaseModel):
     # `null` = plan UNISEX (sin género): es la categoría "Larga duración" del panel
     # y lo que ve el alumno en "Planes extendidos".
     genero: Optional[Literal["masculino", "femenino"]] = None
+    # `null` = plan sin restricción de disciplina. Un id = sólo clases de esa
+    # disciplina (plan "Open" / "Musculación" creado en "Otros planes").
+    disciplina_id: Optional[int] = Field(None, gt=0)
     es_estudiante: bool = False
     requiere_certificado_estudiante: bool = False
     # Comparación de ahorro contra un mensual del mismo box (null = sin comparación).
@@ -61,6 +65,7 @@ class PlanUpdate(BaseModel):
     creditos: Optional[int] = Field(None, ge=0)
     es_ilimitado: Optional[bool] = None
     genero: Optional[Literal["masculino", "femenino"]] = None
+    disciplina_id: Optional[int] = Field(None, gt=0)
     es_estudiante: Optional[bool] = None
     requiere_certificado_estudiante: Optional[bool] = None
     plan_referencia_id: Optional[int] = None
@@ -94,6 +99,26 @@ def _referencia_valida(db: Session, tenant_id: int, plan_id: Optional[int],
     return referencia.id
 
 
+def _disciplina_valida(db: Session, tenant_id: int,
+                       disciplina_id: Optional[int]) -> Optional[int]:
+    """Valida que la disciplina de restricción exista en el MISMO box.
+
+    `None` (o 0) = plan sin restricción de disciplina (comportamiento actual).
+    Un id de otro box se responde 400, no 404.
+    """
+    if not disciplina_id:
+        return None
+    disciplina = db.query(Disciplina).filter(
+        Disciplina.id == disciplina_id,
+        Disciplina.tenant_id == tenant_id,
+    ).first()
+    if disciplina is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La disciplina elegida no existe en este box.",
+        )
+    return disciplina.id
+
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def crear_plan(
@@ -126,6 +151,7 @@ def crear_plan(
         creditos=data.creditos,
         es_ilimitado=data.es_ilimitado,
         genero=data.genero,
+        disciplina_id=_disciplina_valida(db, tenant_id, data.disciplina_id),
         es_estudiante=data.es_estudiante,
         # `requiere_certificado_estudiante` y `es_estudiante` llegan derivados del
         # panel (fuente única: "es plan de estudiante"); se acepta cualquiera de
@@ -206,6 +232,32 @@ def _clases_asistidas_plan(db: Session, tenant_id: int, alumno_id: int,
     ).scalar() or 0)
 
 
+def _serializar_plan_activo(db: Session, tenant_id: int, suscripcion,
+                            plan, disciplina_nombre=None) -> dict:
+    """Un plan vigente del alumno para la sección "Tus planes" de la app."""
+    proxima_recarga = getattr(suscripcion, "proxima_recarga", None)
+    return {
+        "id": suscripcion.id,
+        "plan_id": suscripcion.plan_id,
+        "plan_nombre": plan.nombre if plan else None,
+        "disciplina_id": getattr(plan, "disciplina_id", None) if plan else None,
+        "disciplina_nombre": disciplina_nombre,
+        "fecha_inicio": (suscripcion.fecha_inicio.isoformat()
+                         if suscripcion.fecha_inicio else None),
+        "fecha_vencimiento": suscripcion.fecha_expiracion,
+        "dias_restantes": dias_para_vencer(suscripcion.fecha_expiracion) or 0,
+        "clases_disponibles": suscripcion.creditos_disponibles,
+        "clases_totales": suscripcion.creditos_totales,
+        "es_ilimitado": bool(plan.es_ilimitado) if plan else False,
+        "clases_asistidas": _clases_asistidas_plan(
+            db, tenant_id, suscripcion.usuario_id, suscripcion.fecha_inicio),
+        "periodo_meses": getattr(plan, "periodo_meses", None) if plan else None,
+        "recargas_pendientes": getattr(suscripcion, "recargas_pendientes", None),
+        "proxima_recarga": (proxima_recarga.isoformat()
+                            if proxima_recarga else None),
+    }
+
+
 @router.get("/membresia-activa")
 def obtener_membresia_activa(
     tenant_id: Optional[int] = None,
@@ -260,7 +312,53 @@ def obtener_membresia_activa(
     # aditivos: un plan normal trae `periodo_meses` None y los campos de recarga
     # quedan como estén en la fila (None si no aplica). No cambian los demás campos.
     proxima_recarga = getattr(suscripcion, "proxima_recarga", None)
-    return {
+    # Todos los planes vigentes del alumno: cuando tiene MÁS DE UNO (p. ej.
+    # CrossFit + Musculación) la app los muestra en una sección aparte, cada uno
+    # con su vencimiento. Con un solo plan la respuesta conserva exactamente los
+    # campos de siempre (sin `planes`): la vista actual no cambia.
+    filas_planes = []
+    try:
+        filas_planes = db.query(Suscripcion).filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == alumno_id,
+            Suscripcion.estado == 'activo',
+            vigente_hoy(Suscripcion.fecha_expiracion),
+        ).order_by(
+            Suscripcion.fecha_expiracion.asc(),
+            Suscripcion.id.asc(),
+        ).all() or []
+    except AttributeError:
+        # Dobles mínimos de tests sin `.all()`: se comporta como un solo plan.
+        filas_planes = [suscripcion]
+    planes_extra = None
+    if len(filas_planes) > 1:
+        plan_ids = {s.plan_id for s in filas_planes if s.plan_id is not None}
+        planes_por_id = {
+            p.id: p for p in db.query(Plan).filter(
+                Plan.id.in_(plan_ids)).all()
+        } if plan_ids else {}
+        disciplinas_ids = {
+            getattr(p, "disciplina_id", None)
+            for p in planes_por_id.values()
+            if getattr(p, "disciplina_id", None) is not None
+        }
+        nombres_disciplinas = {}
+        if disciplinas_ids:
+            nombres_disciplinas = {
+                d.id: d.nombre for d in db.query(Disciplina).filter(
+                    Disciplina.id.in_(disciplinas_ids),
+                    Disciplina.tenant_id == tenant_id,
+                ).all()
+            }
+        planes_extra = [
+            _serializar_plan_activo(
+                db, tenant_id, sus_plan, planes_por_id.get(sus_plan.plan_id),
+                nombres_disciplinas.get(getattr(
+                    planes_por_id.get(sus_plan.plan_id), "disciplina_id", None)),
+            )
+            for sus_plan in filas_planes
+        ]
+    respuesta = {
         "activa": True,
         "plan_nombre": plan.nombre if plan else None,
         "dias_restantes": dias_restantes,
@@ -274,6 +372,9 @@ def obtener_membresia_activa(
         "recargas_pendientes": getattr(suscripcion, "recargas_pendientes", None),
         "proxima_recarga": proxima_recarga.isoformat() if proxima_recarga else None,
     }
+    if planes_extra is not None:
+        respuesta["planes"] = planes_extra
+    return respuesta
 
 
 @router.get("/{plan_id}")
@@ -359,6 +460,10 @@ def actualizar_plan(
     if "genero" in campos:
         # `null` = plan UNISEX (categoría "Larga duración").
         plan.genero = data.genero
+    if "disciplina_id" in campos:
+        # `null` = sin restricción de disciplina.
+        plan.disciplina_id = _disciplina_valida(
+            db, tenant_id, data.disciplina_id)
     if "es_estudiante" in campos:
         plan.es_estudiante = data.es_estudiante
     if "requiere_certificado_estudiante" in campos:

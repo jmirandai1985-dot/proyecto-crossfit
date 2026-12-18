@@ -136,10 +136,10 @@ def _plan(plan_id, nombre, precio, periodo_meses=None):
                            periodo_meses=periodo_meses)
 
 
-def test_mrr_cuenta_un_plan_por_alumno_y_suma_por_plan():
+def test_mrr_cuenta_cada_plan_vigente_aunque_sean_del_mismo_alumno():
     filas = [
-        # El alumno 3 tiene dos planes activos: manda el primero (vence más
-        # tarde) y el segundo NO se suma otra vez.
+        # El alumno 3 tiene dos planes vigentes a la vez (p. ej. CrossFit +
+        # Musculación): cada plan cobrado suma su precio al MRR.
         (_suscripcion(3, 10), _plan(2, "Plan Full", 40000)),
         (_suscripcion(3, 11), _plan(6, "Plan Básico", 25000)),
         (_suscripcion(4, 12), _plan(2, "Plan Full", 40000)),
@@ -147,11 +147,14 @@ def test_mrr_cuenta_un_plan_por_alumno_y_suma_por_plan():
 
     mrr = svc.agrupar_mrr_por_plan(filas)
 
-    assert mrr["alumnos"] == 2
-    assert mrr["total_clp"] == 80000
+    assert mrr["alumnos"] == 3
+    assert mrr["total_clp"] == 105000
     assert mrr["planes"] == [{
         "plan_id": 2, "plan_nombre": "Plan Full", "precio_clp": 40000,
         "periodo_meses": None, "alumnos": 2, "total_clp": 80000,
+    }, {
+        "plan_id": 6, "plan_nombre": "Plan Básico", "precio_clp": 25000,
+        "periodo_meses": None, "alumnos": 1, "total_clp": 25000,
     }]
 
 

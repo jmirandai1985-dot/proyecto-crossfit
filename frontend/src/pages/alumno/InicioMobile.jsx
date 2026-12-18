@@ -206,6 +206,13 @@ const InicioMobile = ({
 
     // Plan contratado (el mockup lo muestra SOLO aquí, en la identidad).
     const plan = membresia?.activa && membresia?.plan_nombre ? membresia.plan_nombre : null;
+    // Planes vigentes de distintas disciplinas (p. ej. CrossFit + Musculación):
+    // se listan en una sección aparte, cada uno con su vencimiento.
+    const planesMembresia = Array.isArray(membresia?.planes) ? membresia.planes : [];
+    const disciplinasPlanes = new Set(planesMembresia.map(
+        (p) => (p.disciplina_id == null ? 'general' : `d-${p.disciplina_id}`)));
+    const mostrarPlanesSeparados = planesMembresia.length > 1
+        && disciplinasPlanes.size > 1;
 
     // Nivel de fuerza ("Fuerza Elite"). Se omite si no hay datos.
     const nivel = nivelFuerza?.nivel && nivelFuerza.nivel.toLowerCase() !== 'sin datos'
@@ -611,6 +618,27 @@ const InicioMobile = ({
                         </>
                     )}
                 </section>
+
+                {mostrarPlanesSeparados && (
+                    <section className="card sec" aria-label="Tus planes" data-testid="planes-separados">
+                        <div className="plan-head">
+                            <h2 className="plan-titulo">Tus planes</h2>
+                        </div>
+                        <div className="plan-grid plan-grid-2">
+                            {planesMembresia.map((p) => (
+                                <div key={p.id ?? p.plan_id} className="plan-box" style={{ textAlign: 'left' }}>
+                                    <span className="plan-box-rot">
+                                        {p.disciplina_nombre || 'Todas las disciplinas'}
+                                    </span>
+                                    <b className="plan-box-num texto">{p.plan_nombre}</b>
+                                    <span className="plan-box-unidad">
+                                        Vence el {fechaLargaCortaChile(p.fecha_vencimiento)}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    </section>
+                )}
 
                 {/* -- Mis marcas (fuerza/gimnastico). Sin calculadora de discos -- */}
                 <section className="card sec" aria-label="Mis marcas">

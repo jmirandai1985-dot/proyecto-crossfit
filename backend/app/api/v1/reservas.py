@@ -12,6 +12,7 @@ from app.core.estados import (ESTADO_CANCELADO, da_acceso_hoy, es_cancelada,
                               lista_sql, no_cancelada)
 from app.models.usuario import Usuario
 from app.models.disciplina import Disciplina
+from app.models.plan import Plan
 from app.models.clase import Clase
 from app.models.reserva import Reserva, es_reserva_duplicada
 from app.db.database import get_db
@@ -33,6 +34,11 @@ from app.services import beneficios_service
 # Devolución del crédito de una reserva cancelada: la MISMA función para la
 # cancelación manual y para la cancelación por suspensión (ver services/reservas_service.py).
 from app.services.reservas_service import reembolsar_credito_reserva, ReembolsoTransitorio
+# Restricción por disciplina del plan (migración 103): la reserva usa el plan
+# cuya disciplina coincide con la clase; los planes sin disciplina siguen como hoy.
+from app.services.plan_disciplina import (
+    filtrar_planes_para_clase, mensaje_plan_no_permite, orden_prioridad_plan,
+)
 # El estado VISIBLE de una reserva ("Mis Reservas") es el MISMO que usa el Historial del
 # alumno: una sola definición (`estado_asistencia`), para no volver a tener dos criterios.
 from app.services.historial_alumno_service import estado_asistencia
@@ -224,22 +230,80 @@ def crear_reserva(
     #      red final: si aun así llegara con 0, rowcount=0 → 400 y no se crea
     #      la reserva (ni se consume el asiento/aforo).
     #   3. El índice único de la migración 057 cierra la carrera del duplicado.
-    membresia = db.query(Suscripcion).filter(
+    # ── Restricción por disciplina (migración 103) ──────────────────────────
+    # Se consideran sólo los planes vigentes que aceptan la disciplina de la
+    # clase (los planes sin `disciplina_id` siguen aceptando todo) y, si el
+    # alumno tiene varios, se prefiere el plan específico de esa disciplina
+    # sobre el general (p. ej. Musculación antes que el plan CrossFit).
+    consulta_membresia = db.query(Suscripcion).join(
+        Plan, Plan.id == Suscripcion.plan_id
+    ).filter(
         Suscripcion.tenant_id == tenant_id,
         Suscripcion.usuario_id == reserva_data.alumno_id,
         da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion)
-    ).order_by(
+    )
+    disciplina_clase = getattr(clase, "disciplina_id", None)
+    orden_membresia = []
+    if disciplina_clase is not None:
+        orden_membresia.append(orden_prioridad_plan(disciplina_clase))
+    orden_membresia.extend([
         Suscripcion.creditos_disponibles.desc().nulls_last(),
         Suscripcion.fecha_expiracion.desc(),
         # Desempate determinista: dos planes con el mismo saldo y el mismo
         # vencimiento hacían que "cuál se cobra" dependiera del plan de la BD.
-        Suscripcion.id.desc()
-    ).with_for_update().first()
+        Suscripcion.id.desc(),
+    ])
+    membresia = filtrar_planes_para_clase(
+        consulta_membresia, disciplina_clase
+    ).order_by(*orden_membresia).with_for_update().first()
 
     if not membresia:
         db.rollback()
-        raise HTTPException(
-            status_code=400, detail="No tienes una membresía activa")
+        # ¿No tiene ningún plan vigente o tiene planes que no aceptan esta
+        # disciplina? El mensaje distingue los dos casos (tuteo).
+        activas = db.query(Suscripcion).join(
+            Plan, Plan.id == Suscripcion.plan_id
+        ).filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == reserva_data.alumno_id,
+            da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+        ).order_by(
+            Suscripcion.fecha_expiracion.desc(),
+            Suscripcion.id.desc(),
+        ).all()
+        if not activas:
+            raise HTTPException(
+                status_code=400, detail="No tienes una membresía activa")
+        _sus = activas[0]
+        plan_activo = db.query(Plan).filter(
+            Plan.id == _sus.plan_id,
+            Plan.tenant_id == tenant_id,
+        ).first()
+        permitida = None
+        if getattr(plan_activo, "disciplina_id", None) is not None:
+            disciplina = db.query(Disciplina).filter(
+                Disciplina.id == plan_activo.disciplina_id,
+                Disciplina.tenant_id == tenant_id,
+            ).first()
+            permitida = disciplina.nombre if disciplina else None
+        if len(activas) == 1 and plan_activo is not None:
+            detalle = mensaje_plan_no_permite(plan_activo, permitida)
+        elif len(activas) == 1:
+            detalle = "Tu plan actual no permite reservar esta clase."
+        elif disciplina_clase is not None:
+            disciplina_obj = db.query(Disciplina).filter(
+                Disciplina.id == disciplina_clase,
+                Disciplina.tenant_id == tenant_id,
+            ).first()
+            nombre_clase = disciplina_obj.nombre if disciplina_obj else None
+            detalle = (
+                f"Tus planes actuales no permiten reservar clases de {nombre_clase}."
+                if nombre_clase else
+                "Tus planes actuales no permiten reservar clases de esta disciplina."
+            )
+        else:
+            detalle = "Tus planes actuales no permiten reservar esta clase."
+        raise HTTPException(status_code=400, detail=detalle)
 
     # Verificar que no exista una reserva duplicada.
     # VA DESPUÉS del lock de la suscripción a propósito: el alumno tiene UNA

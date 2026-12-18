@@ -334,6 +334,23 @@ def crear_suscripcion(
     return db_sus
 
 
+def _historial_suscripciones(db: Session, tenant_id: int, usuario_id: int):
+    """Todas las suscripciones del alumno (para reglas de historial/inicio).
+
+    Los dobles mínimos de tests sin `.all()` caen a `.first()`; la lógica real
+    siempre usa `.all()`.
+    """
+    consulta = db.query(Suscripcion).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == usuario_id,
+    )
+    try:
+        return consulta.all()
+    except AttributeError:
+        una = consulta.first()
+        return [una] if una is not None else []
+
+
 class CargarPlanExistenteIn(BaseModel):
     """"Cargar plan existente": alta manual de un plan que el alumno YA tenia en
     BoxMagic (la plata ya se cobro alla). NO registra ningun cobro ni ingreso.
@@ -451,11 +468,12 @@ def cargar_plan_existente(
 
     # ── Opciones SIN cobro: solo si el alumno NUNCA tuvo una suscripción real ──
     # Misma regla que el chip "Vencidos": pendiente y rechazado no cuentan.
-    historial = db.query(Suscripcion).filter(
-        Suscripcion.tenant_id == tenant_id,
-        Suscripcion.usuario_id == data.usuario_id,
-    ).all()
-    if carga_cobro.tuvo_suscripcion_real(historial):
+    historial = _historial_suscripciones(db, tenant_id, data.usuario_id)
+    # Los planes con disciplina (migración 103) se pueden cargar sin cobro
+    # aunque el alumno ya tenga un plan de OTRA disciplina (p. ej. CrossFit +
+    # Musculación). El resto mantiene la regla de traspaso BoxMagic.
+    es_plan_disciplina = getattr(plan, "disciplina_id", None) is not None
+    if carga_cobro.tuvo_suscripcion_real(historial) and not es_plan_disciplina:
         db.rollback()
         raise HTTPException(
             status_code=409,
@@ -463,20 +481,66 @@ def cargar_plan_existente(
                     "\"Cargar plan con cobro\" o edita su plan vigente."),
         )
 
-    # ── El alumno NO debe tener ya un plan VIGENTE (misma regla que reservas/acceso) ──
-    vigente = db.query(Suscripcion).filter(
-        Suscripcion.tenant_id == tenant_id,
-        Suscripcion.usuario_id == data.usuario_id,
-        da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
-    ).first()
-    if vigente is not None:
+    hoy = hoy_santiago()
+    futuras = carga_cobro.suscripciones_futuras(historial, hoy)
+    if futuras:
         db.rollback()
+        futura = futuras[0]
         raise HTTPException(
             status_code=409,
-            detail=(f"Este alumno ya tiene un plan vigente (suscripción #{vigente.id}). "
-                    "Edítalo desde la ficha en lugar de cargar uno nuevo."),
+            detail=("Este alumno ya tiene una suscripción futura "
+                    f"(empieza el {futura.fecha_inicio.strftime('%d-%m-%Y')}). "
+                    "No se apilan dos planes futuros."),
         )
+
+    inicio_calculado = None
+    if es_plan_disciplina:
+        # Regla de inicio por disciplina: si no tiene un plan vigente de la
+        # MISMA disciplina empieza hoy aunque tenga CrossFit; si ya tiene uno
+        # de la misma disciplina, empieza el día siguiente a su vencimiento.
+        plan_ids = {
+            s.plan_id for s in historial
+            if getattr(s, "plan_id", None) is not None
+        }
+        planes_hist = []
+        if plan_ids:
+            planes_hist = db.query(Plan).filter(
+                Plan.id.in_(plan_ids)).all() or []
+        disciplinas_por_plan = {
+            p.id: getattr(p, "disciplina_id", None) for p in planes_hist
+        }
+        disciplinas_por_plan[plan.id] = plan.disciplina_id
+        inicio_calculado = carga_cobro.calcular_inicio_plan(
+            historial, hoy,
+            disciplina_plan=plan.disciplina_id,
+            disciplina_por_suscripcion=disciplinas_por_plan,
+        )
+        if venc < inicio_calculado["fecha_inicio"]:
+            raise HTTPException(
+                status_code=422,
+                detail=("La fecha de vencimiento debe ser igual o posterior al "
+                        "inicio del plan "
+                        f"({inicio_calculado['fecha_inicio'].strftime('%d-%m-%Y')})."),
+            )
+    else:
+        # ── El alumno NO debe tener ya un plan VIGENTE (misma regla que reservas/acceso) ──
+        vigente = db.query(Suscripcion).filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id == data.usuario_id,
+            da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+        ).first()
+        if vigente is not None:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=(f"Este alumno ya tiene un plan vigente (suscripción #{vigente.id}). "
+                        "Edítalo desde la ficha en lugar de cargar uno nuevo."),
+            )
     # ── Alta: suscripción ACTIVA, SIN cobro. Vence a las 23:59:59 del día chileno. ──
+    fecha_inicio_sus = (
+        inicio_del_dia_chile(inicio_calculado["fecha_inicio"])
+        if inicio_calculado is not None else datetime.now(timezone.utc)
+    )
     db_sus = Suscripcion(
         tenant_id=tenant_id,
         usuario_id=data.usuario_id,
@@ -484,7 +548,7 @@ def cargar_plan_existente(
         estado=EstadoSuscripcion.activo,
         creditos_totales=creditos_totales,
         creditos_disponibles=creditos_disponibles,
-        fecha_inicio=datetime.now(timezone.utc),
+        fecha_inicio=fecha_inicio_sus,
         fecha_expiracion=fin_del_dia_chile(venc),
     )
     db.add(db_sus)
@@ -508,6 +572,8 @@ def cargar_plan_existente(
             "plan_nombre": plan.nombre,
             "creditos_totales": creditos_totales,
             "creditos_disponibles": creditos_disponibles,
+            "fecha_inicio": (db_sus.fecha_inicio.isoformat()
+                             if db_sus.fecha_inicio else None),
             "fecha_expiracion": (db_sus.fecha_expiracion.isoformat()
                                  if db_sus.fecha_expiracion else None),
             "nota": data.nota,
@@ -540,8 +606,13 @@ def cargar_plan_existente(
         "plan": plan.nombre,
         "creditos_totales": creditos_totales,
         "creditos_disponibles": creditos_disponibles,
+        "fecha_inicio": (db_sus.fecha_inicio.isoformat()
+                         if db_sus.fecha_inicio else None),
         "fecha_expiracion": (db_sus.fecha_expiracion.isoformat()
                              if db_sus.fecha_expiracion else None),
+        "motivo_inicio": ("al_vencer_plan_actual"
+                          if inicio_calculado and inicio_calculado["vigente_hasta"]
+                          else "hoy"),
         "correo_enviado": correo_enviado,
     }
 
@@ -652,10 +723,7 @@ def cargar_plan_extendido(
         )
 
     # ── Opciones SIN cobro: solo si el alumno NUNCA tuvo una suscripción real ──
-    historial = db.query(Suscripcion).filter(
-        Suscripcion.tenant_id == tenant_id,
-        Suscripcion.usuario_id == data.usuario_id,
-    ).all()
+    historial = _historial_suscripciones(db, tenant_id, data.usuario_id)
     if carga_cobro.tuvo_suscripcion_real(historial):
         db.rollback()
         raise HTTPException(

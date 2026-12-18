@@ -169,13 +169,38 @@ def vigentes_hoy(suscripciones, hoy: date):
     return vigentes
 
 
-def calcular_inicio_plan(suscripciones, hoy: date) -> dict:
+def _disciplina_de_suscripcion(suscripcion, disciplina_por_suscripcion):
+    """Disciplina del plan de una suscripcion (`{plan_id: disciplina_id}`)."""
+    if not disciplina_por_suscripcion:
+        return None
+    return disciplina_por_suscripcion.get(_campo(suscripcion, "plan_id"))
+
+
+def calcular_inicio_plan(suscripciones, hoy: date, *,
+                         disciplina_plan=None,
+                         disciplina_por_suscripcion=None) -> dict:
     """`{fecha_inicio, vigente_hasta}`: inicio sin pisar el plan vigente.
 
-    Si hay plan vigente hoy, empieza el dia siguiente a su vencimiento (se toma
-    el vencimiento mas lejano si hay mas de uno). Si no hay plan vigente, hoy.
+    Sin restriccion de disciplina: si hay plan vigente hoy, empieza el dia
+    siguiente a su vencimiento (se toma el vencimiento mas lejano si hay mas
+    de uno); si no hay plan vigente, hoy.
+
+    Con `disciplina_plan` (migracion 103): solo encola detras de los planes
+    vigentes de ESA MISMA disciplina. Si el alumno solo tiene un plan de otra
+    disciplina (p. ej. CrossFit) y carga Musculacion, Musculacion empieza hoy,
+    no al vencer CrossFit. Si ya tiene vigente uno de la misma disciplina,
+    empieza al dia siguiente de su vencimiento.
+
+    `disciplina_por_suscripcion` es un dict `{plan_id: disciplina_id}` que
+    arma el llamador con los planes del alumno.
     """
     vigentes = vigentes_hoy(suscripciones, hoy)
+    if disciplina_plan is not None:
+        vigentes = [
+            s for s in vigentes
+            if _disciplina_de_suscripcion(s, disciplina_por_suscripcion)
+            == disciplina_plan
+        ]
     if not vigentes:
         return {"fecha_inicio": hoy, "vigente_hasta": None}
     hasta = max(_dia(_campo(s, "fecha_expiracion")) for s in vigentes)
@@ -453,7 +478,30 @@ def cargar_plan_con_cobro(
             "No se apilan dos planes futuros: edita o espera esa suscripcion.",
             409, "suscripcion_futura")
 
-    inicio = calcular_inicio_plan(suscripciones, hoy)
+    disciplina_plan = getattr(plan, "disciplina_id", None)
+    disciplina_por_suscripcion = None
+    if disciplina_plan is not None and suscripciones:
+        # La regla de inicio por disciplina necesita la disciplina del plan de
+        # cada suscripcion vigente. Se consulta solo cuando el plan nuevo esta
+        # restringido; los planes generales conservan la regla de siempre sin
+        # una query extra.
+        plan_ids = {
+            getattr(s, "plan_id", None) for s in suscripciones
+            if getattr(s, "plan_id", None) is not None
+        }
+        planes_existentes = []
+        if plan_ids:
+            planes_existentes = db.query(Plan).filter(
+                Plan.id.in_(plan_ids)).all() or []
+        disciplina_por_suscripcion = {
+            p.id: getattr(p, "disciplina_id", None)
+            for p in planes_existentes
+        }
+    inicio = calcular_inicio_plan(
+        suscripciones, hoy,
+        disciplina_plan=disciplina_plan,
+        disciplina_por_suscripcion=disciplina_por_suscripcion,
+    )
     inicio_dt = inicio_del_dia_chile(inicio["fecha_inicio"])
     datos_plan = datos_suscripcion_plan(plan, inicio_dt)
     descuento_guardado = bool(

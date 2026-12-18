@@ -179,11 +179,12 @@ def test_mrr_integra_y_excluye_planes_de_prueba():
     resultado = svc.mrr_por_plan(_Sesion(filas), 1, fecha=hoy)
 
     assert resultado["fecha"] == hoy.isoformat()
-    assert resultado["alumnos"] == 1          # el alumno 3 se cuenta UNA vez
-    assert resultado["total_clp"] == 40000
-    assert [p["plan_nombre"] for p in resultado["planes"]] == ["Plan Full"]
+    assert resultado["alumnos"] == 2          # dos planes vigentes del alumno 3
+    assert resultado["total_clp"] == 65000    # Plan Full + Plan Básico
+    assert [p["plan_nombre"] for p in resultado["planes"]] == [
+        "Plan Full", "Plan Básico"]
     assert resultado["actual"] == {
-        "total_clp": 40000, "alumnos": 1, "fecha_corte": hoy.isoformat()}
+        "total_clp": 65000, "alumnos": 2, "fecha_corte": hoy.isoformat()}
     assert "mes_anterior" not in resultado
     assert "variacion_clp" not in resultado
     assert "variacion_pct" not in resultado

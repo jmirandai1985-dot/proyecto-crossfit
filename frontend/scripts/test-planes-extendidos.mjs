@@ -120,7 +120,7 @@ ok(!/[\u{1F300}-\u{1FAFF}]/u.test(planesSrc), 'sin emojis agregados al panel');
 console.log('\n== 5. SolicitarPlan.jsx: sección automática ==');
 coincide(solicitarSrc, /planes\.filter\(esPlanLargo\)/,
     'los extendidos activos salen automáticamente');
-coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)\)/,
+coincide(solicitarSrc, /\)\.filter\(\(p\) => !esPlanLargo\(p\) && Boolean\(p\.genero\)/,
     'no se mezclan con regulares/estudiantes (y los legados unisex no se filtran)');
 coincide(solicitarSrc, /data-testid="planes-extendidos"/, 'sección propia');
 coincide(solicitarSrc, /clases por mes durante[\s\S]{0,80}?meses - pago único/,
