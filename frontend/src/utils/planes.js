@@ -111,15 +111,38 @@ export const esPlanExtendido = (plan) => esPlanExtendidoBase(plan)
 // Alias histórico: la sección "Planes extendidos" del alumno usa la misma regla.
 export const esPlanLargo = esPlanExtendido;
 
-/** Planes que pueden ser plan base de un extendido: activos, con clases y precio. */
+/**
+ * Planes que pueden ser plan base de un extendido: activos, comerciales, con
+ * precio, sin periodo propio y con clases. Los ILIMITADOS también sirven: su
+ * extendido hereda `es_ilimitado=True` y `creditos NULL` (sin recarga).
+ */
 export const planesBaseParaExtendidos = (planes) => (planes || []).filter((plan) => Boolean(plan)
     && plan.activo !== false
     && plan.es_comercial !== false
-    && !plan.es_ilimitado
-    && plan.creditos !== null && plan.creditos !== undefined
-    && Number(plan.creditos) > 0
     && (Number(plan.precio_clp) || 0) > 0
-    && !periodoMesesDelPlan(plan));
+    && !periodoMesesDelPlan(plan)
+    && (planEsIlimitado(plan)
+        || (plan.creditos !== null && plan.creditos !== undefined
+            && Number(plan.creditos) > 0)));
+
+/** Periodos (3/6/12) con un extendido ACTIVO para el plan base. */
+export const periodosExtendidosActivosDeBase = (planes, baseId) => {
+    if (baseId === null || baseId === undefined || baseId === '') return [];
+    const id = String(baseId);
+    return [...new Set((planes || [])
+        .filter((plan) => Boolean(plan)
+            && plan.activo !== false
+            && periodoMesesDelPlan(plan)
+            && String(plan.plan_referencia_id) === id)
+        .map((plan) => periodoMesesDelPlan(plan)))]
+        .sort((a, b) => a - b);
+};
+
+/** Periodos (3/6/12) que todavía se pueden crear para el plan base. */
+export const periodosExtendidosDisponibles = (planes, baseId) => {
+    const ocupados = new Set(periodosExtendidosActivosDeBase(planes, baseId));
+    return PERIODOS_EXTENDIDOS.filter((p) => !ocupados.has(p.meses));
+};
 
 /** Planes mensuales de referencia (se mantiene para compatibilidad de tests). */
 export const planesComparables = (planes) => (planes || []).filter((plan) => Boolean(plan)
@@ -181,11 +204,12 @@ export const ahorroDelPlan = (plan, referencia) => {
  */
 export const resumenPlanExtendido = ({ base, periodoMeses, precioTotal } = {}) => {
     const meses = Number(periodoMeses) || 0;
-    const clasesPorCiclo = clasesPorMesDelPlan(base);
+    const esIlimitado = planEsIlimitado(base);
+    const clasesPorCiclo = esIlimitado ? null : clasesPorMesDelPlan(base);
     const precio = Number(precioTotal) || 0;
     const precioBase = Number(base?.precio_clp) || 0;
     const duracionDias = duracionExtendidaDias(meses);
-    const recargas = recargasDelPeriodo(meses);
+    const recargas = esIlimitado ? 0 : recargasDelPeriodo(meses);
     const porMes = equivalentePorMes(precio, meses);
     const contra = precioBase > 0 && meses > 0 ? precioBase * meses : 0;
     const ahorroMonto = precio > 0 && contra > 0 ? contra - precio : 0;
@@ -199,6 +223,7 @@ export const resumenPlanExtendido = ({ base, periodoMeses, precioTotal } = {}) =
         : null;
     return {
         nombreBase: base?.nombre || '',
+        esIlimitado,
         clasesPorCiclo,
         meses,
         duracionDias,
@@ -359,10 +384,12 @@ const _periodoSelector = (plan, base, meses, precios, { esIlimitado, clasesPorMe
     const precio = _precioSelector(plan, precios);
     const totalClases = esIlimitado ? null
         : Math.max(0, Math.round(Number(clasesPorMes) || 0) * meses);
-    // El extendido hereda del base la marca de estudiante (y su grupo visual).
+    // El extendido hereda del base la disciplina, la marca de estudiante y su
+    // grupo visual (un extendido de Open Box sigue restringido a Open Box).
     const planEfectivo = plan === base ? plan : {
         ...plan,
         genero: base.genero ?? plan.genero ?? null,
+        disciplina_id: plan.disciplina_id ?? base.disciplina_id ?? null,
         requiere_certificado_estudiante:
             base.requiere_certificado_estudiante === true,
     };
@@ -391,15 +418,13 @@ const _construirTarjetaPlan = (base, extendidos, precios) => {
     const periodos = [
         _periodoSelector(base, base, 1, precios, { esIlimitado, clasesPorMes }),
     ];
-    if (!esIlimitado) {
-        const ordenados = [...(extendidos || [])].sort((a, b) =>
-            (periodoMesesDelPlan(a) || 0) - (periodoMesesDelPlan(b) || 0));
-        for (const extendido of ordenados) {
-            const meses = periodoMesesDelPlan(extendido);
-            if (!meses || meses <= 1) continue;
-            periodos.push(_periodoSelector(
-                extendido, base, meses, precios, { esIlimitado, clasesPorMes }));
-        }
+    const ordenados = [...(extendidos || [])].sort((a, b) =>
+        (periodoMesesDelPlan(a) || 0) - (periodoMesesDelPlan(b) || 0));
+    for (const extendido of ordenados) {
+        const meses = periodoMesesDelPlan(extendido);
+        if (!meses || meses <= 1) continue;
+        periodos.push(_periodoSelector(
+            extendido, base, meses, precios, { esIlimitado, clasesPorMes }));
     }
     const finalMensual = periodos[0].precioFinal;
     for (const opcion of periodos) {
@@ -420,18 +445,32 @@ const _construirTarjetaPlan = (base, extendidos, precios) => {
     };
 };
 
+// Orden de tarjetas: clases por mes ascendente y los ilimitados al final.
+const _ordenTarjetas = (tarjetas) => [...(tarjetas || [])].sort((a, b) => {
+    const peso = (t) => (t.esIlimitado ? Number.POSITIVE_INFINITY
+        : Number(t.clasesPorMes) || 0);
+    const pa = peso(a);
+    const pb = peso(b);
+    if (pa < pb) return -1;
+    if (pa > pb) return 1;
+    return 0;
+});
+
 /**
  * Agrupa los planes del selector: `{femenino: {regulares, estudiantes},
  * masculino: {...}, otros: [...]}`.
  *
- * - Un extendido activo cuelga de su base (`plan_referencia_id`) y hereda grupo
- *   y marca de estudiante. Si el base no existe, está inactivo o no es visible,
- *   el extendido NO se muestra.
- * - Un ilimitado sólo tiene el periodo "1 mes".
- * - Se preserva el orden de llegada de los planes (sin inventar otro criterio);
- *   los periodos de un extendido van por meses ascendentes (3, 6, 12).
+ * - Una tarjeta por plan base; sus chips son el 1 mes + los extendidos activos
+ *   y comerciales que cuelgan de él (`plan_referencia_id`), por meses
+ *   ascendentes (3, 6, 12). Si un periodo no existe como plan activo, no hay
+ *   chip. Un extendido hereda grupo, disciplina y marca de estudiante del base.
+ * - Un plan ILIMITADO (Full, Musculación, Open Box) también puede tener
+ *   extendidos: sus chips de 3/6/12 siguen siendo ilimitados y sin recarga.
+ * - Orden de las tarjetas dentro de cada sección: por clases por mes ascendente
+ *   (5, 8, 10, 12, 16) y los ILIMITADOS siempre al final.
  * - `precios` es el mapa `descuento.precios` de `/beneficios/mios` (por id de
- *   plan); en la ficha del admin se omite y todo queda a precio de lista.
+ *   plan); en la ficha del admin se omite y todo queda a precio de lista. Los
+ *   precios SIEMPRE salen del plan/BD: acá no hay ningún precio escrito.
  */
 export const agruparPlanesSelector = (planes = [], { precios = null } = {}) => {
     const lista = Array.isArray(planes) ? planes : [];
@@ -468,7 +507,27 @@ export const agruparPlanesSelector = (planes = [], { precios = null } = {}) => {
             resultado[grupo].estudiantes.push(tarjeta);
         } else resultado[grupo].regulares.push(tarjeta);
     }
+    resultado.femenino.regulares = _ordenTarjetas(resultado.femenino.regulares);
+    resultado.femenino.estudiantes = _ordenTarjetas(resultado.femenino.estudiantes);
+    resultado.masculino.regulares = _ordenTarjetas(resultado.masculino.regulares);
+    resultado.masculino.estudiantes = _ordenTarjetas(resultado.masculino.estudiantes);
+    resultado.otros = _ordenTarjetas(resultado.otros);
     return resultado;
+};
+
+/**
+ * Línea bajo la tarjeta cuando hay un periodo elegido:
+ *  * plan con clases:  "Recarga N clases cada 30 días. Pago único."
+ *  * ilimitado:        "Clases ilimitadas. Pago único por N meses."
+ */
+export const textoRecargaPlan = (opcion) => {
+    if (!opcion) return '';
+    const meses = Number(opcion.meses) || 1;
+    if (opcion.esIlimitado) {
+        return `Clases ilimitadas. Pago único por ${etiquetaPeriodoPlan(meses)}.`;
+    }
+    const clases = Math.max(0, Math.round(Number(opcion.clasesPorMes) || 0));
+    return `Recarga ${clases} ${clases === 1 ? 'clase' : 'clases'} cada 30 días. Pago único.`;
 };
 
 /** Recuadro izquierdo de la tarjeta: `{principal, secundario}`. */
@@ -486,7 +545,7 @@ export const textoSubtituloPlan = (plan, { disciplinas = [] } = {}) => {
             (d) => String(d?.id) === String(disciplinaId));
         return `Solo clases de ${disciplina?.nombre || `Disciplina #${disciplinaId}`}`;
     }
-    if (planEsIlimitado(plan)) return 'Todas las clases del box';
+    if (planEsIlimitado(plan)) return 'Clases ilimitadas';
     const clases = clasesPorMesDelPlan(plan);
     return `${clases} ${clases === 1 ? 'clase' : 'clases'} al mes`;
 };

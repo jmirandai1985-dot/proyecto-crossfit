@@ -14,6 +14,9 @@ import {
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
 
+// Mockup aprobado: Barlow Condensed ya cargada en index.html y naranja de marca.
+const FUENTE_TITULO_PLAN = "'Barlow Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif";
+
 const SolicitarPlan = () => {
     const { usuario_id, tenant_id } = useAuth();
 
@@ -347,45 +350,56 @@ const SolicitarPlan = () => {
                             precios={descuento?.precios || null}
                         />
 
-                        {/* Barra inferior fija dentro de la sección: "Seleccionar" ejecuta
-                            el MISMO flujo que abría el paso de pago (handleSeleccionarPlan). */}
+                        {/* Barra inferior fija dentro de la sección: "Continuar con el pago"
+                            ejecuta el MISMO flujo que abría el paso de pago (handleSeleccionarPlan). */}
                         <div
-                            className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/95 px-4 py-3 shadow-lg backdrop-blur"
+                            className="sticky bottom-0 z-10 mt-4 space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/95 px-4 py-3 shadow-lg backdrop-blur"
                             data-testid="barra-plan-elegido"
                         >
-                            <div className="min-w-0">
-                                <p className="text-[11px] font-semibold tracking-wide text-zinc-500">Plan elegido</p>
-                                {opcionElegida ? (
-                                    <p className="truncate text-sm font-semibold text-zinc-100" data-testid="plan-elegido-nombre">
-                                        {opcionElegida.basePlan?.nombre || opcionElegida.plan.nombre}, {opcionElegida.etiquetaPeriodo}
-                                    </p>
-                                ) : (
-                                    <p className="text-sm text-zinc-500">Elige un plan y periodo</p>
-                                )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                    <p className="text-[11px] font-semibold tracking-wide text-zinc-500">Plan elegido</p>
+                                    {opcionElegida ? (
+                                        <>
+                                            <p
+                                                className="truncate text-[22px] font-bold leading-tight text-[#ff8c00]"
+                                                style={{ fontFamily: FUENTE_TITULO_PLAN, fontWeight: 700, color: '#ff8c00' }}
+                                                data-testid="plan-elegido-nombre"
+                                            >
+                                                {opcionElegida.basePlan?.nombre || opcionElegida.plan.nombre}
+                                            </p>
+                                            <p className="text-xs text-zinc-400" data-testid="plan-elegido-periodo">
+                                                {opcionElegida.etiquetaPeriodo}
+                                            </p>
+                                        </>
+                                    ) : (
+                                        <p className="text-sm text-zinc-500">Elige un plan y periodo</p>
+                                    )}
+                                </div>
                                 {opcionElegida && (
-                                    <div className="text-right">
+                                    <div className="shrink-0 text-right">
                                         {opcionElegida.tieneDescuento && (
-                                            <p className="text-[11px] text-zinc-500 line-through">
+                                            <p className="text-[11px] text-zinc-500 line-through"
+                                                data-testid="plan-elegido-precio-lista">
                                                 {formatearPrecio(opcionElegida.precioLista)}
                                             </p>
                                         )}
-                                        <p className="text-base font-bold text-orange-400" data-testid="plan-elegido-precio">
+                                        <p className="text-base font-bold text-[#ff8c00]" data-testid="plan-elegido-precio">
                                             {formatearPrecio(opcionElegida.precioFinal)}
                                         </p>
                                     </div>
                                 )}
-                                <button
-                                    type="button"
-                                    disabled={!opcionElegida}
-                                    onClick={() => opcionElegida && handleSeleccionarPlan(opcionElegida.plan)}
-                                    data-testid="btn-seleccionar-plan"
-                                    className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-bold text-zinc-950 transition-colors hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-40"
-                                >
-                                    Seleccionar
-                                </button>
                             </div>
+                            <button
+                                type="button"
+                                disabled={!opcionElegida}
+                                onClick={() => opcionElegida && handleSeleccionarPlan(opcionElegida.plan)}
+                                data-testid="btn-seleccionar-plan"
+                                style={{ backgroundColor: '#ff8c00', color: '#1a0f00' }}
+                                className="h-12 w-full rounded-lg bg-[#ff8c00] px-4 text-sm font-bold text-[#1a0f00] transition-colors hover:bg-[#ff9e2e] disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                Continuar con el pago
+                            </button>
                         </div>
                     </>
                 )}

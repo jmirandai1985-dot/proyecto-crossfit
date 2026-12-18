@@ -10,8 +10,9 @@ import { readFileSync } from 'node:fs';
 import {
     ahorroDelPlan, clasesPorMesDelPlan, duracionExtendidaDias,
     equivalentePorMes, esPlanExtendido, esPlanExtendidoBase, esPlanLargo,
-    nombrePlanExtendido, periodoMesesDelPlan, planesBaseParaExtendidos,
-    recargasDelPeriodo, resumenPlanExtendido,
+    nombrePlanExtendido, periodoMesesDelPlan,
+    periodosExtendidosActivosDeBase, periodosExtendidosDisponibles,
+    planesBaseParaExtendidos, recargasDelPeriodo, resumenPlanExtendido,
 } from '../src/utils/planes.js';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -62,8 +63,32 @@ console.log('\n== 2. Base elegible y visibilidad ==');
 eq(planesBaseParaExtendidos([
     base, extendido, { ...base, id: 11, es_ilimitado: true },
     { ...base, id: 12, creditos: 0 }, { ...base, id: 13, activo: false },
-    { ...base, id: 14, precio_clp: 0 },
-]).map((p) => p.id), [10], 'sólo planes activos, con clases, precio y sin periodo');
+    { ...base, id: 14, precio_clp: 0 }, { ...base, id: 15, creditos: null },
+]).map((p) => p.id), [10, 11, 15],
+'sólo planes activos, comerciales, con precio, con clases o ILIMITADOS y sin periodo');
+const fullBase = {
+    ...base, id: 16, nombre: 'King Kong Full', es_ilimitado: true,
+    creditos: 0, precio_clp: 64000,
+};
+ok(planesBaseParaExtendidos([fullBase]).some((p) => p.id === 16),
+    'un base ilimitado (Full) puede tener extendidos 3/6/12');
+const extendidoDeBase = {
+    ...extendido, plan_referencia_id: 10, periodo_meses: 3, activo: true,
+};
+const extendidoAnual = {
+    ...extendido, id: 22, plan_referencia_id: 10, periodo_meses: 12, activo: true,
+};
+const extendidoInactivo = {
+    ...extendido, id: 23, plan_referencia_id: 10, periodo_meses: 6, activo: false,
+};
+eq(periodosExtendidosActivosDeBase(
+    [base, extendidoDeBase, extendidoAnual, extendidoInactivo], 10), [3, 12],
+'periodos ya ocupados: sólo los activos del mismo base');
+eq(periodosExtendidosDisponibles(
+    [base, extendidoDeBase, extendidoAnual], 10).map((p) => p.meses), [6],
+'periodos disponibles: los que todavía no existen');
+eq(periodosExtendidosDisponibles([base], 10).map((p) => p.meses), [3, 6, 12],
+'sin extendidos: los tres periodos están disponibles');
 ok(esPlanExtendido(extendido), 'extendido activo -> visible para el alumno');
 ok(!esPlanExtendido({ ...extendido, activo: false }), 'desactivado -> invisible');
 ok(esPlanExtendidoBase({ ...extendido, activo: false }),
@@ -89,11 +114,21 @@ eq(ahorroDelPlan({ ...extendido, precio_clp: 180000 }, base), null,
     'ahorro 0 -> null');
 eq(ahorroDelPlan({ ...extendido, precio_clp: 190000 }, base), null,
     'sobreprecio -> null');
+const resumenFull = resumenPlanExtendido({
+    base: fullBase, periodoMeses: 6, precioTotal: '340000',
+});
+eq(resumenFull.esIlimitado, true, 'resumen de base ilimitado: marca ilimitado');
+eq(resumenFull.clasesPorCiclo, null, 'resumen ilimitado: sin clases por ciclo');
+eq(resumenFull.recargas, 0, 'resumen ilimitado: 0 recargas');
+eq(resumenFull.duracionDias, 180, 'resumen ilimitado: 180 días');
+eq(resumenFull.porMes, 56667, 'resumen ilimitado: equivalente mensual');
+eq(resumenFull.ahorro.ahorro, 64000 * 6 - 340000,
+    'resumen ilimitado: ahorro contra 6 meses sueltos');
 
 console.log('\n== 4. Planes.jsx: formulario nuevo y lista ==');
 coincide(planesSrc, /Crear planes extendidos/, 'botón "Crear planes extendidos"');
 coincide(planesSrc, /data-testid="ext-plan-base"/, 'selector Plan base');
-coincide(planesSrc, /planesBase\.map\(\(b\) =>[\s\S]{0,200}?clases por mes/,
+coincide(planesSrc, /planesBase\.map\(\(b\) =>[\s\S]{0,400}?clases por mes/,
     'opción del plan base muestra "Nombre - N clases por mes"');
 coincide(planesSrc, /PERIODOS_EXTENDIDOS\.map/, 'selector de Periodo 3/6/12');
 coincide(planesSrc, /Precio total del periodo \(CLP\)/, 'campo precio total');
@@ -108,6 +143,14 @@ coincide(planesSrc, /useActivarPlanExtendido/, 'usa la mutación de activar/desa
 coincide(planesSrc, /Editar precio/, 'lista: acción "Editar precio"');
 coincide(planesSrc, /Desactivar/, 'lista: acción "Desactivar"');
 coincide(planesSrc, /'Activar'/, 'lista: acción "Activar"');
+coincide(planesSrc, /periodosOcupados = periodosExtendidosActivosDeBase/,
+    'admin: no permite dos extendidos del mismo base y periodo');
+coincide(planesSrc, /ext-periodo-duplicado/, 'admin: aviso de periodo duplicado');
+coincide(planesSrc, /disabled=\{ocupado\}/, 'admin: periodos ya existentes deshabilitados');
+coincide(planesSrc, /Clases ilimitadas \(sin recarga\)/,
+    'admin: resumen de un extendido ilimitado sin recarga');
+coincide(planesSrc, /planEsIlimitado\(b\)[\s\S]{0,80}?'ilimitado'/,
+    'admin: plan base ilimitado se ofrece en el selector');
 coincide(planesSrc, /max-h-\[90vh\] overflow-y-auto/, 'modal scrolleable en teléfono');
 coincide(planesSrc, /flex-col[\s\S]{0,120}sm:flex-row/, 'filas apiladas en móvil');
 ok(!/TARJETA_LARGA/.test(planesSrc), 'sin la tarjeta vieja "Larga duración"');

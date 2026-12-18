@@ -106,7 +106,15 @@ console.log('\n== 2. FichaAlumnoTabs.jsx: opción aparte y campos ==');
 coincide(fichaSrc, /modo-cargar-extendido/, 'selector de modo con "Cargar plan extendido"');
 coincide(fichaSrc, /Cargar plan extendido/, 'texto de la opción aparte');
 coincide(fichaSrc, /data-testid="cargar-extendido-plan-base"/, 'selector de plan base');
-coincide(fichaSrc, /planesBaseParaExtendidos\(planes\)/, 'plan base: solo activos con clases (no ilimitados)');
+coincide(fichaSrc, /planesBaseParaExtendidos\(planes\)/,
+    'plan base: activos, comerciales, con precio, con clases o ilimitados');
+coincide(fichaSrc, /planEsIlimitado\(baseElegida\)/,
+    'Cargar plan extendido acepta un plan base ILIMITADO');
+coincide(fichaSrc, /baseEsIlimitada/, 'marca la base elegida como ilimitada');
+coincide(fichaSrc, /esFull = \(esEspecial && seleccionEspecialFull\(planBaseId\)\)[\s\S]{0,120}?baseEsIlimitada/,
+    'un base ilimitado se trata como Full (sin recargas)');
+coincide(fichaSrc, /'clases ilimitadas'/, 'opción del base ilimitado dice "clases ilimitadas"');
+coincide(fichaSrc, /sinRecargas: esFull/, 'preview de un base ilimitado sin recargas');
 coincide(fichaSrc, /data-testid="cargar-extendido-periodo"/, 'selector de periodo');
 coincide(fichaSrc, /PERIODOS_EXTENDIDOS\.map/, 'periodos trimestral/semestral/anual');
 coincide(fichaSrc, /data-testid="cargar-extendido-fecha"/, 'fecha de término obligatoria');

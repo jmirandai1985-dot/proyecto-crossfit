@@ -3,9 +3,15 @@
 Un plan extendido es un `Plan` con `periodo_meses` en {3, 6, 12}:
   * `plan_referencia_id` = plan base de la grilla (de ahí salen las clases/mes),
   * `duracion_dias` = periodo_meses * 30,
-  * `creditos` = clases POR CICLO (las clases por mes del plan base),
+  * `creditos` = clases POR CICLO (las clases por mes del plan base) o `NULL`
+    cuando el base es ILIMITADO (el extendido hereda `es_ilimitado=True`),
   * `precio_clp` = precio TOTAL del periodo (lo fija el admin),
-  * `genero = NULL` (unisex), `es_ilimitado = False`.
+  * `genero = NULL` (unisex), `disciplina_id` y marca de estudiante heredados
+    del plan base.
+
+Un extendido ILIMITADO no tiene recargas: su suscripción nace con
+`creditos_totales`/`creditos_disponibles` NULL, `proxima_recarga` NULL y
+`recargas_pendientes` NULL, y el cron lo ignora.
 
 La recarga automática reinicia `creditos_disponibles` al cupo del ciclo nuevo
 (`creditos_totales` de la suscripción) cada 30 días, descuenta del cupo las
@@ -45,8 +51,21 @@ class ErrorPlanExtendido(Exception):
         self.motivo = motivo
 
 
+def base_es_ilimitada(base) -> bool:
+    """¿El plan base es ILIMITADO? `es_ilimitado=True` o `creditos NULL`."""
+    if base is None:
+        return False
+    return (bool(getattr(base, "es_ilimitado", False))
+            or getattr(base, "creditos", None) is None)
+
+
 def validar_base_para_extendido(base) -> None:
-    """El plan base debe estar ACTIVO, ser comercial, tener precio y clases."""
+    """El plan base debe estar ACTIVO, ser comercial, tener precio y clases.
+
+    Un plan base ILIMITADO (Full, Musculación ilimitada, Open Box ilimitado) es
+    válido: su extendido hereda `es_ilimitado=True` y `creditos=NULL`. Los
+    planes con cupo deben tener clases por mes (> 0).
+    """
     if base is None:
         raise ErrorPlanExtendido("El plan base no existe en este box.", 404,
                                  "base_no_encontrada")
@@ -57,16 +76,14 @@ def validar_base_para_extendido(base) -> None:
     if not getattr(base, "activo", False):
         raise ErrorPlanExtendido(
             "El plan base debe estar activo.", 400, "base_inactiva")
-    if getattr(base, "es_ilimitado", False) or getattr(base, "creditos", None) is None:
-        raise ErrorPlanExtendido(
-            "El plan base debe tener clases (no puede ser ilimitado).", 400,
-            "base_ilimitada")
     if getattr(base, "es_comercial", True) is False:
         raise ErrorPlanExtendido(
             "El plan base no es un plan comercial.", 400, "base_no_comercial")
     if int(getattr(base, "precio_clp", 0) or 0) <= 0:
         raise ErrorPlanExtendido(
             "El plan base debe tener un precio de venta.", 400, "base_sin_precio")
+    if base_es_ilimitada(base):
+        return
     if clases_por_mes_de_plan(base) <= 0:
         raise ErrorPlanExtendido(
             "El plan base debe tener clases por mes.", 400, "base_sin_clases")
@@ -74,15 +91,22 @@ def validar_base_para_extendido(base) -> None:
 
 def _aplicar_datos_extendido(plan: Plan, base: Plan, periodo_meses: int,
                              precio_clp: int) -> None:
-    """Copia al plan extendido los datos derivados de su plan base."""
+    """Copia al plan extendido los datos derivados de su plan base.
+
+    Un base ilimitado produce un extendido ilimitado (`es_ilimitado=True`,
+    `creditos=NULL`, sin recarga). En ambos casos se hereda la disciplina
+    (reserva restringida, p. ej. Open Box) y la marca de estudiante.
+    """
+    ilimitado = base_es_ilimitada(base)
     plan.nombre = nombre_plan_extendido(base.nombre, periodo_meses)
     plan.tenant_id = base.tenant_id
     plan.plan_referencia_id = base.id
     plan.periodo_meses = periodo_meses
     plan.duracion_dias = periodo_meses * DIAS_CICLO
-    plan.creditos = clases_por_mes_de_plan(base)
-    plan.es_ilimitado = False
+    plan.creditos = None if ilimitado else clases_por_mes_de_plan(base)
+    plan.es_ilimitado = ilimitado
     plan.genero = None
+    plan.disciplina_id = getattr(base, "disciplina_id", None)
     plan.es_comercial = True
     plan.es_estudiante = bool(getattr(base, "es_estudiante", False))
     plan.requiere_certificado_estudiante = bool(
@@ -440,8 +464,10 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
 
     Corre una vez al día (Cron Job). Idempotente: al avanzar `proxima_recarga` y
     descontar `recargas_pendientes`, una segunda corrida el mismo día no vuelve a
-    recargar. Cada suscripción se procesa en su propia transacción con
-    `FOR UPDATE SKIP LOCKED`: un error en una NO frena las demás (se hace
+    recargar. Las suscripciones ILIMITADAS (extendido ilimitado, p. ej. Full)
+    tienen `creditos_totales`, `proxima_recarga` y `recargas_pendientes` NULL:
+    se ignoran sin error. Cada suscripción se procesa en su propia transacción
+    con `FOR UPDATE SKIP LOCKED`: un error en una NO frena las demás (se hace
     rollback sólo de esa fila y se registra el error).
 
     Escribe una fila de auditoría por recarga (`accion='UPDATE'`,
@@ -460,6 +486,8 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
         fila[0]
         for fila in db.query(Suscripcion.id).filter(
             Suscripcion.estado == "activo",
+            # Los ilimitados (creditos_totales NULL) no tienen ciclos que recargar.
+            Suscripcion.creditos_totales.isnot(None),
             Suscripcion.proxima_recarga.isnot(None),
             Suscripcion.proxima_recarga <= ahora,
             Suscripcion.recargas_pendientes.isnot(None),
@@ -484,6 +512,7 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
 
             estado = getattr(sub.estado, "value", sub.estado)
             if (estado != "activo"
+                    or sub.creditos_totales is None
                     or sub.proxima_recarga is None
                     or sub.proxima_recarga > ahora
                     or sub.recargas_pendientes is None

@@ -8,8 +8,10 @@ import { fmtFechaChile } from '../../utils/fecha';
 import {
     PERIODOS_EXTENDIDOS, ahorroDelPlan, clasesPorMesDelPlan,
     creditosDesdeClasesPorMes, esPlanEspecialMigracion, esPlanExtendidoBase,
-    mesesDelPlan, planesBaseParaExtendidos, resumenPlanExtendido,
+    mesesDelPlan, periodosExtendidosActivosDeBase,
+    periodosExtendidosDisponibles, planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
+import { planEsIlimitado } from '../../utils/alumnos';
 import {
     useActivarPlanExtendido, useCrearPlanExtendido, useDisciplinas,
     useEditarPrecioPlanExtendido, useEliminarPlan, useGuardarMatriculaConfig,
@@ -273,9 +275,12 @@ const Planes = () => {
         (p) => esPlanExtendidoBase(p) || esPlanEspecialMigracion(p));
 
     const openNewExtendido = () => {
+        const primerBase = planesBase[0] || null;
+        const disponibles = primerBase
+            ? periodosExtendidosDisponibles(planes, primerBase.id) : [];
         setFormExtendido({
-            plan_base_id: planesBase[0] ? String(planesBase[0].id) : '',
-            periodo_meses: 3,
+            plan_base_id: primerBase ? String(primerBase.id) : '',
+            periodo_meses: disponibles[0]?.meses || 3,
             precio_clp: '',
         });
         setShowFormExtendido(true);
@@ -283,17 +288,34 @@ const Planes = () => {
 
     const baseSeleccionada = planes.find(
         (p) => p.id === Number(formExtendido.plan_base_id)) || null;
+    const periodosOcupados = periodosExtendidosActivosDeBase(
+        planes, baseSeleccionada?.id);
+    const periodoExtendidoOcupado = Boolean(baseSeleccionada)
+        && periodosOcupados.includes(Number(formExtendido.periodo_meses));
     const resumenExtendido = resumenPlanExtendido({
         base: baseSeleccionada,
         periodoMeses: formExtendido.periodo_meses,
         precioTotal: formExtendido.precio_clp,
     });
 
+    const cambiarBaseExtendido = (valor) => {
+        const disponibles = periodosExtendidosDisponibles(planes, valor);
+        const actual = Number(formExtendido.periodo_meses);
+        const siguiente = disponibles.some((p) => p.meses === actual)
+            ? actual
+            : (disponibles[0]?.meses || 3);
+        setFormExtendido({ ...formExtendido, plan_base_id: valor, periodo_meses: siguiente });
+    };
+
     const handleSubmitExtendido = async (e) => {
         e.preventDefault();
         const precio = aEntero(formExtendido.precio_clp, 0);
         if (!formExtendido.plan_base_id) {
             alert('Elige un plan base.');
+            return;
+        }
+        if (periodoExtendidoOcupado) {
+            alert('Ya existe un plan extendido activo para ese plan base y periodo.');
             return;
         }
         if (precio <= 0) {
@@ -734,7 +756,7 @@ const Planes = () => {
                                                             <div className="text-sm text-zinc-400">
                                                                 {especial
                                                                     ? `Sin precio · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} clases por ciclo`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`
-                                                                    : `${fmtCLP(p.precio_clp)} · ${clasesPorMesDelPlan(p)} clases por mes · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`}
+                                                                    : `${fmtCLP(p.precio_clp)} · ${planEsIlimitado(p) ? 'ilimitado' : `${clasesPorMesDelPlan(p)} clases por mes`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`}
                                                             </div>
                                                             <div className="text-xs text-zinc-500">
                                                                 {especial
@@ -886,14 +908,16 @@ const Planes = () => {
                                         id="ext-plan-base"
                                         data-testid="ext-plan-base"
                                         value={formExtendido.plan_base_id}
-                                        onChange={(e) => setFormExtendido({ ...formExtendido, plan_base_id: e.target.value })}
+                                        onChange={(e) => cambiarBaseExtendido(e.target.value)}
                                         required
                                         className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
                                     >
                                         {planesBase.length === 0 && <option value="">No hay planes base disponibles</option>}
                                         {planesBase.map((b) => (
                                             <option key={b.id} value={b.id}>
-                                                {`${b.nombre} - ${clasesPorMesDelPlan(b)} clases por mes`}
+                                                {`${b.nombre} - ${planEsIlimitado(b)
+                                                    ? 'ilimitado'
+                                                    : `${clasesPorMesDelPlan(b)} clases por mes`}`}
                                             </option>
                                         ))}
                                     </select>
@@ -907,10 +931,21 @@ const Planes = () => {
                                         onChange={(e) => setFormExtendido({ ...formExtendido, periodo_meses: Number(e.target.value) })}
                                         className="w-full border border-zinc-700 bg-zinc-950 text-zinc-100 rounded px-3 py-2"
                                     >
-                                        {PERIODOS_EXTENDIDOS.map((p) => (
-                                            <option key={p.meses} value={p.meses}>{p.etiqueta}</option>
-                                        ))}
+                                        {PERIODOS_EXTENDIDOS.map((p) => {
+                                            const ocupado = periodosOcupados.includes(p.meses);
+                                            return (
+                                                <option key={p.meses} value={p.meses} disabled={ocupado}>
+                                                    {ocupado ? `${p.etiqueta} (ya existe)` : p.etiqueta}
+                                                </option>
+                                            );
+                                        })}
                                     </select>
+                                    {periodoExtendidoOcupado && (
+                                        <p className="mt-1 text-xs text-amber-300"
+                                            data-testid="ext-periodo-duplicado">
+                                            Ya existe un plan extendido activo para ese plan base y periodo.
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label htmlFor="ext-precio" className="block text-sm font-medium text-zinc-300 mb-1">Precio total del periodo (CLP)</label>
@@ -929,7 +964,11 @@ const Planes = () => {
                                 </div>
                                 <div data-testid="resumen-plan-extendido"
                                     className="rounded-lg border border-zinc-700 bg-zinc-800/50 p-3 text-sm text-zinc-300 space-y-1">
-                                    <p>Se recargan <strong className="text-zinc-100">{resumenExtendido.clasesPorCiclo}</strong> clases cada 30 días</p>
+                                    {resumenExtendido.esIlimitado ? (
+                                        <p>Clases ilimitadas (sin recarga)</p>
+                                    ) : (
+                                        <p>Se recargan <strong className="text-zinc-100">{resumenExtendido.clasesPorCiclo}</strong> clases cada 30 días</p>
+                                    )}
                                     <p>Cantidad de recargas: <strong className="text-zinc-100">{resumenExtendido.recargas}</strong></p>
                                     <p>Duración: <strong className="text-zinc-100">{resumenExtendido.duracionDias} días</strong></p>
                                     <p>Equivale por mes: <strong className="text-zinc-100">{resumenExtendido.porMes ? fmtCLP(resumenExtendido.porMes) : '—'}</strong></p>
@@ -943,7 +982,7 @@ const Planes = () => {
                                     <button type="button" onClick={() => setShowFormExtendido(false)}
                                         className="px-4 py-2 text-zinc-400 hover:bg-zinc-800 rounded">Cancelar</button>
                                     <button type="submit" data-testid="crear-plan-extendido-submit"
-                                        disabled={crearExtendido.isPending || planesBase.length === 0}
+                                        disabled={crearExtendido.isPending || planesBase.length === 0 || periodoExtendidoOcupado}
                                         className="px-4 py-2 bg-orange-500 text-white rounded hover:bg-orange-600 disabled:opacity-50 font-medium">
                                         {crearExtendido.isPending ? 'Creando...' : 'Crear plan'}
                                     </button>

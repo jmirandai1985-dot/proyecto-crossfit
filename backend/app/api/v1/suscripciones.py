@@ -541,6 +541,10 @@ def cargar_plan_existente(
         inicio_del_dia_chile(inicio_calculado["fecha_inicio"])
         if inicio_calculado is not None else datetime.now(timezone.utc)
     )
+    # Plan extendido (p. ej. si se invoca el endpoint con uno): la recarga sale
+    # de la MISMA regla compartida. Un extendido ilimitado queda sin recarga.
+    es_extendido = getattr(plan, "periodo_meses", None) is not None
+    datos_plan = datos_suscripcion_plan(plan, fecha_inicio_sus) if es_extendido else None
     db_sus = Suscripcion(
         tenant_id=tenant_id,
         usuario_id=data.usuario_id,
@@ -550,6 +554,8 @@ def cargar_plan_existente(
         creditos_disponibles=creditos_disponibles,
         fecha_inicio=fecha_inicio_sus,
         fecha_expiracion=fin_del_dia_chile(venc),
+        proxima_recarga=(datos_plan["proxima_recarga"] if es_extendido else None),
+        recargas_pendientes=(datos_plan["recargas_pendientes"] if es_extendido else None),
     )
     db.add(db_sus)
     db.flush()
@@ -697,8 +703,13 @@ def cargar_plan_extendido(
             raise HTTPException(status_code=error.status_code, detail=error.detail)
 
     # ── Ciclos: límites hacia atrás desde la fecha de término ──
-    # Full (especial ilimitado): mismas fechas, pero SIN recargas programadas.
-    sin_recargas = bool(es_especial and data.es_ilimitado)
+    # Full (especial ilimitado) o un plan base ILIMITADO (Full, Musculación/Open
+    # Box ilimitados): mismas fechas, pero SIN recargas programadas.
+    especial_ilimitado = bool(es_especial and data.es_ilimitado)
+    base_ilimitada = bool(base is not None and (
+        getattr(base, "es_ilimitado", False)
+        or getattr(base, "creditos", None) is None))
+    sin_recargas = especial_ilimitado or base_ilimitada
     try:
         calculo = calcular_carga_manual_extendida(
             data.periodo_meses, fecha_termino, hoy_santiago(),
@@ -757,7 +768,9 @@ def cargar_plan_extendido(
                 plan_base_id=data.plan_base_id,
                 clases_por_ciclo=(data.clases_por_ciclo if es_especial else None),
                 periodo_meses=periodo,
-                es_ilimitado=sin_recargas,
+                # Sólo el especial Full viaja como es_ilimitado; el base
+                # ilimitado se hereda dentro del servicio (no es un especial).
+                es_ilimitado=especial_ilimitado,
             )
         )
         # Créditos del ciclo: en Full (ilimitado) son NULL; en el resto, N.
@@ -820,6 +833,7 @@ def cargar_plan_extendido(
             # Se indica siempre si fue un plan especial de migración (sin base).
             "es_especial": bool(es_especial),
             "es_especial_ilimitado": bool(es_especial and data.es_ilimitado),
+            "es_ilimitado": bool(plan_ext.es_ilimitado),
             "especial_clases_por_ciclo": (
                 None if (not es_especial or data.es_ilimitado)
                 else plan_ext.creditos),

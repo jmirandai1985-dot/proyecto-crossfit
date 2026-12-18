@@ -389,24 +389,42 @@ def test_ultimo_ciclo_carga_sin_proxima_recarga(db, cliente, escenario):
     assert fecha_chile(sub.fecha_expiracion) == hoy
 
 
-# 7) Plan base ilimitado o inactivo: rechazado por validar_base_para_extendido
-def test_rechaza_plan_base_ilimitado_e_inactivo_sin_crear_plan(
+# 7) Plan base ilimitado: se acepta (extendido ilimitado, sin recargas).
+#    Plan base inactivo: sigue rechazado por validar_base_para_extendido.
+def test_acepta_base_ilimitada_sin_recargas_y_rechaza_inactiva(
         db, cliente, escenario):
     tid = escenario["tenant_id"]
     ilimitado = _crear_base(db, tid, nombre="Ilimitado", creditos=0,
                             ilimitado=True)
     inactivo = _crear_base(db, tid, nombre="Inactivo", activo=False)
 
-    for base, texto in ((ilimitado, "ilimitado"), (inactivo, "activo")):
-        r = _post(cliente, escenario, plan_base_id=base.id)
-        assert r.status_code == 400, r.text
-        assert texto in r.json()["detail"].lower()
-        assert _plan_ext(db, escenario, base=base) is None
+    r = _post(cliente, escenario, plan_base_id=ilimitado.id)
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["es_ilimitado"] is True
+    assert data["creditos_totales"] is None
+    assert data["creditos_disponibles"] is None
+    assert data["proxima_recarga"] is None
+    assert data["recargas_pendientes"] is None
+    assert data["periodo_meses"] == 3
 
     db.rollback()
     db.expire_all()
-    assert db.query(Suscripcion).filter(
-        Suscripcion.usuario_id == escenario["alumno"].id).count() == 0
+    ext = db.query(Plan).filter(Plan.id == data["plan_id"]).one()
+    assert ext.es_ilimitado is True
+    assert ext.creditos is None
+    assert ext.plan_referencia_id == ilimitado.id
+    assert ext.duracion_dias == 90
+    sub = db.query(Suscripcion).filter(Suscripcion.id == data["id"]).one()
+    assert sub.creditos_totales is None
+    assert sub.proxima_recarga is None
+    assert sub.recargas_pendientes is None
+
+    # El inactivo sigue rechazado y no crea nada.
+    r2 = _post(cliente, escenario, plan_base_id=inactivo.id)
+    assert r2.status_code == 400, r2.text
+    assert "activo" in r2.json()["detail"].lower()
+    assert _plan_ext(db, escenario, base=inactivo) is None
 
 
 # 8) Alumno de otro tenant: 404 (sin revelar ni crear nada)

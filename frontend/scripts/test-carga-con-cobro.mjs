@@ -47,9 +47,14 @@ const planes = [
     { id: 3, nombre: 'Pase de regreso', precio_clp: 20000, es_comercial: false, activo: true },
     { id: 4, nombre: 'Prueba', precio_clp: 1500, es_comercial: true, activo: true },
     { id: 5, nombre: 'Gratis', precio_clp: 0, es_comercial: true, activo: true },
+    {
+        id: 6, nombre: 'Plan Full semestral', precio_clp: 300000, es_comercial: true,
+        activo: true, es_ilimitado: true, creditos: null, periodo_meses: 6,
+        plan_referencia_id: 1,
+    },
 ];
-eq(planesParaCargaConCobro(planes).map((p) => p.id), [1, 2],
-    'incluye comerciales (tambien ocultos) y excluye no comerciales, Prueba y gratis');
+eq(planesParaCargaConCobro(planes).map((p) => p.id), [1, 2, 6],
+    'incluye comerciales (tambien ocultos y extendidos ilimitados) y excluye no comerciales, Prueba y gratis');
 ok(tuvoSuscripcionReal([{ estado: 'pendiente' }, { estado: 'rechazado' }]) === false,
     'pendiente/rechazado no cuentan como plan real');
 ok(tuvoSuscripcionReal([{ estado: 'vencido' }]) === true,
@@ -141,6 +146,8 @@ eq(calcularInicioPlan({
 }, 'misma disciplina sí se encola al día siguiente');
 coincide(fichaSrc, /<SelectorPlanes/, 'selector Cargar plan y Con cobro usan el selector de tarjetas');
 coincide(fichaSrc, /contexto="admin"/, 'el selector de la ficha usa el contexto admin');
+coincide(fichaSrc, /planes=\{planesCobrables\}/,
+    'Con cobro lista tambien los extendidos ilimitados (mismo agrupador)');
 const planesSrc = leer('../src/pages/admin/Planes.jsx');
 coincide(planesSrc, /seccion-otros-planes/, 'Planes.jsx tiene la sección Otros planes');
 coincide(planesSrc, /data-testid="plan-disciplina"/, 'Otros planes permite elegir disciplina');

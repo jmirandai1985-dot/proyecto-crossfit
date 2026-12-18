@@ -250,6 +250,46 @@ def test_suscripcion_de_plan_normal_no_se_afecta(db, escenario):
     assert _auditorias_recarga(db, normal.id) == []
 
 
+def test_extendido_ilimitado_se_ignora_sin_error(db, escenario):
+    """Un extendido ilimitado (Full) no tiene créditos ni recargas: el cron lo ignora."""
+    tid = escenario["tenant_id"]
+    suf = escenario["sufijo"]
+    base_full = Plan(
+        tenant_id=tid, nombre=f"Full {suf}", creditos=0, es_ilimitado=True,
+        precio_clp=45000, duracion_dias=30, activo=True, es_comercial=True,
+        genero="femenino",
+    )
+    db.add(base_full)
+    db.commit()
+    db.refresh(base_full)
+    ext_full = svc.crear_plan_extendido(
+        db, tid, plan_base_id=base_full.id, periodo_meses=6, precio_clp=240000)
+    assert ext_full.es_ilimitado is True
+    assert ext_full.creditos is None
+    assert ext_full.duracion_dias == 180
+
+    alumno = _alumno(db, escenario, "Alumno Full")
+    ilimitado = Suscripcion(
+        tenant_id=tid, usuario_id=alumno.id, plan_id=ext_full.id,
+        estado="activo", creditos_totales=None, creditos_disponibles=None,
+        fecha_inicio=INICIO, fecha_expiracion=fin_de_plan_chile(INICIO, 180),
+        proxima_recarga=None, recargas_pendientes=None,
+    )
+    db.add(ilimitado)
+    db.commit()
+    db.refresh(ilimitado)
+
+    res = svc.recargar_planes_extendidos(db, ahora=AHORA1)
+    assert res["errores"] == 0
+    assert all(x["suscripcion_id"] != ilimitado.id for x in res["recargas"])
+    fila = _fila(db, ilimitado.id)
+    assert fila.creditos_totales is None
+    assert fila.creditos_disponibles is None
+    assert fila.proxima_recarga is None
+    assert fila.recargas_pendientes is None
+    assert _auditorias_recarga(db, ilimitado.id) == []
+
+
 def _clase_en(db, escenario, disciplina, horario, fecha):
     clase = Clase(
         tenant_id=escenario["tenant_id"], horario_base_id=horario.id,

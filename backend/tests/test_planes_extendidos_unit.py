@@ -87,6 +87,41 @@ def test_datos_suscripcion_plan_normal_no_se_toca():
     assert datos["recargas_pendientes"] is None
 
 
+def _plan_ext_ilimitado(periodo=6):
+    return SimpleNamespace(
+        periodo_meses=periodo, creditos=None, es_ilimitado=True,
+        duracion_dias=periodo * 30, activo=True, es_comercial=True,
+        precio_clp=360000, nombre="Full",
+    )
+
+
+def test_datos_suscripcion_plan_extendido_ilimitado_sin_recarga():
+    """Extendido ilimitado: créditos NULL, expira a periodo*30 días, sin recarga."""
+    inicio = datetime(2026, 1, 15, 18, 0, tzinfo=SANTIAGO)
+    datos = datos_suscripcion_plan(_plan_ext_ilimitado(3), inicio)
+    assert datos["creditos_totales"] is None
+    assert datos["creditos_disponibles"] is None
+    assert datos["proxima_recarga"] is None
+    assert datos["recargas_pendientes"] is None
+    expira = datos["fecha_expiracion"]
+    assert fecha_chile(expira) == date(2026, 4, 15)
+    assert expira.utcoffset() == timedelta(hours=-4)
+
+    anual = datos_suscripcion_plan(_plan_ext_ilimitado(12), inicio)
+    assert anual["creditos_totales"] is None
+    assert fecha_chile(anual["fecha_expiracion"]) == date(2026, 1, 15) + timedelta(days=360)
+    assert anual["proxima_recarga"] is None
+    assert anual["recargas_pendientes"] is None
+
+    # Un "ilimitado" marcado solo por creditos NULL también cuenta como tal.
+    por_creditos_null = SimpleNamespace(
+        periodo_meses=3, creditos=None, es_ilimitado=False, duracion_dias=90)
+    datos2 = datos_suscripcion_plan(por_creditos_null, inicio)
+    assert datos2["creditos_totales"] is None
+    assert datos2["proxima_recarga"] is None
+    assert datos2["recargas_pendientes"] is None
+
+
 def test_clases_por_mes_y_nombre_generado():
     assert clases_por_mes_de_plan(SimpleNamespace(periodo_meses=None, creditos=12,
                                                   duracion_dias=30, es_ilimitado=False)) == 12
@@ -205,14 +240,12 @@ def _base_plan(**over):
     return Plan(**datos)
 
 
-def test_validar_base_rechaza_ilimitada_inactiva_sin_clases_y_extendida():
+def test_validar_base_rechaza_inactiva_sin_clases_y_extendida():
     base = _base_plan()
     svc.validar_base_para_extendido(base)
 
     casos = [
         (None, 404, "base_no_encontrada"),
-        (_base_plan(es_ilimitado=True), 400, "base_ilimitada"),
-        (_base_plan(creditos=None), 400, "base_ilimitada"),
         (_base_plan(creditos=0), 400, "base_sin_clases"),
         (_base_plan(activo=False), 400, "base_inactiva"),
         (_base_plan(es_comercial=False), 400, "base_no_comercial"),
@@ -224,6 +257,13 @@ def test_validar_base_rechaza_ilimitada_inactiva_sin_clases_y_extendida():
             svc.validar_base_para_extendido(plan)
         assert err.value.status_code == status
         assert err.value.motivo == motivo
+
+
+def test_validar_base_permite_ilimitada_con_es_ilimitado_o_creditos_null():
+    """Full / Musculación / Open Box ilimitados pueden tener extendidos."""
+    svc.validar_base_para_extendido(_base_plan(es_ilimitado=True, creditos=0))
+    svc.validar_base_para_extendido(_base_plan(es_ilimitado=True, creditos=None))
+    svc.validar_base_para_extendido(_base_plan(es_ilimitado=False, creditos=None))
 
 
 class _Q:
@@ -317,6 +357,45 @@ def test_crear_plan_extendido_deriva_del_base_y_genera_nombre():
     assert creado.genero is None
     assert creado.precio_clp == 150000
     assert creado.activo is True
+
+
+def test_crear_plan_extendido_de_base_ilimitado_hereda_flags_y_sin_creditos():
+    base = _base_plan(
+        es_ilimitado=True, creditos=0, nombre="Open Box", genero=None,
+        disciplina_id=5, es_estudiante=False,
+        requiere_certificado_estudiante=False,
+        precio_clp=45000,
+    )
+    db = _SesionFalsa([base])
+    creado = svc.crear_plan_extendido(
+        db, 7, plan_base_id=base.id, periodo_meses=6, precio_clp=240000)
+    assert creado.nombre == "Open Box semestral"
+    assert creado.plan_referencia_id == base.id
+    assert creado.periodo_meses == 6
+    assert creado.duracion_dias == 180
+    assert creado.es_ilimitado is True
+    assert creado.creditos is None
+    assert creado.disciplina_id == 5
+    assert creado.genero is None
+    assert creado.precio_clp == 240000
+    assert creado.activo is True
+
+
+def test_crear_plan_extendido_hereda_marca_estudiante_y_disciplina():
+    base = _base_plan(
+        nombre="Estudiante Musculación", es_ilimitado=True, creditos=None,
+        disciplina_id=9, es_estudiante=True,
+        requiere_certificado_estudiante=True,
+    )
+    db = _SesionFalsa([base])
+    creado = svc.crear_plan_extendido(
+        db, 7, plan_base_id=base.id, periodo_meses=12, precio_clp=480000)
+    assert creado.es_ilimitado is True
+    assert creado.creditos is None
+    assert creado.disciplina_id == 9
+    assert creado.es_estudiante is True
+    assert creado.requiere_certificado_estudiante is True
+    assert creado.duracion_dias == 360
 
 
 def test_crear_plan_extendido_rechaza_duplicado_activo():

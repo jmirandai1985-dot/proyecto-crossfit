@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useDisciplinas } from '../../hooks/queries';
 import {
     ETIQUETA_REQUIERE_CERTIFICADO, NOTA_OTROS_PLANES, TABS_SELECTOR_PLANES,
-    agruparPlanesSelector, cuadroClasesPlan, tabInicialSelectorPlanes,
+    agruparPlanesSelector, tabInicialSelectorPlanes, textoRecargaPlan,
     textoSubtituloPlan,
 } from '../../utils/planes';
 
@@ -12,14 +12,22 @@ const fmtCLP = (valor) => {
     return `$${Math.round(numero).toLocaleString('es-CL')}`;
 };
 
+// Mockup aprobado: Barlow / Barlow Condensed ya cargadas en index.html y el
+// naranja de marca de la plataforma (#ff8c00). No se agregan fuentes nuevas.
+const FUENTE_TITULO = "'Barlow Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif";
+const FUENTE_CUERPO = "'Barlow', 'Roboto', system-ui, sans-serif";
+const NARANJA = '#ff8c00';
+const TEXTO_SOBRE_NARANJA = '#1a0f00';
+
 /**
  * Selector compartido de planes en tarjetas (SolicitarPlan y ficha del admin).
  *
- * - Pestañas: Femeninos / Masculinos / Otros planes (control segmentado; la
- *   activa va naranja con texto oscuro). Pestaña inicial: sexo del alumno; sin
- *   dato (o en la ficha del admin) Femeninos.
- * - Una tarjeta por plan mensual: recuadro de clases (~52 px), nombre, línea
- *   secundaria y, a la derecha, los periodos (1 mes + extendidos activos).
+ * - Pestañas: Femeninos / Masculinos / Otros planes (la activa va naranja con
+ *   texto oscuro). Pestaña inicial: sexo del alumno; sin dato (o en la ficha
+ *   del admin) Femeninos.
+ * - Una tarjeta por plan base: nombre en Barlow Condensed 700 naranja, línea
+ *   secundaria y los chips de periodo (1 mes + extendidos activos y comerciales
+ *   que existan). El orden y los textos salen de `utils/planes.js`.
  * - `precios` es el mapa `descuento.precios` del alumno; sin él (admin) todo
  *   queda a precio de lista. El ahorro se calcula con los precios FINALES.
  * - Los nombres de disciplina salen del hook `useDisciplinas` (mismo endpoint
@@ -53,26 +61,30 @@ const SelectorPlanes = ({
     const tarjetaElegida = (tarjeta) => tarjeta.periodos.some(esOpcionElegida);
 
     const renderTarjeta = (tarjeta) => {
-        const cuadro = cuadroClasesPlan(tarjeta.plan);
         const subtitulo = textoSubtituloPlan(tarjeta.plan, { disciplinas });
         const elegida = tarjetaElegida(tarjeta);
+        const opcionElegida = tarjeta.periodos.find(esOpcionElegida) || null;
         return (
             <div
                 key={tarjeta.id}
                 data-testid={`tarjeta-plan-${tarjeta.id}`}
-                className={`flex flex-wrap items-center gap-3 rounded-xl border bg-zinc-900 p-3 transition-colors ${elegida ? 'border-orange-500' : 'border-zinc-800'}`}
+                className={`rounded-[14px] border bg-zinc-900 p-[14px] transition-colors ${elegida ? 'border-[#ff8c00]' : 'border-zinc-800'}`}
             >
-                <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <div className="flex h-[52px] w-[52px] shrink-0 flex-col items-center justify-center rounded-xl border border-orange-500/60 bg-zinc-950 leading-none">
-                        <span className="text-base font-bold text-orange-400">{cuadro.principal}</span>
-                        <span className="mt-0.5 text-[10px] text-zinc-400">{cuadro.secundario}</span>
-                    </div>
-                    <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-zinc-100">{tarjeta.nombre}</p>
-                        <p className="truncate text-xs text-zinc-400">{subtitulo}</p>
-                    </div>
+                <div className="min-w-0">
+                    <p
+                        className="truncate text-[24px] font-bold leading-none text-[#ff8c00]"
+                        style={{ fontFamily: FUENTE_TITULO, fontWeight: 700, color: NARANJA }}
+                    >
+                        {tarjeta.nombre}
+                    </p>
+                    <p
+                        className="mt-1 truncate text-[14px] text-zinc-300"
+                        style={{ fontFamily: FUENTE_CUERPO }}
+                    >
+                        {subtitulo}
+                    </p>
                 </div>
-                <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
+                <div className="mt-[10px] flex gap-2">
                     {tarjeta.periodos.map((opcion) => {
                         const elegido = esOpcionElegida(opcion);
                         return (
@@ -83,34 +95,37 @@ const SelectorPlanes = ({
                                 aria-pressed={elegido}
                                 onClick={() => { if (!deshabilitado && onSeleccionar) onSeleccionar(opcion); }}
                                 data-testid={`periodo-plan-${opcion.planId}`}
-                                className={`min-w-[88px] rounded-lg border px-2.5 py-1.5 text-left transition-colors ${elegido
-                                    ? 'border-orange-500 bg-orange-500 text-zinc-950'
+                                style={elegido
+                                    ? { backgroundColor: NARANJA, color: TEXTO_SOBRE_NARANJA, borderColor: NARANJA }
+                                    : undefined}
+                                className={`flex min-h-[54px] min-w-0 flex-1 flex-col items-center justify-center rounded-[10px] border px-1.5 py-1.5 text-center transition-colors ${elegido
+                                    ? 'border-[#ff8c00] bg-[#ff8c00] text-[#1a0f00]'
                                     : 'border-zinc-700 bg-zinc-950/60 text-zinc-200 hover:border-zinc-500'} ${deshabilitado ? 'cursor-not-allowed opacity-50' : ''}`}
                             >
-                                <span className={`block text-[11px] font-semibold ${elegido ? 'text-zinc-900' : 'text-zinc-400'}`}>
+                                <span className={`block text-[11px] font-semibold leading-tight ${elegido ? 'text-[#1a0f00]' : 'text-zinc-400'}`}>
                                     {opcion.etiquetaPeriodo}
                                 </span>
                                 {opcion.tieneDescuento && (
                                     <span
                                         data-testid={`precio-lista-${opcion.planId}`}
-                                        className={`block text-[10px] line-through ${elegido ? 'text-zinc-800' : 'text-zinc-500'}`}
+                                        className={`block text-[10px] leading-tight line-through ${elegido ? 'text-[#1a0f00]/70' : 'text-zinc-500'}`}
                                     >
                                         {fmtCLP(opcion.precioLista)}
                                     </span>
                                 )}
                                 <span
                                     data-testid={`precio-plan-${opcion.planId}`}
-                                    className={`block text-sm font-bold ${elegido ? 'text-zinc-950' : 'text-orange-400'}`}
+                                    className={`block text-[13px] font-bold leading-tight ${elegido ? 'text-[#1a0f00]' : 'text-zinc-100'}`}
                                 >
                                     {fmtCLP(opcion.precioFinal)}
                                 </span>
-                                <span className={`block text-[11px] ${elegido ? 'text-zinc-900' : 'text-zinc-500'}`}>
+                                <span className={`block text-[10px] leading-tight ${elegido ? 'text-[#1a0f00]/80' : 'text-zinc-400'}`}>
                                     {opcion.clasesTexto}
                                 </span>
                                 {opcion.ahorro > 0 && (
                                     <span
                                         data-testid={`ahorro-plan-${opcion.planId}`}
-                                        className={`block text-[10px] font-semibold ${elegido ? 'text-zinc-950' : 'text-green-400'}`}
+                                        className={`block text-[10px] font-semibold leading-tight ${elegido ? 'text-[#1a0f00]' : 'text-green-400'}`}
                                     >
                                         {`Ahorras ${fmtCLP(opcion.ahorro)}`}
                                     </span>
@@ -119,6 +134,15 @@ const SelectorPlanes = ({
                         );
                     })}
                 </div>
+                {opcionElegida && (
+                    <p
+                        className="mt-[10px] text-[12px] text-zinc-300"
+                        data-testid={`texto-elegido-${tarjeta.id}`}
+                        style={{ fontFamily: FUENTE_CUERPO }}
+                    >
+                        {textoRecargaPlan(opcionElegida)}
+                    </p>
+                )}
             </div>
         );
     };
@@ -126,13 +150,13 @@ const SelectorPlanes = ({
     const seccionesGenero = tab === 'otros' ? [] : [
         {
             clave: 'regulares',
-            titulo: contexto === 'admin' ? 'Planes' : 'PLANES REGULARES',
+            titulo: 'Planes regulares',
             etiqueta: null,
             tarjetas: grupos[tab]?.regulares || [],
         },
         {
             clave: 'estudiantes',
-            titulo: contexto === 'admin' ? 'Estudiantes' : 'PLANES PARA ESTUDIANTES',
+            titulo: 'Planes para estudiantes',
             etiqueta: contexto === 'admin' ? ETIQUETA_REQUIERE_CERTIFICADO : null,
             tarjetas: grupos[tab]?.estudiantes || [],
         },
@@ -157,8 +181,11 @@ const SelectorPlanes = ({
                             aria-selected={activa}
                             data-testid={`tab-planes-${t.id}`}
                             onClick={() => setTabElegida(t.id)}
+                            style={activa
+                                ? { backgroundColor: NARANJA, color: TEXTO_SOBRE_NARANJA }
+                                : undefined}
                             className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors ${activa
-                                ? 'bg-orange-500 text-zinc-950'
+                                ? 'bg-[#ff8c00] text-[#1a0f00]'
                                 : 'text-zinc-400 hover:text-zinc-200'}`}
                         >
                             {t.etiqueta}
@@ -169,9 +196,9 @@ const SelectorPlanes = ({
 
             {tab === 'otros' ? (
                 <section data-testid="seccion-otros-planes">
-                    <h3 className="mb-1.5 text-xs font-bold tracking-wide text-zinc-400">Por disciplina</h3>
+                    <h3 className="mb-1.5 text-[18px] font-semibold text-zinc-200">Otras disciplinas</h3>
                     {hayOtros ? (
-                        <div className="space-y-2">{grupos.otros.map(renderTarjeta)}</div>
+                        <div className="space-y-[10px]">{grupos.otros.map(renderTarjeta)}</div>
                     ) : (
                         <p className="py-6 text-center text-sm text-zinc-500">
                             No hay planes disponibles en esta categoría.
@@ -183,12 +210,12 @@ const SelectorPlanes = ({
                 seccionesGenero.map((seccion) => seccion.tarjetas.length > 0 && (
                     <section key={seccion.clave} data-testid={`seccion-${seccion.clave}`}>
                         <div className="mb-1.5 flex flex-wrap items-baseline gap-2">
-                            <h3 className="text-xs font-bold tracking-wide text-zinc-400">{seccion.titulo}</h3>
+                            <h3 className="text-[18px] font-semibold text-zinc-200">{seccion.titulo}</h3>
                             {seccion.etiqueta && (
                                 <span className="text-[11px] text-zinc-500">{seccion.etiqueta}</span>
                             )}
                         </div>
-                        <div className="space-y-2">{seccion.tarjetas.map(renderTarjeta)}</div>
+                        <div className="space-y-[10px]">{seccion.tarjetas.map(renderTarjeta)}</div>
                     </section>
                 ))
             )}

@@ -122,6 +122,18 @@ def es_plan_extendido(plan) -> bool:
     return bool(getattr(plan, "periodo_meses", None))
 
 
+def plan_es_ilimitado(plan) -> bool:
+    """¿El plan es ILIMITADO? `es_ilimitado=True` o `creditos NULL` (sin cupo).
+
+    Misma regla que el frontend (`utils/alumnos.planEsIlimitado`): un plan sin
+    número de clases no tiene cupo que recargar.
+    """
+    if plan is None:
+        return False
+    return (bool(getattr(plan, "es_ilimitado", False))
+            or getattr(plan, "creditos", None) is None)
+
+
 def clases_por_mes_de_plan(plan) -> int:
     """Clases por mes (por ciclo) de un plan.
 
@@ -180,16 +192,26 @@ def datos_suscripcion_plan(plan, inicio) -> dict:
     """Datos iniciales de una Suscripcion a partir de un plan y su fecha de inicio.
 
     ÚNICO helper compartido por todos los lugares que crean una suscripción desde
-    un plan (aprobación/compra/webhook/alta manual). Para un plan NORMAL devuelve
-    exactamente la regla de siempre (`creditos_de_plan` + `fin_de_plan_chile`) y
-    la recarga en `None`. Para un plan EXTENDIDO agrega `proxima_recarga` y
-    `recargas_pendientes` según las reglas del periodo.
+    un plan (aprobación/compra/webhook/alta manual/Cargar plan/Cargar plan
+    extendido). Para un plan NORMAL devuelve exactamente la regla de siempre
+    (`creditos_de_plan` + `fin_de_plan_chile`) y la recarga en `None`. Para un
+    plan EXTENDIDO agrega `proxima_recarga` y `recargas_pendientes` según las
+    reglas del periodo; si el extendido es ILIMITADO (hereda `es_ilimitado=True`
+    y `creditos NULL` del base) deja créditos en `None` y NO programa recargas.
     """
     es_extendido = es_plan_extendido(plan)
     if es_extendido:
         periodo = int(plan.periodo_meses)
-        clases = clases_por_mes_de_plan(plan)
         duracion = getattr(plan, "duracion_dias", None) or periodo * DIAS_CICLO
+        if plan_es_ilimitado(plan):
+            return {
+                "creditos_totales": None,
+                "creditos_disponibles": None,
+                "fecha_expiracion": fin_de_plan_chile(inicio, duracion),
+                "proxima_recarga": None,
+                "recargas_pendientes": None,
+            }
+        clases = clases_por_mes_de_plan(plan)
         return {
             "creditos_totales": clases,
             "creditos_disponibles": clases,

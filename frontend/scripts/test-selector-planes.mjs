@@ -12,7 +12,7 @@ import {
     ETIQUETA_REQUIERE_CERTIFICADO, NOTA_OTROS_PLANES, TABS_SELECTOR_PLANES,
     agruparPlanesSelector, cuadroClasesPlan,
     esPlanVisibleSelector, etiquetaPeriodoPlan, grupoPlanNormal,
-    planVaAOtros, tabInicialSelectorPlanes, textoSubtituloPlan,
+    planVaAOtros, tabInicialSelectorPlanes, textoRecargaPlan, textoSubtituloPlan,
 } from '../src/utils/planes.js';
 import { esPlanDePrueba } from '../src/utils/descuentoConvenio.js';
 
@@ -105,16 +105,60 @@ eq(gOcultos.femenino.regulares[0].periodos.map((p) => p.meses), [1],
     'huerfano / base inactiva / extendido inactivo o no comercial NO se muestran');
 eq(gOcultos.otros, [], 'ni aparecen en Otros planes');
 
-console.log('\n== 4. Ilimitados: un solo botón ==');
+console.log('\n== 4. Ilimitados con extendidos (3, 6 y 12) ==');
 const full = plan({ id: 30, nombre: 'Full', genero: 'femenino', es_ilimitado: true, creditos: 0, precio_clp: 64000 });
-const fullTri = extendido(full, 3, { id: 331, precio_clp: 180000 });
-const gFull = agruparPlanesSelector([full, fullTri]);
+const fullTri = extendido(full, 3, { id: 331, precio_clp: 180000, es_ilimitado: true, creditos: null });
+const fullSem = extendido(full, 6, { id: 332, precio_clp: 340000, es_ilimitado: true, creditos: null });
+const fullAnual = extendido(full, 12, { id: 333, precio_clp: 640000, es_ilimitado: true, creditos: null });
+const gFull = agruparPlanesSelector([full, fullTri, fullSem, fullAnual]);
 const tarjetaFull = gFull.femenino.regulares[0];
-eq(tarjetaFull.periodos.map((p) => p.meses), [1], 'un ilimitado solo tiene "1 mes"');
-eq(tarjetaFull.periodos[0].clasesTexto, 'Ilimitado', 'clases del botón: Ilimitado');
+eq(tarjetaFull.periodos.map((p) => p.meses), [1, 3, 6, 12],
+    '(a) ilimitado con extendidos 3, 6 y 12 muestra 1 mes + 3, 6 y 12');
+eq(tarjetaFull.periodos.map((p) => p.plan.id), [30, 331, 332, 333],
+    '(a) cada chip apunta a su plan real');
+eq(tarjetaFull.periodos.map((p) => p.clasesTexto),
+    ['Ilimitado', 'Ilimitado', 'Ilimitado', 'Ilimitado'],
+    '(a) todos los chips de un ilimitado dicen Ilimitado');
+eq(tarjetaFull.periodos.map((p) => p.totalClases), [null, null, null, null],
+    'un ilimitado no tiene total de clases');
+eq(textoRecargaPlan(tarjetaFull.periodos[2]),
+    'Clases ilimitadas. Pago único por 6 meses.',
+    'extendido ilimitado: Clases ilimitadas. Pago único por N meses.');
+eq(textoRecargaPlan(tarjetaFull.periodos[0]),
+    'Clases ilimitadas. Pago único por 1 mes.',
+    'ilimitado de 1 mes: Pago único por 1 mes.');
 eq(cuadroClasesPlan(full), { principal: 'Full', secundario: 'ilimitado' },
     'recuadro del ilimitado: Full / ilimitado');
-eq(textoSubtituloPlan(full), 'Todas las clases del box', 'subtítulo del ilimitado');
+eq(textoSubtituloPlan(full), 'Clases ilimitadas', 'subtítulo del ilimitado');
+
+console.log('\n== 4b. Solo se muestran los periodos existentes ==');
+const soloSem = extendido(baseF, 6, { id: 500, precio_clp: 220000 });
+const gParcial = agruparPlanesSelector([baseF, soloSem]);
+eq(gParcial.femenino.regulares[0].periodos.map((p) => p.meses), [1, 6],
+    '(b) sin extendido de 3/12 no hay chips de 3/12');
+const extInactivoP = extendido(baseF, 3, { id: 501, activo: false });
+const extNoComercialP = extendido(baseF, 12, { id: 502, es_comercial: false });
+const gParcial2 = agruparPlanesSelector([baseF, soloSem, extInactivoP, extNoComercialP]);
+eq(gParcial2.femenino.regulares[0].periodos.map((p) => p.meses), [1, 6],
+    '(b) un extendido inactivo o no comercial no agrega chip');
+eq(textoRecargaPlan(gParcial.femenino.regulares[0].periodos[1]),
+    'Recarga 16 clases cada 30 días. Pago único.',
+    'plan con clases: Recarga N clases cada 30 días. Pago único.');
+
+console.log('\n== 4c. Orden por clases y Full al final ==');
+const plan12 = plan({ id: 60, nombre: 'Bichota', genero: 'femenino', creditos: 12, precio_clp: 50000 });
+const plan8 = plan({ id: 61, nombre: 'Baby Mini', genero: 'femenino', creditos: 8, precio_clp: 36000 });
+const plan16 = plan({ id: 62, nombre: 'Gorila', genero: 'femenino', creditos: 16, precio_clp: 60000 });
+const plan5 = plan({ id: 63, nombre: 'Baby Chimp', genero: 'femenino', creditos: 5, precio_clp: 26000 });
+const gOrden = agruparPlanesSelector([plan12, full, plan16, plan8, plan5]);
+eq(gOrden.femenino.regulares.map((t) => t.nombre),
+    ['Baby Chimp', 'Baby Mini', 'Bichota', 'Gorila', 'Full'],
+    '(c) orden por clases por mes (5, 8, 12, 16) e ilimitado (Full) al final');
+const muscOrd = plan({ id: 64, nombre: 'Musculación', genero: null, disciplina_id: 7, creditos: 8, precio_clp: 30000 });
+const fullOtro = plan({ id: 65, nombre: 'Open Box Full', genero: null, disciplina_id: 7, es_ilimitado: true, creditos: 0, precio_clp: 40000 });
+const gOrdenOtros = agruparPlanesSelector([fullOtro, muscOrd]);
+eq(gOrdenOtros.otros.map((t) => t.nombre), ['Musculación', 'Open Box Full'],
+    '(c) Otros planes también ordena por clases con el ilimitado al final');
 
 console.log('\n== 5. Otros planes, disciplina e internos ==');
 const open = plan({ id: 40, nombre: 'Open', genero: 'masculino', precio_clp: 39000 });
@@ -131,7 +175,7 @@ eq(gOtros.masculino.regulares.map((t) => t.id), [40],
 eq(gOtros.femenino.regulares, [],
     'Femeninos no recibe planes con disciplina ni unisex');
 eq(gOtros.otros.map((t) => t.id), [41, 42, 43],
-    'Otros planes: con disciplina o sin género, en orden de llegada');
+    'Otros planes: con disciplina o sin género, ordenados por clases (mismo tramo estable)');
 ok(!gOtros.masculino.regulares.concat(gOtros.masculino.estudiantes).some((t) => t.id === 42),
     'un plan masculino con disciplina no aparece también en Masculinos');
 ok(!gOtros.otros.some((t) => [44, 45, 46, 47].includes(t.id)),
@@ -176,6 +220,23 @@ eq(opsConv[3].ahorro, 36520 * 12 - 332000,
 ok(opsConv[3].ahorro !== 44000 * 12 - 332000,
     'convenio: NO se calcula sobre el precio de lista');
 
+console.log('\n== 6b. Ningún precio hardcodeado ==');
+const tarjetaP1 = agruparPlanesSelector([{ ...baseF, precio_clp: 12345 }]).femenino.regulares[0];
+const tarjetaP2 = agruparPlanesSelector([{ ...baseF, precio_clp: 98765 }]).femenino.regulares[0];
+eq(tarjetaP1.periodos[0].precioFinal, 12345, '(d) el precio sale del plan (1)');
+eq(tarjetaP2.periodos[0].precioFinal, 98765, '(d) el precio sale del plan (2)');
+const planesOtrosPrecios = [baseF, tri, sem, anual].map(
+    (p) => ({ ...p, precio_clp: (Number(p.precio_clp) || 0) + 7777 }));
+const opsOtros = agruparPlanesSelector(planesOtrosPrecios).femenino.regulares[0].periodos;
+eq(opsOtros.map((p) => p.precioFinal),
+    [44000 + 7777, 120000 + 7777, 220000 + 7777, 400000 + 7777],
+    '(d) ningún chip usa precio fijo: todos vienen del plan');
+const planesUtilSrc = leer('../src/utils/planes.js');
+ok(!/precio_clp:\s*\d{4,}/.test(planesUtilSrc),
+    '(d) utils/planes.js no escribe precios en el código');
+ok(!/fmtCLP\(\d/.test(selectorSrc), '(d) el selector no formatea montos literales');
+ok(!/\$\s?\d{1,3}(\.\d{3})+/.test(selectorSrc), '(d) el selector no trae montos CLP escritos');
+
 console.log('\n== 7. Helpers de presentación ==');
 eq(etiquetaPeriodoPlan(1), '1 mes', 'etiqueta 1 mes');
 eq(etiquetaPeriodoPlan(3), '3 meses', 'etiqueta 3 meses');
@@ -188,18 +249,32 @@ ok(NOTA_OTROS_PLANES.includes('automáticamente'), 'nota al pie de Otros planes'
 
 console.log('\n== 8. Contrato de pantalla y componente ==');
 coincide(selectorSrc, /TABS_SELECTOR_PLANES\.map/, 'el selector pinta las tres pestañas');
-coincide(selectorSrc, /bg-orange-500 text-zinc-950/, 'pestaña activa naranja con texto oscuro');
+coincide(selectorSrc, /bg-\[#ff8c00\] text-\[#1a0f00\]/, 'pestaña/chip activo naranja #ff8c00 con texto oscuro #1a0f00');
 coincide(selectorSrc, /aria-pressed=\{elegido\}/, 'botón de periodo con aria-pressed');
 coincide(selectorSrc, /periodo-plan-\$\{opcion\.planId\}/, 'testid por periodo');
 coincide(selectorSrc, /String\(opcion\.planId\) === String\(seleccionado\)/,
     'solo un plan/periodo elegido a la vez');
-coincide(selectorSrc, /border-orange-500/, 'tarjeta elegida con borde naranja');
-coincide(selectorSrc, /h-\[52px\] w-\[52px\]/, 'recuadro de clases de 52 px');
-coincide(selectorSrc, /flex-wrap/, 'botones de periodo con flex-wrap en móvil');
+coincide(selectorSrc, /border-\[#ff8c00\]/, 'tarjeta elegida con borde naranja #ff8c00');
+coincide(selectorSrc, /rounded-\[14px\] border bg-zinc-900 p-\[14px\]/,
+    'tarjeta con borde fino, esquinas 14px y padding 14px');
+coincide(selectorSrc, /space-y-\[10px\]/, 'separación de 10px entre tarjetas');
+coincide(selectorSrc, /min-h-\[54px\]/, 'chips de periodo con alto mínimo 54px');
+coincide(selectorSrc, /rounded-\[10px\]/, 'chips con bordes redondeados 10px');
+coincide(selectorSrc, /flex gap-2/, 'chips en una fila');
+coincide(selectorSrc, /min-w-0 flex-1/, 'chips repartidos a partes iguales');
+coincide(selectorSrc, /text-\[24px\] font-bold leading-none text-\[#ff8c00\]/,
+    'nombre del plan en Barlow Condensed 700 grande (24px) naranja');
+coincide(selectorSrc, /Barlow Condensed/, 'reutiliza Barlow Condensed (ya cargada en index.html)');
+coincide(selectorSrc, /text-\[14px\] text-zinc-300/, 'subtítulo en Barlow 14px gris claro');
+coincide(selectorSrc, /text-\[18px\] font-semibold/, 'títulos de sección 18px peso 600');
+coincide(selectorSrc, /Planes regulares/, 'sección "Planes regulares"');
+coincide(selectorSrc, /Planes para estudiantes/, 'sección "Planes para estudiantes"');
+coincide(selectorSrc, /Otras disciplinas/, 'sección "Otras disciplinas" en Otros planes');
+coincide(selectorSrc, /textoRecargaPlan\(opcionElegida\)/,
+    'línea bajo la tarjeta con el texto de recarga/pago único');
 coincide(selectorSrc, /text-green-400/, 'ahorro en green-400');
 coincide(selectorSrc, /useDisciplinas/, 'nombres de disciplina desde el hook useDisciplinas');
-coincide(selectorSrc, /Por disciplina/, 'sección "Por disciplina"');
-coincide(selectorSrc, /text-\[11px\].*requiere|ETIQUETA_REQUIERE_CERTIFICADO/,
+coincide(selectorSrc, /ETIQUETA_REQUIERE_CERTIFICADO/,
     'etiqueta "requiere certificado" en la ficha');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(selectorSrc), 'selector sin emojis');
 ok(!/créditos/.test(selectorSrc), 'el selector habla de clases, no de créditos');
@@ -212,12 +287,17 @@ coincide(solicitarSrc, /precios=\{descuento\?\.precios \|\| null\}/,
     'pasa los precios con descuento del backend');
 coincide(solicitarSrc, /data-testid="barra-plan-elegido"/, 'barra fija "Plan elegido"');
 coincide(solicitarSrc, /Plan elegido/, 'rótulo "Plan elegido"');
-coincide(solicitarSrc, /opcionElegida\.basePlan\?\.nombre \|\| opcionElegida\.plan\.nombre\}, \{opcionElegida\.etiquetaPeriodo\}/,
-    'barra: nombre, periodo');
+coincide(solicitarSrc, /text-\[22px\] font-bold leading-tight text-\[#ff8c00\]/,
+    'barra: nombre del plan en Barlow Condensed 700 22px naranja');
+coincide(solicitarSrc, /Barlow Condensed/, 'barra: reutiliza Barlow Condensed');
+coincide(solicitarSrc, /data-testid="plan-elegido-periodo"/, 'barra: periodo debajo del nombre');
 coincide(solicitarSrc, /data-testid="plan-elegido-precio"/, 'barra: precio final');
-coincide(solicitarSrc, /data-testid="btn-seleccionar-plan"/, 'barra: botón Seleccionar');
+coincide(solicitarSrc, /data-testid="btn-seleccionar-plan"/, 'barra: botón de pago');
+coincide(solicitarSrc, /Continuar con el pago/, 'barra: texto "Continuar con el pago"');
+coincide(solicitarSrc, /h-12 w-full[\s\S]{0,160}?bg-\[#ff8c00\]/,
+    'barra: botón naranja de ancho completo y alto 48px');
 coincide(solicitarSrc, /handleSeleccionarPlan\(opcionElegida\.plan\)/,
-    'Seleccionar ejecuta el mismo flujo de pago de antes');
+    'Continuar ejecuta el mismo flujo de pago de antes');
 ok(!/♀|♂/.test(solicitarSrc), 'toggle viejo sin emojis de género');
 ok(!/setCategoriaElegida|mostrarTodos|planesExtendidos/.test(solicitarSrc),
     'sin el toggle/lista vieja');

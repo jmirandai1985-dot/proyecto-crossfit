@@ -9,6 +9,7 @@ import {
 } from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
+import { planEsIlimitado } from '../utils/alumnos';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
 import {
     useActualizarDescuentoConvenio, useCargarPlanConCobro,
@@ -342,13 +343,17 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
     const bases = useMemo(() => planesBaseParaExtendidos(planes), [planes]);
     const baseElegida = bases.find((p) => String(p.id) === String(planBaseId)) || null;
     const esEspecial = esSeleccionEspecial(planBaseId);
-    const esFull = esEspecial && seleccionEspecialFull(planBaseId);
+    const baseEsIlimitada = Boolean(baseElegida && planEsIlimitado(baseElegida));
+    // Full: el especial de migración o un plan base ILIMITADO (Full, Musculación,
+    // Open Box). En ambos casos sólo hay fecha de término, sin ciclos de recarga.
+    const esFull = (esEspecial && seleccionEspecialFull(planBaseId))
+        || (!esEspecial && baseEsIlimitada);
     const esOtroEspecial = esEspecial && seleccionEspecialOtro(planBaseId);
     const periodoNum = Number(periodo);
     const periodoInfo = PERIODOS_EXTENDIDOS.find((p) => p.meses === periodoNum) || null;
     const clasesPorCiclo = esEspecial
         ? (esFull ? null : clasesEspecialesDeSeleccion(planBaseId, clasesOtras))
-        : (baseElegida ? clasesPorMesDelPlan(baseElegida) : 0);
+        : (baseElegida && !baseEsIlimitada ? clasesPorMesDelPlan(baseElegida) : 0);
     const hoy = useMemo(() => hoyChileStr(), []);
     const preview = useMemo(() => {
         if (!fechaTermino) return null;
@@ -444,7 +449,9 @@ const CargarPlanExtendidoForm = ({ alumnoId, alumnoNombre, planes = [], onExito,
                         <optgroup label="Planes base">
                             {bases.map((p) => (
                                 <option key={p.id} value={p.id}>
-                                    {p.nombre} — {clasesPorMesDelPlan(p)} clases por mes
+                                    {p.nombre} — {planEsIlimitado(p)
+                                        ? 'clases ilimitadas'
+                                        : `${clasesPorMesDelPlan(p)} clases por mes`}
                                 </option>
                             ))}
                         </optgroup>
