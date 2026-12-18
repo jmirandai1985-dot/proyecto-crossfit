@@ -19,8 +19,10 @@ los errores por suscripción: una que falla no frena a las demás.
 Uso (Cron Job de Render, `render.yaml`):
     python -m maintenance.recargar_planes_extendidos
 
-Exit code: 0 si el job terminó (aunque no hubiera nada que recargar); 1 si falló
-la corrida completa.
+Exit code: 0 si la corrida terminó sin errores por suscripción (aunque no hubiera
+nada que recargar); 1 si falló la corrida completa o si alguna suscripción no se
+pudo recargar. En este último caso se procesan igual todas las demás y cada error
+queda en el log.
 """
 import argparse
 import logging
@@ -55,7 +57,12 @@ def ejecutar_recarga():
 
 
 def main(argv=None) -> int:
-    """Punto de entrada CLI del Cron Job (contrato de `maintenance/jobs.py`)."""
+    """Punto de entrada CLI del Cron Job (contrato de `maintenance/jobs.py`).
+
+    Exit 0 solo si la corrida terminó y no hubo errores por suscripción. Si
+    alguna suscripción falló (el servicio ya procesó las demás) devuelve 1, igual
+    que cuando falla la corrida completa.
+    """
     parser = argparse.ArgumentParser(
         description="Recarga las clases del nuevo ciclo de los planes extendidos "
                     "(idempotente: avanza proxima_recarga y recargas_pendientes).")
@@ -63,7 +70,10 @@ def main(argv=None) -> int:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-    return 0 if ejecutar_recarga() is not None else 1
+    resultado = ejecutar_recarga()
+    if resultado is None:
+        return 1
+    return 1 if (resultado.get("errores") or 0) > 0 else 0
 
 
 if __name__ == "__main__":
