@@ -25,6 +25,15 @@ Todo módulo listado acá:
   * NO exige argumentos obligatorios: un cron no puede depender de un id de tenant
     ni de datos hardcodeados en `render.yaml`.
 
+EXCEPCIÓN: EL DESPACHADOR (2026-12-18)
+--------------------------------------
+`maintenance.despachador` agrupa varias tareas en UN servicio por franja horaria:
+TRES servicios comparten el mismo módulo y el grupo viaja como argumento en el
+`dockerCommand` (`python -m maintenance.despachador <nocturno|ops|retencion>`).
+Su `main()` sin grupo no tiene argumentos obligatorios: devuelve **exit 2** con el
+uso. Acá se registra `module="maintenance.despachador"` (sin args) porque
+`test_jobs_registry.py` compara por módulo y `Dockerfile.jobs` valida el import.
+
 CAMPOS
 ------
   * `name`: nombre EXACTO del servicio `type: cron` en `render.yaml`.
@@ -70,7 +79,8 @@ class Job:
 # ── El registro ──────────────────────────────────────────────────────────────
 # ORDEN: el mismo de `render.yaml` (los 5 de la auditoría B4, los horarios, la
 # activación de planes, la retención de TEST 6-8, la de PROD 9-11, los dos nuevos,
-# el marcado diario de vencidos y el aviso diario de suscripciones atascadas).
+# el marcado diario de vencidos, el aviso diario de suscripciones atascadas, la
+# recarga de planes extendidos y los 3 servicios del DESPACHADOR 20-22).
 # Al agregar un job: una entrada acá, su `main()` en el módulo y su bloque cron en
 # `render.yaml`. `tests/test_jobs_registry.py` falla si falta cualquiera de los tres.
 JOBS: tuple[Job, ...] = (
@@ -183,13 +193,17 @@ JOBS: tuple[Job, ...] = (
         description="Aplica las bajas programadas cuyo último día pagado ya pasó.",
         needs_app=True,
     ),
-    # 13) Reconciliación de renovaciones de cobros recurrentes de MP: el webhook ya
-    #     respondió 200, así que Mercado Pago no reintenta y, sin este job, un cobro
-    #     con `renovacion_aplicada=false` nunca extendería el plan.
+    # 13) Reconciliación de renovaciones de cobros recurrentes de MP.
+    #     ⚠️ COBRO RECURRENTE, NO HABILITAR SIN AUTORIZACIÓN DE JEBBUS (2026-12-18).
+    #     Los 4 crons de cobro recurrente quedaron SUSPENDIDOS y NO entran al
+    #     despachador. Este job se sacó del blueprint activo (`render.yaml`) y se
+    #     registra SIN `schedule` a propósito: un sync del Blueprint no puede
+    #     volver a encenderlo. La configuración exacta de los 4, para recrearlos
+    #     sólo con autorización, está en docs/CRON_JOBS_RENDER.md §11.
     Job(
         name="box-crossfit-reconciliar-renovaciones-prod",
         module="maintenance.reconciliar_renovaciones_mp",
-        schedule="20 4 * * *",                  # 01:20 CLT (UTC-3) — diario
+        schedule=None,
         description="Reintenta las renovaciones MP con `renovacion_aplicada=false`.",
         needs_app=True,
     ),
@@ -208,9 +222,9 @@ JOBS: tuple[Job, ...] = (
     # 15) Pendientes de Mercado Pago que quedaron sin activar (punto B de la
     #     auditoría): ocupan el índice único 082 y bloquean al alumno para volver a
     #     contratar ese plan (409 "en proceso" en el alta y en el alta manual).
-    #     REGISTRADO SIN `schedule` A PROPÓSITO: el Cron Job lo crea Jebbus en el
-    #     dashboard. Cuando exista en `render.yaml` hay que copiar acá el MISMO
-    #     horario (si no, `test_jobs_registry` falla).
+    #     ⚠️ COBRO RECURRENTE, NO HABILITAR SIN AUTORIZACIÓN DE JEBBUS (2026-12-18).
+    #     Sigue SUSPENDIDO y sin cron. Configuración exacta para recrearlo:
+    #     docs/CRON_JOBS_RENDER.md §11.
     Job(
         name="box-crossfit-cerrar-pendientes-prod",
         module="maintenance.cerrar_pendientes_por_silencio",
@@ -221,9 +235,9 @@ JOBS: tuple[Job, ...] = (
     ),
     # 16) Cobros automáticos APROBADOS en MP sin fila en `pagos` (punto A de la
     #     auditoría): webhook perdido. SÓLO DETECTA Y REPORTA (no escribe nada).
-    #     REGISTRADO SIN `schedule` A PROPÓSITO: el Cron Job lo crea Jebbus en el
-    #     dashboard. Cuando exista en `render.yaml` hay que copiar acá el MISMO
-    #     horario (si no, `test_jobs_registry` falla).
+    #     ⚠️ COBRO RECURRENTE, NO HABILITAR SIN AUTORIZACIÓN DE JEBBUS (2026-12-18).
+    #     Sigue SUSPENDIDO y sin cron. Configuración exacta para recrearlo:
+    #     docs/CRON_JOBS_RENDER.md §11.
     Job(
         name="box-crossfit-conciliar-cobros-mp-prod",
         module="maintenance.conciliar_cobros_mp",
@@ -234,9 +248,10 @@ JOBS: tuple[Job, ...] = (
     ),
     # 17) Cobros automáticos que quedaron `en_proceso` (MP avisó `processed` sin el
     #     objeto de pago): tras 24 h se re-consulta MP y se resuelve (el aprobado
-    #     entra por `procesar_cobro`). REGISTRADO SIN `schedule` A PROPÓSITO: el Cron
-    #     Job lo crea Jebbus en el dashboard. Cuando exista en `render.yaml` hay que
-    #     copiar acá el MISMO horario (si no, `test_jobs_registry` falla).
+    #     entra por `procesar_cobro`).
+    #     ⚠️ COBRO RECURRENTE, NO HABILITAR SIN AUTORIZACIÓN DE JEBBUS (2026-12-18).
+    #     Sigue SUSPENDIDO y sin cron. Configuración exacta para recrearlo:
+    #     docs/CRON_JOBS_RENDER.md §11.
     Job(
         name="box-crossfit-resolver-cobros-en-proceso-prod",
         module="maintenance.resolver_cobros_en_proceso",
@@ -268,6 +283,44 @@ JOBS: tuple[Job, ...] = (
                      "y avanza proxima_recarga."),
         needs_app=True,
     ),
+    # 20-22) DESPACHADOR (2026-12-18): agrupa en TRES Cron Jobs las tareas que
+    #     corren en la misma franja y con las mismas credenciales (antes eran 12
+    #     servicios sueltos). El módulo es `maintenance.despachador`; el grupo va
+    #     como argumento en el `dockerCommand` de `render.yaml`
+    #     (`python -m maintenance.despachador <nocturno|ops|retencion>`).
+    #     El despachador NO cambia el comportamiento de las tareas: las invoca en
+    #     orden, aísla los errores y decide por DÍA DE CHILE (America/Santiago).
+    #
+    #     PASO 1 (2026-12-18): las tres entradas van con `schedule=None` porque
+    #     `render.yaml` TODAVÍA tiene los crons viejos (no se toca en el paso 1).
+    #     PASO 2 (cuando Jebbus diga "MIGRADO"): copiar acá el schedule de cada
+    #     servicio —`nocturno` => `1 3 * * *`, `ops` => `0 6 * * *`,
+    #     `retencion` => `0 17 4,5,6 * *`— y quitar del registro los crons viejos
+    #     que reemplazan (incluidos los 3 de retención TEST y los legacy).
+    Job(
+        name="box-crossfit-nocturno-prod",
+        module="maintenance.despachador",
+        schedule=None,                           # PASO 2: "1 3 * * *" (00:01 CLT)
+        description=("Nocturno (00:01 CLT): planes en cola, vencidos, recarga de "
+                     "extendidos, bajas programadas y aviso de atascadas."),
+        needs_app=True,
+    ),
+    Job(
+        name="box-crossfit-ops-diario",
+        module="maintenance.despachador",
+        schedule=None,                           # PASO 2: "0 6 * * *" (03:00 CLT)
+        description=("Ops diario (03:00 CLT): backup R2, KPIs/ML, mantenimiento "
+                     "(días 1 y 15) y restore drill (día 1)."),
+        needs_app=False,
+    ),
+    Job(
+        name="box-crossfit-retencion-prod",
+        module="maintenance.despachador",
+        schedule=None,                           # PASO 2: "0 17 4,5,6 * *"
+        description=("Retención PROD: día 4 archiva, día 5 auditoría y día 6 "
+                     "anonimiza (DRY_RUN=1 fijo)."),
+        needs_app=False,
+    ),
 )
 
 
@@ -280,7 +333,8 @@ def por_nombre(name: str) -> Job:
 
 
 def por_modulo(module: str) -> tuple[Job, ...]:
-    """Jobs que corren ese módulo (`retencion_cloud` tiene 6, uno por cron)."""
+    """Jobs que corren ese módulo (`retencion_cloud` tiene 6, uno por cron;
+    `despachador` tiene 3, uno por grupo)."""
     return tuple(job for job in JOBS if job.module == module)
 
 

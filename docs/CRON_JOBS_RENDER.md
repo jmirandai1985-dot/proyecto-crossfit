@@ -9,6 +9,14 @@
 > Fuentes: `render.yaml` (bloque *CRON JOBS*), `backend/Dockerfile.jobs` (la imagen **única**),
 > `backend/maintenance/jobs.py` (el registro central de jobs), `backend/maintenance/README.md`
 > (detalle de cada script y de cada variable) y los módulos de `backend/maintenance/`.
+>
+> **2026-12-18 — DESPACHADOR (Paso 1):** las tareas se agrupan en **3 servicios nuevos**
+> (`box-crossfit-nocturno-prod`, `box-crossfit-ops-diario`, `box-crossfit-retencion-prod`) que
+> corren `python -m maintenance.despachador <grupo>`. El diseño nuevo, qué servicio viejo se
+> suspende/borra, la configuración de los 4 crons de cobro recurrente y la **guía de migración
+> paso a paso del panel de Render** están en **§11**. Las secciones §1–§10 quedan como registro
+> histórico de los crons sueltos (ya reemplazados). `render.yaml` se actualiza en el **Paso 2**,
+> cuando Jebbus confirme "MIGRADO".
 
 ## 1. Los 5 jobs de PROD (+ 3 de retención en TEST, 3 en PROD y 2 nuevos)
 
@@ -572,6 +580,297 @@ Ninguno de los dos usa los grupos de `mantenimiento-prod`: `MAINT_DB_URL` es el 
 ve las tablas de la app. Si `DATABASE_URL` quedara sin cargar, el job **aborta al importar** (el
 fail-fast de `app/core/config.py` rechaza la URL local con `ENVIRONMENT=production`): el run queda
 **rojo** y no escribe nada.
+
+## 11. Despachador de Cron Jobs (2026-12-18): 3 servicios agrupados + guía de migración
+
+Motivo: cada `type: cron` de Render es un servicio facturado (**US$1/mes de piso**) con su propio
+`dockerCommand`, su `schedule` y sus env groups. Había **12 servicios sueltos** que corrían en la
+misma madrugada y con las mismas credenciales (planes, vencidos, recarga, bajas, avisos; backup,
+KPIs, mantenimiento, drill; retención PROD). Ahora se agrupan en **3 servicios** que ejecutan sus
+tareas **en orden**, con un módulo nuevo: `backend/maintenance/despachador.py`.
+
+### 11.0 Estado del cambio (Paso 1 / Paso 2)
+
+| Paso | Qué se hace | Estado |
+|---|---|---|
+| **Paso 1** (2026-12-18) | `maintenance/despachador.py`, registro en `maintenance/jobs.py` (las 3 entradas nuevas con `schedule=None`, `reconciliar-renovaciones-prod` con `schedule=None`), `tests/test_despachador_unit.py`, esta documentación y `maintenance/README.md`. **`render.yaml` NO se toca.** | hecho |
+| **Paso 2** (cuando Jebbus diga "MIGRADO") | `render.yaml`: se agregan los 3 servicios nuevos con su `schedule` y su `dockerCommand`, se quitan los 12 crons viejos que reemplazan, se quitan los 3 de retención de TEST, se documentan/comentan los legacy y se comenta `box-crossfit-reconciliar-renovaciones-prod` con la nota *"cobro recurrente, NO habilitar sin autorización de Jebbus"*. En `jobs.py` se copian los `schedule` de los 3 nuevos. Después: sync del Blueprint. | pendiente |
+
+### 11.1 Los 3 servicios nuevos
+
+| Servicio (`name` exacto) | `dockerCommand` | Schedule (UTC) | Hora Chile | Tareas, en orden |
+|---|---|---|---|---|
+| `box-crossfit-nocturno-prod` | `python -m maintenance.despachador nocturno` | `1 3 * * *` | 00:01 CLT (UTC-3) | `activar_planes_en_cola` → `marcar_plan_vencido` → `recargar_planes_extendidos` → `ejecutar_bajas_programadas` → `avisar_suscripciones_atascadas` |
+| `box-crossfit-ops-diario` | `python -m maintenance.despachador ops` | `0 6 * * *` | 03:00 CLT | `backup_cloud` → `kpis_cloud` → `mantenimiento_cloud` (sólo día **1 y 15** de Chile) → `restore_drill` (sólo día **1** de Chile) |
+| `box-crossfit-retencion-prod` | `python -m maintenance.despachador retencion` | `0 17 4,5,6 * *` | 14:00 CLT (13:00 en invierno) | `retencion_cloud`: día **4** de Chile = `archivar`, día **5** = `auditoria`, día **6** = `anonimizar` |
+
+Común a los 3:
+
+| Campo | Valor |
+|---|---|
+| Repo / Branch | `proyecto-crossfit` / `main` |
+| Runtime | `docker` |
+| Dockerfile Path | `backend/Dockerfile.jobs` (la imagen única; **no** `Dockerfile.render`) |
+| Docker Build Context | `backend` |
+| Plan | **Starter** (los Cron Jobs no existen en el free tier) |
+| Region | **Oregon (us-west-2)** (la misma del Web Service `box-crossfit`) |
+| Auto Deploy | (default) — el job se reconstruye cuando cambia `backend/` |
+
+Env, `DRY_RUN` y variables sueltas por servicio:
+
+| Servicio | Env groups | Variables sueltas | `DRY_RUN` |
+|---|---|---|---|
+| `box-crossfit-nocturno-prod` | *(ninguno)* | `ENVIRONMENT=production` (`value`) · `DATABASE_URL` (**`sync: false`**, se pega a mano) | **no se usa** (ninguna de las 5 tareas lo lee: `activar_planes_en_cola` y `marcar_plan_vencido` siempre aplican; `marcar_plan_vencido`/`recargar`/`bajas` no tienen modo ensayo) |
+| `box-crossfit-ops-diario` | `backups-prod`, `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod` | **`DRY_RUN=0`** fijo en el servicio | **`0`** — la variable del servicio **gana** sobre la del env group (§4). Es obligatoria: `mantenimiento_cloud` sin `DRY_RUN` sale con exit 2 y `kpis_cloud` cae a `1` (plan sin llamadas) |
+| `box-crossfit-retencion-prod` | `retencion-prod`, `backups-prod`, `alertas` | — | **`1` fijo en el servicio** (ensayo: cuenta filas y no escribe). El `DRY_RUN=0` de `backups-prod` **no** gana (precedencia del servicio, §4) |
+
+Notas del despachador que importan para operar:
+
+* **Día de Chile, no UTC**: las condiciones por día usan `zoneinfo` con `America/Santiago`. El
+  `Dockerfile.jobs` instala `tzdata` por apt (`ca-certificates curl tzdata`), así que
+  `/usr/share/zoneinfo` existe en la imagen (verificado 2026-12-18).
+* **Una tarea que falla no detiene a las siguientes**: el run sale con **exit 1** y el resumen de
+  fallidas; **exit 0** sólo si todas las tareas ejecutadas salieron bien (las omitidas por día no
+  son falla); **exit 2** si el grupo no existe o falta. Cada tarea se importa de forma **perezosa**
+  dentro de su propio `try/except`, y `sys.argv` se restaura después de cada tarea (por eso
+  `retencion_cloud archivar` recibe su argumento sin tocar a las demás).
+* El despachador **no altera `DRY_RUN` ni el entorno** entre tareas (restaura `os.environ` si una
+  tarea lo tocó) y **no importa fastapi** (`tests/test_jobs_sin_fastapi.py` lo cubre porque el
+  módulo está en `jobs.py`).
+* **Grupo A** (`box-crossfit-expirar-pendientes`) y **watchdog** (`box-crossfit-watchdog`) quedan
+  **igual, separados y sin cambios**.
+
+### 11.2 Qué hace `maintenance/despachador.py`
+
+Uso: `python -m maintenance.despachador <nocturno|ops|retencion>`.
+
+| Grupo | Tareas (en orden) | Condición por día de Chile |
+|---|---|---|
+| `nocturno` | `maintenance.activar_planes_en_cola`, `maintenance.marcar_plan_vencido`, `maintenance.recargar_planes_extendidos`, `maintenance.ejecutar_bajas_programadas`, `maintenance.avisar_suscripciones_atascadas` | ninguna (diario) |
+| `ops` | `maintenance.backup_cloud`, `maintenance.kpis_cloud`, `maintenance.mantenimiento_cloud`, `maintenance.restore_drill` | mantenimiento: día **1 o 15** · restore drill: día **1** |
+| `retencion` | `maintenance.retencion_cloud` con `archivar` (día 4), `auditoria` (día 5), `anonimizar` (día 6) | cada trabajo sólo su día |
+
+Reglas de ejecución (fijadas en `tests/test_despachador_unit.py`):
+
+* Cada tarea se **importa de forma perezosa** dentro de su propio `try/except`; una tarea omitida
+  por día ni siquiera se importa.
+* Una tarea **falla** si lanza una excepción, devuelve `False` o un entero distinto de 0. El
+  despachador **no se detiene** por el fallo de una tarea: sigue con las siguientes.
+* Exit **0** sólo si todas las tareas ejecutadas salieron bien (las omitidas no son falla);
+  exit **1** si alguna falló (el log trae `FALLIDAS: <etiqueta> [<módulo> <args>] → <motivo>`);
+  exit **2** si el grupo no existe, falta o llega con argumentos de más (con el uso en stderr).
+* Se guarda `sys.argv` y se restaura en el `finally` de cada tarea; la tarea ve sus argumentos como
+  si se hubiera invocado `python -m` (por eso `retencion_cloud` recibe `archivar`/`auditoria`/
+  `anonimizar`). Un `main()` que llame `sys.exit()` también se maneja (código 0 = éxito).
+* No se altera `DRY_RUN` ni el entorno entre tareas: si una tarea modifica `os.environ`, se
+  restaura al terminar.
+* Log de inicio, fin y duración por tarea (`[despachador]   inicio ...` / `fin ... · ok|FALLO · N.NNs`)
+  y un resumen (`fin del grupo: X ok · Y omitida(s) · Z fallida(s)`). Los detalles de error pasan
+  por un saneador de URLs (`://usuario:clave@` → `://***@`).
+* Sin `fastapi`/`starlette`/`uvicorn`: sólo stdlib + `zoneinfo` (`tzdata` viene en
+  `backend/Dockerfile.jobs`).
+
+### 11.3 Qué pasa con cada servicio viejo
+
+| Servicio viejo | Reemplazado por | Qué hacer |
+|---|---|---|
+| `box-crossfit-activar-planes-prod` | `box-crossfit-nocturno-prod` | suspender antes de las 00:01 CLT y borrar después de verificar |
+| `box-crossfit-marcar-vencidos-prod` | `box-crossfit-nocturno-prod` | ídem |
+| `box-crossfit-recargar-planes-prod` | `box-crossfit-nocturno-prod` | ídem |
+| `box-crossfit-bajas-programadas-prod` | `box-crossfit-nocturno-prod` | ídem |
+| `box-crossfit-avisar-suscripciones-atascadas-prod` | `box-crossfit-nocturno-prod` | ídem |
+| `proyecto-crossfit` (backup) | `box-crossfit-ops-diario` | ídem |
+| `box-crossfit-kpis-ml` | `box-crossfit-ops-diario` | ídem |
+| `box-crossfit-mantenimiento-prod` | `box-crossfit-ops-diario` | ídem |
+| `box-crossfit-restore-drill` | `box-crossfit-ops-diario` | ídem |
+| `box-crossfit-retencion-archivar-prod` | `box-crossfit-retencion-prod` | ídem |
+| `box-crossfit-retencion-auditoria-prod` | `box-crossfit-retencion-prod` | ídem |
+| `box-crossfit-retencion-anonimizar-prod` | `box-crossfit-retencion-prod` | ídem |
+| `box-crossfit-retencion-archivar` (TEST) | — (se elimina de retención) | borrar del panel (no hay reemplazo) |
+| `box-crossfit-retencion-auditoria` (TEST) | — | borrar del panel |
+| `box-crossfit-retencion-anonimizar` (TEST) | — | borrar del panel |
+| `backups-watchdog` (legacy) | — | **eliminado**; lo suspende Jebbus a mano en el panel |
+| `backups-restore-drill` (legacy) | — | **eliminado**; lo suspende Jebbus a mano en el panel |
+| `box-crossfit-activar-cola` (legacy) | — | **eliminado**; lo suspende Jebbus a mano en el panel |
+| `box-crossfit-watchdog` | — | **queda igual, separado y sin cambios** (no tocar) |
+| `box-crossfit-expirar-pendientes` (Grupo A) | — | **queda igual, sin despachador** (no tocar) |
+| `box-crossfit-reconciliar-renovaciones-prod` | — | **cobro recurrente, NO habilitar sin autorización de Jebbus**: se saca del blueprint activo en el Paso 2 (comentado) y **sigue suspendido** en el panel |
+| `box-crossfit-cerrar-pendientes-prod` | — | cobro recurrente: registrado sin schedule, **sigue suspendido** |
+| `box-crossfit-conciliar-cobros-mp-prod` | — | cobro recurrente: registrado sin schedule, **sigue suspendido** |
+| `box-crossfit-resolver-cobros-en-proceso-prod` | — | cobro recurrente: registrado sin schedule, **sigue suspendido** |
+
+### 11.4 GUÍA DE MIGRACIÓN — panel de Render, paso a paso
+
+> Regla de oro: **primero se crean los 3 servicios nuevos y se prueban; recién después se
+> suspenden los viejos, ANTES de las 00:01 CLT**, para que ninguna tarea corra dos veces.
+> Durante la migración **no hacer Blueprint Sync** (`render.yaml` se actualiza en el Paso 2).
+
+**Paso 0 — antes de crear nada**
+
+1. El código del Paso 1 ya está en `main` (este commit). El build de `backend/Dockerfile.jobs`
+   valida el import de `maintenance.despachador` y de su `main()`.
+2. Confirmar que existen los env groups (Dashboard → *Env Groups*): `backups-prod`,
+   `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod`, `retencion-prod`.
+3. Tener a mano el valor de `DATABASE_URL` del Web Service `box-crossfit`
+   (Environment → Environment Variables) para pegarlo en el servicio `nocturno`.
+
+**Paso 1 — crear los 3 servicios nuevos** (Dashboard → *New → Cron Job*; mismo repo/branch, Oregon, Starter, Docker)
+
+Servicio 1 de 3 — `box-crossfit-nocturno-prod`:
+
+| Campo del formulario | Valor |
+|---|---|
+| Name | `box-crossfit-nocturno-prod` |
+| Repo / Branch | `proyecto-crossfit` / `main` |
+| Runtime | `Docker` |
+| Dockerfile Path | `backend/Dockerfile.jobs` |
+| Docker Build Context Directory | `backend` |
+| Docker Command | `python -m maintenance.despachador nocturno` |
+| Schedule (UTC) | `1 3 * * *` |
+| Region | `Oregon (us-west-2)` |
+| Plan | `Starter` |
+| Environment Variable | `ENVIRONMENT` = `production` |
+| Environment Variable (secreto) | `DATABASE_URL` = *(pegar el del Web Service `box-crossfit`)* |
+| Environment Groups | *(ninguno)* |
+
+Servicio 2 de 3 — `box-crossfit-ops-diario`:
+
+| Campo del formulario | Valor |
+|---|---|
+| Name | `box-crossfit-ops-diario` |
+| Repo / Branch | `proyecto-crossfit` / `main` |
+| Runtime | `Docker` |
+| Dockerfile Path | `backend/Dockerfile.jobs` |
+| Docker Build Context Directory | `backend` |
+| Docker Command | `python -m maintenance.despachador ops` |
+| Schedule (UTC) | `0 6 * * *` |
+| Region | `Oregon (us-west-2)` |
+| Plan | `Starter` |
+| Environment Variable | `DRY_RUN` = `0` |
+| Environment Groups (Link) | `backups-prod`, `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod` |
+
+Servicio 3 de 3 — `box-crossfit-retencion-prod`:
+
+| Campo del formulario | Valor |
+|---|---|
+| Name | `box-crossfit-retencion-prod` |
+| Repo / Branch | `proyecto-crossfit` / `main` |
+| Runtime | `Docker` |
+| Dockerfile Path | `backend/Dockerfile.jobs` |
+| Docker Build Context Directory | `backend` |
+| Docker Command | `python -m maintenance.despachador retencion` |
+| Schedule (UTC) | `0 17 4,5,6 * *` |
+| Region | `Oregon (us-west-2)` |
+| Plan | `Starter` |
+| Environment Variable | `DRY_RUN` = `1` |
+| Environment Groups (Link) | `retencion-prod`, `backups-prod`, `alertas` |
+
+**Paso 2 — probar cada servicio con "Trigger Run" (de día)**
+
+Las tareas son **idempotentes**, así que un Trigger Run de día es seguro. En *Runs → Trigger Run*,
+abrir el log y buscar:
+
+| Servicio | Log esperado | Run |
+|---|---|---|
+| `box-crossfit-nocturno-prod` | `=== grupo 'nocturno' ===` → 5 bloques `inicio`/`fin ... ok · N.NNs` → `fin del grupo: 5 ok · 0 omitida(s) · 0 fallida(s)` | verde |
+| `box-crossfit-ops-diario` | `=== grupo 'ops' ===` → `backup a R2 · ok` y `KPIs y ML · ok`; si el día de Chile es 1 o 15 también `mantenimiento PROD`; si es día 1 también `restore drill`; el resto sale `omitida ... dia de Chile = N` → `fin del grupo: N ok · M omitida(s) · 0 fallida(s)` | verde |
+| `box-crossfit-retencion-prod` | En día de Chile 4/5/6: `retencion archivar`/`auditoria`/`anonimizar · ok` (con los otros dos `omitida`). En otro día: 3 líneas `omitida ... dia de Chile = N` y `fin del grupo: 0 ok · 3 omitida(s) · 0 fallida(s)` — run verde (no es falla) | verde |
+
+Notas de las pruebas:
+
+* `ops`: si se dispara un día 1 corre también `mantenimiento PROD` (aplica de verdad, `DRY_RUN=0`)
+  y `restore drill` (crea y borra una rama de Neon); son los dos más lentos. Para una primera
+  prueba liviana, disparar un día que **no** sea 1 ni 15.
+* `retencion`: con `DRY_RUN=1` fijo **no escribe nada**; si hay filas fuera de retención manda el
+  correo de "habría movido N". El trabajo sólo corre en su día de Chile (4/5/6); en otro día el
+  Trigger Run no ejecuta nada (el log lo dice). Para verlo actuar, disparar el día 4, 5 o 6.
+* `nocturno`: las 5 tareas siempre aplican (no tienen modo ensayo); las 5 son idempotentes.
+
+**Paso 3 — suspender los viejos ANTES de las 00:01 CLT**
+
+Con los 3 servicios nuevos en verde, el mismo día y **antes de las 00:01 CLT** (el `nocturno`
+nuevo dispara a las 00:01 CLT = 03:01 UTC), suspender en el panel (Cron Job → Settings →
+*Suspend*) **estos 12 servicios**:
+
+```
+box-crossfit-activar-planes-prod
+box-crossfit-marcar-vencidos-prod
+box-crossfit-recargar-planes-prod
+box-crossfit-bajas-programadas-prod
+box-crossfit-avisar-suscripciones-atascadas-prod
+proyecto-crossfit
+box-crossfit-kpis-ml
+box-crossfit-mantenimiento-prod
+box-crossfit-restore-drill
+box-crossfit-retencion-archivar-prod
+box-crossfit-retencion-auditoria-prod
+box-crossfit-retencion-anonimizar-prod
+```
+
+Y los 3 legacy los suspende Jebbus a mano en el panel (quedan documentados como eliminados):
+
+```
+backups-watchdog
+backups-restore-drill
+box-crossfit-activar-cola
+```
+
+**No se tocan** (siguen activos e iguales): `box-crossfit-watchdog` y
+`box-crossfit-expirar-pendientes`. Los 4 crons de cobro recurrente (§11.5) **siguen suspendidos**.
+
+**Paso 4 — borrar los viejos (después de verificar un ciclo)**
+
+Dejar los 12 suspendidos hasta ver un ciclo completo: un día 1 (mantenimiento + restore drill),
+un día 15 (mantenimiento) y los días 4/5/6 (retención, siempre en `DRY_RUN=1`). Con los runs
+nuevos verdes y sin tareas duplicadas, borrar del panel:
+
+* los 12 servicios que se suspendieron en el Paso 3;
+* los 3 de retención de **TEST** (sin reemplazo): `box-crossfit-retencion-archivar`,
+  `box-crossfit-retencion-auditoria`, `box-crossfit-retencion-anonimizar`.
+
+Los 3 legacy y `box-crossfit-reconciliar-renovaciones-prod` **no se borran** todavía: se suspenden
+(el de cobro recurrente queda para decidir con Jebbus, §11.5).
+
+**Paso 5 — Paso 2 del código (cuando Jebbus diga "MIGRADO")**
+
+Se actualiza `render.yaml` (3 servicios nuevos con su `schedule`, se quitan los 12 viejos y los 3
+de retención TEST, se comentan los legacy y `reconciliar-renovaciones-prod` con el aviso de cobro
+recurrente) y se copian los `schedule` en `maintenance/jobs.py`. Recién entonces se hace el
+Blueprint Sync, leyendo el plan antes de aplicar (§3). Un servicio creado a mano con el **mismo
+nombre** que el del blueprint queda emparejado en el sync.
+
+### 11.5 Los 4 crons de cobro recurrente — NO habilitar sin autorización de Jebbus
+
+Quedan **fuera del despachador** y **suspendidos**. `box-crossfit-reconciliar-renovaciones-prod`
+se saca del blueprint activo en el Paso 2 (comentado con la nota *"cobro recurrente, NO habilitar
+sin autorizacion de Jebbus"*). Configuración exacta para recrearlos (sólo con autorización):
+
+| Servicio (`name`) | `dockerCommand` | Schedule (UTC) | Env / variables |
+|---|---|---|---|
+| `box-crossfit-reconciliar-renovaciones-prod` | `python -m maintenance.reconciliar_renovaciones_mp --aplicar` | `20 4 * * *` (01:20 CLT) | `ENVIRONMENT=production` · `DATABASE_URL` (`sync:false`) |
+| `box-crossfit-cerrar-pendientes-prod` | `python -m maintenance.cerrar_pendientes_por_silencio` | *(nunca se creó; sin `schedule` en `jobs.py`)* | `ENVIRONMENT=production` · `DATABASE_URL` (`sync:false`) · `MERCADOPAGO_HABILITADO=true` · `MERCADOPAGO_MODO=production` · `MERCADOPAGO_ACCESS_TOKEN` (secreto) |
+| `box-crossfit-conciliar-cobros-mp-prod` | `python -m maintenance.conciliar_cobros_mp` | *(nunca se creó; sin `schedule` en `jobs.py`)* | `ENVIRONMENT=production` · `DATABASE_URL` (`sync:false`) · `MERCADOPAGO_HABILITADO=true` · `MERCADOPAGO_MODO=production` · `MERCADOPAGO_ACCESS_TOKEN` (secreto) |
+| `box-crossfit-resolver-cobros-en-proceso-prod` | `python -m maintenance.resolver_cobros_en_proceso` | *(nunca se creó; sin `schedule` en `jobs.py`)* | `ENVIRONMENT=production` · `DATABASE_URL` (`sync:false`) · `MERCADOPAGO_HABILITADO=true` · `MERCADOPAGO_MODO=production` · `MERCADOPAGO_ACCESS_TOKEN` (secreto) |
+
+Común a los 4: imagen `backend/Dockerfile.jobs` (Context `backend`), plan `Starter`, región
+`Oregon (us-west-2)`, `needs_app=True`. Los 3 que consultan a Mercado Pago necesitan las
+credenciales `MERCADOPAGO_*` (hoy viven **sólo** en el Web Service, `sync:false`: copiarlas al
+servicio o a un env group propio); `reconciliar_renovaciones_mp` sólo lee la base. Si se crea
+alguno, copiar su `schedule` en `maintenance/jobs.py` (si no, `test_jobs_registry` falla).
+
+### 11.6 Validación del Paso 1 (2026-12-18)
+
+| Suite (todas con `--noconftest`, `ENVIRONMENT=test`, `EMAIL_MODO=noop`, tareas mockeadas) | Comando | Resultado |
+|---|---|---|
+| Despachador (unitario) | `py -3.12 -m pytest tests/test_despachador_unit.py -q --noconftest` | **46 passed** |
+| Registro ↔ `render.yaml` + contrato de módulos | `py -3.12 -m pytest tests/test_jobs_registry.py -q --noconftest` | **passed** |
+| Jobs importan sin fastapi/starlette/uvicorn | `py -3.12 -m pytest tests/test_jobs_sin_fastapi.py -q --noconftest` | **passed** |
+| CLI | `py -3.12 -m maintenance.despachador otro` | exit **2** + uso en stderr |
+
+
+
+
+
 
 
 

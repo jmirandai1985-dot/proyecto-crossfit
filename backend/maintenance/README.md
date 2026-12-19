@@ -25,6 +25,13 @@ Los horarios se definen en `maintenance/crontab` (copiado a
 > renovaciones de MP → `box-crossfit-reconciliar-renovaciones-prod`; bajas programadas →
 > `box-crossfit-bajas-programadas-prod`; backup → `proyecto-crossfit`. Guía:
 > `docs/CRON_JOBS_RENDER.md`.
+>
+> **2026-12-18 — despachador (Paso 1):** en Render esos crons sueltos se agruparon en **3
+> servicios** que corren `python -m maintenance.despachador <nocturno|ops|retencion>`
+> (`box-crossfit-nocturno-prod`, `box-crossfit-ops-diario`, `box-crossfit-retencion-prod`).
+> Ver **Fase 13** (abajo) y `docs/CRON_JOBS_RENDER.md` §11 (incluye la guía de migración del panel
+> y la lista de servicios viejos que se suspenden/borran). Los 4 crons de cobro recurrente quedan
+> **suspendidos**: cobro recurrente, NO habilitar sin autorización de Jebbus.
 
 ### En Docker (Fase 1.4)
 
@@ -2042,5 +2049,76 @@ intacto**; `auditoria` con la guarda de volumen (`GuardaError`, no borra) y con 
 respeta lo nuevo; `anonimizar` (nombre/correo/teléfono/RUT + `anonimizado_en`) y que repetir el
 `UPDATE` sobre la misma fila aborta; el bloqueo por trabajo; y `main()` de punta a punta
 (exit 0 en `DRY_RUN`, exit 2 sin argumentos o con dos).
+
+## Fase 13 — Despachador de Cron Jobs agrupados: `despachador.py` (2026-12-18, Paso 1)
+
+Cada Cron Job de Render es un servicio facturado (US$1/mes de piso) con su `dockerCommand`, su
+`schedule` y sus env groups. Las tareas que corren en la **misma franja** y con las **mismas
+credenciales** se agruparon en **3 servicios** que ejecutan sus tareas en orden:
+
+| Servicio nuevo (`name`) | Grupo (`dockerCommand`) | Schedule UTC | Tareas, en orden | Condición por día de Chile |
+|---|---|---|---|---|
+| `box-crossfit-nocturno-prod` | `python -m maintenance.despachador nocturno` | `1 3 * * *` (00:01 CLT) | `activar_planes_en_cola` → `marcar_plan_vencido` → `recargar_planes_extendidos` → `ejecutar_bajas_programadas` → `avisar_suscripciones_atascadas` | ninguna |
+| `box-crossfit-ops-diario` | `python -m maintenance.despachador ops` | `0 6 * * *` (03:00 CLT) | `backup_cloud` → `kpis_cloud` → `mantenimiento_cloud` → `restore_drill` | mantenimiento sólo días **1 y 15**; drill sólo día **1** |
+| `box-crossfit-retencion-prod` | `python -m maintenance.despachador retencion` | `0 17 4,5,6 * *` (14:00 CLT; 13:00 en invierno) | `retencion_cloud archivar` (día 4), `auditoria` (día 5), `anonimizar` (día 6) | cada trabajo sólo su día |
+
+Env de cada servicio (el `dockerCommand` lo fija `render.yaml`; en el Paso 1 los 3 se crean a mano
+en el panel — ver `docs/CRON_JOBS_RENDER.md` §11.4):
+
+| Servicio | Env groups | Variables sueltas | `DRY_RUN` |
+|---|---|---|---|
+| `nocturno` | — | `ENVIRONMENT=production`, `DATABASE_URL` (`sync:false`, en el dashboard) | no lo usa |
+| `ops` | `backups-prod`, `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod` | `DRY_RUN=0` fijo en el servicio | `0` (gana sobre el grupo) |
+| `retencion` | `retencion-prod`, `backups-prod`, `alertas` | — | `1` fijo en el servicio (ensayo) |
+
+### Qué garantiza el despachador
+
+- **Aislamiento**: cada tarea se importa de forma **perezosa** dentro de su propio `try/except`.
+  Falla si lanza una excepción, devuelve `False` o un entero distinto de 0 (contrato de
+  `maintenance/jobs.py`). El despachador **no se detiene** por el fallo de una tarea.
+- **Exit codes**: `0` = todas las tareas ejecutadas salieron bien (las omitidas por día no son
+  falla); `1` = alguna falló, con el resumen `FALLIDAS: ...` en el log; `2` = grupo desconocido,
+  sin grupo o con argumentos de más (imprime el uso en stderr).
+- **Sin fastapi**: sólo stdlib + `zoneinfo` ⇒ importa en `backend/Dockerfile.jobs` (que no instala
+  fastapi/starlette/uvicorn). `tzdata` ya está en la imagen (apt) para resolver `America/Santiago`.
+- **Día de Chile, no UTC**: las condiciones por día se evalúan con la fecha de `America/Santiago`.
+- **`sys.argv` seguro**: antes de cada tarea se fija `sys.argv = ["...<módulo>", *args]` y se
+  restaura en el `finally`; así `retencion_cloud` recibe `archivar|auditoria|anonimizar` (lee
+  `sys.argv`) sin afectar a las demás tareas.
+- **Entorno intacto**: no se altera `DRY_RUN` ni `os.environ` entre tareas (si una tarea lo toca,
+  se restaura al terminar).
+- **Log**: inicio, fin y duración por tarea; resumen del grupo; los detalles de error pasan por un
+  saneador de URLs (`://usuario:clave@` → `://***@`). No imprime secretos.
+- **Sin cambios en los módulos**: el despachador sólo los invoca en orden; los `main()` de cada
+  script y su comportamiento no se tocaron. `box-crossfit-expirar-pendientes` (Grupo A) y
+  `box-crossfit-watchdog` quedan separados y sin cambios.
+
+### Registro y tests (Paso 1)
+
+- `maintenance/jobs.py` suma las 3 entradas (`box-crossfit-nocturno-prod`, `box-crossfit-ops-diario`,
+  `box-crossfit-retencion-prod`) con módulo `maintenance.despachador`. En el Paso 1 quedan con
+  `schedule=None` porque `render.yaml` todavía tiene los crons viejos; el Paso 2 copia los
+  `schedule` (`1 3 * * *`, `0 6 * * *`, `0 17 4,5,6 * *`) al actualizar el blueprint.
+- `box-crossfit-reconciliar-renovaciones-prod` pasó a `schedule=None`: **cobro recurrente, NO
+  habilitar sin autorización de Jebbus** (junto con `box-crossfit-cerrar-pendientes-prod`,
+  `box-crossfit-conciliar-cobros-mp-prod` y `box-crossfit-resolver-cobros-en-proceso-prod`, todos
+  suspendidos). Configuración exacta para recrearlos: `docs/CRON_JOBS_RENDER.md` §11.5.
+- `tests/test_despachador_unit.py` (unitario, `--noconftest`, **todas las tareas mockeadas**):
+  orden de tareas, aislamiento de errores, exit codes, condiciones por día de Chile (1, 15, 4, 5,
+  6 y otros), grupo desconocido, restauración de `sys.argv` y del entorno, import perezoso con
+  módulo roto y saneamiento de secretos en el log.
+
+```powershell
+cd backend
+$env:ENVIRONMENT='test'; $env:EMAIL_MODO='noop'
+py -3.12 -m pytest tests/test_despachador_unit.py tests/test_jobs_registry.py tests/test_jobs_sin_fastapi.py -q --noconftest
+```
+
+Registrado 2026-12-18: **test_despachador_unit.py 46 passed**; `test_jobs_registry.py` y
+`test_jobs_sin_fastapi.py` verdes. Sin red, sin base y sin correo (`EMAIL_MODO=noop`).
+
+Guía de migración del panel de Render (crear los 3 servicios, probar con *Trigger Run*, suspender
+los 12 viejos antes de las 00:01 CLT y recién después borrarlos): `docs/CRON_JOBS_RENDER.md` §11.4.
+
 
 
