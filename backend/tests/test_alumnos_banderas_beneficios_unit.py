@@ -272,7 +272,7 @@ def test_c4_con_beneficios_enriquece_la_pagina_con_banderas():
 
 # ── D. Conteos de los chips ───────────────────────────────────────────────────
 def test_d1_conteo_agrega_con_beneficio_y_en_cola_en_la_misma_consulta():
-    db = SesionFalsa([{"resultado": (10, 7, 2, 5, 3)}])
+    db = SesionFalsa([{"resultado": (10, 7, 2, 5, 3, 4)}])
     body = contar_alumnos_por_plan(
         tenant_id=None, estado=None, alta=None, excluir_prueba=False,
         db=db, current_user=ADMIN,
@@ -280,12 +280,16 @@ def test_d1_conteo_agrega_con_beneficio_y_en_cola_en_la_misma_consulta():
     assert len(db.queries) == 1
     assert body == {
         "todos": 10, "con_plan": 7, "vencidos": 2,
-        "con_beneficio": 5, "en_cola": 3, "sin_plan": 3,
+        "con_beneficio": 5, "en_cola": 3, "en_prueba": 4, "sin_plan": 3,
     }
     agregados = db.args[0]
-    assert len(agregados) == 5
+    assert len(agregados) == 6
     assert "beneficios.estado = 'ofrecido'" in _sql(agregados[3])
     assert "solicitudes_planes.estado = 'en_cola'" in _sql(agregados[4])
+    sql_en_prueba = _sql(agregados[5])
+    assert "suscripciones.estado = 'activo'" in sql_en_prueba
+    assert "planes.nombre = 'Prueba'" in sql_en_prueba
+    assert "es_prueba" not in sql_en_prueba
 
 
 # ── E. Resumen de la ficha (plan en cola + beneficios vigentes) ───────────────

@@ -183,30 +183,34 @@ export const fechaBajaProgramada = (usuario) => {
     return `${dia}/${mes}/${anio}`;
 };
 
-// ── Filtros rápidos (chips Todos / Con plan / Vencidos / Sin plan + beneficios) ─
+// ── Filtros rápidos (chips Todos / Con plan / Vencidos / Sin plan / En prueba + beneficios) ─
 // El filtro y los conteos son SERVER-SIDE: con paginación, filtrar en el cliente
 // sólo alcanzaría la página actual. `plan` viaja a `GET /usuarios/` y los chips se
 // alimentan de `GET /usuarios/conteo-plan` (mismos filtros que el padrón, sin buscar).
-// Los chips "Con beneficio" y "En cola" van separados por una línea divisoria
-// (`grupo: 'beneficio'`) y comparten la misma selección única que los de plan.
+// "En prueba" = suscripción activa del plan "Prueba" no vencida (NO es
+// `usuarios.es_prueba`, que marca cuentas de prueba del equipo); sigue contando
+// en "Con plan". Los chips "Con beneficio" y "En cola" van separados por una
+// línea divisoria (`grupo: 'beneficio'`) y comparten la misma selección única.
 export const OPCIONES_PLAN_ALUMNOS = [
     { valor: '', clave: 'todos', etiqueta: 'Todos', grupo: 'plan' },
     { valor: 'con', clave: 'con_plan', etiqueta: 'Con plan', grupo: 'plan' },
     { valor: 'vencido', clave: 'vencidos', etiqueta: 'Vencidos', grupo: 'plan' },
     { valor: 'sin', clave: 'sin_plan', etiqueta: 'Sin plan', grupo: 'plan' },
+    { valor: 'en_prueba', clave: 'en_prueba', etiqueta: 'En prueba', grupo: 'plan' },
     { valor: 'beneficio', clave: 'con_beneficio', etiqueta: 'Con beneficio', grupo: 'beneficio' },
     { valor: 'en_cola', clave: 'en_cola', etiqueta: 'En cola', grupo: 'beneficio' },
 ];
 
 /**
- * Normaliza `?plan=` de la URL: 'con' | 'vencido' | 'sin' | 'beneficio' |
- * 'en_cola' válidos; cualquier otro valor = Todos (''). "Vencidos" es un filtro
- * extra: "Sin plan" NO cambia y sigue incluyendo a los vencidos (los chips no
- * suman). "Con beneficio" = convenio activo o beneficio de fidelización sin usar.
+ * Normaliza `?plan=` de la URL: 'con' | 'vencido' | 'sin' | 'en_prueba' |
+ * 'beneficio' | 'en_cola' válidos; cualquier otro valor = Todos (''). "Vencidos"
+ * es un filtro extra: "Sin plan" NO cambia y sigue incluyendo a los vencidos (los
+ * chips no suman). "Con beneficio" = convenio activo o beneficio de fidelización
+ * sin usar.
  */
 export const normalizarFiltroPlan = (valor) => (
     valor === 'con' || valor === 'vencido' || valor === 'sin'
-        || valor === 'beneficio' || valor === 'en_cola'
+        || valor === 'en_prueba' || valor === 'beneficio' || valor === 'en_cola'
         ? valor : ''
 );
 
@@ -269,8 +273,9 @@ export const conteoPlanDe = (conteo, clave) => {
 
 /**
  * Chips del filtro rápido con su texto: "Todos (34)" / "Con plan (25)" /
- * "Vencidos (7)" / "Sin plan (9)". Mientras el conteo no llega (o falló) el texto
- * queda sin número ("Todos"), nunca "0": el 0 real se muestra como "(0)".
+ * "Vencidos (7)" / "Sin plan (9)" / "En prueba (4)". Mientras el conteo no llega
+ * (o falló) el texto queda sin número ("Todos"), nunca "0": el 0 real se muestra
+ * como "(0)".
  */
 export const etiquetasPlanAlumnos = (conteo = null) => OPCIONES_PLAN_ALUMNOS.map((opcion) => {
     const n = conteoPlanDe(conteo, opcion.clave);
@@ -344,8 +349,8 @@ export const paramsAlumnos = ({
     // Dashboard). Sólo se manda el valor que el backend valida
     // (`Literal["mes", "mes_sin_migracion"]`): un valor raro no viaja.
     alta: normalizarAlta(alta) || undefined,
-    // `plan=con|sin|vencido|beneficio|en_cola` = filtro rápido del padrón. Sin
-    // filtro (o valor raro) no viaja.
+    // `plan=con|sin|vencido|en_prueba|beneficio|en_cola` = filtro rápido del padrón.
+    // Sin filtro (o valor raro) no viaja.
     plan: normalizarFiltroPlan(plan) || undefined,
     // Opt-in: no altera los listados que ya consumen este helper.
     excluir_prueba: excluirPrueba ? true : undefined,

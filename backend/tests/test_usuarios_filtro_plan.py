@@ -24,6 +24,7 @@ Correr (aislado, desde backend):
     py -3.12 -m pytest tests/test_usuarios_filtro_plan.py -q -rs --noconftest
 """
 import sys
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import Response
@@ -36,6 +37,8 @@ if str(BACKEND) not in sys.path:
 from app.api.v1.usuarios import (  # noqa: E402
     contar_alumnos_por_plan, listar_usuarios,
 )
+from app.core.estados import es_suscripcion_prueba_vigente  # noqa: E402
+from app.utils.santiago import SANTIAGO  # noqa: E402
 
 TENANT = 1
 ADMIN = {"usuario_id": 1001, "tenant_id": TENANT, "rol": "administrador"}
@@ -113,7 +116,7 @@ def _listar(plan=None, tenant_query=None, **overrides):
 
 
 def _contar(**overrides):
-    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25, 7, 0, 0)))
+    db = SesionFalsa(resultado=overrides.pop("resultado", (34, 25, 7, 0, 0, 0)))
     args = {
         "tenant_id": None, "estado": None, "alta": None, "excluir_prueba": False,
         "db": db, "current_user": ADMIN,
@@ -164,8 +167,8 @@ def test_a4_plan_invalido_en_llamada_directa_no_filtra_y_el_query_usa_literal():
     _, filtros, _ = _listar(plan="raro")
     assert "EXISTS" not in _filtros_sql(filtros)
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
-    assert ('plan: Optional[Literal["con", "sin", "vencido", "beneficio", "en_cola"]]'
-            ' = Query(' in fuente), (
+    assert ('plan: Optional[Literal["con", "sin", "vencido", "beneficio", '
+            '"en_cola", "en_prueba"]] = Query(' in fuente), (
         "FastAPI valida con Literal: un valor raro en la URL da 422")
 
 
@@ -251,12 +254,75 @@ def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
     assert 'alta: Optional[Literal["mes", "mes_sin_migracion"]] = Query(' in fuente
 
 
+# ── A-bis. Chip "En prueba" ──────────────────────────────────────────────────
+HOY_PRUEBA = date(2026, 12, 18)
+
+
+def test_regla_pura_en_prueba_activa_vigente_de_plan_prueba():
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", datetime(2026, 12, 18, 23, 59, tzinfo=SANTIAGO),
+        hoy=HOY_PRUEBA) is True, "el día de vencimiento vale completo"
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", datetime(2026, 12, 19, 0, 0, tzinfo=SANTIAGO),
+        hoy=HOY_PRUEBA) is True
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", date(2026, 12, 18), hoy=HOY_PRUEBA) is True
+
+
+def test_regla_pura_en_prueba_no_cuenta_vencida_otro_plan_ni_estado():
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", datetime(2026, 12, 17, 23, 59, tzinfo=SANTIAGO),
+        hoy=HOY_PRUEBA) is False, "vencida -> no cuenta"
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", date(2026, 12, 17), hoy=HOY_PRUEBA) is False
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Plan Pago", date(2026, 12, 31), hoy=HOY_PRUEBA) is False, (
+        "otro plan (aunque esté activo) -> no cuenta")
+    assert es_suscripcion_prueba_vigente(
+        "vencido", "Prueba", date(2026, 12, 31), hoy=HOY_PRUEBA) is False, (
+        "el plan Prueba tiene que estar en estado activo")
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", None, hoy=HOY_PRUEBA) is False
+
+
+def test_regla_pura_en_prueba_convive_con_plan_pago_solo_si_prueba_sigue_activa():
+    """Alumno con plan "Prueba" Y un plan pago: cuenta sólo si el de Prueba sigue activo."""
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", date(2026, 12, 18), hoy=HOY_PRUEBA) is True
+    assert es_suscripcion_prueba_vigente(
+        "activo", "Prueba", date(2026, 12, 17), hoy=HOY_PRUEBA) is False
+    assert es_suscripcion_prueba_vigente(
+        "vencido", "Prueba", date(2026, 12, 31), hoy=HOY_PRUEBA) is False
+
+
+def test_a9_plan_en_prueba_filtra_activo_plan_prueba_no_vencido_y_rol_alumno():
+    _, filtros, _ = _listar(plan="en_prueba", tenant_query=999)
+    sql = _filtros_sql(filtros)
+    assert "usuarios.tenant_id = 1" in sql
+    assert "usuarios.rol = 'alumno'" in sql, "sólo rol alumno, igual que el padrón"
+    assert "suscripciones.tenant_id = 1" in sql, "mismo box (tenant del token)"
+    assert "suscripciones.usuario_id = usuarios.id" in sql
+    assert "suscripciones.estado = 'activo'" in sql
+    assert "planes.nombre = 'Prueba'" in sql
+    assert "planes.tenant_id = 1" in sql, "el plan Prueba es del mismo box"
+    assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql
+    assert ">=" in sql, "fecha_expiracion no vencida (día chileno, último día completo)"
+    assert "= 999" not in sql, "el tenant_id de query se ignora"
+    assert "usuarios.es_prueba" not in sql, "NO usa usuarios.es_prueba"
+
+
+def test_a9b_en_prueba_respeta_excluir_prueba_como_los_demas_chips():
+    _, filtros, _ = _listar(plan="en_prueba", excluir_prueba=True)
+    sql = _filtros_sql(filtros)
+    assert "usuarios.es_prueba IS false" in sql
+
+
 # ── B. Endpoint de conteo ────────────────────────────────────────────────────
 def test_b1_devuelve_todos_con_plan_vencidos_y_sin_plan():
-    body, _ = _contar(resultado=(34, 25, 7, 5, 3))
+    body, _ = _contar(resultado=(34, 25, 7, 5, 3, 4))
     assert body == {
         "todos": 34, "con_plan": 25, "vencidos": 7,
-        "con_beneficio": 5, "en_cola": 3, "sin_plan": 9,
+        "con_beneficio": 5, "en_cola": 3, "en_prueba": 4, "sin_plan": 9,
     }
     assert body["sin_plan"] >= body["vencidos"], (
         "Sin plan sigue incluyendo a los vencidos (los chips no suman)")
@@ -266,14 +332,17 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     _, db = _contar()
     assert len(db.queries) == 1, "una sola consulta (sin N+1)"
     assert len(db.args) == 1
-    todos, con_plan, vencidos, con_beneficio, en_cola = db.args[0]
+    todos, con_plan, vencidos, con_beneficio, en_cola, en_prueba = db.args[0]
     sql_todos = _sql(todos)
     sql_con_plan = _sql(con_plan)
     sql_vencidos = _sql(vencidos)
     sql_con_beneficio = _sql(con_beneficio)
     sql_en_cola = _sql(en_cola)
+    sql_en_prueba = _sql(en_prueba)
     assert "count(usuarios.id)" in sql_todos
     assert "CASE WHEN (EXISTS" in sql_con_plan, "con_plan es un agregado condicional"
+    assert "Prueba" not in sql_con_plan, (
+        "Con plan NO cambia: sigue incluyendo también a los alumnos en prueba")
     assert "suscripciones.estado = 'activo'" in sql_con_plan
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_con_plan
     assert "timezone('America/Santiago', suscripciones.fecha_inicio)" in sql_con_plan, (
@@ -291,6 +360,14 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     assert "CASE WHEN (" in sql_en_cola, (
         "'En cola' es otro agregado condicional de la MISMA consulta")
     assert "solicitudes_planes.estado = 'en_cola'" in sql_en_cola
+    assert "CASE WHEN (EXISTS" in sql_en_prueba, (
+        "'En prueba' es otro agregado condicional de la MISMA consulta")
+    assert "suscripciones.estado = 'activo'" in sql_en_prueba
+    assert "planes.nombre = 'Prueba'" in sql_en_prueba
+    assert "planes.tenant_id = 1" in sql_en_prueba
+    assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_en_prueba
+    assert "es_prueba" not in sql_en_prueba, (
+        "En prueba NO usa usuarios.es_prueba (eso son cuentas de prueba del equipo)")
 
 
 def test_b3_base_del_padron_rol_alumno_sin_bajas_y_tenant_del_token():
@@ -326,19 +403,20 @@ def test_b5b_alta_mes_sin_migracion_excluye_traspasos_en_el_conteo():
 
 
 def test_b6_padron_vacio_y_sin_plan_no_negativo():
-    body, _ = _contar(resultado=(0, 0, 0, 0, 0))
+    body, _ = _contar(resultado=(0, 0, 0, 0, 0, 0))
     assert body == {
         "todos": 0, "con_plan": 0, "vencidos": 0,
-        "con_beneficio": 0, "en_cola": 0, "sin_plan": 0,
+        "con_beneficio": 0, "en_cola": 0, "en_prueba": 0, "sin_plan": 0,
     }
-    body2, _ = _contar(resultado=(0, 5, 0, 0, 0))
+    body2, _ = _contar(resultado=(0, 5, 0, 0, 0, 1))
     assert body2 == {
         "todos": 0, "con_plan": 5, "vencidos": 0,
-        "con_beneficio": 0, "en_cola": 0, "sin_plan": 0,
+        "con_beneficio": 0, "en_cola": 0, "en_prueba": 1, "sin_plan": 0,
     }, "sin_plan nunca negativo"
-    body3, _ = _contar(resultado=(2, 1, 1, 1, 1))
+    body3, _ = _contar(resultado=(2, 1, 1, 1, 1, 1))
     assert body3["sin_plan"] == 1 and body3["vencidos"] == 1
     assert body3["con_beneficio"] == 1 and body3["en_cola"] == 1
+    assert body3["en_prueba"] == 1
 
 
 # ── C. Seguridad y orden de rutas ────────────────────────────────────────────

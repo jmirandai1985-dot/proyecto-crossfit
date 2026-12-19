@@ -7,6 +7,7 @@ mantenimiento, que **no** tiene SQLAlchemy instalada). Acá se re-exporta —par
 de vencimiento COMPLETO y en días de Chile).
 """
 from sqlalchemy import and_, func
+from datetime import datetime
 
 from app.utils.santiago import fecha_chile, hoy_santiago
 from shared import estados
@@ -91,6 +92,26 @@ def vigente_hoy(columna_expiracion, columna_inicio=None, hoy=None):
     if columna_inicio is not None:
         predicado = and_(dia_chile(columna_inicio) <= hoy, predicado)
     return predicado
+
+
+def es_suscripcion_prueba_vigente(estado, plan_nombre, fecha_expiracion, hoy=None) -> bool:
+    """Regla PURA del chip "En prueba": suscripción ACTIVA del plan "Prueba" no vencida.
+
+    Misma regla que `_suscripcion_prueba_vigente_existe` (SQL) y que la limpieza
+    FIX 3 de `aprobacion_planes.py` (al aprobar un plan pago se expiran las
+    suscripciones activas del plan "Prueba"): `estado == 'activo'`,
+    `Plan.nombre == 'Prueba'` y `fecha_expiracion` no vencida (día de Chile: el
+    día de vencimiento vale completo). NO tiene relación con `usuarios.es_prueba`.
+    """
+    hoy = hoy or hoy_santiago()
+    estado_valor = getattr(estado, "value", estado)
+    if estado_valor != "activo" or plan_nombre != "Prueba":
+        return False
+    if fecha_expiracion is None:
+        return False
+    dia = (fecha_chile(fecha_expiracion)
+           if isinstance(fecha_expiracion, datetime) else fecha_expiracion)
+    return dia is not None and dia >= hoy
 
 
 def es_alumno_vencido(suscripciones, hoy=None) -> bool:

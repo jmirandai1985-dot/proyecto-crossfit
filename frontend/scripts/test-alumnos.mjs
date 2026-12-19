@@ -308,6 +308,7 @@ console.log('\n== 14. Filtros rápidos por plan: URL, etiquetas con conteo y pá
 eq(normalizarFiltroPlan('con'), 'con', 'plan=con válido');
 eq(normalizarFiltroPlan('vencido'), 'vencido', 'plan=vencido válido');
 eq(normalizarFiltroPlan('sin'), 'sin', 'plan=sin válido');
+eq(normalizarFiltroPlan('en_prueba'), 'en_prueba', 'plan=en_prueba válido');
 eq(normalizarFiltroPlan('beneficio'), 'beneficio', 'plan=beneficio válido');
 eq(normalizarFiltroPlan('en_cola'), 'en_cola', 'plan=en_cola válido');
 eq(normalizarFiltroPlan(''), '', 'vacío -> Todos');
@@ -317,40 +318,57 @@ eq(normalizarFiltroPlan('CON'), '', 'mayúsculas no son un valor válido -> Todo
 eq(paramsAlumnos({ plan: 'con' }).plan, 'con', 'paramsAlumnos manda plan=con');
 eq(paramsAlumnos({ plan: 'vencido' }).plan, 'vencido', 'paramsAlumnos manda plan=vencido');
 eq(paramsAlumnos({ plan: 'sin' }).plan, 'sin', 'paramsAlumnos manda plan=sin');
+eq(paramsAlumnos({ plan: 'en_prueba' }).plan, 'en_prueba', 'paramsAlumnos manda plan=en_prueba');
 eq(paramsAlumnos({ plan: 'beneficio' }).plan, 'beneficio', 'paramsAlumnos manda plan=beneficio');
 eq(paramsAlumnos({ plan: 'en_cola' }).plan, 'en_cola', 'paramsAlumnos manda plan=en_cola');
 eq(paramsAlumnos({ plan: 'raro' }).plan, undefined, 'plan inválido no viaja al backend');
 eq(paramsAlumnos().plan, undefined, 'sin plan no viaja (request de siempre)');
-eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 }, 'todos'), 34, 'conteo de todos');
-eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 }, 'vencidos'), 7,
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }, 'todos'), 34, 'conteo de todos');
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }, 'vencidos'), 7,
     'conteo de vencidos');
-eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 }, 'con_beneficio'), 5,
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }, 'en_prueba'), 4,
+    'conteo de en prueba');
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }, 'con_beneficio'), 5,
     'conteo de con beneficio');
-eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 }, 'en_cola'), 2,
+eq(conteoPlanDe({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }, 'en_cola'), 2,
     'conteo de en cola');
-eq(conteoPlanDe({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0, con_beneficio: 0, en_cola: 0 }, 'todos'), 0,
+eq(conteoPlanDe({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0, en_prueba: 0, con_beneficio: 0, en_cola: 0 }, 'todos'), 0,
     '0 real es un conteo válido');
 eq(conteoPlanDe(null, 'todos'), null, 'sin conteo aún -> null (no 0)');
 eq(conteoPlanDe({}, 'con_plan'), null, 'clave ausente -> null');
 eq(conteoPlanDe({}, 'vencidos'), null, 'clave vencidos ausente -> null');
+eq(conteoPlanDe({}, 'en_prueba'), null, 'clave en_prueba ausente -> null');
 eq(conteoPlanDe({}, 'con_beneficio'), null, 'clave con_beneficio ausente -> null');
 eq(conteoPlanDe({}, 'en_cola'), null, 'clave en_cola ausente -> null');
 eq(conteoPlanDe({ todos: -1 }, 'todos'), null, 'negativo -> null');
 eq(conteoPlanDe({ todos: 'x' }, 'todos'), null, 'no numérico -> null');
-eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 }).map((c) => c.texto),
-    ['Todos (34)', 'Con plan (25)', 'Vencidos (7)', 'Sin plan (9)', 'Con beneficio (5)', 'En cola (2)'],
-    'etiquetas con conteo en vivo (Con beneficio y En cola tras la divisoria)');
+eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 }).map((c) => c.texto),
+    ['Todos (34)', 'Con plan (25)', 'Vencidos (7)', 'Sin plan (9)', 'En prueba (4)', 'Con beneficio (5)', 'En cola (2)'],
+    'etiquetas con conteo en vivo (En prueba tras Sin plan; Con beneficio y En cola tras la divisoria)');
 eq(etiquetasPlanAlumnos(null).map((c) => c.texto),
-    ['Todos', 'Con plan', 'Vencidos', 'Sin plan', 'Con beneficio', 'En cola'],
+    ['Todos', 'Con plan', 'Vencidos', 'Sin plan', 'En prueba', 'Con beneficio', 'En cola'],
     'mientras carga: chips SIN número (nunca "0")');
-eq(etiquetasPlanAlumnos({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0, con_beneficio: 0, en_cola: 0 }).map((c) => c.texto),
-    ['Todos (0)', 'Con plan (0)', 'Vencidos (0)', 'Sin plan (0)', 'Con beneficio (0)', 'En cola (0)'], 'padrón vacío: (0) real');
+eq(etiquetasPlanAlumnos({ todos: 0, con_plan: 0, vencidos: 0, sin_plan: 0, en_prueba: 0, con_beneficio: 0, en_cola: 0 }).map((c) => c.texto),
+    ['Todos (0)', 'Con plan (0)', 'Vencidos (0)', 'Sin plan (0)', 'En prueba (0)', 'Con beneficio (0)', 'En cola (0)'], 'padrón vacío: (0) real');
 eq(etiquetasPlanAlumnos(null).map((c) => c.valor),
-    ['', 'con', 'vencido', 'sin', 'beneficio', 'en_cola'],
+    ['', 'con', 'vencido', 'sin', 'en_prueba', 'beneficio', 'en_cola'],
     'valores de los chips');
+const chipsConteo = etiquetasPlanAlumnos({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 });
+const idxSinPlan = chipsConteo.findIndex((c) => c.clave === 'sin_plan');
+const idxEnPrueba = chipsConteo.findIndex((c) => c.clave === 'en_prueba');
+const idxBeneficio = chipsConteo.findIndex((c) => c.grupo === 'beneficio');
+eq(idxEnPrueba, idxSinPlan + 1, 'el chip En prueba va justo después de Sin plan');
+ok(idxEnPrueba >= 0 && idxEnPrueba < idxBeneficio,
+    'el chip En prueba queda antes del separador de Con beneficio');
+eq(chipsConteo[idxEnPrueba].grupo, 'plan', 'En prueba pertenece al grupo plan');
+eq(chipsConteo[idxEnPrueba].etiqueta, 'En prueba', 'etiqueta del chip En prueba');
+eq(etiquetasPlanAlumnos({ todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 })
+    .find((c) => c.clave === 'en_prueba').texto, 'En prueba',
+    'sin conteo en_prueba: se pinta sin número (nunca un 0 inventado)');
 eq(etiquetaFiltroPlan('con'), 'Con plan', 'etiqueta del filtro con plan');
 eq(etiquetaFiltroPlan('vencido'), 'Vencidos', 'etiqueta del filtro vencidos');
 eq(etiquetaFiltroPlan('sin'), 'Sin plan', 'etiqueta del filtro sin plan');
+eq(etiquetaFiltroPlan('en_prueba'), 'En prueba', 'etiqueta del filtro en prueba');
 eq(etiquetaFiltroPlan(''), 'Todos', 'etiqueta del filtro todos');
 eq(etiquetaFiltroPlan('raro'), 'Todos', 'valor inválido -> Todos');
 eq(actualizarPlanEnUrl(new URLSearchParams('estado=activo'), 'vencido').get('plan'), 'vencido',
@@ -363,6 +381,8 @@ eq(actualizarPlanEnUrl(new URLSearchParams('plan=sin&estado=activo'), '').has('p
     'Todos quita el parámetro plan');
 eq(actualizarPlanEnUrl(new URLSearchParams('plan=con'), 'raro').has('plan'), false,
     'valor inválido deja la URL sin plan (Todos)');
+eq(actualizarPlanEnUrl(new URLSearchParams(), 'en_prueba').get('plan'), 'en_prueba',
+    'cambiar a En prueba actualiza ?plan');
 const cambioPlan = cambioFiltroPlan(new URLSearchParams('plan=con'), 'sin');
 eq(cambioPlan.pagina, 1, 'cambiar el chip vuelve a la página 1');
 eq(cambioPlan.params.get('plan'), 'sin', 'y actualiza el plan en la URL');
@@ -389,6 +409,7 @@ console.log('\n== 15. Pantalla: chips, URL, conteo y estilos ==');
 const filtrosSrc = readFileSync(new URL('../src/components/FiltrosPlanAlumnos.jsx', import.meta.url), 'utf8');
 const queriesSrc = readFileSync(new URL('../src/hooks/queries.js', import.meta.url), 'utf8');
 const cssPlanSrc = readFileSync(new URL('../src/pages/admin/alumnosTabla.css', import.meta.url), 'utf8');
+const alumnosUtilSrc = readFileSync(new URL('../src/utils/alumnos.js', import.meta.url), 'utf8');
 ok(paginaAlumnos.includes("import FiltrosPlanAlumnos from '../../components/FiltrosPlanAlumnos'"),
     'Alumnos importa el componente de chips');
 ok(paginaAlumnos.includes("normalizarFiltroPlan(searchParams.get('plan'))"),
@@ -418,6 +439,13 @@ ok(filtrosSrc.includes('etiquetasPlanAlumnos(conteo)')
     && filtrosSrc.includes('aria-pressed={activo}')
     && filtrosSrc.includes('data-testid={`filtro-plan-${chip.clave}`}'),
     'chips accesibles con aria-pressed y testid');
+ok(alumnosUtilSrc.includes("{ valor: 'en_prueba', clave: 'en_prueba', etiqueta: 'En prueba', grupo: 'plan' }"),
+    'chip En prueba definido con valor/clave/etiqueta/grupo pedidos');
+ok(filtrosSrc.includes("chip.grupo === 'beneficio'")
+    && filtrosSrc.includes("chips[indice - 1].grupo !== 'beneficio'"),
+    'la divisoria sigue pintándose entre el último chip de plan (En prueba) y Con beneficio');
+ok(filtrosSrc.includes('chip.texto'),
+    'el componente usa el texto con conteo o sin conteo calculado por etiquetasPlanAlumnos');
 ok(queriesSrc.includes('export function useConteoPlanAlumnos(')
     && queriesSrc.includes("'/api/v1/usuarios/conteo-plan'"),
     'hook useConteoPlanAlumnos llama al endpoint nuevo');

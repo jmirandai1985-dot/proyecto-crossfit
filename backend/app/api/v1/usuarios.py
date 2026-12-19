@@ -656,6 +656,32 @@ def _suscripcion_vigente_existe(tenant_id: int, hoy: Optional[date] = None):
     )
 
 
+def _suscripcion_prueba_vigente_existe(tenant_id: int, hoy: Optional[date] = None):
+    """EXISTS del chip "En prueba": suscripción ACTIVA del plan "Prueba" no vencida.
+
+    Regla ÚNICA compartida por el filtro `plan=en_prueba` y el conteo `en_prueba`:
+    `estado='activo'` + `Plan.nombre='Prueba'` (del mismo box) y `fecha_expiracion`
+    no vencida en día de Chile (`vigente_hoy`: el día de vencimiento vale
+    completo). Es la misma condición del FIX 3 de `aprobacion_planes.py` (que
+    expira las suscripciones activas del plan "Prueba" al aprobar un plan pago).
+    NO usa `usuarios.es_prueba` (eso marca cuentas de prueba del equipo): la
+    casilla "Excluir cuentas de prueba" se aplica aparte sobre la consulta base.
+    Se correlaciona con `Usuario.id` y filtra por el tenant del token.
+    """
+    hoy = hoy or hoy_santiago()
+    planes_prueba = select(Plan.id).where(
+        Plan.tenant_id == tenant_id,
+        Plan.nombre == "Prueba",
+    )
+    return exists().where(
+        Suscripcion.tenant_id == tenant_id,
+        Suscripcion.usuario_id == Usuario.id,
+        Suscripcion.plan_id.in_(planes_prueba),
+        Suscripcion.estado == "activo",
+        vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy),
+    )
+
+
 def _suscripcion_pasada_real_existe(tenant_id: int, hoy: date):
     """EXISTS de una suscripción REAL con la expiración ya pasada (día Chile).
 
@@ -877,7 +903,8 @@ def contar_alumnos_por_plan(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Conteos para los chips "Todos / Con plan / Vencidos / Sin plan" del padrón.
+    """Conteos para los chips "Todos / Con plan / Vencidos / Sin plan / En prueba"
+    y "Con beneficio / En cola" del padrón.
 
     Misma base que `GET /usuarios/` cuando lo consume el padrón: rol `alumno`,
     tenant del token y, sin `estado`, excluye las bajas (`estado != 'baja'`).
@@ -887,7 +914,9 @@ def contar_alumnos_por_plan(
     Dashboard (`vigente_hoy` con expiración e inicio): un plan que aún no empieza
     no cuenta; "Vencidos" = plan real con expiración pasada y sin plan vigente ni
     futuro (ver `_suscripcion_vencida_existe`); "Sin plan" = el resto del padrón
-    (SIGUE incluyendo a los vencidos; los chips no suman). Una sola consulta con
+    (SIGUE incluyendo a los vencidos; los chips no suman); "En prueba" =
+    suscripción activa del plan "Prueba" no vencida (misma regla que el filtro
+    `plan=en_prueba`; sigue contando en "Con plan"). Una sola consulta con
     agregados condicionales.
     """
     # 🔒 SEGURIDAD: tenant del token; el query param se ignora.
@@ -897,12 +926,14 @@ def contar_alumnos_por_plan(
     vencido = _suscripcion_vencida_existe(tenant_id, hoy)
     con_beneficio = _con_beneficio_existe(tenant_id)
     en_cola = _plan_en_cola_existe(tenant_id)
+    en_prueba = _suscripcion_prueba_vigente_existe(tenant_id, hoy=hoy)
     query = db.query(
         func.count(Usuario.id).label("todos"),
         func.count(case((con_plan, Usuario.id))).label("con_plan"),
         func.count(case((vencido, Usuario.id))).label("vencidos"),
         func.count(case((con_beneficio, Usuario.id))).label("con_beneficio"),
         func.count(case((en_cola, Usuario.id))).label("en_cola"),
+        func.count(case((en_prueba, Usuario.id))).label("en_prueba"),
     ).filter(
         Usuario.tenant_id == tenant_id,
         Usuario.rol == "alumno",
@@ -919,7 +950,7 @@ def contar_alumnos_por_plan(
         query = query.filter(Usuario.es_prueba.is_(False))
 
     (todos, con_plan_total, vencidos_total, con_beneficio_total,
-     en_cola_total) = query.one()
+     en_cola_total, en_prueba_total) = query.one()
     todos = int(todos or 0)
     con_plan_total = int(con_plan_total or 0)
     vencidos_total = int(vencidos_total or 0)
@@ -931,6 +962,9 @@ def contar_alumnos_por_plan(
         "con_beneficio": int(con_beneficio_total or 0),
         # "En cola" = solicitud de plan en estado `en_cola`.
         "en_cola": int(en_cola_total or 0),
+        # "En prueba" = suscripción activa del plan "Prueba" no vencida (misma
+        # regla que el filtro `plan=en_prueba`). Sigue contando en "Con plan".
+        "en_prueba": int(en_prueba_total or 0),
         # "Sin plan" NO cambia: sigue siendo todo lo que no está vigente hoy,
         # incluidos los vencidos.
         "sin_plan": max(0, todos - con_plan_total),
@@ -1147,13 +1181,15 @@ def listar_usuarios(
                            "listados existentes no cambian ni pagan consultas extra."),
     excluir_prueba: bool = Query(
         False, description="Si true, oculta las cuentas `es_prueba` del padrón."),
-    plan: Optional[Literal["con", "sin", "vencido", "beneficio", "en_cola"]] = Query(
+    plan: Optional[Literal["con", "sin", "vencido", "beneficio", "en_cola", "en_prueba"]] = Query(
         None, description="Filtra por estado del plan: 'con' = suscripción activa "
                           "y vigente (`vigente_hoy`); 'vencido' = tuvo plan real "
                           "con expiración pasada y no tiene vigente ni futuro; "
                           "'sin' = no tiene plan vigente (incluye vencidos); "
                           "'beneficio' = convenio activo o beneficio de fidelización "
-                          "sin usar; 'en_cola' = tiene una solicitud en cola."),
+                          "sin usar; 'en_cola' = tiene una solicitud en cola; "
+                          "'en_prueba' = suscripción activa del plan \"Prueba\" "
+                          "no vencida."),
     con_beneficios: bool = Query(
         False, description="Agrega a cada fila las banderas de beneficios vigentes "
                            "(tiene_convenio, descuento_pct_mostrado, tiene_beneficio) "
@@ -1215,6 +1251,11 @@ def listar_usuarios(
         query = query.filter(_con_beneficio_existe(tenant_id))
     elif plan == "en_cola":
         query = query.filter(_plan_en_cola_existe(tenant_id))
+    elif plan == "en_prueba":
+        # "En prueba" es un concepto del padrón de alumnos: se acota a rol
+        # alumno igual que los conteos, sin tocar los otros filtros.
+        query = query.filter(Usuario.rol == "alumno")
+        query = query.filter(_suscripcion_prueba_vigente_existe(tenant_id, hoy))
 
     if buscar and buscar.strip():
         # Sin mayúsculas NI tildes: el patrón y la columna se normalizan igual (kpis.py).

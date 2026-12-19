@@ -28,21 +28,26 @@ const eq = (obtenido, esperado, msg) => {
 const ok = (cond, msg) => eq(Boolean(cond), true, msg);
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-console.log('== 1. Chips "Con beneficio" y "En cola" ==');
-const conteo = { todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, con_beneficio: 5, en_cola: 2 };
+console.log('== 1. Chips "En prueba", "Con beneficio" y "En cola" ==');
+const conteo = { todos: 34, con_plan: 25, vencidos: 7, sin_plan: 9, en_prueba: 4, con_beneficio: 5, en_cola: 2 };
 eq(etiquetasPlanAlumnos(conteo).map((c) => c.texto),
-    ['Todos (34)', 'Con plan (25)', 'Vencidos (7)', 'Sin plan (9)',
+    ['Todos (34)', 'Con plan (25)', 'Vencidos (7)', 'Sin plan (9)', 'En prueba (4)',
         'Con beneficio (5)', 'En cola (2)'],
-    'los dos chips nuevos muestran su contador');
+    'los chips nuevos muestran su contador');
 eq(etiquetasPlanAlumnos(null).map((c) => c.texto),
-    ['Todos', 'Con plan', 'Vencidos', 'Sin plan', 'Con beneficio', 'En cola'],
+    ['Todos', 'Con plan', 'Vencidos', 'Sin plan', 'En prueba', 'Con beneficio', 'En cola'],
     'sin conteo aún: sin número inventado');
-eq(etiquetasPlanAlumnos(conteo).slice(4).map((c) => c.grupo),
+eq(etiquetasPlanAlumnos(conteo).slice(4, 5).map((c) => c.grupo),
+    ['plan'], 'En prueba va en el grupo plan (antes de la divisoria)');
+eq(etiquetasPlanAlumnos(conteo).slice(5).map((c) => c.grupo),
     ['beneficio', 'beneficio'], 'los dos chips nuevos forman su propio grupo (divisoria)');
+eq(normalizarFiltroPlan('en_prueba'), 'en_prueba', '?plan=en_prueba válido');
 eq(normalizarFiltroPlan('beneficio'), 'beneficio', '?plan=beneficio válido');
 eq(normalizarFiltroPlan('en_cola'), 'en_cola', '?plan=en_cola válido');
+eq(etiquetaFiltroPlan('en_prueba'), 'En prueba', 'etiqueta del filtro en prueba');
 eq(etiquetaFiltroPlan('beneficio'), 'Con beneficio', 'etiqueta del filtro activo');
 eq(etiquetaFiltroPlan('en_cola'), 'En cola', 'etiqueta del filtro en cola');
+eq(paramsAlumnos({ plan: 'en_prueba' }).plan, 'en_prueba', 'el filtro en prueba viaja al backend');
 eq(paramsAlumnos({ plan: 'beneficio' }).plan, 'beneficio', 'el filtro viaja al backend');
 eq(paramsAlumnos({ plan: 'en_cola' }).plan, 'en_cola', 'el filtro de cola viaja al backend');
 eq(paramsAlumnos({ conBeneficios: true }).con_beneficios, true,

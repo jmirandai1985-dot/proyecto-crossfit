@@ -6,8 +6,8 @@ import { etiquetasPlanAlumnos } from '../utils/alumnos';
  * y separados por una línea divisoria sutil "Con beneficio" / "En cola".
  *
  * Presentacional: recibe el valor normalizado (`'' | 'con' | 'vencido' | 'sin' |
- * 'beneficio' | 'en_cola'`), el conteo del endpoint `GET /usuarios/conteo-plan` y avisa
- * el cambio por `onChange`.
+ * 'en_prueba' | 'beneficio' | 'en_cola'`), el conteo del endpoint
+ * `GET /usuarios/conteo-plan` y avisa el cambio por `onChange`.
  * Mientras el conteo no llega (o falló) los chips se pintan SIN número (`conteo` es
  * null): nunca un "0" inventado. El conteo 0 real se muestra como "(0)".
  * El estado activo se resalta en naranja (#f97316) con texto oscuro y negrita; los
