@@ -154,10 +154,10 @@ def test_bug1_ytd_columnas_de_dinero_son_b_y_c(db):
     assert ws.cell(6, 1).value == "Concepto"  # sanity: la data arranca en A
     for fila in range(7, 11):                 # Ingresos, Egresos, Neto, Nuevos
         # Col B (año actual) y col C (año anterior) = dinero con miles.
-        assert ws.cell(fila, 2).number_format == "#,##0", f"col B fila {fila}"
-        assert ws.cell(fila, 3).number_format == "#,##0", f"col C fila {fila}"
-        # Col D es "Variación" (texto tipo +12.3%): NO lleva formato de dinero.
-        assert ws.cell(fila, 4).number_format != "#,##0", f"col D fila {fila}"
+        assert ws.cell(fila, 2).number_format == "#.##0", f"col B fila {fila}"
+        assert ws.cell(fila, 3).number_format == "#.##0", f"col C fila {fila}"
+        # Col D es "Variación" (texto tipo +12,3%): NO lleva formato de dinero.
+        assert ws.cell(fila, 4).number_format != "#.##0", f"col D fila {fila}"
     wb.close()
 
 
@@ -228,7 +228,7 @@ def test_bug3_mom_mes_en_curso_compara_dia_contra_dia(db, monkeypatch):
         assert "comparado al día 11" in subtitulo, subtitulo
         # "Ingresos" = fila 12: A=Concepto, B=actual, C=anterior.
         assert ws.cell(12, 1).value == "Ingresos"
-        assert ws.cell(12, 2).value == "$1,000"
+        assert ws.cell(12, 2).value == "$1.000"
         assert ws.cell(12, 3).value == "$500", ws.cell(12, 3).value
         wb.close()
     finally:

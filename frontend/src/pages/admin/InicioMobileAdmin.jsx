@@ -14,6 +14,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // Fecha de CHILE (el navegador puede estar en otra zona) para el rótulo "hoy/ayer",
 // el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
 import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
+import { formatCLP } from '../../utils/formato';
 import { useClasesAsistenciaHoy, useDesgloseAlumnos } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
@@ -307,7 +308,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
             // (alumnos activos = dashboard_admin.ids_alumnos_activos: cualquier plan
             // excepto el "Pase de regreso"; no confundir con alumnos con plan comercial).
             api.get('/api/v1/reportes/', { params: { tenant_id } }),
-            // Vencen en los próximos 5 días: el endpoint que ya usa Fidelización.
+            // Vencen en los próximos 7 días: el endpoint que ya usa Fidelización.
             api.get(`/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`),
             // Solicitudes de plan CON COMPROBANTE (transferencia): esperan validación
             // manual y son parte de "En revisión". Las de pago ONLINE (sin voucher) se
@@ -825,21 +826,24 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             abierto={panelNegocio === 'mrr'}
                             panel={(
                                 <KpiDesgloseModal
-                                    titulo="MRR al cierre (mensualizado)"
-                                    subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes. Los planes extendidos (trimestral/semestral/anual) aportan su precio total dividido por los meses del período; los normales, su precio de lista. Misma fuente que Kpis."
+                                    titulo="MRR de hoy (mensualizado)"
+                                    subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
+                                    nota="MRR CONFIRMADO: suscripciones comerciales vigentes hoy con pago o transacción asociada. El MRR estimado (cargas sin cobro a precio de lista) va aparte y no se suma."
                                     endpoint="/api/v1/kpis/desglose/mrr"
-                                    params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    params={{ fecha: resumenAdmin.hoy || hoyChileStr() }}
                                     columnas={COLS_MRR}
                                     onCerrar={() => setPanelNegocio(null)}
                                 />
                             )}>
                             <Kpi
-                                clase="k-activos" icono="chart" label="MRR al cierre (mensualizado)" dinero
+                                clase="k-activos" icono="chart" label="MRR de hoy (mensualizado)" dinero
                                 valor={resumenAdmin.mrr?.total_clp ?? null}
                                 error={resumenAdmin.mrrError}
                                 cargando={resumenAdmin.mrrCargando}
-                                sub={`MRR · cierre ${resumenAdmin.mrr?.actual?.fecha_corte || resumenAdmin.mrr?.fecha || '—'} · ${resumenAdmin.mrr?.alumnos ?? 0} planes · Clic para ver el detalle`}
+                                sub={`MRR confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes · Clic para ver el detalle`}
+                                nota={resumenAdmin.mrr
+                                    ? `MRR estimado (cargas sin cobro): ${formatCLP(resumenAdmin.mrr.mrr_estimado_clp ?? 0)} · no se suma`
+                                    : null}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'mrr' ? null : 'mrr'))}
                             />
@@ -957,7 +961,10 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             clase="k-prueba" icono="users" label="Nuevos del mes"
                             valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                             error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
-                            sub="Mes en curso · alumnos nuevos sin traspasos de migración · Clic para ver el padrón"
+                            sub="Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba · Clic para ver el padrón"
+                            nota={desgloseNuevosMesQ.data
+                                ? `${desgloseNuevosMesQ.data.migrados ?? 0} migrados de BoxMagic`
+                                : null}
                             chevron onClick={() => navigate('/admin/alumnos?alta=mes_sin_migracion')}
                         />
                     </div>
@@ -1004,22 +1011,30 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 />
                             )}>
                             <Kpi
-                                clase="k-caja" icono="chart" label="Ocupación"
+                                clase="k-caja" icono="chart" label="Ocupación (asistencia confirmada)"
                                 valor={resumenAdmin.ocupacionReal === null
-                                    ? null
+                                    ? 'Sin datos'
                                     : `${resumenAdmin.ocupacionReal}%`}
                                 error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias marcadas ÷ cupo — Clic para ver el detalle por clase`}
+                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias confirmadas ÷ cupo — Clic para ver el detalle por clase`}
                                 chevron onClick={() => setMostrarOcupacion((v) => !v)}
                             />
                         </TarjetaMovilConPanel>
                         <Kpi
                             clase="k-activos" icono="check" label="Asistencia real"
                             valor={resumenAdmin.asistenciaReal === null
-                                ? null
+                                ? 'Sin datos'
                                 : `${resumenAdmin.asistenciaReal}%`}
                             error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
                             sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`}
+                        />
+                        <Kpi
+                            clase="k-caja" icono="chart" label="Reservas sobre cupo"
+                            valor={resumenAdmin.reservasSobreCupo === null
+                                ? 'Sin datos'
+                                : `${resumenAdmin.reservasSobreCupo}%`}
+                            error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
+                            sub="Reservas confirmadas ÷ cupo. NO es asistencia real."
                         />
                     </div>
                 </section>

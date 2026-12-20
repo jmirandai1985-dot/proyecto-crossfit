@@ -19,7 +19,7 @@ class DailyKpi(Base):
     alumnos_nuevos = Column(Integer, nullable=False, default=0)
     clases_ejecutadas = Column(Integer, nullable=False, default=0)
     asistentes_totales = Column(Integer, nullable=False, default=0)
-    ocupacion_promedio = Column(Numeric(5, 2), nullable=False, default=0)
+    ocupacion_promedio = Column(Numeric(5, 2), nullable=True, default=None)
     ingresos_membresia = Column(Numeric(12, 0), nullable=False, default=0)
     ingresos_bazar = Column(Numeric(12, 0), nullable=False, default=0)
     ingresos_total = Column(Numeric(12, 0), nullable=False, default=0)

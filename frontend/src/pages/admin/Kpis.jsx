@@ -14,6 +14,7 @@ import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
 import { TabBar } from '../../components/kpis/TabBar';
 import { KpiCard } from '../../components/kpis/KpiCard';
+import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
 import { ChartCard } from '../../components/kpis/ChartCard';
 import { DataTable } from '../../components/kpis/DataTable';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
@@ -163,6 +164,11 @@ const AdminKpis = () => {
     // REUSADO de GET /reportes/ (misma fuente que muestra Reportes.jsx).
     const [financiero, setFinanciero] = useState(null);
     const [arpu, setArpu] = useState(null);
+    // MRR de HOY (decisión 3): mismo número y corte que Dashboard/Reportes.
+    const [mrrHoy, setMrrHoy] = useState(null);
+    const [mrrEstimado, setMrrEstimado] = useState(null);
+    // Vencimientos próximos 7 días (decisión 6): mismo endpoint que Dashboard.
+    const [vencimientosProximos, setVencimientosProximos] = useState(null);
     // Bloques horarios (pico vs valle): oferta y asistencia por turno.
     const [bloques, setBloques] = useState(null);
     // Estacionalidad: índice por mes del año (ene..dic) de ingresos y alumnos.
@@ -191,13 +197,14 @@ const AdminKpis = () => {
     // El cron `box-crossfit-kpis-ml` de Render puebla el DÍA ANTERIOR, por eso la serie termina ayer.
     const cargarDiario = useCallback(async () => {
         setLoading(true); setError(null); setSinDatos(false);
-        const fin = new Date();
-        fin.setDate(fin.getDate() - 1);
+        // Días en calendario CHILENO (no la zona del navegador): la serie
+        // termina ayer en Chile.
+        const hoyChile = fechaSolaAInstante(hoyChileStr());
+        const fin = new Date(hoyChile.getTime() - 86400000);
         const fechas = [];
         for (let i = 6; i >= 0; i--) {
-            const d = new Date(fin);
-            d.setDate(d.getDate() - i);
-            fechas.push(toISO(d));
+            fechas.push(new Date(fin.getTime() - i * 86400000)
+                .toISOString().slice(0, 10));
         }
         try {
             const res = await Promise.allSettled(
@@ -321,6 +328,13 @@ const AdminKpis = () => {
             }
             setAlumnosActivosBi(rRep?.data?.alumnosActivos ?? null);
             setArpu(rRep?.data?.arpu ?? null);
+            setMrrHoy(rRep?.data?.mrr ?? null);
+            setMrrEstimado(rRep?.data?.mrrEstimado ?? null);
+            if (tenant_id) {
+                const rVenc = await api.get(
+                    `/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`).catch(() => null);
+                setVencimientosProximos(rVenc?.data?.total_vencimientos ?? null);
+            }
 
             // Bloque financiero (opcional, criterio de siempre): el ticket y la vida
             // salen del endpoint propio.
@@ -494,9 +508,10 @@ const AdminKpis = () => {
     // ─── BI: períodos y datos derivados (sin inventar cifras) ──────────────
     const periodoBiTexto = mesBi ? fmtMesLargo(mesBi.year, mesBi.month) : null;
     const alumnosRiesgoBi = churn
-        ? (numOrNull(churn.criticos) === null || numOrNull(churn.altos) === null
+        ? (numOrNull(churn.criticos_activos) === null
+            || numOrNull(churn.altos_activos) === null
             ? null
-            : numOrNull(churn.criticos) + numOrNull(churn.altos))
+            : numOrNull(churn.criticos_activos) + numOrNull(churn.altos_activos))
         : null;
     const baseFunnelBi = numOrNull(mesBi?.alumnos_prueba);
     const funnelSuficiente = baseConversionSuficiente(baseFunnelBi);
@@ -828,6 +843,7 @@ const AdminKpis = () => {
                             <KpiCard label="Alumnos activos" value={dia.alumnos_activos} icon={Users} color="border-blue-500"
                                 onDetalle={() => abrirDesglose({ titulo: 'Alumnos activos', subtitulo: 'Hoy', nota: 'Alumnos con suscripción vigente hoy; las cuentas de prueba no se cuentan.', endpoint: '/api/v1/kpis/desglose/activos', params: {}, columnas: COLS_ACTIVOS })} />
                             <KpiCard label="Alumnos nuevos" value={dia.alumnos_nuevos} icon={UserPlus} color="border-green-500"
+                                nota={`${dia.alumnos_migrados ?? 0} migrados de BoxMagic`}
                                 onDetalle={() => desgloseAlumnosNuevos({ periodo: 'dia', fecha: dia?.fecha }, `Día ${fmtFechaCorta(dia.fecha)}`)} />
                             <KpiCard label="Asistentes del día" value={dia.asistentes_totales} icon={Activity} color="border-purple-500"
                                 onDetalle={verKpiDiario('diario:asistentes_totales', dia.asistentes_totales)} />
@@ -853,8 +869,11 @@ const AdminKpis = () => {
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Clases ejecutadas" value={dia.clases_ejecutadas} icon={CalendarDays} color="border-cyan-500"
                                 onDetalle={verKpiDiario('diario:clases_ejecutadas', dia.clases_ejecutadas)} />
-                            <KpiCard label="Ocupación promedio" value={Number(dia.ocupacion_promedio)} unit="%" icon={Percent} color="border-amber-500"
-                                onDetalle={verKpiDiario('diario:ocupacion_promedio', Number(dia.ocupacion_promedio), '%')} />
+                            <KpiCard label="Ocupación promedio"
+                                value={numOrNull(dia.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(dia.ocupacion_promedio)}
+                                unit={numOrNull(dia.ocupacion_promedio) === null ? '' : '%'}
+                                icon={Percent} color="border-amber-500"
+                                onDetalle={verKpiDiario('diario:ocupacion_promedio', numOrNull(dia.ocupacion_promedio), '%')} />
                             <KpiCard label="Reservas confirmadas" value={dia.reservas_confirmadas} icon={Gauge} color="border-sky-500"
                                 onDetalle={verKpiDiario('diario:reservas_confirmadas', dia.reservas_confirmadas)} />
                             <KpiCard label="Cancelaciones" value={dia.cancellaciones} icon={TriangleAlert} color="border-red-500"
@@ -910,6 +929,7 @@ const AdminKpis = () => {
                                 </p>
                                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                                     <KpiCard label="Alumnos nuevos" value={mesEnCurso.alumnos_nuevos ?? 0} icon={UserPlus} color="border-green-500"
+                                        nota={`${mesEnCurso.alumnos_migrados ?? 0} migrados de BoxMagic`}
                                         onDetalle={() => desgloseAlumnosNuevos({ periodo: 'mes', year: mesSel.year, month: mesSel.month }, `${MESES[mesSel.month - 1]} ${mesSel.year}`)} />
                                 </div>
                                 <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Ingresos y actividad (en vivo)</h3>
@@ -924,10 +944,21 @@ const AdminKpis = () => {
                                         onDetalle={() => desgloseMes('/api/v1/kpis/desglose/reservas', COLS_ACTIVIDAD, 'Reservas confirmadas', 'Reservas confirmadas de clases realizadas (sin cuentas de prueba).', { esDinero: false, unidadFilas: { singular: 'reserva', plural: 'reservas' } })} />
                                     <KpiCard label="Cancelaciones" value={mesEnCurso.cancelaciones ?? 0} icon={TriangleAlert} color="border-red-500"
                                         onDetalle={() => desgloseMes('/api/v1/kpis/desglose/cancelaciones', COLS_ACTIVIDAD, 'Cancelaciones', 'Reservas canceladas de clases realizadas del período.', { esDinero: false, unidadFilas: { singular: 'cancelación', plural: 'cancelaciones' } })} />
-                                    <KpiCard label="Ocupación promedio" value={numOrNull(mesEnCurso.ocupacion_promedio)} unit="%" icon={Target} color="border-amber-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistentes reales sobre el cupo de las clases realizadas. El total es el agregado del período (asistentes/cupo).', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
-                                    <KpiCard label="Asistencia promedio" value={numOrNull(mesEnCurso.asistencia_promedio)} unit="%" icon={Activity} color="border-purple-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencia', COLS_ASISTENCIA, 'Asistencia promedio', 'Asistentes reales sobre las reservas confirmadas de las clases realizadas. El total es el agregado del período.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                    <KpiCard label="Ocupación promedio"
+                                        value={numOrNull(mesEnCurso.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(mesEnCurso.ocupacion_promedio)}
+                                        unit={numOrNull(mesEnCurso.ocupacion_promedio) === null ? '' : '%'}
+                                        icon={Target} color="border-amber-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistencias confirmadas sobre el cupo de las clases realizadas. Sin asistencia confirmada se muestra Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                    <KpiCard label="Asistencia promedio"
+                                        value={numOrNull(mesEnCurso.asistencia_promedio) === null ? 'Sin datos' : numOrNull(mesEnCurso.asistencia_promedio)}
+                                        unit={numOrNull(mesEnCurso.asistencia_promedio) === null ? '' : '%'}
+                                        icon={Activity} color="border-purple-500"
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencia', COLS_ASISTENCIA, 'Asistencia promedio', 'Asistencias confirmadas sobre las reservas confirmadas de las clases realizadas. Sin asistencia confirmada se muestra Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                    <KpiCard label="Reservas sobre cupo"
+                                        value={numOrNull(mesEnCurso.reservas_sobre_cupo) === null ? 'Sin datos' : numOrNull(mesEnCurso.reservas_sobre_cupo)}
+                                        unit={numOrNull(mesEnCurso.reservas_sobre_cupo) === null ? '' : '%'}
+                                        icon={Percent} color="border-sky-500"
+                                        hint="Reservas confirmadas ÷ cupo. NO es asistencia real." />
                                 </div>
                                 {mesEnCurso.alumnos_nuevos_por_origen && (
                                     <>
@@ -1029,13 +1060,16 @@ const AdminKpis = () => {
                                 onDetalle={verKpiMensual('mensual:asistencia_promedio', numOrNull(mes.asistencia_promedio), '%')} />
                             <KpiCard label="Frecuencia semanal" value={numOrNull(mes.frecuencia_semanal)} unit="clases/sem" icon={Gauge} color="border-cyan-500"
                                 onDetalle={verKpiMensual('mensual:frecuencia_semanal', numOrNull(mes.frecuencia_semanal), 'clases/sem')} />
-                            <KpiCard label="Ocupación promedio" value={numOrNull(mes.ocupacion_promedio)} unit="%" icon={Target} color="border-amber-500"
+                            <KpiCard label="Ocupación promedio"
+                                value={numOrNull(mes.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(mes.ocupacion_promedio)}
+                                unit={numOrNull(mes.ocupacion_promedio) === null ? '' : '%'} icon={Target} color="border-amber-500"
                                 onDetalle={verKpiMensual('mensual:ocupacion_promedio', numOrNull(mes.ocupacion_promedio), '%')} />
                         </div>
 
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Alumnos nuevos</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                             <KpiCard label="Alumnos nuevos" value={mes.alumnos_nuevos ?? 0} icon={UserPlus} color="border-green-500"
+                                nota={`${mes.alumnos_migrados ?? 0} migrados de BoxMagic`}
                                 onDetalle={() => desgloseAlumnosNuevos({ periodo: 'mes', year: mes.year, month: mes.month }, `${MESES[mes.month - 1]} ${mes.year}`)} />
                         </div>
                         {mes.alumnos_nuevos_por_origen && (
@@ -1102,7 +1136,7 @@ const AdminKpis = () => {
                         {/* ── Fila superior del mockup: activos HOY, riesgo HOY y MRR
                             del último MES CERRADO, cada uno con su período. ── */}
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Resumen de hoy y del mes cerrado</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                             <KpiCard
                                 label="Alumnos activos"
                                 value={alumnosActivosBi}
@@ -1116,18 +1150,27 @@ const AdminKpis = () => {
                                 value={alumnosRiesgoBi}
                                 icon={TriangleAlert}
                                 color="border-red-500"
-                                hint="Hoy · última predicción"
-                                onDetalle={verKpiBi('bi:alumnos_riesgo', alumnosRiesgoBi, '', 'Hoy · última predicción del modelo')}
+                                hint="Hoy · crítico + alto entre los alumnos activos"
+                                onDetalle={verKpiBi('bi:alumnos_riesgo', alumnosRiesgoBi, '', 'Hoy · crítico + alto entre los alumnos activos (misma base de Alumnos activos)')}
                             />
                             <KpiCard
                                 label="Ingresos Recurrentes Mensuales (MRR)"
-                                value={numOrNull(mesBi?.mrr)}
+                                value={numOrNull(mrrHoy ?? mesBi?.mrr)}
                                 unit="CLP"
                                 icon={Banknote}
                                 color="border-emerald-500"
-                                hint={periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado'}
-                                onDetalle={verKpiBi('bi:mrr', numOrNull(mesBi?.mrr), 'CLP',
-                                    periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado')}
+                                hint="Hoy · MRR confirmado (mismo número y corte que Dashboard/Reportes)"
+                                nota={`MRR estimado (cargas sin cobro): ${fmtCLP(mrrEstimado || 0)} · no se suma`}
+                                onDetalle={verKpiBi('bi:mrr', numOrNull(mrrHoy ?? mesBi?.mrr), 'CLP',
+                                    'Hoy · MRR confirmado (mismo número y corte que Dashboard/Reportes)')}
+                            />
+                            <KpiCard
+                                label="Vencimientos próximos 7 días"
+                                value={vencimientosProximos}
+                                icon={CalendarDays}
+                                color="border-orange-500"
+                                hint="Próximos 7 días · suscripciones vigentes sin cuentas de prueba — Clic para ver la lista"
+                                onDetalle={() => navigate('/admin/fidelizacion?filtro=plan_urgente')}
                             />
                         </div>
 
@@ -1244,8 +1287,8 @@ const AdminKpis = () => {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <KpiCard
                                 label="Asistencia real"
-                                value={asistenciaBi}
-                                unit="%"
+                                value={asistenciaBi === null ? 'Sin datos' : asistenciaBi}
+                                unit={asistenciaBi === null ? '' : '%'}
                                 icon={Activity}
                                 color="border-purple-500"
                                 hint={periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado'}
@@ -1254,8 +1297,8 @@ const AdminKpis = () => {
                             />
                             <KpiCard
                                 label="Ocupación"
-                                value={ocupacionBi}
-                                unit="%"
+                                value={ocupacionBi === null ? 'Sin datos' : ocupacionBi}
+                                unit={ocupacionBi === null ? '' : '%'}
                                 icon={Target}
                                 color="border-amber-500"
                                 hint={periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado'}

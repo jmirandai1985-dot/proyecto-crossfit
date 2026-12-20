@@ -151,7 +151,7 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
             <EstadoCarga cargando={cargando} error={error}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <KpiResumen label="Ocupación del mes"
-                        valor={totalPct === null ? 'n/d' : `${totalPct}%`}
+                        valor={totalPct === null ? 'Sin datos' : `${totalPct}%`}
                         detalle={`${asistentes} asistencias / ${cupo} cupos`} />
                     <KpiResumen label="Clases con cupo" valor={clases.length}
                         detalle="Realizadas este mes" />
@@ -192,7 +192,7 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
                                             {clase.cupo}
                                         </td>
                                         <td className={`px-3 py-2 text-right font-semibold ${clase.pct >= 80 ? 'text-emerald-300' : clase.pct >= 50 ? 'text-amber-300' : 'text-zinc-300'}`}>
-                                            {clase.pct == null ? 'n/d' : `${clase.pct}%`}
+                                            {clase.pct == null ? 'Sin datos' : `${clase.pct}%`}
                                         </td>
                                     </tr>
                                 ))}

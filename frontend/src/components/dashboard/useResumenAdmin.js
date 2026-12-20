@@ -34,15 +34,16 @@
  *      (filas de `transacciones_financieras` ingreso/membresía reales del mes;
  *      plan resuelto por referencia) + `cargas_sin_cobro` como línea APARTE que
  *      nunca se suma al total.
- *    · MRR: `/kpis/desglose/mrr` (misma fuente que Kpis), MENSUALIZADO: los
- *      planes extendidos aportan su precio total dividido por `periodo_meses`.
+ *    · MRR: `/admin/mrr` (fuente ÚNICA `metricas_service.mrr`, corte HOY en
+ *      Chile): principal = CONFIRMADO (suscripción con pago/transacción); el
+ *      ESTIMADO (cargas sin cobro a precio de lista) va aparte y nunca se suma.
  */
 import { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
 import { hoyChileStr } from '../../utils/fecha';
 import {
     useAlumnosActivosResumen, useDesgloseBazar, useDesgloseIngresos,
-    useDesgloseMrr, useMembresiasMes,
+    useMembresiasMes, useMrr,
 } from '../../hooks/queries';
 
 const MESES_LARGOS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -78,7 +79,7 @@ export function useResumenAdmin() {
     const diaIngresosQ = useDesgloseIngresos({ periodo: 'dia', fecha: hoy });
     const mesIngresosQ = useDesgloseIngresos({ periodo: 'mes', year: anioHoy, month: mesHoy });
     const mesBazarQ = useDesgloseBazar({ periodo: 'mes', year: anioHoy, month: mesHoy });
-    const mrrDesgloseQ = useDesgloseMrr({ year: anioHoy, month: mesHoy });
+    const mrrQ = useMrr();
 
     const cargar = useCallback(async () => {
         setCargando(true);
@@ -176,12 +177,19 @@ export function useResumenAdmin() {
         }
         : null;
     const membresiasMes = membresiasMesQ.data ?? null;
-    const mrrResumen = mrrDesgloseQ.data
+    const mrrResumen = mrrQ.data
         ? {
-            total_clp: numOrNull(mrrDesgloseQ.data.total_cuadre),
-            alumnos: numOrNull(mrrDesgloseQ.data.total_filas),
-            fecha: mrrDesgloseQ.data.corte,
-            actual: { fecha_corte: mrrDesgloseQ.data.corte },
+            total_clp: numOrNull(mrrQ.data.total_clp),
+            alumnos: numOrNull(mrrQ.data.alumnos),
+            fecha: mrrQ.data.fecha_corte || mrrQ.data.fecha,
+            actual: {
+                fecha_corte: mrrQ.data.fecha_corte || mrrQ.data.fecha,
+                total_clp: numOrNull(mrrQ.data.total_clp),
+                alumnos: numOrNull(mrrQ.data.alumnos),
+            },
+            mrr_estimado_clp: numOrNull(mrrQ.data.mrr_estimado_clp),
+            estimado: mrrQ.data.estimado || null,
+            confirmado: mrrQ.data.confirmado || null,
         }
         : null;
     const ventasBazar = mesBazarQ.data ? numOrNull(mesBazarQ.data.total_cuadre) : null;
@@ -190,7 +198,7 @@ export function useResumenAdmin() {
     const ingresoMesError = mesIngresosQ.error ? motivoError(mesIngresosQ.error) : '';
     const membresiasMesError = membresiasMesQ.error
         ? motivoError(membresiasMesQ.error) : '';
-    const mrrError = mrrDesgloseQ.error ? motivoError(mrrDesgloseQ.error) : '';
+    const mrrError = mrrQ.error ? motivoError(mrrQ.error) : '';
     const ventasBazarError = mesBazarQ.error ? motivoError(mesBazarQ.error) : '';
 
     const erroresFinales = { ...errores };
@@ -214,7 +222,7 @@ export function useResumenAdmin() {
             diaIngresosQ.refetch();
             mesIngresosQ.refetch();
             mesBazarQ.refetch();
-            mrrDesgloseQ.refetch();
+            mrrQ.refetch();
         },
         alumnosActivos,
         alumnosActivosResumen: alumnosActivosQ.data ?? null,
@@ -243,8 +251,11 @@ export function useResumenAdmin() {
         membresiasMesCargando: membresiasMesQ.isPending,
         membresiasMesError,
         mrr: mrrResumen,
-        mrrCargando: mrrDesgloseQ.isPending,
+        mrrCargando: mrrQ.isPending,
         mrrError,
+        reservasSobreCupo: numOrNull(datos.mesCurso?.reservas_sobre_cupo),
+        ocupacionDetalle: datos.mesCurso?.ocupacion_detalle || null,
+        hoy,
         ventasBazar,
         ventasBazarPedidos,
         ventasBazarCargando: mesBazarQ.isPending,

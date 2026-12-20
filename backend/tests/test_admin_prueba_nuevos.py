@@ -315,7 +315,7 @@ def test_g3_la_tarjeta_suma_la_quinta_kpi_sin_tocar_las_cuatro_de_antes():
     assert "useAlumnosPrueba()" in fuente
     # Las tarjetas que el rediseño conservó siguen declaradas tal cual ("Alumnos activos"
     # ya no es tarjeta: es el subtítulo `admin-activos` del encabezado).
-    assert 'label="Ingresos de hoy"' in fuente
+    assert 'label="Ingresos del día (bruto)"' in fuente
     assert 'data-testid="admin-activos"' in fuente
 
 

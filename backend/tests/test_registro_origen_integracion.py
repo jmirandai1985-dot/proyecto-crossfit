@@ -94,6 +94,25 @@ def _insertar_usuario(db, tenant_id, rol, correo, rut=None):
          "c": correo, "rol": rol}).scalar()
 
 
+def _insertar_plan_prueba(db, tenant_id):
+    return db.execute(text("""
+        INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
+                            duracion_dias, activo, es_comercial)
+        VALUES (:t, 'Prueba', 1, false, 0, 7, true, true) RETURNING id
+    """), {"t": tenant_id}).scalar()
+
+
+def _insertar_suscripcion_prueba(db, tenant_id, usuario_id, plan_id, ahora):
+    db.execute(text("""
+        INSERT INTO suscripciones (tenant_id, usuario_id, plan_id, estado,
+                                   creditos_totales, creditos_disponibles,
+                                   fecha_inicio, fecha_expiracion)
+        VALUES (:t, :u, :p, CAST('activo' AS estado_suscripcion), 1, 1,
+                :ini, :fin)
+    """), {"t": tenant_id, "u": usuario_id, "p": plan_id,
+           "ini": ahora, "fin": ahora + timedelta(days=7)})
+
+
 def _insertar_codigo(db, usuario_id, codigo):
     db.execute(text("""
         INSERT INTO codigos_referido (usuario_id, codigo, activo)
@@ -308,14 +327,23 @@ def test_kpi_por_origen_aislado_y_excluye_migracion(escenario, db):
     antes = kpis._alumnos_nuevos_por_origen(db, tid, desde, hasta)
     antes_b = kpis._alumnos_nuevos_por_origen(db, tb, desde, hasta)
 
+    # Decisión 4: para contar como NUEVO deben pagar membresía/matrícula o
+    # inscribirse en el plan Prueba. Acá se les crea la suscripción Prueba a los
+    # 3 orígenes que deben sumar; `migracion` queda sin pago ni Prueba (migrado).
+    plan_a = _insertar_plan_prueba(db, tid)
+    plan_b = _insertar_plan_prueba(db, tb)
+    ahora = datetime.now(timezone.utc)
     for origen, rid in (("referido", "a1"), ("instagram", "a2"),
                         ("directo", "a3"), ("migracion", "a4")):
         u = _insertar_usuario(db, tid, "alumno", f"{rid}.{uuid.uuid4().hex[:6]}@registro-test.com")
         db.execute(text("UPDATE usuarios SET origen_adquisicion = :o WHERE id = :i"),
                    {"o": origen, "i": u})
+        if origen != "migracion":
+            _insertar_suscripcion_prueba(db, tid, u, plan_a, ahora)
     ub = _insertar_usuario(db, tb, "alumno", f"b.{uuid.uuid4().hex[:6]}@registro-test.com")
     db.execute(text("UPDATE usuarios SET origen_adquisicion = 'instagram' WHERE id = :i"),
                {"i": ub})
+    _insertar_suscripcion_prueba(db, tb, ub, plan_b, ahora)
     db.commit()
 
     despues = kpis._alumnos_nuevos_por_origen(db, tid, desde, hasta)

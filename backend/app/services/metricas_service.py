@@ -232,8 +232,62 @@ def redondear_monto_clp(valor) -> float:
     return float(numero.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def sql_mrr_confirmada(alias_s: str = "s") -> str:
+    """Predicado SQL: la suscripción tiene pago o transacción de membresía asociada.
+
+    MRR CONFIRMADO (decisión 3 de la auditoría de cifras): una suscripción cuenta
+    como confirmada si tiene `pago_id`, un `pago` aprobado que la referencia o una
+    `transaccion_financiera` de ingreso/membresía que la referencia. Las que no lo
+    tienen son cargas sin cobro y van al MRR ESTIMADO (a precio de lista), aparte.
+    """
+    s = alias_s
+    return (
+        f"({s}.pago_id IS NOT NULL"
+        f" OR EXISTS ("
+        f"   SELECT 1 FROM pagos pg"
+        f"   WHERE pg.tenant_id = {s}.tenant_id"
+        f"     AND pg.referencia_tipo = 'suscripcion'"
+        f"     AND pg.referencia_id = {s}.id"
+        f"     AND pg.estado = 'aprobado'"
+        f" )"
+        f" OR EXISTS ("
+        f"   SELECT 1 FROM transacciones_financieras tx"
+        f"   WHERE tx.tenant_id = {s}.tenant_id"
+        f"     AND tx.referencia_tipo = 'suscripcion'"
+        f"     AND tx.referencia_id = {s}.id"
+        f"     AND tx.tipo = 'ingreso'"
+        f"     AND tx.categoria = 'membresia'"
+        f"     AND {sql_transaccion_real('tx')}"
+        f" ))"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
+def _sql_mrr_base(alias_s: str, alias_p: str, alias_u: str) -> str:
+    """Filtros comunes de MRR confirmado y estimado (una sola base)."""
+    return (
+        f" {alias_u}.rol = 'alumno'"
+        f" AND {sql_usuario_real(alias_u)}"
+        f" AND {alias_u}.estado NOT IN ({lista_sql(ESTADOS_USUARIO_SIN_MRR)})"
+        f" AND {sql_suscripcion_vigente(alias_s, ':hasta')}"
+        f" AND {sql_plan_comercial(alias_p)}"
+        f" AND {sql_plan_no_prueba(alias_p)}"
+        f" AND ({alias_s}.creditos_disponibles IS NULL"
+        f" OR {alias_s}.creditos_disponibles > 0)"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
 def mrr(db: Session, tenant_id: int, hasta: date) -> float:
-    """MRR MENSUALIZADO de las suscripciones vigentes EN LA FECHA `hasta`.
+    """MRR CONFIRMADO MENSUALIZADO de las suscripciones vigentes EN `hasta`.
+
+    Decisión 3 de la auditoría de cifras: solo cuentan las suscripciones
+    comerciales vigentes que tienen pago o transacción asociada
+    (`sql_mrr_confirmada`). Las cargas sin cobro NO se suman acá: se informan
+    aparte en `mrr_estimado()` a precio de lista y nunca se suman al principal.
+    El corte es el día `hasta` (hoy en Chile para las tarjetas; el último día del
+    mes para snapshots históricos).
+
+    El resto de la definición sigue igual: MRR MENSUALIZADO de las suscripciones
+    vigentes EN LA FECHA `hasta`.
 
     El precio de cada suscripcion es el REALMENTE COBRADO (`precio_pagado_clp`)
     o, si es NULL, el precio de lista del plan (`planes.precio_clp`). Una
@@ -277,23 +331,51 @@ def mrr(db: Session, tenant_id: int, hasta: date) -> float:
     series del BI) sin que haya pasado nada en el negocio ese mes.
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-    valor = db.execute(text("""
-        SELECT ROUND(COALESCE(SUM(COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric
-                                 / COALESCE(p.periodo_meses, 1)), 0), 2)
+    valor = db.execute(text(f"""
+        SELECT ROUND(COALESCE(SUM(CASE
+            WHEN {sql_mrr_confirmada("s")}
+             AND COALESCE(s.precio_pagado_clp, p.precio_clp) > 0
+            THEN COALESCE(s.precio_pagado_clp, p.precio_clp)::numeric
+                 / COALESCE(p.periodo_meses, 1)
+            ELSE 0 END), 0), 2)
         FROM suscripciones s
-        JOIN planes p ON s.plan_id = p.id
+        JOIN planes p ON s.plan_id = p.id AND p.tenant_id = s.tenant_id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
         WHERE s.tenant_id = :tid
-          AND u.rol = 'alumno'
-          AND """ + sql_usuario_real("u") +  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
-          """
-          AND u.estado NOT IN (""" + lista_sql(ESTADOS_USUARIO_SIN_MRR) + """)
-          AND """ + sql_suscripcion_vigente("s", ":hasta") + """
-          AND """ + sql_plan_comercial("p") + """
-          AND """ + sql_plan_no_prueba("p") + """
-          AND COALESCE(s.precio_pagado_clp, p.precio_clp) > 0
-    """), {"tid": tenant_id, "hasta": hasta}).scalar() or 0
+          AND {_sql_mrr_base("s", "p", "u")}
+    """), {"tid": tenant_id, "hasta": hasta}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
     return float(valor)
+
+
+def mrr_estimado(db: Session, tenant_id: int, hasta: date) -> float:
+    """MRR ESTIMADO de las cargas sin cobro vigentes en `hasta`, a precio de lista.
+
+    Son las suscripciones comerciales vigentes que NO tienen pago ni transacción
+    asociada (`NOT sql_mrr_confirmada`). Se informa como línea APARTE debajo del
+    MRR principal y NUNCA se suma a él. El equivalente mensual por plan
+    (`periodo_meses`) se calcula igual que en el MRR confirmado.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+    valor = db.execute(text(f"""
+        SELECT ROUND(COALESCE(SUM(CASE
+            WHEN NOT {sql_mrr_confirmada("s")} AND p.precio_clp > 0
+            THEN p.precio_clp::numeric / COALESCE(p.periodo_meses, 1)
+            ELSE 0 END), 0), 2)
+        FROM suscripciones s
+        JOIN planes p ON s.plan_id = p.id AND p.tenant_id = s.tenant_id
+        JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+        WHERE s.tenant_id = :tid
+          AND {_sql_mrr_base("s", "p", "u")}
+    """), {"tid": tenant_id, "hasta": hasta}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+    return float(valor)
+
+
+def mrr_desglose(db: Session, tenant_id: int, hasta: date) -> dict:
+    """`{confirmado, estimado}` de MRR en una fecha (principal + línea aparte)."""
+    return {
+        "confirmado": mrr(db, tenant_id, hasta),
+        "estimado": mrr_estimado(db, tenant_id, hasta),
+    }
 
 
 def ingresos_netos(db: Session, tenant_id: int, inicio: date, fin: date) -> float:
@@ -674,31 +756,41 @@ def ventas_bazar(db: Session, tenant_id: int, inicio: date, fin: date) -> float:
     return ventas_bazar_detalle(db, tenant_id, inicio, fin)["monto"]
 
 
-def ocupacion_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
-    """Ocupación del período: asistencias REALES sobre cupos disponibles.
+def _porcentaje_o_sin_datos(numerador, denominador):
+    """Porcentaje con 2 decimales; None (\"Sin datos\") si falta base o asistencia."""
+    if not denominador or not numerador:
+        return None
+    return round(numerador / denominador * 100, 2)
 
-    El numerador es la asistencia confirmada (`reservas.asistio = true`) de las
-    clases REALIZADAS con cupo, no el contador de reservas
-    (`clases.asistentes_confirmados`). El denominador es la suma de
-    `clases.cupo_maximo` de esas mismas clases.
 
-    Devuelve `None` cuando no hay cupos disponibles: un 0% sería un dato falso
-    (no hay base para calcular el porcentaje) y la UI debe mostrar "datos
-    insuficientes"/n/d.
+def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> dict:
+    """Detalle de ocupación/asistencia del período para las tarjetas y desgloses.
 
-    Sólo cuentan clases con tope: Musculación / Open Box (`cupo_maximo IS NULL`)
-    no tienen denominador. Las asistencias de cuentas `es_prueba` se excluyen.
+    - `asistentes` / `cupo` / `pct`: asistencia CONFIRMADA (`reservas.asistio=true`)
+      sobre cupo de clases realizadas con tope. `pct` es None si no hay asistencia
+      confirmada o no hay cupo (\"Sin datos\", no un 0% falso).
+    - `reservas` / `pct_reservas`: reservas confirmadas sobre cupo. Es el
+      indicador independiente \"Reservas sobre cupo\" y NO es asistencia real.
+    - `clases` / `clases_con_asistencia`: base de cobertura para mostrar el
+      porcentaje con su base (p. ej. \"en 4 de 9 clases\").
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     fila = db.execute(text(f"""
         SELECT COALESCE(SUM(asis.asistentes), 0) AS asistentes,
-               COALESCE(SUM(asis.cupo), 0) AS cupo
+               COALESCE(SUM(asis.cupo), 0) AS cupo,
+               COALESCE(SUM(asis.reservas), 0) AS reservas,
+               COUNT(*) AS clases,
+               COUNT(*) FILTER (WHERE asis.asistentes > 0) AS clases_con_asistencia
         FROM (
             SELECT c.id,
                    c.cupo_maximo AS cupo,
                    COUNT(r.id) FILTER (
                        WHERE r.asistio IS TRUE AND NOT u.es_prueba
-                   ) AS asistentes
+                   ) AS asistentes,
+                   COUNT(r.id) FILTER (
+                       WHERE r.estado = 'confirmada'
+                         AND u.rol = 'alumno' AND NOT u.es_prueba
+                   ) AS reservas
             FROM clases c
             LEFT JOIN reservas r
                    ON r.clase_id = c.id
@@ -712,9 +804,35 @@ def ocupacion_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
               AND {sql_clase_realizada("c")}
             GROUP BY c.id, c.cupo_maximo
         ) AS asis
-    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).first()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
-    asistentes, cupo = int(fila[0] or 0), int(fila[1] or 0)
-    return round(asistentes / cupo * 100, 2) if cupo > 0 else None
+    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).first()  # nosec B608
+    asistentes = int(fila[0] or 0) if fila else 0
+    cupo = int(fila[1] or 0) if fila else 0
+    reservas = int(fila[2] or 0) if fila else 0
+    return {
+        "asistentes": asistentes,
+        "cupo": cupo,
+        "reservas": reservas,
+        "clases": int(fila[3] or 0) if fila else 0,
+        "clases_con_asistencia": int(fila[4] or 0) if fila else 0,
+        "pct": _porcentaje_o_sin_datos(asistentes, cupo),
+        "pct_reservas": round(reservas / cupo * 100, 2) if cupo > 0 else None,
+    }
+
+
+def ocupacion_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
+    """Ocupación del período: asistencias REALES sobre cupos disponibles.
+
+    Devuelve `None` cuando no hay cupo o cuando NO hay asistencia confirmada
+    (`reservas.asistio=true`): la UI muestra \"Sin datos\" en vez de un 0%/0.1%
+    falso. El resto de la definición no cambia: asistencia real de clases
+    realizadas con cupo, sin cuentas `es_prueba`.
+    """
+    return ocupacion_detalle(db, tenant_id, inicio, fin)["pct"]
+
+
+def reservas_sobre_cupo(db: Session, tenant_id: int, inicio: date, fin: date):
+    """Indicador \"Reservas sobre cupo\": reservas confirmadas / cupo (NO asistencia)."""
+    return ocupacion_detalle(db, tenant_id, inicio, fin)["pct_reservas"]
 
 
 def arpu_actual(db: Session, tenant_id: int, fecha: date = None) -> float:

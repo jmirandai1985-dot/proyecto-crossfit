@@ -468,36 +468,34 @@ def get_alumnos_nuevos(
     """
     tenant_id = current_user["tenant_id"]
     inicio, fin = _inicio_fin_mes()
-
-    filas = (
-        db.query(Usuario.id, Usuario.nombre, Usuario.correo, Usuario.created_at)
-        .filter(
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Usuario.created_at >= inicio,
-            Usuario.created_at <= fin,
-        )
-        .order_by(Usuario.created_at.desc(), Usuario.id.desc())
-        .all()
-    )
+    desde = inicio.date()
+    hasta = fin.date() + timedelta(days=1)
+    # Decisión 4: Nuevo = pagó membresía/matrícula o se inscribió en Prueba;
+    # Migrado = resto de los creados. La lista es de NUEVOS; migrados es nota.
+    from app.services import alumnos_nuevos as alumnos_nuevos_svc
+    resumen = alumnos_nuevos_svc.resumen_alumnos_nuevos(
+        db, tenant_id, desde, hasta)
+    filas = alumnos_nuevos_svc.listar_alumnos_nuevos(
+        db, tenant_id, desde, hasta)
 
     # Una sola consulta para todo el listado (no una por fila).
     planes_vigentes = _planes_vigentes_por_alumno(
-        db, tenant_id, [fila.id for fila in filas])
+        db, tenant_id, [fila["id"] for fila in filas])
 
     return {
-        "total": len(filas),
+        "total": resumen["nuevos"],
+        "migrados": resumen["migrados"],
+        "total_creados": resumen["total"],
         "desde": inicio.isoformat(),
         "hasta": fin.isoformat(),
         "alumnos": [{
-            "id": fila.id,
-            "nombre": fila.nombre,
-            "correo": fila.correo,
-            "fecha_alta": fila.created_at.isoformat() if fila.created_at else None,
+            "id": fila["id"],
+            "nombre": fila["nombre"],
+            "fecha_alta": fila["fecha"],
             # La tarjeta "Convertidos" y este listado tienen que poder cruzarse:
             # si el alta ya contrató un plan comercial vigente, la fila lo dice.
-            "convertido": fila.id in planes_vigentes,
-            "plan_nombre": planes_vigentes.get(fila.id),
+            "convertido": fila["id"] in planes_vigentes,
+            "plan_nombre": planes_vigentes.get(fila["id"]),
         } for fila in filas],
     }
 

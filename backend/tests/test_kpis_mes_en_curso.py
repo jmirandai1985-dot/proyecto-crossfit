@@ -47,6 +47,11 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
         llamadas["ocupacion"] = (tenant_id, inicio, fin)
         return 62.5
 
+    def falso_ocupacion_detalle(db, tenant_id, inicio, fin):
+        return {"asistentes": 50, "cupo": 80, "reservas": 60,
+                "clases": 9, "clases_con_asistencia": 4,
+                "pct": 62.5, "pct_reservas": 75.0}
+
     def falso_actividad(db, tenant_id, inicio, fin):
         llamadas["actividad"] = (tenant_id, inicio, fin)
         return {"clases_ejecutadas": 5, "asistentes": 80,
@@ -57,9 +62,9 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
         llamadas["ingresos"] = (tenant_id, inicio, fin, categoria)
         return 45000
 
-    def falso_nuevos(db, tenant_id, desde, hasta):
+    def falso_resumen(db, tenant_id, desde, hasta):
         llamadas["nuevos"] = (tenant_id, desde, hasta)
-        return 4
+        return {"nuevos": 4, "migrados": 2, "total": 6}
 
     def falso_origen(db, tenant_id, desde, hasta):
         llamadas["origen"] = (tenant_id, desde, hasta)
@@ -68,9 +73,10 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
     monkeypatch.setattr(kpis, "calcular_embudo_conversion", falso_embudo)
     monkeypatch.setattr(kpis, "calcular_asistencia_mes", falso_asistencia)
     monkeypatch.setattr(kpis, "ocupacion_promedio", falso_ocupacion)
+    monkeypatch.setattr(kpis, "ocupacion_detalle", falso_ocupacion_detalle)
     monkeypatch.setattr(kpis, "calcular_actividad_mes", falso_actividad)
     monkeypatch.setattr(kpis, "ingresos_categoria", falso_ingresos)
-    monkeypatch.setattr(kpis.alumnos_svc, "contar_alumnos_nuevos", falso_nuevos)
+    monkeypatch.setattr(kpis.alumnos_svc, "resumen_alumnos_nuevos", falso_resumen)
     monkeypatch.setattr(kpis.alumnos_svc, "contar_por_origen", falso_origen)
     monkeypatch.setattr(kpis, "hoy_santiago", lambda: date(2026, 11, 25))
 
@@ -90,8 +96,13 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
     assert datos["clases_ejecutadas"] == 5
     assert datos["cancelaciones"] == 1
     assert datos["ingresos_membresia"] == 45000
+    # Decisión 4: nuevos vs migrados salen del resumen compartido.
     assert datos["alumnos_nuevos"] == 4
+    assert datos["alumnos_migrados"] == 2
     assert datos["alumnos_nuevos_por_origen"]["referido"] == 1
+    # Decisión 5: indicador independiente reservas/cupo (no asistencia real).
+    assert datos["reservas_sobre_cupo"] == 75.0
+    assert datos["ocupacion_promedio"] == 62.5
     # Todos los cálculos comparten ventana y tenant (no se puede colar otro box).
     assert llamadas["embudo"] == (7, date(2026, 11, 1), date(2026, 11, 25))
     assert llamadas["asistencia"] == llamadas["embudo"]

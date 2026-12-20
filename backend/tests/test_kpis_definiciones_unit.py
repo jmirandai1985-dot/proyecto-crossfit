@@ -143,7 +143,7 @@ def test_ml_y_segmentacion_usan_utc_solo_como_timestamp_de_registro():
 
 def test_kpis_y_populate_usan_las_funciones_compartidas():
     kpis_src = _fuente("kpis.py")
-    for pieza in ("alumnos_svc.contar_alumnos_nuevos(",
+    for pieza in ("alumnos_svc.resumen_alumnos_nuevos(",
                   "alumnos_svc.contar_por_origen(",
                   "listar_alumnos_activos(",
                   "ids_alumnos_activos(",

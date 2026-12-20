@@ -74,7 +74,8 @@ ALUMNOS_MES_PASADO = 2
 MRR_HOY = PRECIO_VIGENTE_LARGA + PRECIO_EMPIEZA_DESPUES
 
 
-Susc = namedtuple("Susc", "estado inicio expiracion precio")
+Susc = namedtuple("Susc", "estado inicio expiracion precio confirmada",
+                  defaults=(True,))
 
 
 def _meses_esperados() -> list:
@@ -165,8 +166,14 @@ def evalua(sql: str, params: dict, filas: list):
     assert fecha == _fecha_del_operando(fin.group(1), params), "las dos fechas del predicado difieren"
     vigentes = [f for f in filas if f.estado not in excluidos and f.inicio <= fecha <= f.expiracion]
 
-    if "SUM(p.precio_clp)" in sql:
-        return sum(f.precio for f in vigentes)
+    # Decisión 3: MRR confirmado (CASE WHEN pago/transacción) suma solo filas
+    # confirmadas; el estimado (NOT confirmada) va aparte y no se suma.
+    if "CASE" in sql and "pago_id IS NOT NULL" in sql:
+        if "WHEN NOT (s.pago_id IS NOT NULL" in sql:
+            return sum(f.precio for f in vigentes
+                       if not getattr(f, "confirmada", True))
+        return sum(f.precio for f in vigentes
+                   if getattr(f, "confirmada", True))
     assert "COUNT(DISTINCT u.id)" in sql, f"consulta inesperada:\n{sql}"
     return len(vigentes)
 
@@ -250,8 +257,9 @@ def test_b_el_mes_pasado_del_export_coincide_con_metricas_service():
     assert resumen["mrr"] == float(metricas.mrr(SesionFalsa(filas), TENANT, corte_pasado))
 
     # La consulta emitida para ese mes es la MISMA del dashboard (texto y parámetros).
-    sql_export, params_export = {p["hasta"]: (sql, p)
-                                 for sql, p in _consultas(sesion, "SUM(p.precio_clp)")}[corte_pasado]
+    sql_export, params_export = {
+        p["hasta"]: (sql, p)
+        for sql, p in _consultas(sesion, "WHEN (s.pago_id IS NOT NULL")}[corte_pasado]
     assert params_export == {"tid": TENANT, "hasta": corte_pasado}
     sesion_app = SesionFalsa(filas)
     metricas.mrr(sesion_app, TENANT, corte_pasado)
@@ -274,7 +282,7 @@ def test_c_vencer_una_suscripcion_hoy_no_altera_el_mes_pasado(estado_de_hoy):
     assert resumen["mrr"] == float(MRR_MES_PASADO)
 
     sql_mrr, _ = {p["hasta"]: (sql, p)
-                  for sql, p in _consultas(sesion, "SUM(p.precio_clp)")}[corte_pasado]
+                  for sql, p in _consultas(sesion, "WHEN (s.pago_id IS NOT NULL")}[corte_pasado]
     assert "estado = 'activo'" not in sql_mrr
     assert estados.sql_suscripcion_vigente("s", ":hasta") in sql_mrr
 
@@ -317,6 +325,7 @@ def test_e_el_export_no_tiene_su_propia_copia_del_mrr_ni_de_la_fecha():
     (si a la tarjeta le vuelven a poner la fecha de hoy escrita a mano, lo caza este test)."""
     fuente = inspect.getsource(rep)
     assert "SUM(p.precio_clp)" not in fuente
+    assert "SUM(CASE" not in fuente
     # La tabla histórica no puede volver al "estado de hoy" (now()): su corte es por fecha.
     assert "now() AT TIME ZONE" not in inspect.getsource(rep._build_historico_mensual)
     # El MRR vive UNA vez en `metricas_service` y el corte en `_corte_suscripciones`: los consumen

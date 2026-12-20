@@ -42,9 +42,14 @@ from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            ingresos_brutos,
                                            ingresos_categoria, ingresos_netos,
                                            membresias_vendidas,
-                                           mrr as mrr_metrica, ocupacion_promedio,
+                                           mrr as mrr_metrica,
+                                           mrr_estimado as mrr_estimado_metrica,
+                                           ocupacion_detalle,
+                                           ocupacion_promedio,
                                            redondear_monto_clp,
+                                           reservas_sobre_cupo,
                                            sql_cte_tx_plan_membresia,
+                                           sql_mrr_confirmada,
                                            sql_origen_movimiento,
                                            sql_plan_no_prueba, sql_usuario_real,
                                            sql_transaccion_real, ventas_bazar)
@@ -467,6 +472,13 @@ def get_estado_bi(
 ORIGENES_NUEVO_KPI = alumnos_svc.ORIGENES_NUEVO_KPI
 
 
+def _resumen_nuevos_mes(db: Session, tenant_id: int, year: int, month: int) -> dict:
+    """`{nuevos, migrados, total}` del mes calendario (días de Chile)."""
+    inicio = date(year, month, 1)
+    fin = inicio + timedelta(days=calendar.monthrange(year, month)[1])
+    return alumnos_svc.resumen_alumnos_nuevos(db, tenant_id, inicio, fin)
+
+
 def _alumnos_nuevos_por_origen(db: Session, tenant_id: int,
                                desde: date, hasta: date) -> dict:
     """Alumnos NUEVOS por origen en [desde, hasta) (días de Chile), aislado por box.
@@ -497,14 +509,19 @@ def get_kpis_diario(
     if not kpi:
         raise HTTPException(status_code=404, detail="KPI diario no encontrado")
 
+    resumen_nuevos = alumnos_svc.resumen_alumnos_nuevos(
+        db, tenant_id, fecha, fecha + timedelta(days=1))
     return {
         "fecha": kpi.fecha,
         "alumnos_activos": kpi.alumnos_activos,
-        "alumnos_nuevos": kpi.alumnos_nuevos,
+        "alumnos_nuevos": resumen_nuevos["nuevos"],
+        "alumnos_migrados": resumen_nuevos["migrados"],
         # Histórico: valor guardado en `daily_kpis` (no se recalcula ni reescribe).
         "clases_ejecutadas": kpi.clases_ejecutadas,
         "asistentes_totales": kpi.asistentes_totales,
-        "ocupacion_promedio": float(kpi.ocupacion_promedio),
+        # Migración 105: NULL = "Sin datos" (no hay asistencia confirmada/cupo).
+        "ocupacion_promedio": (float(kpi.ocupacion_promedio)
+                               if kpi.ocupacion_promedio is not None else None),
         "ingresos_membresia": float(kpi.ingresos_membresia),
         "ingresos_bazar": float(kpi.ingresos_bazar),
         "ingresos_total": float(kpi.ingresos_total),
@@ -558,15 +575,15 @@ def get_kpis_mensual(
         # historial del alumno (`metricas_service.ventas_bazar`). Se publica aparte del MRR
         # porque no es ingreso recurrente. Migración 045.
         "ingresos_bazar": float(kpi.ingresos_bazar),
-        "asistencia_promedio": float(kpi.asistencia_promedio),
+        # Migración 105: NULL = "Sin datos".
+        "asistencia_promedio": (float(kpi.asistencia_promedio)
+                                if kpi.asistencia_promedio is not None else None),
         "frecuencia_semanal": float(kpi.frecuencia_semanal),
-        "ocupacion_promedio": float(kpi.ocupacion_promedio),
-        # Alumnos NUEVOS del mes, EN VIVO desde usuarios (misma función compartida
-        # que el Diario y el Dashboard). No sale de monthly_kpis (no hay columna).
-        "alumnos_nuevos": alumnos_svc.contar_alumnos_nuevos(
-            db, tenant_id, date(year, month, 1),
-            date(year, month, 1) + timedelta(
-                days=calendar.monthrange(year, month)[1])),
+        "ocupacion_promedio": (float(kpi.ocupacion_promedio)
+                               if kpi.ocupacion_promedio is not None else None),
+        # Alumnos NUEVOS/MIGRADOS del mes (decisión 4, misma función compartida).
+        "alumnos_nuevos": _resumen_nuevos_mes(db, tenant_id, year, month)["nuevos"],
+        "alumnos_migrados": _resumen_nuevos_mes(db, tenant_id, year, month)["migrados"],
         # Alumnos nuevos por origen del MES (dato crudo, aislado por box).
         "alumnos_nuevos_por_origen": _alumnos_nuevos_por_origen(
             db, tenant_id, date(year, month, 1),
@@ -663,8 +680,11 @@ def get_kpis_mes_en_curso(
     embudo = calcular_embudo_conversion(db, tenant_id, inicio, hoy)
     asistencia = calcular_asistencia_mes(db, tenant_id, inicio, hoy)
     ocupacion = ocupacion_promedio(db, tenant_id, inicio, hoy)
+    oc_detalle = ocupacion_detalle(db, tenant_id, inicio, hoy)
     actividad = calcular_actividad_mes(db, tenant_id, inicio, hoy)
     ingresos_membresia = ingresos_categoria(db, tenant_id, inicio, hoy, "membresia")
+    resumen_nuevos = alumnos_svc.resumen_alumnos_nuevos(
+        db, tenant_id, inicio, hoy + timedelta(days=1))
 
     return {
         "year": hoy.year,
@@ -676,15 +696,20 @@ def get_kpis_mes_en_curso(
         "alumnos_clase_prueba_ejecutada": embudo["alumnos_clase_prueba_ejecutada"],
         "alumnos_plan_comprado": embudo["alumnos_plan_comprado"],
         "conversion_rate": embudo["conversion_rate"],
-        # Alumnos NUEVOS del mes EN CURSO, en vivo (misma definición compartida).
-        "alumnos_nuevos": alumnos_svc.contar_alumnos_nuevos(
-            db, tenant_id, inicio, hoy + timedelta(days=1)),
+        # Alumnos NUEVOS/MIGRADOS del mes EN CURSO, en vivo (decisión 4).
+        "alumnos_nuevos": resumen_nuevos["nuevos"],
+        "alumnos_migrados": resumen_nuevos["migrados"],
         "alumnos_nuevos_por_origen": alumnos_svc.contar_por_origen(
             db, tenant_id, inicio, hoy + timedelta(days=1)),
         "asistentes": asistencia["asistentes"],
         "reservas_confirmadas": asistencia["reservas"],
+        "clases_realizadas": asistencia.get("clases_realizadas"),
+        "clases_con_asistencia": asistencia.get("clases_con_asistencia"),
         "asistencia_promedio": asistencia["asistencia_promedio"],
         "ocupacion_promedio": ocupacion,
+        # Indicador independiente: reservas confirmadas / cupo (NO asistencia).
+        "reservas_sobre_cupo": oc_detalle["pct_reservas"],
+        "ocupacion_detalle": oc_detalle,
         # Actividad del mes EN VIVO (nuevas tarjetas; función compartida).
         "clases_ejecutadas": actividad["clases_ejecutadas"],
         "cancelaciones": actividad["cancelaciones"],
@@ -1002,12 +1027,14 @@ def get_predictions_churn(
         "criticos": criticos,
         "altos": altos,
         "medios": medios,
-        # Contadores para las tarjetas del Dashboard: SOLO alumnos activos (la
-        # base es la misma de "Alumnos activos"). `total_activos` es el total de
-        # esa base, no el tamaño de la tabla de predicciones.
+        # Contadores para las tarjetas del Dashboard/KPIs/Fidelización: SOLO
+        # alumnos activos (misma base de "Alumnos activos", 64). El número
+        # "En riesgo" es `riesgo_activo_total` = críticos + altos activos, y la
+        # lista de detalle usa exactamente ese mismo conjunto.
         "total_activos": len(ids_activos),
         "criticos_activos": criticos_activos,
         "altos_activos": altos_activos,
+        "riesgo_activo_total": criticos_activos + altos_activos,
         # Resumen ejecutivo (1-2 frases + métricas que lo originan).
         "insight": _generar_insight(predicciones, dias_inactivo),
     }
@@ -1744,33 +1771,40 @@ def desglose_bazar(
 def desglose_mrr(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
+    fecha: Optional[date] = Query(
+        None, description="Fecha de corte (YYYY-MM-DD); default HOY en Chile"),
     pagina: int = Query(1),
     por_pagina: int = Query(DESGLOSE_MAX_FILAS),
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """Desglose del MRR MENSUALIZADO al CIERRE del mes. SOLO LECTURA.
+    """Desglose del MRR CONFIRMADO MENSUALIZADO. SOLO LECTURA.
 
-    Mismos filtros que `metricas_service.mrr` (suscripciones comerciales vigentes
-    por fecha al cierre, alumno real, estado ∉ sin-MRR y SIN planes de prueba por
-    nombre); cada fila muestra el APORTE MENSUAL REAL de la suscripción
-    (`COALESCE(precio_pagado_clp, precio_clp) / COALESCE(periodo_meses, 1)`), su
-    precio de lista y el pagado, y la suma de los aportes == `mrr_helper` (la
-    tarjeta). Una cortesía (`precio_pagado_clp=0`) no suma ni aparece. Un alumno
-    con 2 planes vigentes cuenta 2.
+    Corte: HOY en Chile (o la `fecha` pedida); un mes cerrado usa su último día.
+    Cada fila es una suscripción comercial vigente CONFIRMADA (tiene pago o
+    transacción asociada), con su aporte mensual real; la suma == `mrr_helper`.
+    El MRR ESTIMADO (cargas sin cobro a precio de lista) se informa aparte en
+    `mrr_estimado_clp`, nunca suma al principal.
     """
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
     anio = int(year or hoy.year)
     mes = int(month or hoy.month)
-    fin = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    if isinstance(fecha, date):
+        corte = fecha
+    elif year is None and month is None:
+        corte = hoy
+    elif (anio, mes) == (hoy.year, hoy.month):
+        corte = hoy
+    else:
+        corte = date(anio, mes, calendar.monthrange(anio, mes)[1])
     motivos = ", ".join(f"'{e}'" for e in ESTADOS_USUARIO_SIN_MRR)
     rows = db.execute(sql_text(f"""
         SELECT u.nombre AS alumno, pl.nombre AS plan, pl.precio_clp,
                s.precio_pagado_clp, pl.periodo_meses, s.fecha_inicio,
                s.fecha_expiracion
         FROM suscripciones s
-        JOIN planes pl ON pl.id = s.plan_id
+        JOIN planes pl ON pl.id = s.plan_id AND pl.tenant_id = s.tenant_id
         JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
         WHERE s.tenant_id = :tid
           AND u.rol = 'alumno' AND {sql_usuario_real('u')}
@@ -1778,9 +1812,11 @@ def desglose_mrr(
           AND {sql_suscripcion_vigente('s', ':fin')}
           AND {sql_plan_comercial('pl')}
           AND {sql_plan_no_prueba('pl')}
+          AND (s.creditos_disponibles IS NULL OR s.creditos_disponibles > 0)
+          AND {sql_mrr_confirmada('s')}
           AND COALESCE(s.precio_pagado_clp, pl.precio_clp) > 0
         ORDER BY u.nombre
-    """), {"tid": tenant_id, "fin": fin}).fetchall()  # nosec B608
+    """), {"tid": tenant_id, "fin": corte}).fetchall()  # nosec B608
     filas = []
     aportes = []
     for r in rows:
@@ -1805,10 +1841,14 @@ def desglose_mrr(
         })
     total = redondear_monto_clp(sum(aportes)) if aportes else 0.0
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
+    estimado = redondear_monto_clp(mrr_estimado_metrica(db, tenant_id, corte))
     return {
-        "year": anio, "month": mes, "corte": fin.isoformat(),
+        "year": corte.year, "month": corte.month, "corte": corte.isoformat(),
         "total_cuadre": total, "unidad": "plata",
-        "mrr_helper": redondear_monto_clp(mrr_metrica(db, tenant_id, fin)),
+        "mrr_helper": redondear_monto_clp(mrr_metrica(db, tenant_id, corte)),
+        "mrr_confirmado_clp": total,
+        "mrr_estimado_clp": estimado,
+        "estimado": {"total_clp": estimado, "mrr_estimado_clp": estimado},
         "total_filas": len(filas), "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
@@ -1856,12 +1896,14 @@ def desglose_alumnos(
         db, tenant_id, inicio, fin, origen,
         excluir_migracion=excluir_migracion)
     total = len(todas)
+    resumen = alumnos_svc.resumen_alumnos_nuevos(db, tenant_id, inicio, fin)
     pg, pp, page_filas = _paginar_desglose(todas, pagina, por_pagina)
     return {
         "periodo": periodo, "desde": inicio.isoformat(),
         "hasta": (fin - timedelta(days=1)).isoformat(),
         "origen": origen, "excluir_migracion": excluir_migracion,
         "total_cuadre": total, "unidad": "alumnos",
+        "migrados": resumen["migrados"], "total_creados": resumen["total"],
         "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }
@@ -2037,11 +2079,11 @@ def desglose_ocupacion(
         filas.append({
             "fecha": r.fecha.isoformat() if r.fecha else None,
             "disciplina": r.disciplina, "asistentes": asis, "cupo": cupo,
-            "pct": round(asis / cupo * 100, 2) if cupo else None,
+            "pct": round(asis / cupo * 100, 2) if (cupo and asis) else None,
         })
     tot_asis = sum(f["asistentes"] for f in filas)
     tot_cupo = sum(f["cupo"] for f in filas)
-    total = round(tot_asis / tot_cupo * 100, 2) if tot_cupo else None
+    total = round(tot_asis / tot_cupo * 100, 2) if (tot_cupo and tot_asis) else None
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "porcentaje", "total_cuadre": total,
@@ -2088,11 +2130,11 @@ def desglose_asistencia(
         filas.append({
             "fecha": r.fecha.isoformat() if r.fecha else None,
             "disciplina": r.disciplina, "asistentes": asis, "confirmadas": conf,
-            "pct": round(asis / conf * 100, 2) if conf else None,
+            "pct": round(asis / conf * 100, 2) if (conf and asis) else None,
         })
     tot_asis = sum(f["asistentes"] for f in filas)
     tot_conf = sum(f["confirmadas"] for f in filas)
-    total = round(tot_asis / tot_conf * 100, 2) if tot_conf else None
+    total = round(tot_asis / tot_conf * 100, 2) if (tot_conf and tot_asis) else None
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "porcentaje", "total_cuadre": total,
@@ -2186,6 +2228,10 @@ def desglose_riesgo(
     ).outerjoin(Usuario, Usuario.id == PredictionsChurn.usuario_id).filter(
         PredictionsChurn.tenant_id == tenant_id,
         PredictionsChurn.riesgo_nivel.in_(["CRITICO", "ALTO"]),
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == "alumno",
+        Usuario.es_prueba.is_(False),
+        Usuario.estado.notin_(ESTADOS_USUARIO_SIN_MRR),
     ).all()
     filas = [{
         "nombre": nombre, "nivel": nivel,

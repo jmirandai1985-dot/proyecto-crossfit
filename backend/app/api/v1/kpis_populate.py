@@ -217,8 +217,11 @@ def populate_daily_kpis(
 
     # Ocupación del día = asistentes REALES (alumnos, sin `es_prueba`) sobre el cupo
     # ofrecido por las clases dictadas. Es la MISMA fórmula de
-    # `metricas_service.ocupacion_promedio` para un solo día.
-    ocupacion = round((asistentes / cupo_total * 100), 2) if cupo_total else 0
+    # `metricas_service.ocupacion_promedio` para un solo día. Si no hay asistencia
+    # confirmada o cupo, se guarda NULL ("Sin datos"), no 0 (decisión 5).
+    ocupacion = metricas.ocupacion_promedio(db, tenant_id, objetivo, objetivo)
+    if ocupacion is None and asistentes and cupo_total:
+        ocupacion = round((asistentes / cupo_total * 100), 2)
 
     # ⚠️ Criterio PROPIO del KPI diario: la ventana es la FECHA DE LA RESERVA
     # (`reservas.fecha_reserva`), no la fecha de la clase. Está documentado así en la
@@ -364,12 +367,38 @@ def calcular_asistencia_mes(db, tenant_id, inicio, fin) -> dict:
         text(sql_clase_realizada("clases")),
     ).scalar() or 0
 
+    # Cobertura para mostrar el % con su base ("en N de M clases") y "Sin datos"
+    # cuando no hay asistencia confirmada (decisión 5): si no hay asistentes o
+    # reservas confirmadas, el porcentaje es None y NO un 0% falso.
+    clases_rows = db.query(Clase.id, Clase.cupo_maximo).filter(
+        Clase.tenant_id == tenant_id,
+        Clase.fecha >= inicio, Clase.fecha <= fin,
+        text(sql_clase_realizada("clases")),
+    ).all()
+    clases_realizadas = len(clases_rows)
+    clases_con_asistencia = 0
+    if clases_rows:
+        clase_ids = [c[0] for c in clases_rows]
+        con_asis = db.query(Reserva.clase_id).join(
+            Usuario, Usuario.id == Reserva.alumno_id
+        ).filter(
+            Reserva.tenant_id == tenant_id,
+            Usuario.tenant_id == tenant_id,
+            Usuario.rol == RolUsuario.alumno,
+            Usuario.es_prueba.is_(False),
+            Reserva.clase_id.in_(clase_ids),
+            Reserva.asistio.is_(True),
+        ).distinct().all()
+        clases_con_asistencia = len(con_asis)
+
     return {
         "asistentes": int(asistentes_mes),
         "reservas": int(reservas_mes),
         "asistencia_promedio": (
             round(asistentes_mes / reservas_mes * 100, 2)
-            if reservas_mes else 0),
+            if (asistentes_mes and reservas_mes) else None),
+        "clases_realizadas": clases_realizadas,
+        "clases_con_asistencia": clases_con_asistencia,
     }
 
 
@@ -687,10 +716,9 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
     row.ingresos_bazar = ingresos_bazar
     row.asistencia_promedio = asistencia_promedio
     row.frecuencia_semanal = frecuencia_semanal
-    # La columna es NOT NULL: se guarda 0 cuando no hay cupos, pero la respuesta
-    # publica None/`ocupacion_suficiente=false` para que la UI diga "datos
-    # insuficientes" en vez de un 0% falso.
-    row.ocupacion_promedio = ocupacion_promedio if ocupacion_promedio is not None else 0
+    # Migración 105: las columnas aceptan NULL. Sin asistencia confirmada se
+    # guarda NULL ("Sin datos"), no 0 (decisión 5).
+    row.ocupacion_promedio = ocupacion_promedio
     db.commit()
 
     return {

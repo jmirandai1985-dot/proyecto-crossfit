@@ -124,9 +124,9 @@ def _style_data_row(ws, row, values, start_col=1, is_alt=False, is_percent_cols=
             cell.fill = alt_fill
         col_idx = start_col + i
         if is_percent_cols and col_idx in is_percent_cols:
-            cell.number_format = '0.0%'
+            cell.number_format = '0,0%'
         if is_money_cols and col_idx in is_money_cols:
-            cell.number_format = '#,##0'
+            cell.number_format = '#.##0'
     return row
 
 
@@ -201,7 +201,7 @@ def _corte_suscripciones(ultimo_dia: date) -> date:
     de `metricas_service.mrr`, para que la tarjeta y la celda de "Historico Mensual" del mismo mes
     digan siempre lo mismo.
     """
-    hoy = datetime.now(timezone.utc).date()
+    hoy = hoy_santiago()
     if (ultimo_dia.year, ultimo_dia.month) == (hoy.year, hoy.month):
         return hoy
     return ultimo_dia
@@ -429,19 +429,16 @@ def _resumen_mes(db, tenant_id, anio, mes, limite_dia=None):
         fin_ex = fin_mes
     ing, eg, neto = _neto_rango(db, tenant_id, inicio, fin_ex)
     corte = _corte_suscripciones(fin_ex - timedelta(days=1))
-    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-    nuevos = db.execute(text(f"""
-        SELECT COUNT(*) FROM usuarios u
-        WHERE u.tenant_id = :tid AND u.rol = 'alumno'
-          AND {metricas.sql_usuario_real("u")}
-          AND u.created_at::date >= :ini AND u.created_at::date < :fin
-    """), {"tid": tenant_id, "ini": inicio, "fin": fin_ex}).scalar() or 0  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+    from app.services import alumnos_nuevos as alumnos_nuevos_svc
+    nuevos = alumnos_nuevos_svc.contar_alumnos_nuevos(
+        db, tenant_id, inicio, fin_ex)
     return {
         "anio": anio, "mes": mes, "corte": corte,
         "ingresos": ing, "egresos": eg, "neto": neto,
         "alumnos": int(metricas.alumnos_vigentes(db, tenant_id, corte)),
         "nuevos": int(nuevos),
         "mrr": float(metricas.mrr(db, tenant_id, corte)),
+        "mrr_estimado": float(metricas.mrr_estimado(db, tenant_id, corte)),
         "ventas": float(metricas.ventas_bazar(db, tenant_id, inicio, fin_ex)),
     }
 
@@ -472,8 +469,19 @@ def _pct(ahora, antes):
 
 
 def _fmt_pct(valor):
-    """'—' si no hay dato; si no, '+12.3%' / '-4.5%'."""
-    return "—" if valor is None else f"{valor:+.1f}%"
+    """'—' si no hay dato; si no, '+12,3%' / '-4,5%' (coma decimal chilena)."""
+    if valor is None:
+        return "—"
+    return f"{valor:+.1f}%".replace(".", ",")
+
+
+def _fmt_clp(valor):
+    """Monto entero con formato chileno: `$1.234.567` (punto de miles)."""
+    try:
+        entero = int(round(float(valor or 0)))
+    except (TypeError, ValueError):
+        entero = 0
+    return "$" + f"{entero:,}".replace(",", ".")
 
 
 def _titulo_hoja(ws, titulo, subtitulo):
@@ -512,7 +520,8 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
 
     arpu = metricas.arpu_actual(db, tenant_id, hoy)
     alumnos_hoy = metricas.alumnos_vigentes(db, tenant_id, hoy)
-    generado = f"Generado: {datetime.now():%d/%m/%Y %H:%M}"
+    from app.utils.santiago import ahora_santiago
+    generado = f"Generado: {ahora_santiago():%d/%m/%Y %H:%M}"
 
     # ── 1) "Este mes" (MoM): mes a mes (absorbe Resumen Ejecutivo + Flujo de Caja)
     ws = wb.create_sheet("Este mes", 0)
@@ -525,7 +534,7 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
                  f"{label_mes} vs {label_ant}{sufijo_parcial}   ·   {generado}")
 
     kpi = 5
-    _apply_kpi_card(ws, kpi, 2, "Ingresos netos", f"${actual['neto']:,.0f}",
+    _apply_kpi_card(ws, kpi, 2, "Ingresos netos", _fmt_clp(actual['neto']),
                     label_mes, ORANGE_ACCENT, "💰")
     _apply_kpi_card(ws, kpi, 3, "Vs. mes anterior",
                     _fmt_pct(_pct(actual['neto'], anterior['neto'])),
@@ -533,9 +542,9 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     _apply_kpi_card(ws, kpi, 4, "Alumnos con plan comercial", f"{alumnos_hoy}",
                     "Con suscripción vigente", GREEN_KPI, "👥")
     _apply_kpi_card(ws, kpi, 5, "Lo que vas a facturar este mes",
-                    f"${actual['mrr']:,.0f}",
+                    _fmt_clp(actual['mrr']),
                     f"al {actual['corte']:%d/%m/%Y}", PURPLE_KPI, "📈")
-    _apply_kpi_card(ws, kpi, 6, "Cuánto deja cada alumno", f"${arpu:,.0f}",
+    _apply_kpi_card(ws, kpi, 6, "Cuánto deja cada alumno", _fmt_clp(arpu),
                     "Último mes cerrado", TEAL_KPI, "🎯")
     ws.row_dimensions[kpi].height = 32
     ws.row_dimensions[kpi + 1].height = 35
@@ -556,7 +565,7 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     ]
     for i, (concepto, ahora_v, antes_v) in enumerate(filas):
         variacion = _fmt_pct(_pct(ahora_v, antes_v))
-        _style_data_row(ws, r, [concepto, f"${ahora_v:,.0f}", f"${antes_v:,.0f}", variacion],
+        _style_data_row(ws, r, [concepto, _fmt_clp(ahora_v), _fmt_clp(antes_v), variacion],
                         is_alt=(i % 2 == 1), is_money_cols={2, 3})
         r += 1
 
@@ -607,13 +616,9 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     ing_ytd_a, eg_ytd_a, neto_ytd_a = _neto_rango(db, tenant_id, date(anio - 1, 1, 1), tope_ant + timedelta(days=1))
 
     def _nuevos_rango(ini, fin):
-        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-        return int(db.execute(text(f"""
-            SELECT COUNT(*) FROM usuarios u
-            WHERE u.tenant_id = :tid AND u.rol = 'alumno'
-              AND {metricas.sql_usuario_real("u")}
-              AND u.created_at::date >= :ini AND u.created_at::date < :fin
-        """), {"tid": tenant_id, "ini": ini, "fin": fin}).scalar() or 0)  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+        from app.services import alumnos_nuevos as alumnos_nuevos_svc
+        return alumnos_nuevos_svc.contar_alumnos_nuevos(
+            db, tenant_id, ini, fin)
 
     nuevos_ytd = _nuevos_rango(date(anio, 1, 1), tope + timedelta(days=1))
     nuevos_ytd_a = _nuevos_rango(date(anio - 1, 1, 1), tope_ant + timedelta(days=1))
@@ -645,7 +650,7 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     _titulo_hoja(ws, "CUÁNTO DEJA CADA ALUMNO", f"{label_mes}   ·   {generado}")
 
     kpi = 5
-    _apply_kpi_card(ws, kpi, 2, "Cuánto deja cada alumno al mes", f"${arpu:,.0f}",
+    _apply_kpi_card(ws, kpi, 2, "Cuánto deja cada alumno al mes", _fmt_clp(arpu),
                     "Último mes cerrado", PURPLE_KPI, "🎯")
     _apply_kpi_card(ws, kpi, 3, "Alumnos con plan comercial", f"{alumnos_hoy}",
                     "Con suscripción vigente", BLUE_KPI, "👥")
@@ -747,11 +752,11 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     _style_table_header(ws, r, ["Métrica", "Valor"])
     r += 1
     extras = [
-        ("Lo que paga en promedio cada alumno", f"${int(gt[1] or 0):,}"),
+        ("Lo que paga en promedio cada alumno", _fmt_clp(gt[1])),
         ("Cantidad de pagos de membresía", int(gt[0] or 0)),
-        ("Total cobrado en membresías", f"${int(gt[2] or 0):,}"),
+        ("Total cobrado en membresías", _fmt_clp(gt[2])),
         ("Cuánto dura en promedio un alumno (días)", vida_dias),
-        ("Lo que deja un alumno en total (estimado)", f"${ltv:,}"),
+        ("Lo que deja un alumno en total (estimado)", _fmt_clp(ltv)),
     ]
     for i, (metrica, valor) in enumerate(extras):
         _style_data_row(ws, r, [metrica, valor], is_alt=(i % 2 == 1))

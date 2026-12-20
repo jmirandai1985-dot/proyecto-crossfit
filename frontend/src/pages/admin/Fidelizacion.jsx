@@ -18,6 +18,8 @@ import BeneficiosPanel from '../../components/BeneficiosPanel';
 import DarBeneficiosPanel from '../../components/DarBeneficiosPanel';
 import { TabBar } from '../../components/kpis/TabBar';
 import FidelizacionMovil from './FidelizacionMovil';
+import api from '../../services/api';
+import { horaChileStr, hoyChileStr, toChileFechaStr } from '../../utils/fecha';
 import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
@@ -41,15 +43,15 @@ const diasSinActividad = (p) => {
     return match ? Number(match[1]) : null;
 };
 
-// "14 sep 23:27" (hora local) para la fecha del modelo de segmentación.
+// "14 sep 23:27" en hora de CHILE (America/Santiago) para la fecha del modelo.
 const MESES_HORA = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
     'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const fmtFechaHora = (iso) => {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    return `${d.getDate()} ${MESES_HORA[d.getMonth()]} ${hh}:${mm}`;
+    const partes = toChileFechaStr(d).split('-');
+    if (partes.length !== 3) return String(iso).slice(0, 10);
+    return `${Number(partes[2])} ${MESES_HORA[Number(partes[1]) - 1]} ${horaChileStr(d)}`;
 };
 
 // ── Filtros de la tabla ────────────────────────────────────────────────
@@ -59,22 +61,19 @@ const fmtFechaHora = (iso) => {
 // con los datos que la fila ya trae: no hay endpoint nuevo.
 const FILTROS = {
     critico: {
-        etiqueta: 'Abandono crítico',
-        test: (p) => p.riesgo_nivel === 'CRITICO',
+        etiqueta: 'Abandono crítico (activos)',
+        test: (p) => p.activo === true && p.riesgo_nivel === 'CRITICO',
     },
     alto: {
-        etiqueta: 'Riesgo alto',
-        test: (p) => p.riesgo_nivel === 'ALTO',
+        etiqueta: 'Riesgo alto (activos)',
+        test: (p) => p.activo === true && p.riesgo_nivel === 'ALTO',
     },
     total: {
-        etiqueta: 'En riesgo (todos)',
-        test: (p) => ['ALTO', 'CRITICO'].includes(p.riesgo_nivel),
+        etiqueta: 'En riesgo (activos)',
+        test: (p) => p.activo === true
+            && ['ALTO', 'CRITICO'].includes(p.riesgo_nivel),
     },
-    // Mismo criterio que la tarjeta "Alumnos en riesgo" del Dashboard:
-    // críticos + altos, pero SOLO alumnos con suscripción vigente hoy. El
-    // backend filtra la lista con `solo_activos=true` y cada fila trae
-    // `activo`; el `test` vuelve a exigirlo para que el filtro también
-    // funcione si la lista llegara sin recortar (backend viejo/caché).
+    // Alias del enlace del Dashboard/KPIs: MISMO conjunto (activos, crítico+alto).
     riesgo_activos: {
         etiqueta: 'En riesgo (activos)',
         test: (p) => p.activo === true
@@ -93,18 +92,19 @@ const FILTROS = {
         },
     },
     plan_urgente: {
-        // "Vencimientos inminentes": el plan vigente vence en ≤ 5 días. Es EXACTAMENTE el
-        // criterio de la tarjeta del mismo nombre (la tarjeta usa este `test` para contar), así
-        // que al clickearla la tabla muestra tantas filas como dice el número. Antes pedía además
-        // riesgo ALTO/CRÍTICO: la tarjeta contaba 37 y la tabla mostraba 1.
-        etiqueta: 'Vencimientos inminentes (≤ 5 días)',
+        // Decisión 6: vencimientos = suscripciones vigentes que vencen en los
+        // próximos 7 días, sin pruebas, con fecha de Chile. La tarjeta y el
+        // filtro usan EXACTAMENTE este test.
+        etiqueta: 'Vencimientos inminentes (≤ 7 días)',
         test: (p) => {
             const f = p.fecha_proxima_renovacion
                 ? String(p.fecha_proxima_renovacion).slice(0, 10) : null;
-            if (!f) return false;
-            const limite = new Date();
-            limite.setDate(limite.getDate() + 5);
-            return f >= toISO(new Date()) && f <= toISO(limite);
+            if (!f || p.activo !== true || p.es_prueba === true) return false;
+            const hoy = hoyChileStr();
+            const d = new Date(`${hoy}T12:00:00Z`);
+            d.setUTCDate(d.getUTCDate() + 7);
+            const limite = d.toISOString().slice(0, 10);
+            return f >= hoy && f <= limite;
         },
     },
 };
@@ -142,8 +142,22 @@ const Fidelizacion = () => {
     // a la base de activos (la misma del contador del Dashboard). Se deriva del
     // query param antes de declarar `claveFiltro` para no romper el orden TDZ.
     const filtroSolicitado = searchParams.get('filtro') || null;
-    const soloActivos = filtroSolicitado === 'riesgo_activos';
+    // Decisión 6: la pantalla de Fidelización trabaja sobre la base de activos
+    // (misma de la tarjeta Alumnos activos), así el número y la lista coinciden.
+    const soloActivos = true;
     const churnQ = useChurn(tenant_id, buscar, soloActivos);
+    // Decisión 6: la tarjeta y la lista de "Próximos 7 días" usan el MISMO
+    // endpoint que Dashboard y KPIs (suscripciones vigentes, sin pruebas, Chile).
+    const [vencimientos7d, setVencimientos7d] = useState(null);
+    useEffect(() => {
+        if (!tenant_id) return undefined;
+        let vigente = true;
+        api.get(`/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`,
+            { params: { dias_umbral: 7 } })
+            .then((r) => { if (vigente) setVencimientos7d(r.data); })
+            .catch(() => { if (vigente) setVencimientos7d(null); });
+        return () => { vigente = false; };
+    }, [tenant_id]);
     const segQ = useSegmentacion(tenant_id);
     const churn = churnQ.data ?? null;
     const segmentacion = segQ.data ?? null;
@@ -260,8 +274,11 @@ const Fidelizacion = () => {
     // días, medido con el MISMO test que aplica su filtro (el número de la tarjeta y las filas
     // de la tabla no pueden diferir; el campo es de la fila: no hay endpoint nuevo).
     const predicciones = churn?.predicciones || [];
-    const enRiesgo = predicciones.filter((p) => ['ALTO', 'CRITICO'].includes(p.riesgo_nivel));
+    const enRiesgo = predicciones.filter(
+        (p) => p.activo === true && ['ALTO', 'CRITICO'].includes(p.riesgo_nivel));
     const porVencer = predicciones.filter(FILTROS.plan_urgente.test);
+    const totalVencimientos7d = vencimientos7d?.total_vencimientos
+        ?? porVencer.length;
 
     // ── Filtro activo (query params) ─────────────────────────────────────
     const claveFiltro = searchParams.get('filtro') || null;
@@ -329,7 +346,7 @@ const Fidelizacion = () => {
 
     const chartData = [
         { name: 'Riesgo alto/crítico', total: enRiesgo.length },
-        { name: 'Vencen en ≤5 días', total: porVencer.length },
+        { name: 'Vencen en ≤7 días', total: porVencer.length },
     ];
 
     return (
@@ -376,12 +393,12 @@ const Fidelizacion = () => {
                             total: era el mismo número. */}
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                             {[
-                                { clave: 'critico', label: 'Abandono Crítico', valor: churn?.criticos ?? 0, icon: TriangleAlert, color: 'border-red-500', test: FILTROS.critico.test },
-                                { clave: 'alto', label: 'Riesgo alto', valor: churn?.altos ?? 0, icon: TriangleAlert, color: 'border-orange-500', test: FILTROS.alto.test },
-                                { clave: 'total', label: 'En riesgo (total)', valor: churn?.total ?? 0, icon: Users, color: 'border-yellow-500', test: FILTROS.total.test },
-                                // Mismo número que la tarjeta "Alumnos en riesgo" del Dashboard:
-                                // críticos + altos de alumnos con suscripción vigente hoy.
-                                { clave: 'riesgo_activos', label: 'Riesgo activos', valor: (churn?.criticos_activos ?? 0) + (churn?.altos_activos ?? 0), icon: Users, color: 'border-red-600', test: FILTROS.riesgo_activos.test },
+                                // Decisión 6: En riesgo = CRÍTICO + ALTO de alumnos
+                                // activos (regla de los 64). Los números y la lista
+                                // usan exactamente el mismo conjunto.
+                                { clave: 'critico', label: 'Abandono Crítico (activos)', valor: churn?.criticos_activos ?? 0, icon: TriangleAlert, color: 'border-red-500', test: FILTROS.critico.test },
+                                { clave: 'alto', label: 'Riesgo alto (activos)', valor: churn?.altos_activos ?? 0, icon: TriangleAlert, color: 'border-orange-500', test: FILTROS.alto.test },
+                                { clave: 'total', label: 'En riesgo (activos)', valor: churn?.riesgo_activo_total ?? ((churn?.criticos_activos ?? 0) + (churn?.altos_activos ?? 0)), icon: Users, color: 'border-red-600', test: FILTROS.total.test },
                             ].map(({ clave, label, valor, icon, color, test }) => {
                                 // Los números de la tarjeta son los del BI; con un filtro puesto se
                                 // aclara cuántos de ese grupo quedan EN LA TABLA (el arquetipo y el
@@ -410,16 +427,16 @@ const Fidelizacion = () => {
                                     </button>
                                 );
                             })}
-                            {/* Clickeable: aplica el filtro `plan_urgente` (≤ 5 días) con su chip ✕, y se
+                            {/* Clickeable: aplica el filtro `plan_urgente` (≤ 7 días) con su chip, y se
                                 combina con los otros. El número sale del MISMO test que el filtro. */}
                             <button
                                 type="button"
                                 onClick={() => alternarFiltro('plan_urgente')}
                                 aria-pressed={claveFiltro === 'plan_urgente'}
-                                aria-label="Filtrar la tabla por vencimientos inminentes (≤ 5 días)"
+                                aria-label="Filtrar la tabla por vencimientos inminentes (≤ 7 días)"
                                 title={claveFiltro === 'plan_urgente'
                                     ? 'Quitar este filtro'
-                                    : 'Filtrar la tabla por los planes que vencen en ≤ 5 días'}
+                                    : 'Filtrar la tabla por los planes que vencen en ≤ 7 días'}
                                 data-testid="tarjeta-vencimientos"
                                 className={`w-full text-left rounded-lg transition ${claveFiltro === 'plan_urgente'
                                     ? 'ring-2 ring-orange-500'
@@ -427,14 +444,42 @@ const Fidelizacion = () => {
                             >
                                 <div className="bg-zinc-900 rounded-lg shadow p-6 border-l-4 border-orange-600">
                                     <p className="text-sm text-gray-400 uppercase tracking-wide">Vencimientos Inminentes</p>
-                                    <p className="text-3xl font-bold text-white mt-2">{porVencer.length}</p>
+                                    <p className="text-3xl font-bold text-white mt-2">{totalVencimientos7d}</p>
                                     <p className="text-sm mt-2 text-zinc-500">
-                                        Plan que vence en ≤ 5 días
+                                        Próximos 7 días · planes que vencen en ≤ 7 días
                                         {hayFiltros && ` · ${porVencer.filter((p) => !filtroArquetipo || arquetipoDe(p) === filtroArquetipo).length} con el filtro activo`}
                                     </p>
                                 </div>
                             </button>
                         </div>
+
+                        {claveFiltro === 'plan_urgente' && (
+                            <div data-testid="fidelizacion-lista-vencimientos-7d"
+                                className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
+                                <p className="text-xs font-semibold uppercase tracking-wide text-orange-400">
+                                    Próximos 7 días · lista de vencimientos
+                                </p>
+                                {vencimientos7d?.alumnos?.length ? (
+                                    <ul className="mt-2 divide-y divide-zinc-800">
+                                        {vencimientos7d.alumnos.map((a) => (
+                                            <li key={a.id}
+                                                className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                                                <span className="text-zinc-100">{a.nombre}</span>
+                                                <span className="text-zinc-400">{a.plan_nombre}</span>
+                                                <span className="text-zinc-300">
+                                                    vence {a.fecha_expiracion}
+                                                    {' '}({a.dias_restantes} día{a.dias_restantes === 1 ? '' : 's'})
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : (
+                                    <p className="mt-2 text-sm text-zinc-500">
+                                        No hay vencimientos en los próximos 7 días.
+                                    </p>
+                                )}
+                            </div>
+                        )}
 
                         {/* ── Tarjetas de arquetipos (MOVIDAS desde la BI) ──
                             Igual que las de riesgo: filtran la tabla de abajo in-place. */}
@@ -753,7 +798,7 @@ const Fidelizacion = () => {
                         {/* Gráfico de barras: desglose de alertas (al final, para que arriba de la tabla queden las tarjetas de conteo y los filtros) */}
                         <div className="bg-zinc-900 rounded-lg shadow p-5">
                             <h2 className="text-lg font-bold text-zinc-100 mb-2">📊 Desglose de alertas</h2>
-                            <p className="text-xs text-zinc-400 mb-4">Riesgo alto/crítico del modelo vs planes que vencen en ≤5 días</p>
+                            <p className="text-xs text-zinc-400 mb-4">Riesgo alto/crítico del modelo vs planes que vencen en ≤7 días</p>
                             {predicciones.length === 0 ? (
                                 <div className="py-8 text-center text-zinc-500 text-sm">Sin alertas activas 🎉</div>
                             ) : (

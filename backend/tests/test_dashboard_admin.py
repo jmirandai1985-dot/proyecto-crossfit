@@ -288,10 +288,15 @@ def test_mrr_usa_la_regla_de_creditos_de_plan_vigente_usable():
     fuente = (BACKEND / "app" / "services" / "dashboard_admin.py").read_text(
         encoding="utf-8")
 
-    assert 'Suscripcion.estado == "activo"' in fuente
+    assert "Suscripcion.estado.in_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES)" in fuente
     assert "vigente_hoy(Suscripcion.fecha_expiracion" in fuente
     assert "Suscripcion.creditos_disponibles.is_(None)" in fuente
     assert "Suscripcion.creditos_disponibles > 0" in fuente
+    # Decisión 3: el MRR principal solo cuenta suscripciones CONFIRMADAS
+    # (pago o transacción asociada); las cargas sin cobro van al estimado.
+    assert "Suscripcion.pago_id.isnot(None)" in fuente
+    assert 'TransaccionFinanciera.categoria == "membresia"' in fuente
+    assert "agrupar_mrr_estimado" in fuente
 
 
 # ── La fuente, en el código ────────────────────────────────────────────────
@@ -305,9 +310,11 @@ def test_las_fuentes_de_cada_tarjeta_estan_declaradas_en_el_codigo():
     assert "Pago.estado == ESTADO_APROBADO" in fuente
     assert "Pago.concepto.in_(CONCEPTOS_DEL_DIA)" in fuente, (
         "Ingreso del mes incluye membresías Y Bazar")
-    # MRR: precio pagado o de lista > 0 (cortesías fuera).
-    assert "func.coalesce(Suscripcion.precio_pagado_clp, Plan.precio_clp) > 0" in fuente, (
-        "el plan de prueba gratis y las cortesías (precio pagado 0) no entran en el MRR")
+    # MRR: principal = confirmado (pago/transacción); estimado = cargas sin
+    # cobro a precio de lista, aparte y sin sumarse.
+    assert "def agrupar_mrr_estimado(" in fuente
+    assert "mrr_estimado_clp" in fuente
+    assert "TransaccionFinanciera.referencia_tipo == \"suscripcion\"" in fuente
     # Membresías del mes: fuente ÚNICA = membresias_vendidas (transacciones),
     # NO pagos ni suscripciones por fecha_inicio. `cargas_sin_cobro` va aparte.
     inicio = fuente.index("def ranking_planes_mes(")

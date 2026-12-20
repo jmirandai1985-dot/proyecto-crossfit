@@ -865,17 +865,16 @@ def alumnos_tenant_en_riesgo(
 @router.get("/tenant/{tenant_id}/vencimientos")
 def vencimientos_inminentes(
     tenant_id: Optional[int] = None,
-    dias_umbral: int = 5,
+    dias_umbral: int = 7,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """
-    Devuelve alumnos con membresia activa cuya fecha_expiracion esta
-    dentro de los proximos N dias (default 5). Solo admin (tenant del token).
+    """Vencimientos de los próximos 7 días (decisión 6).
 
-    Vigencia y días en HORA DE CHILE: el plan vale hasta las 23:59:59 de su último día, así que
-    el que vence HOY sale con `dias_restantes` 0 — antes la resta de fechas UTC daba 1 de más (o
-    -1) según la hora, y `str(fecha.date())` informaba el día siguiente.
+    Suscripciones vigentes (`estado='activo'`) de alumnos reales (`rol=alumno`,
+    `NOT es_prueba`, usuario activo) que vencen entre HOY y HOY+7 días, con
+    fechas calculadas en hora de Chile. El Dashboard, KPIs y Fidelización usan
+    esta misma lista/regla.
     """
     from app.models.suscripcion import Suscripcion
     from app.models.plan import Plan
@@ -893,6 +892,10 @@ def vencimientos_inminentes(
         Plan, Suscripcion.plan_id == Plan.id
     ).filter(
         Suscripcion.tenant_id == tenant_id,
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == 'alumno',
+        Usuario.estado == 'activo',
+        Usuario.es_prueba.is_(False),
         Suscripcion.estado == 'activo',
         dia_chile(Suscripcion.fecha_expiracion) >= hoy,
         dia_chile(Suscripcion.fecha_expiracion) <= fecha_limite

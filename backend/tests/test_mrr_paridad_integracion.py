@@ -99,8 +99,19 @@ def _fin_dia_chile(fecha):
     return datetime.combine(fecha, time(23, 59, 59), tzinfo=SANTIAGO)
 
 
+def _ins_transaccion_membresia(db, tenant_id, suscripcion_id, monto):
+    db.execute(text("""
+        INSERT INTO transacciones_financieras (tenant_id, tipo, categoria,
+                                               monto, descripcion,
+                                               referencia_tipo, referencia_id, fecha)
+        VALUES (:t, 'ingreso', 'membresia', :m, 'Suscripcion MRR',
+                'suscripcion', :s, :f)
+    """), {"t": tenant_id, "m": monto, "s": suscripcion_id, "f": hoy_santiago()})
+
+
 def _borrar_tenant(db, tenant_id):
     pasos = [
+        "DELETE FROM transacciones_financieras WHERE tenant_id = :t",
         "DELETE FROM suscripciones WHERE tenant_id = :t",
         "DELETE FROM planes WHERE tenant_id = :t",
         "DELETE FROM usuarios WHERE tenant_id = :t",
@@ -130,9 +141,13 @@ def _escenario(db):
 
     for alumno, plan in ((real, plan_real), (prueba, plan_simbolico),
                          (cuenta_prueba, plan_real)):
-        _ins_suscripcion(db, tenant, alumno, plan,
-                         _inicio_dia_chile(hoy),
-                         _fin_dia_chile(hoy + timedelta(days=30)))
+        sus_id = _ins_suscripcion(db, tenant, alumno, plan,
+                                  _inicio_dia_chile(hoy),
+                                  _fin_dia_chile(hoy + timedelta(days=30)))
+        # Decisión 3: solo las suscripciones con pago/transacción cuentan como
+        # MRR confirmado. La del alumno real tiene su transacción de membresía.
+        if alumno == real:
+            _ins_transaccion_membresia(db, tenant, sus_id, PRECIO_REAL)
     db.commit()
     return {"tenant": tenant, "suf": suf, "hoy": hoy}
 

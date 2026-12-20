@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatCLP } from '../../utils/formato';
 
 /**
  * Tarjeta de KPI numérico.
@@ -29,9 +30,11 @@ export const KpiCard = ({
     chevron = false,
 }) => {
     const isPositive = delta !== null ? delta >= 0 : null;
+    const esMontoCLP = unit === 'CLP';
     const display = typeof value === 'number'
-        ? value.toLocaleString('es-CL')
+        ? (esMontoCLP ? formatCLP(value) : value.toLocaleString('es-CL'))
         : (value ?? 'n/d');
+    const unidadVisible = esMontoCLP ? '' : unit;
     const interactiva = typeof onDetalle === 'function';
 
     return (
@@ -60,7 +63,7 @@ export const KpiCard = ({
                     <p className="text-xs text-gray-400 uppercase tracking-wide">{label}</p>
                     <p className="text-2xl font-bold text-white mt-1">
                         {display}
-                        {unit && <span className="text-sm ml-1 text-gray-500">{unit}</span>}
+                        {unidadVisible && <span className="text-sm ml-1 text-gray-500">{unidadVisible}</span>}
                     </p>
                     {delta !== null && (
                         <p className={`text-xs mt-1 ${isPositive ? 'text-green-400' : 'text-red-400'}`}>

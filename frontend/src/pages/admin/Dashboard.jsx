@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Activity, Banknote, DollarSign, ShoppingCart,
+    Activity, Banknote, DollarSign, Percent, ShoppingCart,
     Target, TrendingUp, TriangleAlert, UserPlus, Users,
 } from 'lucide-react';
 import Layout from '../../components/Layout';
@@ -38,6 +38,7 @@ import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHo
 import AvisoCarga from '../../components/AvisoCarga';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import { useResumenAdmin } from '../../components/dashboard/useResumenAdmin';
+import { formatCLP } from '../../utils/formato';
 // Vista previa/descarga del voucher: la lógica del blob autenticado (y su
 // descarga forzada) vive en el hook compartido, no en cada pantalla.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
@@ -528,24 +529,27 @@ const AdminDashboard = () => {
                             abierto={panelActivo === 'mrr'}
                             panel={(
                                 <KpiDesgloseModal
-                                    titulo="MRR al cierre (mensualizado)"
-                                    subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Suscripciones de planes comerciales vigentes al cierre del mes. Los planes extendidos (trimestral/semestral/anual) aportan su precio total dividido por los meses del período; los normales, su precio de lista. Un alumno con 2 planes cuenta 2. Misma fuente que Kpis."
+                                    titulo="MRR de hoy (mensualizado)"
+                                    subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
+                                    nota="MRR CONFIRMADO: suscripciones comerciales vigentes hoy con pago o transacción asociada. Los planes extendidos aportan su precio total dividido por los meses del período. El MRR estimado (cargas sin cobro a precio de lista) va aparte y no se suma."
                                     endpoint="/api/v1/kpis/desglose/mrr"
-                                    params={{ year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
+                                    params={{ fecha: resumenAdmin.hoy || hoyChileStr() }}
                                     columnas={COLS_MRR}
                                     onCerrar={cerrarPanel}
                                 />
                             )}>
                             <KpiCard
-                                label="MRR al cierre (mensualizado)"
+                                label="MRR de hoy (mensualizado)"
                                 value={resumenAdmin.mrrCargando ? '…'
                                     : (resumenAdmin.mrr?.total_clp ?? null)}
                                 unit={resumenAdmin.mrrCargando ? '' : 'CLP'}
                                 icon={Banknote}
                                 color="border-emerald-500"
                                 hint={resumenAdmin.mrrError
-                                    || `MRR ${(resumenAdmin.periodoAnio === Number(hoyChileStr().slice(0, 4)) && resumenAdmin.periodoMes === Number(hoyChileStr().slice(5, 7))) ? 'a hoy' : 'al cierre'} (mensualizado) · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes — Clic para ver el desglose`}
+                                    || `MRR confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes — Clic para ver el desglose`}
+                                nota={resumenAdmin.mrr
+                                    ? `MRR estimado (cargas sin cobro): ${formatCLP(resumenAdmin.mrr.mrr_estimado_clp ?? 0)} · no se suma`
+                                    : null}
                                 onDetalle={() => alternarPanel('mrr')}
                                 chevron
                             />
@@ -652,7 +656,10 @@ const AdminDashboard = () => {
                             value={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                             icon={UserPlus}
                             color="border-green-500"
-                            hint="Mes en curso · alumnos nuevos sin traspasos de migración — Clic para ver el desglose"
+                            hint="Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba — Clic para ver el desglose"
+                            nota={desgloseNuevosMesQ.data
+                                ? `${desgloseNuevosMesQ.data.migrados ?? 0} migrados de BoxMagic`
+                                : null}
                             onDetalle={() => setDesgloseNuevos(true)}
                             chevron
                         />
@@ -703,7 +710,7 @@ const AdminDashboard = () => {
                             {resumenAdmin.periodoTexto ? ` (${resumenAdmin.periodoTexto})` : ''}
                         </p>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <TarjetaConPanel
                             abierto={panelActivo === 'ocupacion'}
                             panel={(
@@ -714,27 +721,41 @@ const AdminDashboard = () => {
                                 />
                             )}>
                             <KpiCard
-                                label="Ocupación"
-                                value={resumenAdmin.ocupacionReal}
+                                label="Ocupación (asistencia confirmada)"
+                                value={resumenAdmin.ocupacionReal === null
+                                    ? 'Sin datos'
+                                    : resumenAdmin.ocupacionReal}
                                 unit={resumenAdmin.ocupacionReal === null ? '' : '%'}
                                 icon={Target}
                                 color="border-amber-500"
                                 hint={resumenAdmin.periodoTexto
-                                    ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias marcadas ÷ cupo de clases realizadas — Clic para ver el detalle por clase`
-                                    : 'Mes en curso · asistencias marcadas ÷ cupo de clases realizadas — Clic para ver el detalle por clase'}
+                                    ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias confirmadas ÷ cupo${resumenAdmin.ocupacionDetalle ? ` · en ${resumenAdmin.ocupacionDetalle.clases_con_asistencia} de ${resumenAdmin.ocupacionDetalle.clases} clases` : ''} — Clic para ver el detalle por clase`
+                                    : 'Mes en curso · asistencias confirmadas ÷ cupo de clases realizadas — Clic para ver el detalle por clase'}
                                 onDetalle={() => alternarPanel('ocupacion')}
                                 chevron
                             />
                         </TarjetaConPanel>
                         <KpiCard
                             label="Asistencia real"
-                            value={resumenAdmin.asistenciaReal}
+                            value={resumenAdmin.asistenciaReal === null
+                                ? 'Sin datos'
+                                : resumenAdmin.asistenciaReal}
                             unit={resumenAdmin.asistenciaReal === null ? '' : '%'}
                             icon={Activity}
                             color="border-purple-500"
                             hint={resumenAdmin.periodoTexto
                                 ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`
                                 : 'Mes en curso · asistencias marcadas ÷ reservas confirmadas (no es ocupación)'}
+                        />
+                        <KpiCard
+                            label="Reservas sobre cupo"
+                            value={resumenAdmin.reservasSobreCupo === null
+                                ? 'Sin datos'
+                                : resumenAdmin.reservasSobreCupo}
+                            unit={resumenAdmin.reservasSobreCupo === null ? '' : '%'}
+                            icon={Percent}
+                            color="border-sky-500"
+                            hint="Reservas confirmadas ÷ cupo de clases realizadas. NO es asistencia real."
                         />
                     </div>
                 </section>
@@ -1062,7 +1083,7 @@ const AdminDashboard = () => {
                                     ) : (
                                         <p className="text-3xl font-bold text-orange-700 mt-1">{vencimientos.length}</p>
                                     )}
-                                    <p className="text-xs text-zinc-500 mt-1">Próximos 5 días — Clic para ir a Fidelización</p>
+                                    <p className="text-xs text-zinc-500 mt-1">Próximos 7 días — Clic para ir a Fidelización</p>
                                 </div>
                                 <span className="text-4xl">⏰</span>
                             </div>
@@ -1111,6 +1132,12 @@ const AdminDashboard = () => {
                                                 : `${convertidosNuevosMes} ya compraron plan · ${totalNuevosMes - convertidosNuevosMes} aún sin plan`}
                                         {!nuevosMesQ.isError && ' — Clic para ver el detalle'}
                                     </p>
+                                    {!nuevosMesQ.isPending && !nuevosMesQ.isError && (
+                                        <p className="text-xs text-zinc-500 mt-0.5"
+                                            data-testid="dashboard-migrados-mes">
+                                            {nuevosMesQ.data?.migrados ?? 0} migrados de BoxMagic
+                                        </p>
+                                    )}
                                 </div>
                                 <span className="text-4xl">👤</span>
                             </div>

@@ -371,10 +371,13 @@ def obtener_reportes_analytics(
             db, tenant_id, limite=1, hoy=hoy_chile)["total"]
 
         # --- 2. NUEVOS ALUMNOS ESTE MES ---
-        # Definición COMPARTIDA (`alumnos_nuevos.contar_alumnos_nuevos`): rol
-        # alumno, `NOT es_prueba` y día CHILENO de `created_at` en `[desde, hasta)`.
-        nuevos_alumnos_mes = alumnos_nuevos_svc.contar_alumnos_nuevos(
+        # Decisión 4: Nuevo = creado en el mes que pagó membresía/matrícula o se
+        # inscribió en plan Prueba; Migrado = el resto de los creados. Excluye
+        # es_prueba. Se informa migrados como nota aparte (sin tarjeta).
+        resumen_nuevos = alumnos_nuevos_svc.resumen_alumnos_nuevos(
             db, tenant_id, inicio_mes.date(), primer_dia_mes_siguiente)
+        nuevos_alumnos_mes = resumen_nuevos["nuevos"]
+        migrados_alumnos_mes = resumen_nuevos["migrados"]
 
         # --- 3. CANCELACIONES ESTE MES ---
         # Misma cifra y desglose que la tarjeta "Cancelaciones" de KPIs y su
@@ -398,9 +401,11 @@ def obtener_reportes_analytics(
             db, tenant_id, hoy_chile)
 
         # --- 5. MRR (INGRESOS MENSUALES RECURRENTES) ---
-        # Definicion COMPARTIDA con el BI: metricas_service.mrr (precio de lista
-        # de los planes con suscripcion activa vigente en la fecha).
+        # Decisión 3: MRR principal = CONFIRMADO (suscripción con pago o
+        # transacción) y corte HOY en Chile. El ESTIMADO (cargas sin cobro a
+        # precio de lista) viaja aparte y nunca se suma.
         mrr = metricas.mrr(db, tenant_id, hoy_chile)
+        mrr_estimado = metricas.mrr_estimado(db, tenant_id, hoy_chile)
 
         # --- 6. INGRESOS DEL MES (neto) ---
         # Definicion COMPARTIDA con el BI: metricas_service.ingresos_netos.
@@ -473,10 +478,14 @@ def obtener_reportes_analytics(
               """
         """), {"tid": tenant_id, "inicio_d": inicio_mes.date(), "fin_d": fin_mes.date()}).scalar() or 0
 
-        # --- 10. OCUPACION PROMEDIO ---
-        # Definicion COMPARTIDA con el BI (monthly_kpis.ocupacion_promedio).
-        ocupacion_promedio = metricas.ocupacion_promedio(
+        # --- 10. OCUPACION PROMEDIO (asistencia confirmada / cupo) ---
+        # Se devuelve None = "Sin datos" si no hay asistencia confirmada o cupo.
+        # `reservasSobreCupo` es un indicador INDEPENDIENTE (reservas / cupo) y
+        # NO es asistencia real.
+        ocupacion_detalle = metricas.ocupacion_detalle(
             db, tenant_id, inicio_mes.date(), fin_mes.date())
+        ocupacion_promedio = ocupacion_detalle["pct"]
+        reservas_sobre_cupo = ocupacion_detalle["pct_reservas"]
 
         # --- 11. OCUPACION POR DISCIPLINA ---
         # UNA consulta (CTE + LEFT JOIN): antes era 1 + N (una por disciplina).
@@ -580,6 +589,8 @@ def obtener_reportes_analytics(
             # Membresía / Clientes
             "alumnosActivos": alumnos_activos,
             "nuevosAlumnosMes": nuevos_alumnos_mes,
+            "migradosAlumnosMes": migrados_alumnos_mes,
+            "alumnosCreadosMes": resumen_nuevos["total"],
             # Cancelaciones: MISMA cifra y desglose que KPIs
             # (`listar_cancelaciones`). `cancelacionesMes` sigue con el mismo
             # nombre, pero ahora son reservas canceladas de clases realizadas,
@@ -600,6 +611,8 @@ def obtener_reportes_analytics(
 
             # Ingresos
             "mrr": mrr,
+            "mrrEstimado": mrr_estimado,
+            "mrr_estimado": mrr_estimado,
             "ingresoMensual": ingresos_mes,
             "ingresoMesAnterior": ingresos_mes_ant,
             # Bruto del Bazar del mes (pedidos cobrados), en su propio campo: el
@@ -613,12 +626,21 @@ def obtener_reportes_analytics(
             "arpu": arpu,
             "crecimientoMensual": crecimiento_mom,  # None si no hay base comparable
 
-            # Ocupación
+            # Ocupación / asistencia
             "clasesImpartidas": clases_impartidas,
+            # Ocupación = asistencias confirmadas / cupo. None = "Sin datos".
             "asistenciaPromedio": ocupacion_promedio,
-            # La UI usa esta bandera para decir "datos insuficientes" cuando no
-            # hay cupos; `asistenciaPromedio` es None en ese caso.
             "tieneDatosOcupacion": ocupacion_promedio is not None,
+            # Indicador independiente: reservas confirmadas / cupo. NO es
+            # asistencia real; None si no hay clases con cupo.
+            "reservasSobreCupo": reservas_sobre_cupo,
+            "ocupacionDetalle": {
+                **ocupacion_detalle,
+                "etiqueta_base": (
+                    f"en {ocupacion_detalle['clases_con_asistencia']} de "
+                    f"{ocupacion_detalle['clases']} clases"
+                ),
+            },
             "ocupacionPorDisciplina": ocupacion_por_disciplina,
             # Conteo (no ratio) de las disciplinas sin tope del mes elegido.
             "reservasSinCupo": reservas_sin_cupo,

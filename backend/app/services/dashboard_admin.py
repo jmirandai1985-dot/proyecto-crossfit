@@ -52,7 +52,7 @@ from collections.abc import Sequence
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import and_, func, or_, text
+from sqlalchemy import and_, exists, func, or_, text
 from sqlalchemy.orm import Session, aliased
 
 from app.core.estados import vigente_hoy
@@ -60,9 +60,12 @@ from app.models.pago import Pago
 from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
+from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
 from app.services.beneficios_service import NOMBRE_PLAN_PASE
 from app.services.clases_service import sql_clase_realizada
+from shared.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
+                            ESTADOS_USUARIO_SIN_MRR)
 # "Plan de prueba", "membresía comercial" y "membresías vendidas": UNA sola
 # definición compartida con Reportes/Kpis (`metricas_service`). Antes cada
 # módulo tenía su copia de la lista.
@@ -225,25 +228,27 @@ def _ranking_desde_ventas(ventas: dict) -> dict:
     return {"total_altas": int(ventas["n"]), "planes": planes}
 
 
+def _desempaquetar_fila_mrr(fila):
+    """`(suscripcion, plan, confirmada)` desde filas de 2 o 3 columnas."""
+    if len(fila) >= 3:
+        return fila[0], fila[1], bool(fila[2])
+    return fila[0], fila[1], True
+
+
 def agrupar_mrr_por_plan(filas: Sequence) -> dict:
-    """MRR MENSUALIZADO agrupado por plan, contando CADA suscripción/plan vigente.
+    """MRR CONFIRMADO MENSUALIZADO agrupado por plan.
 
-    `filas` = `[(Suscripcion, Plan)]` ya filtradas por la consulta (activas,
-    pagadas, vigentes y con créditos). Un alumno puede tener más de un plan
-    vigente a la vez (p. ej. CrossFit + Musculación): cada plan cobrado aporta
-    su parte, igual que `metricas_service.mrr`. `alumnos` cuenta las
-    suscripciones/planes vigentes (el Dashboard lo rotula "planes vigentes"),
-    no alumnos distintos.
-
-    Los planes extendidos (`plan.periodo_meses` = 3/6/12) traen en `precio_clp`
-    el precio TOTAL del periodo: su aporte mensual es precio / periodo (Plan de
-    150.000 trimestral = 50.000 al mes). Los planes normales (`periodo_meses`
-    NULL/1) aportan su precio completo. Se acumula con Decimal exacto y se
-    redondea al final (no por fila) para que la suma cuadre con `metricas.mrr`.
+    `filas` = `[(Suscripcion, Plan[, confirmada])]` ya filtradas por la consulta.
+    Las filas sin flag (dobles de tests viejos) se tratan como confirmadas. Solo
+    las confirmadas (con pago/transacción) suman al MRR principal; las cargas sin
+    cobro se calculan aparte con `agrupar_mrr_estimado`.
     """
     por_plan = {}
     total_exacto = 0
-    for suscripcion, plan in filas:
+    for fila in filas:
+        suscripcion, plan, confirmada = _desempaquetar_fila_mrr(fila)
+        if not confirmada:
+            continue
         precio = int(getattr(plan, "precio_clp", 0) or 0)
         pagado = getattr(suscripcion, "precio_pagado_clp", None)
         precio_efectivo = (
@@ -270,6 +275,49 @@ def agrupar_mrr_por_plan(filas: Sequence) -> dict:
     for fila in por_plan.values():
         fila["total_clp"] = redondear_monto_clp(fila["total_clp"])
         planes.append(fila)
+    planes.sort(key=lambda p: (-p["total_clp"], p["plan_nombre"] or ""))
+    return {
+        "alumnos": sum(p["alumnos"] for p in planes),
+        "total_clp": redondear_monto_clp(total_exacto),
+        "planes": planes,
+    }
+
+
+def agrupar_mrr_estimado(filas: Sequence) -> dict:
+    """MRR ESTIMADO: cargas sin cobro valoradas a PRECIO DE LISTA (línea aparte).
+
+    Nunca se suma al MRR confirmado. Usa la misma mensualización de planes
+    extendidos (`periodo_meses`). Si el plan no tiene precio de lista > 0 no
+    aporta.
+    """
+    por_plan = {}
+    total_exacto = 0
+    for fila in filas:
+        _suscripcion, plan, confirmada = _desempaquetar_fila_mrr(fila)
+        if confirmada:
+            continue
+        precio = int(getattr(plan, "precio_clp", 0) or 0)
+        if (precio <= 0
+                or getattr(plan, "es_comercial", True) is False
+                or es_plan_de_prueba(getattr(plan, "nombre", None))):
+            continue
+        periodo = getattr(plan, "periodo_meses", None)
+        aporte = aporte_mensual_clp(precio, periodo, precio_pagado_clp=precio)
+        bucket = por_plan.setdefault(plan.id, {
+            "plan_id": plan.id,
+            "plan_nombre": getattr(plan, "nombre", None),
+            "precio_clp": precio,
+            "periodo_meses": int(periodo) if periodo else None,
+            "alumnos": 0,
+            "total_clp": aporte_mensual_clp(0),
+        })
+        bucket["alumnos"] += 1
+        bucket["total_clp"] += aporte
+        total_exacto += aporte
+    planes = []
+    for bucket in por_plan.values():
+        bucket["total_clp"] = redondear_monto_clp(bucket["total_clp"])
+        planes.append(bucket)
     planes.sort(key=lambda p: (-p["total_clp"], p["plan_nombre"] or ""))
     return {
         "alumnos": sum(p["alumnos"] for p in planes),
@@ -411,27 +459,44 @@ def ranking_planes_mes(db: Session, tenant_id: int,
 
 
 def _filas_mrr(db: Session, tenant_id: int, hoy: date):
-    """Suscripciones que cumplen la regla de `_plan_vigente_usable` HOY.
+    """Suscripciones comerciales vigentes HOY con su flag de CONFIRMADA.
 
-    Una membresía deja de contar cuando vence su fecha O cuando se agotan sus
-    créditos. Por eso se exige `estado='activo'`, fecha vigente en día chileno
-    y `creditos_disponibles > 0` (o `NULL` si el plan es ilimitado). También se
-    excluyen los planes de prueba por nombre.
+    La base es la MISMA de `metricas_service.mrr`: suscripción vigente por fecha
+    (`sql_suscripcion_vigente`: estado no pendiente/rechazado), alumno real rol
+    alumno no es_prueba, usuario no rechazado, plan comercial y no de prueba,
+    créditos disponibles > 0 (o NULL). El flag `confirmada` es True si la
+    suscripción tiene pago o transacción de membresía asociada; si no, es una
+    carga sin cobro y va al MRR estimado (a precio de lista), nunca al principal.
 
-    Un alumno puede tener varios planes vigentes: se devuelven TODOS (cada uno
-    suma su aporte al MRR). El orden es sólo estable para que el detalle sea
-    determinista.
+    Un alumno puede tener varios planes vigentes: se devuelven TODOS.
     """
+    confirmada = or_(
+        Suscripcion.pago_id.isnot(None),
+        exists().where(and_(
+            Pago.tenant_id == Suscripcion.tenant_id,
+            Pago.referencia_tipo == "suscripcion",
+            Pago.referencia_id == Suscripcion.id,
+            Pago.estado == ESTADO_APROBADO,
+        )),
+        exists().where(and_(
+            TransaccionFinanciera.tenant_id == Suscripcion.tenant_id,
+            TransaccionFinanciera.referencia_tipo == "suscripcion",
+            TransaccionFinanciera.referencia_id == Suscripcion.id,
+            TransaccionFinanciera.tipo == "ingreso",
+            TransaccionFinanciera.categoria == "membresia",
+        )),
+    )
     return (
-        db.query(Suscripcion, Plan)
-        .join(Plan, Plan.id == Suscripcion.plan_id)
+        db.query(Suscripcion, Plan, confirmada.label("mrr_confirmada"))
+        .join(Plan, and_(Plan.id == Suscripcion.plan_id,
+                         Plan.tenant_id == Suscripcion.tenant_id))
         .join(Usuario, Usuario.id == Suscripcion.usuario_id)
         .filter(Suscripcion.tenant_id == tenant_id)
         .filter(Usuario.tenant_id == tenant_id)
         .filter(Usuario.rol == "alumno")
         .filter(Usuario.es_prueba.is_(False))
-        .filter(Suscripcion.estado == "activo")
-        .filter(func.coalesce(Suscripcion.precio_pagado_clp, Plan.precio_clp) > 0)
+        .filter(~Usuario.estado.in_(ESTADOS_USUARIO_SIN_MRR))
+        .filter(~Suscripcion.estado.in_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES))
         .filter(Plan.es_comercial.is_(True))
         .filter(_no_es_plan_prueba(Plan.nombre))
         .filter(vigente_hoy(Suscripcion.fecha_expiracion,
@@ -451,15 +516,12 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
 
 def mrr_por_plan(db: Session, tenant_id: int,
                  fecha: date | None = None) -> dict:
-    """`GET /admin/mrr`: MRR de HOY, con fecha vigente y créditos disponibles.
+    """`GET /admin/mrr`: MRR CONFIRMADO de HOY + MRR ESTIMADO como línea aparte.
 
-    No hay comparación con el mes anterior: el saldo de créditos es actual y no
-    existe un snapshot histórico, así que cualquier cierre pasado sería
-    incomparable. Por eso `fecha` sólo admite hoy; una fecha distinta levanta
-    un `ValueError` con el motivo para que el endpoint responda 400.
-
-    Mantiene los campos de primer nivel (`fecha`, `total_clp`, `alumnos`,
-    `planes`) para compatibilidad y agrega `actual` con el mismo corte.
+    `total_clp`/`planes`/`actual` son el MRR principal (confirmado: suscripción
+    con pago o transacción). `estimado` (y `mrr_estimado_clp`) son las cargas sin
+    cobro a precio de lista; NUNCA se suman al principal. El corte es HOY (día
+    de Chile).
     """
     hoy = hoy_santiago()
     if fecha is not None and fecha != hoy:
@@ -467,9 +529,10 @@ def mrr_por_plan(db: Session, tenant_id: int,
     fecha = fecha or hoy
     filas = _filas_mrr(db, tenant_id, hoy=fecha)
     resumen = agrupar_mrr_por_plan(filas)
+    estimado = agrupar_mrr_estimado(filas)
     fecha_corte = fecha.isoformat()
     return {
-        # Compatibilidad con la tarjeta/panel anterior.
+        # Compatibilidad con la tarjeta/panel anterior (MRR principal).
         "fecha": fecha_corte,
         "fecha_corte": fecha_corte,
         "total_clp": resumen["total_clp"],
@@ -480,6 +543,18 @@ def mrr_por_plan(db: Session, tenant_id: int,
             "alumnos": resumen["alumnos"],
             "fecha_corte": fecha_corte,
         },
+        "confirmado": {
+            "total_clp": resumen["total_clp"],
+            "alumnos": resumen["alumnos"],
+            "planes": resumen["planes"],
+        },
+        "estimado": {
+            "total_clp": estimado["total_clp"],
+            "mrr_estimado_clp": estimado["total_clp"],
+            "alumnos": estimado["alumnos"],
+            "planes": estimado["planes"],
+        },
+        "mrr_estimado_clp": estimado["total_clp"],
     }
 
 
@@ -666,13 +741,16 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
         "coach": fila.coach,
         "cupo": int(fila.cupo_maximo or 0),
         "asistentes": int(fila.asistentes or 0),
+        # Decisión 5: sin asistencia confirmada es "Sin datos" (None), no 0%.
         "pct": (round(int(fila.asistentes or 0) / int(fila.cupo_maximo) * 100, 2)
-                if fila.cupo_maximo else None),
+                if (fila.cupo_maximo and int(fila.asistentes or 0) > 0)
+                else None),
     } for fila in filas]
 
     asistentes = sum(clase["asistentes"] for clase in clases)
     cupo = sum(clase["cupo"] for clase in clases)
-    total_pct = round(asistentes / cupo * 100, 2) if cupo > 0 else None
+    total_pct = (round(asistentes / cupo * 100, 2)
+                 if (cupo > 0 and asistentes > 0) else None)
 
     # Clases realizadas SIN tope: no entran al %, pero el panel las informa.
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros

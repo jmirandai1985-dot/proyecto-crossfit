@@ -29,11 +29,13 @@ CORTE = date(2026, 12, 31)
 
 def test_mrr_de_metricas_excluye_planes_de_prueba_por_nombre():
     fuente = inspect.getsource(metricas.mrr)
-    assert 'sql_plan_no_prueba("p")' in fuente, (
+    base = inspect.getsource(metricas._sql_mrr_base)
+    assert "_sql_mrr_base(" in fuente
+    assert "sql_plan_no_prueba(alias_p)" in base, (
         "metricas.mrr tiene que excluir los planes de prueba por nombre")
     # Sigue exigiendo el plan comercial y la vigencia compartida.
-    assert 'sql_plan_comercial("p")' in fuente
-    assert "sql_suscripcion_vigente" in fuente
+    assert "sql_plan_comercial(alias_p)" in base
+    assert "sql_suscripcion_vigente" in base
 
 
 def test_desglose_mrr_usa_el_mismo_predicado():
@@ -125,4 +127,7 @@ def test_el_desglose_del_mrr_pide_la_misma_exclusion_y_cuadra_con_el_helper():
         "el desglose tiene que traer el periodo del plan para mostrar el aporte mensual")
     assert datos["total_cuadre"] == 0
     assert datos["mrr_helper"] == 0
-    assert datos["corte"] == "2026-12-31"
+    # Decisión 3: el mes en curso corta HOY en Chile (no el último día del mes).
+    from app.utils.santiago import hoy_santiago
+    assert datos["corte"] == hoy_santiago().isoformat()
+    assert datos["mrr_estimado_clp"] == 0

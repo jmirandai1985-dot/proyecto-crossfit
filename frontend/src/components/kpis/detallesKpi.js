@@ -41,10 +41,12 @@ export const DETALLES_KPI = {
     ),
     'diario:alumnos_nuevos': kpi(
         'Alumnos nuevos',
-        'Fichas de alumno creadas ese día',
-        'Cuántos alumnos se dieron de alta ese día, tengan o no plan pagado (incluye a quien recién '
-        + 'empieza con la clase de prueba).',
-        'Se cuenta cada ficha de alumno creada ese día.',
+        'Nuevos: pagaron membresía/matrícula o entraron a Prueba',
+        'Cuántos alumnos nuevos entraron ese día: pagaron una primera membresía o matrícula, '
+        + 'o se inscribieron en el plan Prueba.',
+        'Se cuentan las fichas creadas ese día que tienen pago/transacción de membresía o matrícula '
+        + 'en el día, o una suscripción al plan Prueba. El resto de las fichas creadas son migrados '
+        + '(se muestra como nota aparte, sin tarjeta). Se excluyen las cuentas es_prueba.',
         'No hay un número bueno: un día en 0 es normal, una semana entera en 0 no. Es el motor del box '
         + 'y por eso se mira junto con la conversión del mes.',
         'Si entran muchos alumnos y compran pocos, el problema no es captar: es el cierre. Mirar la '
@@ -164,12 +166,13 @@ export const DETALLES_KPI = {
     ),
     'mensual:mrr': kpi(
         'Ingresos Recurrentes Mensuales (MRR)',
-        'Plan al mes por valor cobrado (o lista si no hay cobro), al cierre (mensualizado)',
-        'Cuánto factura el box al mes por los planes vigentes, según el valor realmente cobrado.',
-        'Suma del aporte mensual de las suscripciones vigentes al cierre del mes: cada una aporta '
-        + 'el valor realmente cobrado (precio pagado) o, si no hay cobro registrado, el precio de '
-        + 'lista; una cortesía no aporta. Los planes extendidos (trimestral/semestral/anual) '
-        + 'dividen su precio total por los meses del período. No cuenta los planes internos de regalo.',
+        'MRR confirmado al mes (mensualizado); estimado aparte a precio de lista',
+        'Cuánto factura el box al mes por los planes comerciales vigentes y confirmados.',
+        'MRR principal = CONFIRMADO: suscripciones comerciales vigentes con pago o transacción '
+        + 'asociada. El MRR estimado son las cargas sin cobro con plan comercial a precio de lista; '
+        + 'se muestra como línea aparte y NUNCA se suma al principal. Los planes extendidos '
+        + '(trimestral/semestral/anual) dividen su precio total por los meses del período. '
+        + 'No cuenta planes de prueba ni cuentas es_prueba.',
         'Es la medida estable del tamaño del negocio: sube cuando entran alumnos o cuando sube el '
         + 'precio, baja cuando se van. Comparado con el mes anterior dice si el box crece.',
         'Si baja dos meses seguidos, cruzarlo con el riesgo de abandono y con la conversión de pruebas: '
@@ -263,10 +266,11 @@ export const DETALLES_KPI = {
     ),
     'bi:alumnos_riesgo': kpi(
         'Alumnos en riesgo',
-        'Riesgo alto + crítico de abandono',
-        'Cuántos alumnos tienen hoy riesgo ALTO o CRÍTICO según el modelo de abandono.',
-        'Se suman los alumnos clasificados como riesgo alto y crítico en la última predicción del '
-        + 'modelo. No incluye riesgo medio. El modelo se reentrena con datos reales del box.',
+        'Riesgo alto + crítico de alumnos activos',
+        'Cuántos alumnos ACTIVOS tienen hoy riesgo ALTO o CRÍTICO según el modelo de abandono.',
+        'Se suman los alumnos activos (rol alumno, usuario activo, no es_prueba, suscripción activa '
+        + 'vigente hoy de cualquier plan excepto el Pase de regreso) clasificados como riesgo alto '
+        + 'o crítico. La lista de detalle usa exactamente ese mismo conjunto. No incluye riesgo medio.',
         'Cuanto más alto, más clientes podrían irse. Es una señal de alerta, no una baja confirmada: '
         + 'el modelo aprende de asistencia, plan y comportamiento histórico.',
         'Abrir Fidelización y priorizar el contacto de los críticos y altos. Si el número sube varias '

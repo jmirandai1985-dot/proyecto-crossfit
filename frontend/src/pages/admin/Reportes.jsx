@@ -11,6 +11,7 @@ import {
 } from '../../hooks/queries';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { hoyChileStr } from '../../utils/fecha';
+import { formatCLP, formatCompactCLP } from '../../utils/formato';
 // Filtros del detalle "Membresías del mes": las MISMAS reglas puras del modal del
 // Dashboard (`utils/membresiasMes`). Sin esto, el mismo listado se filtraba distinto
 // en cada pantalla (o no se filtraba acá, que es lo que pasaba: 263 filas seguidas).
@@ -33,14 +34,8 @@ const CustomTooltip = ({ active, payload, label, formatter }) => {
     );
 };
 
-// Formato compacto de montos: $4.5M en vez de $4.500.000
-const formatCompact = (value) => {
-    if (value >= 1000000) return `$${(value / 1000000).toFixed(1)}M`;
-    if (value >= 1000) return `$${(value / 1000).toFixed(0)}K`;
-    return `$${value}`;
-};
-
-const formatCLP = (value) => `$${value.toLocaleString('es-CL')}`;
+// `formatCLP` y `formatCompactCLP` viven en `utils/formato` (decisión 7):
+// montos completos con punto de miles; compacto solo en ejes de gráficos.
 
 // Semáforo de la tarjeta "Tasa de Retención": verde = alta (saludable),
 // ámbar = media (a vigilar), rojo = baja (crítica). La tarjeta muestra la tasa
@@ -298,7 +293,7 @@ const Reportes = () => {
                                 <XAxis dataKey="mes" tick={{ fill: '#6b7280', fontSize: 12 }} />
                                 <YAxis
                                     tick={{ fill: '#6b7280', fontSize: 12 }}
-                                    tickFormatter={(v) => formatCompact(v)}
+                                    tickFormatter={(v) => formatCompactCLP(v)}
                                 />
                                 <Tooltip content={<CustomTooltip formatter={(v) => formatCLP(v)} />} />
                                 <Area
@@ -350,7 +345,7 @@ const Reportes = () => {
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium">Ingreso Neto Mensual</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">
-                                    {formatCompact(reportData?.ingresoMensual || 0)}
+                                    {formatCLP(reportData?.ingresoMensual || 0)}
                                 </p>
                                 <p className="text-xs text-zinc-400 mt-2">Ingresos - Egresos del mes</p>
                                 {/* MoM de INGRESOS (antes estaba mal ubicado bajo Alumnos Activos). */}
@@ -379,10 +374,25 @@ const Reportes = () => {
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium"
-                                    title="Ocupacion: clases.asistentes_confirmados / clases.cupo_maximo (lugares reservados sobre cupo ofrecido). NO mide asistencia real. Puede verse 0% porque las asistencias todavia no estan vinculadas a su clase (asistencias.clase_id es NULL en toda la base).">Ocupación promedio</p>
-                                <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.asistenciaPromedio || 0}%</p>
-                                <p className="text-xs text-zinc-400 mt-2"
-                                    title="Ocupacion: clases.asistentes_confirmados / clases.cupo_maximo (lugares reservados sobre cupo ofrecido). NO mide asistencia real. Puede verse 0% porque las asistencias todavia no estan vinculadas a su clase (asistencias.clase_id es NULL en toda la base).">Ocupación (reservas vs cupo), no asistencia real</p>
+                                    title="Asistencia confirmada (reservas con asistencia marcada) sobre el cupo de las clases realizadas del mes. Si no hay asistencia confirmada se muestra Sin datos.">Asistencia real</p>
+                                <p className="text-2xl font-bold text-zinc-100 mt-1">
+                                    {reportData?.asistenciaPromedio == null
+                                        ? 'Sin datos'
+                                        : `${reportData.asistenciaPromedio}%`}
+                                </p>
+                                <p className="text-xs text-zinc-400 mt-2">
+                                    {reportData?.ocupacionDetalle
+                                        ? `en ${reportData.ocupacionDetalle.clases_con_asistencia} de ${reportData.ocupacionDetalle.clases} clases`
+                                        : 'Asistencias confirmadas ÷ cupo'}
+                                </p>
+                                <p className="text-xs text-zinc-300 mt-1"
+                                    title="Reservas confirmadas divididas por el cupo ofrecido. Es un indicador independiente: una reserva puede ocupar cupo y no asistir.">
+                                    Reservas sobre cupo:{' '}
+                                    {reportData?.reservasSobreCupo == null
+                                        ? 'Sin datos'
+                                        : `${reportData.reservasSobreCupo}%`}
+                                    {' '}— no es asistencia real
+                                </p>
                                 <p className="text-[11px] text-zinc-500 mt-2">
                                     {reportData?.reservasSinCupo > 0
                                         ? `+ ${reportData.reservasSinCupo} reservas en salas sin cupo (Musculación / Open Box)`
@@ -490,6 +500,10 @@ const Reportes = () => {
                         className="w-full rounded-lg bg-zinc-900 p-4 text-left shadow border-l-4 border-emerald-500 transition hover:shadow-md hover:border-emerald-400 cursor-pointer">
                         <p className="text-zinc-400 text-sm font-medium">Nuevos Alumnos (Mes)</p>
                         <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.nuevosAlumnosMes || 0}</p>
+                        <p className="text-[11px] text-zinc-500 mt-1"
+                            data-testid="reportes-migrados-mes">
+                            {reportData?.migradosAlumnosMes ?? 0} migrados de BoxMagic
+                        </p>
                         <p className="text-[11px] text-zinc-500 mt-2">Clic para ver el detalle</p>
                         <span className="text-2xl">✨</span>
                     </button>
@@ -507,10 +521,14 @@ const Reportes = () => {
                         title="Ver el catálogo de planes y sus precios"
                         className="w-full rounded-lg bg-zinc-900 p-4 text-left shadow border-l-4 border-purple-500 transition hover:shadow-md hover:border-purple-400 cursor-pointer">
                         <p className="text-zinc-400 text-sm font-medium">Ingresos Recurrentes Mensuales (MRR)</p>
-                        <p className="text-2xl font-bold text-zinc-100 mt-1">{formatCompact(reportData?.mrr || 0)}</p>
+                        <p className="text-2xl font-bold text-zinc-100 mt-1">{formatCLP(reportData?.mrr || 0)}</p>
                         <p className="text-xs text-zinc-400 mt-2"
                             title="ARPU = MRR de hoy dividido por los alumnos con plan comercial vigentes hoy. Es la misma definición que reusa el LTV.">
-                            ARPU: {formatCompact(reportData?.arpu || 0)}/alumno
+                            ARPU: {formatCLP(reportData?.arpu || 0)}/alumno
+                        </p>
+                        <p className="text-xs text-zinc-400 mt-1"
+                            data-testid="reportes-mrr-estimado">
+                            MRR estimado (cargas sin cobro): {formatCLP(reportData?.mrrEstimado || 0)} · no se suma
                         </p>
                         {/* Definición explícita: el LTV del BI reusa ESTE mismo número. */}
                         <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
@@ -566,14 +584,14 @@ const Reportes = () => {
                             <>
                                 <p className={`text-2xl font-bold mt-1 ${semaforoRetencion(reportData.retencion).texto}`}>{reportData.retencion}%</p>
                                 <p className="text-xs text-zinc-400 mt-2">
-                                    De {reportData.alumnosActivosHace30 ?? 0} alumnos vigentes hace 30 días
+                                    De {reportData.alumnosActivosHace30 ?? 0} alumnos con plan comercial vigentes hace 30 días
                                 </p>
                             </>
                         ) : (
                             <>
                                 <p className="text-2xl font-bold text-zinc-500 mt-2">Datos insuficientes</p>
                                 <p className="text-xs text-yellow-600 mt-2">
-                                    ⚠️ Base de {reportData?.alumnosActivosHace30 ?? 0} de {reportData?.retencionBaseMinima ?? 5} alumnos con plan vigente hace 30 días
+                                    ⚠️ Base de {reportData?.alumnosActivosHace30 ?? 0} de {reportData?.retencionBaseMinima ?? 5} alumnos con plan comercial vigente hace 30 días
                                 </p>
                             </>
                         )}

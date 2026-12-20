@@ -63,7 +63,7 @@ def _crear_plan(db, tenant_id, precio):
         INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
                             duracion_dias, activo, es_comercial)
         VALUES (:t, :n, 10, false, :p, 30, true, true) RETURNING id
-    """), {"t": tenant_id, "n": f"Plan es_prueba {_sufijo()}",
+    """), {"t": tenant_id, "n": f"Plan Mensual {_sufijo()}",
            "p": precio}).scalar()
 
 
@@ -110,12 +110,22 @@ def test_mrr_excluye_usuarios_es_prueba(db):
         plan = _crear_plan(db, tenant, 40000)
         real = _crear_usuario(db, tenant, es_prueba=False)
         prueba = _crear_usuario(db, tenant, es_prueba=True)
-        _crear_suscripcion(db, tenant, real, plan)
+        sus_real = _crear_suscripcion(db, tenant, real, plan)
         _crear_suscripcion(db, tenant, prueba, plan)
+        # Decisión 3: el MRR confirmado exige pago o transacción asociada.
+        db.execute(text("""
+            INSERT INTO transacciones_financieras (tenant_id, tipo, categoria,
+                                                   monto, descripcion,
+                                                   referencia_tipo, referencia_id, fecha)
+            VALUES (:t, 'ingreso', 'membresia', 40000, 'Suscripcion',
+                    'suscripcion', :s, :f)
+        """), {"t": tenant, "s": sus_real, "f": hoy_santiago()})
         db.commit()
 
         assert metricas.mrr(db, tenant, hoy_santiago()) == 40000.0, (
             "el plan del usuario real debe contar y el de es_prueba=true no")
+        assert metricas.mrr_estimado(db, tenant, hoy_santiago()) == 0.0, (
+            "la suscripción de es_prueba no entra ni al estimado")
     finally:
         _limpiar(db, tenant)
 

@@ -118,6 +118,8 @@ def test_desglose_mrr_muestra_aporte_mensual_y_cuadra_con_la_tarjeta():
             _fila_mrr("Ana", "Plan Trimestral", 150000, 3),
             _fila_mrr("Beto", "Plan Mensual", 40000, None),
         ]),
+        # Orden de las consultas en desglose_mrr: filas -> mrr_estimado -> mrr.
+        _Resultado(escalar=Decimal("25000.00")),
         _Resultado(escalar=Decimal("90000.00")),
     ])
 
@@ -127,8 +129,14 @@ def test_desglose_mrr_muestra_aporte_mensual_y_cuadra_con_la_tarjeta():
 
     sql_filas, _ = db.consultas[0]
     assert "pl.periodo_meses" in sql_filas
+    assert "sql_mrr_confirmada" not in sql_filas
+    assert "pago_id" in sql_filas and "transacciones_financieras" in sql_filas
     assert datos["total_cuadre"] == 90000
     assert datos["mrr_helper"] == 90000
+    # El estimado va aparte y NO se suma al principal.
+    assert datos["mrr_estimado_clp"] == 25000
+    assert datos["estimado"]["total_clp"] == 25000
+    assert datos["total_cuadre"] != datos["total_cuadre"] + datos["mrr_estimado_clp"]
     por_alumno = {f["alumno"]: f for f in datos["filas"]}
     assert por_alumno["Ana"]["monto"] == 50000
     assert por_alumno["Ana"]["periodo"] == "3 meses"
@@ -170,20 +178,28 @@ class _DbFalsa:
 
 
 def test_listar_alumnos_nuevos_excluir_migracion_filtra_solo_si_se_pide():
+    """Decisión 4: la lista de NUEVOS filtra por pago/transacción o plan Prueba.
+
+    `excluir_migracion` se conserva por compatibilidad, pero ya NO es el
+    criterio de clasificación (no se usa origen ni candidatos_boxmagic).
+    """
     db_sin = _DbFalsa()
     alumnos_svc.listar_alumnos_nuevos(
         db_sin, TENANT, date(2026, 12, 1), date(2027, 1, 1),
         excluir_migracion=True)
     sql_sin = " && ".join(_sql(f) for f in db_sin.ultima.filtros)
-    assert "usuarios.origen_adquisicion IS NULL" in sql_sin
-    assert "usuarios.origen_adquisicion != 'migracion'" in sql_sin
+    assert "transacciones_financieras" in sql_sin
+    assert "pagos" in sql_sin
+    assert "LOWER(TRIM(pl.nombre)) = 'prueba'" in sql_sin
+    assert "candidatos_boxmagic" not in sql_sin
+    assert "origen_adquisicion" not in sql_sin
 
-    # Default: la definición del data mart / KPI diario-mensual NO cambia.
     db_default = _DbFalsa()
     alumnos_svc.listar_alumnos_nuevos(
         db_default, TENANT, date(2026, 12, 1), date(2027, 1, 1))
     sql_default = " && ".join(_sql(f) for f in db_default.ultima.filtros)
-    assert "origen_adquisicion" not in sql_default
+    assert "transacciones_financieras" in sql_default
+    assert "candidatos_boxmagic" not in sql_default
 
 
 def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
@@ -193,7 +209,11 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
         visto["args"] = (tenant_id, origen, excluir_migracion)
         return []
 
+    def falso_resumen(db, tenant_id, desde, hasta):
+        return {"nuevos": 0, "migrados": 3, "total": 3}
+
     monkeypatch.setattr(kpis.alumnos_svc, "listar_alumnos_nuevos", falso)
+    monkeypatch.setattr(kpis.alumnos_svc, "resumen_alumnos_nuevos", falso_resumen)
     datos = kpis.desglose_alumnos(
         periodo="mes", fecha=None, year=2026, month=12, origen=None,
         excluir_migracion=True, pagina=1, por_pagina=50,
@@ -202,6 +222,8 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
     assert visto["args"] == (TENANT, None, True)
     assert datos["excluir_migracion"] is True
     assert datos["total_cuadre"] == 0
+    assert datos["migrados"] == 3
+    assert datos["total_creados"] == 3
 
 
 def test_front_dashboard_y_movil_piden_sin_migracion_y_enlazan_la_lista():
