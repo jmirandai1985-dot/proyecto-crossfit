@@ -183,11 +183,12 @@ def test_total_igual_filas_y_excluye_prueba_otro_tenant(db, cliente, escenario):
                     params={"periodo": "mes", "year": ANIO, "month": MES})
     assert r.status_code == 200, r.text
     data = r.json()
-    # Decisión 4: solo los NUEVOS (Ana Prueba, Bruno pago). Carla y Diego son
-    # migrados (resto de creados) y NO aparecen en la lista de nuevos.
+    # Nuevos = no migrados con pago/Prueba: Ana (Prueba) y Bruno (pago).
+    # Carla es migrada de BoxMagic (origen_adquisicion='migracion'); Diego es
+    # no migrado sin pago/Prueba y no suma en ninguna de las dos categorías.
     assert data["total_cuadre"] == 2
     assert data["total_filas"] == 2
-    assert data["migrados"] == 2
+    assert data["migrados"] == 1
     assert data["total_creados"] == 4
     assert data["total_cuadre"] == len(data["filas"])
     nombres = {f["nombre"] for f in data["filas"]}
@@ -222,7 +223,7 @@ def test_por_origen_cuadra_y_excluye_migracion(db, cliente, escenario):
     total = alumnos_svc.contar_alumnos_nuevos(db, ids["tenant"], desde, hasta)
     assert total == 2
     assert alumnos_svc.contar_alumnos_migrados(
-        db, ids["tenant"], desde, hasta) == 2
+        db, ids["tenant"], desde, hasta) == 1
     # Todas las tarjetas por origen suman los NUEVOS (los migrados quedan fuera).
     assert sum(por_origen.values()) == total
 

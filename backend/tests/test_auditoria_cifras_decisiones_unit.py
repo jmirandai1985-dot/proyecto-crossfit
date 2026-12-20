@@ -160,11 +160,23 @@ def test_sql_nuevo_usa_pago_transaccion_y_plan_prueba_no_correo():
 
 
 def test_resumen_nuevos_separa_nuevos_de_migrados():
-    db = _SesionSql([_Res((10, 3))])
+    # 3 columnas: total_creados, migrados (origen migracion), nuevos.
+    db = _SesionSql([_Res((10, 7, 3))])
     res = alumnos_svc.resumen_alumnos_nuevos(db, 7, date(2026, 12, 1),
                                             date(2027, 1, 1))
-    assert res == {"nuevos": 3, "migrados": 7, "total": 10}
-    assert "COUNT(*) FILTER" in db.consultas[0][0]
+    assert res == {"nuevos": 3, "migrados": 7, "total": 10,
+                   "total_creados": 10}
+    sql = db.consultas[0][0]
+    assert "COUNT(*) FILTER" in sql
+    assert "origen_adquisicion = 'migracion'" in sql
+    assert "origen_adquisicion IS NULL" in sql
+
+
+def test_nuevo_excluye_migracion_aunque_pague():
+    sql = alumnos_svc._sql_es_nuevo("u")
+    assert sql.startswith("((u.origen_adquisicion IS NULL")
+    assert "u.origen_adquisicion <> 'migracion'" in sql
+    assert "EXISTS (" in sql and "suscripciones sp" in sql
 
 
 # ── Decisión 5: Sin datos, base y Reservas sobre cupo ────────────────────────

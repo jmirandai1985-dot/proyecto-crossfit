@@ -16,7 +16,7 @@ import secrets
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import func, text
+from sqlalchemy import bindparam, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -402,15 +402,117 @@ def calcular_asistencia_mes(db, tenant_id, inicio, fin) -> dict:
     }
 
 
+def _ids_prueba_mes(db, tenant_id, inicio, fin) -> list:
+    """IDs de alumnos reales (no es_prueba, no migrados) con plan Prueba en el rango."""
+    return [uid for (uid,) in db.query(Suscripcion.usuario_id).join(
+        Plan, Suscripcion.plan_id == Plan.id
+    ).join(
+        Usuario, Usuario.id == Suscripcion.usuario_id
+    ).filter(
+        Suscripcion.tenant_id == tenant_id,
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == RolUsuario.alumno,
+        Usuario.es_prueba.is_(False),
+        or_(Usuario.origen_adquisicion.is_(None),
+            Usuario.origen_adquisicion != "migracion"),
+        Plan.nombre == PLAN_PRUEBA,
+        dia_chile(Suscripcion.fecha_inicio) >= inicio,
+        dia_chile(Suscripcion.fecha_inicio) <= fin,
+    ).distinct().all()]
+
+
+def listar_convertidos_prueba(db, tenant_id, inicio, fin,
+                               ids_prueba_mes=None) -> list[dict]:
+    """Alumnos que convirtieron de Prueba a plan comercial con PAGO REAL.
+
+    Definición ÚNICA para la tarjeta de conversión, `/admin/alumnos-convertidos`
+    y el desglose `/kpis/desglose/conversion`: cohorte de Prueba del período,
+    no `es_prueba`, no migrada, con transacción REAL de membresía en el período
+    (`sql_membresia_vendida`) de un plan comercial. Las cargas sin cobro y las
+    migraciones quedan fuera. Devuelve una fila por alumno.
+    """
+    ids = set(ids_prueba_mes if ids_prueba_mes is not None
+              else _ids_prueba_mes(db, tenant_id, inicio, fin))
+    if not ids:
+        return []
+    sentencia = text(f"""
+        SELECT t.id AS tx_id, t.fecha, t.created_at, t.monto,
+               u.id AS usuario_id, u.nombre, u.correo,
+               pl.nombre AS plan_nombre, pl.precio_clp AS precio_lista,
+               sx.id AS suscripcion_id, sx.fecha_expiracion,
+               sx.estado AS suscripcion_estado
+        FROM transacciones_financieras t
+        LEFT JOIN suscripciones sx
+               ON t.referencia_tipo = 'suscripcion'
+              AND sx.id = t.referencia_id AND sx.tenant_id = t.tenant_id
+        LEFT JOIN solicitudes_planes spx
+               ON t.referencia_tipo = 'solicitud_plan'
+              AND spx.id = t.referencia_id AND spx.tenant_id = t.tenant_id
+        JOIN usuarios u
+          ON u.id = COALESCE(sx.usuario_id, spx.alumno_id)
+         AND u.tenant_id = t.tenant_id
+        JOIN planes pl
+          ON pl.id = COALESCE(sx.plan_id, spx.plan_id)
+         AND pl.tenant_id = t.tenant_id
+        WHERE t.tenant_id = :tid
+          AND t.fecha >= :desde AND t.fecha <= :hasta
+          AND {metricas.sql_membresia_vendida("t")}
+          AND {metricas.sql_membresia_comercial("u", "pl")}
+          AND (u.origen_adquisicion IS NULL
+               OR u.origen_adquisicion <> 'migracion')
+          AND u.id IN :ids
+        ORDER BY t.fecha DESC, t.created_at DESC, t.id DESC
+    """).bindparams(bindparam("ids", expanding=True))
+    rows = db.execute(sentencia, {
+        "tid": tenant_id, "desde": inicio, "hasta": fin, "ids": sorted(ids),
+    }).fetchall()  # nosec B608
+
+    def _iso(valor):
+        if valor is None:
+            return None
+        return valor.isoformat() if hasattr(valor, "isoformat") else str(valor)
+
+    por_alumno = {}
+    for r in rows:
+        uid = int(r.usuario_id)
+        monto = int(round(float(r.monto or 0)))
+        estado = r.suscripcion_estado
+        if hasattr(estado, "value"):
+            estado = estado.value
+        if uid not in por_alumno:
+            por_alumno[uid] = {
+                "id": uid,
+                "usuario_id": uid,
+                "suscripcion_id": (int(r.suscripcion_id)
+                                   if r.suscripcion_id else None),
+                "transaccion_id": int(r.tx_id),
+                "nombre": r.nombre,
+                "correo": r.correo,
+                "plan_nombre": r.plan_nombre,
+                "precio_lista": int(r.precio_lista or 0),
+                "precio_clp": monto,
+                "monto_clp": monto,
+                "fecha_inicio": _iso(r.fecha),
+                "fecha_pago": _iso(r.fecha),
+                "fecha_expiracion": _iso(r.fecha_expiracion),
+                "estado": estado or "Pagado",
+            }
+        else:
+            por_alumno[uid]["precio_clp"] += monto
+            por_alumno[uid]["monto_clp"] += monto
+    return list(por_alumno.values())
+
+
+
 def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
     """Embudo prueba→plan del período, contando SÓLO alumnos reales.
 
     Regla de negocio:
-      * `alumnos_prueba`: alumnos DISTINTOS con una suscripción al plan
-        "Prueba" que empieza en el período.
-      * `alumnos_plan_comprado`: alumnos DISTINTOS de ESE cohorte de prueba que
-        compran un plan pago que empieza en el período. Una compra por alumno
-        (no filas de suscripción) y **no** cualquier alumno que ya era miembro.
+      * `alumnos_prueba`: alumnos DISTINTOS (no es_prueba, no migrados) con una
+        suscripción al plan "Prueba" que empieza en el período.
+      * `alumnos_plan_comprado`: alumnos DISTINTOS de ESE cohorte que tienen un
+        pago REAL de membresía en el período (`listar_convertidos_prueba`). Una
+        carga sin cobro o una migración NO convierten.
       * `conversion_rate`: `plan_comprado / alumnos_prueba * 100` (None si no
         hubo alumnos en prueba).
       * `alumnos_clase_prueba_ejecutada`: alumnos con plan "Prueba" (en
@@ -420,21 +522,7 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
     `rol='alumno'`. Es la MISMA lógica que usaba el populate, extraída para que
     las pruebas de integración puedan llamarla sin commitear un `monthly_kpis`.
     """
-    ids_prueba_mes = [
-        uid for (uid,) in db.query(Suscripcion.usuario_id).join(
-            Plan, Suscripcion.plan_id == Plan.id
-        ).join(
-            Usuario, Usuario.id == Suscripcion.usuario_id
-        ).filter(
-            Suscripcion.tenant_id == tenant_id,
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Usuario.es_prueba.is_(False),
-            Plan.nombre == PLAN_PRUEBA,
-            dia_chile(Suscripcion.fecha_inicio) >= inicio,
-            dia_chile(Suscripcion.fecha_inicio) <= fin,
-        ).distinct().all()
-    ]
+    ids_prueba_mes = _ids_prueba_mes(db, tenant_id, inicio, fin)
     alumnos_prueba = len(ids_prueba_mes)
 
     ids_prueba = [uid for (uid,) in db.query(Suscripcion.usuario_id).join(
@@ -446,6 +534,8 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
         Usuario.tenant_id == tenant_id,
         Usuario.rol == RolUsuario.alumno,
         Usuario.es_prueba.is_(False),
+        or_(Usuario.origen_adquisicion.is_(None),
+            Usuario.origen_adquisicion != "migracion"),
         Plan.nombre == PLAN_PRUEBA,
     ).distinct().all()]
     con_asistencia = asistencias_entre_por_alumno(
@@ -453,28 +543,8 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
     alumnos_clase_prueba_ejecutada = sum(
         1 for n in con_asistencia.values() if n > 0)
 
-    if ids_prueba_mes:
-        alumnos_plan_comprado = db.query(
-            func.count(func.distinct(Suscripcion.usuario_id))
-        ).join(
-            Plan, Suscripcion.plan_id == Plan.id
-        ).join(
-            Usuario, Usuario.id == Suscripcion.usuario_id
-        ).filter(
-            Suscripcion.tenant_id == tenant_id,
-            Usuario.tenant_id == tenant_id,
-            # Definición ÚNICA de "membresía pagada" (`metricas_service`): rol alumno,
-            # usuario real, plan con precio > 0 y plan que NO es de prueba por nombre
-            # (`FRAGMENTOS_PLAN_PRUEBA`). Antes era `Plan.precio_clp > 0` a secas, así
-            # que un plan de prueba con precio simbólico (p. ej. "Prueba" a $1.500)
-            # contaba como compra y la conversión podía pasar de 100 %.
-            text(metricas.sql_membresia_comercial("usuarios", "planes")),
-            Suscripcion.usuario_id.in_(ids_prueba_mes),
-            dia_chile(Suscripcion.fecha_inicio) >= inicio,
-            dia_chile(Suscripcion.fecha_inicio) <= fin,
-        ).scalar() or 0
-    else:
-        alumnos_plan_comprado = 0
+    alumnos_plan_comprado = len(listar_convertidos_prueba(
+        db, tenant_id, inicio, fin, ids_prueba_mes=ids_prueba_mes))
 
     return {
         "alumnos_prueba": alumnos_prueba,
@@ -570,22 +640,8 @@ def listar_cohorte_prueba(db, tenant_id, inicio, fin) -> dict:
         dia_chile(Suscripcion.fecha_inicio) >= inicio,
         dia_chile(Suscripcion.fecha_inicio) <= fin,
     ).group_by(Suscripcion.usuario_id).all()
-    convertidos = {uid for (uid,) in db.query(Suscripcion.usuario_id).join(
-        Plan, Suscripcion.plan_id == Plan.id,
-    ).join(
-        Usuario, Usuario.id == Suscripcion.usuario_id,
-    ).filter(
-        Suscripcion.tenant_id == tenant_id,
-        Usuario.tenant_id == tenant_id,
-        # La MISMA definición de "membresía pagada" del embudo
-        # (`metricas_service.sql_membresia_comercial`): alumno real y plan que no es de
-        # prueba por nombre. Antes sólo miraba `Plan.precio_clp > 0`, así que el estado
-        # "Compró plan" podía marcarse por un plan de prueba con precio simbólico.
-        text(metricas.sql_membresia_comercial("usuarios", "planes")),
-        Suscripcion.usuario_id.in_(ids_mes),
-        dia_chile(Suscripcion.fecha_inicio) >= inicio,
-        dia_chile(Suscripcion.fecha_inicio) <= fin,
-    ).distinct().all()}
+    convertidos = {f["id"] for f in listar_convertidos_prueba(
+        db, tenant_id, inicio, fin, ids_prueba_mes=ids_mes)}
     con_clase = asistencias_entre_por_alumno(db, tenant_id, ids_mes, inicio, fin)
     nombres = dict(db.query(Usuario.id, Usuario.nombre).filter(
         Usuario.tenant_id == tenant_id, Usuario.id.in_(ids_mes)).all())

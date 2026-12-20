@@ -36,7 +36,7 @@ import { useAlumnosPrueba } from '../../hooks/useAlumnosPrueba';
 // el KPI "Ingresos de hoy" (no navega).
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
 } from '../../components/kpis/columnasDesglose';
 // Paneles de las tarjetas de Negocio/Ocupación: los MISMOS componentes del
 // escritorio (ingreso por día, ranking de planes, MRR y ocupación por clase).
@@ -243,23 +243,55 @@ const Kpi = ({ clase, icono, label, valor, sub, nota, error, cargando, dinero, p
  * buscador de alumnos (E).
  */
 /**
- * Tarjeta móvil + su panel ANCLADO. El panel se abre justo debajo de ESA
- * tarjeta (absolute), sin empujar el resto de la grilla. En móvil ocupa el
- * ancho de la pantalla y tiene scroll propio.
+ * Tarjeta móvil + su detalle como HOJA INFERIOR (bottom sheet).
+ *
+ * Al tocar la tarjeta, el detalle sube sobre la pantalla en una hoja fija con
+ * scrim y botón Cerrar (mismo patrón que el comprobante), sin empujar ni hacer
+ * scroll en la página. El contenido se monta por portal a <body> para quedar
+ * sobre el header del Layout.
  */
-const TarjetaMovilConPanel = ({ abierto, panel, children }) => (
-    // En móvil la tarjeta abierta ocupa las DOS columnas y el panel va dentro
-    // de ella, justo debajo. No se usa absolute: en una grilla de 2 columnas el
-    // panel de ancho completo se saldría de la pantalla.
-    <div className={abierto ? 'col-span-2' : ''}>
-        {children}
-        {abierto && panel ? (
-            <div className="mt-2 max-h-[70vh] overflow-auto">
-                {panel}
-            </div>
-        ) : null}
-    </div>
-);
+const TarjetaMovilConPanel = ({
+    abierto, panel, children, titulo, subtitulo, onCerrar,
+}) => {
+    useEffect(() => {
+        if (!abierto) return undefined;
+        const onKey = (e) => { if (e.key === 'Escape' && onCerrar) onCerrar(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [abierto, onCerrar]);
+
+    return (
+        <>
+            {children}
+            {abierto && panel ? createPortal(
+                <div className="ub-admin ub-capa md:hidden"
+                    data-testid="hoja-inferior-movil">
+                    <div className="scrim" onClick={onCerrar} />
+                    <section className="sheet" role="dialog" aria-modal="true"
+                        aria-label={titulo || 'Detalle'}>
+                        <div className="sheet-grab" />
+                        {titulo && (
+                            <div className="sheet-head">
+                                <div>
+                                    <h3>{titulo}</h3>
+                                    {subtitulo && <small>{subtitulo}</small>}
+                                </div>
+                                <button type="button" className="close-x"
+                                    onClick={onCerrar} aria-label="Cerrar">✕</button>
+                            </div>
+                        )}
+                        <div className="sheet-body">{panel}</div>
+                        <div className="sheet-foot una">
+                            <button type="button" className="btn primary"
+                                onClick={onCerrar}>Cerrar</button>
+                        </div>
+                    </section>
+                </div>,
+                document.body,
+            ) : null}
+        </>
+    );
+};
 
 const InicioMobileAdmin = ({ resumenAdmin }) => {
     const navigate = useNavigate();
@@ -550,9 +582,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // el propio `PagosDelDia` (misma queryKey que el escritorio), así que acá no
     // hace falta el hook.
     const [mostrarPagos, setMostrarPagos] = useState(false);
-    // "Nuevos del mes" (móvil): MISMA fuente que el Dashboard de escritorio, SIN
-    // los traspasos de migración (`excluir_migracion=true`). El enlace al padrón
-    // usa `alta=mes_sin_migracion` para que la lista muestre el mismo número.
+    // "Nuevos del mes" (móvil): MISMA fuente y MISMO detalle que el Dashboard de
+    // escritorio (`/kpis/desglose/alumnos`): creados en el mes, no migrados, con
+    // pago real o plan Prueba. Abre una hoja inferior; no navega al padrón.
     const [anioNuevos, mesNuevos] = String(hoyChileStr()).split('-').map(Number);
     const desgloseNuevosMesQ = useDesgloseAlumnos({
         periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true,
@@ -563,6 +595,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     const [panelNegocio, setPanelNegocio] = useState(null);
     const [mostrarOcupacion, setMostrarOcupacion] = useState(false);
     const [mostrarAlumnosActivos, setMostrarAlumnosActivos] = useState(false);
+    const [mostrarNuevosMes, setMostrarNuevosMes] = useState(false);
 
     const [tarjeta, setTarjeta] = useState(false);       // pantalla abierta
 
@@ -705,6 +738,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     />
                     <TarjetaMovilConPanel
                         abierto={mostrarPagos}
+                        titulo="Ingresos del día (bruto)"
+                        subtitulo={`Día ${resumenAdmin.periodoTexto || ''}`}
+                        onCerrar={() => setMostrarPagos(false)}
                         panel={(
                             <KpiDesgloseModal
                                 titulo="Ingresos del día (bruto)"
@@ -714,6 +750,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 params={{ periodo: 'dia', fecha: hoyChileStr() }}
                                 columnas={COLS_INGRESOS_DIA}
                                 onCerrar={() => setMostrarPagos(false)}
+                                enHojaInferior
                             />
                         )}>
                         <Kpi
@@ -801,6 +838,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     <div className="kpis">
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'ingreso'}
+                            titulo="Ingreso neto del mes"
+                            subtitulo={resumenAdmin.periodoTexto || ''}
+                            onCerrar={() => setPanelNegocio(null)}
                             panel={(
                                 <KpiDesgloseModal
                                     titulo="Ingreso neto del mes"
@@ -810,6 +850,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_INGRESOS_MES}
                                     onCerrar={() => setPanelNegocio(null)}
+                                    enHojaInferior
                                 />
                             )}>
                             <Kpi
@@ -824,6 +865,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'mrr'}
+                            titulo="MRR de hoy (mensualizado)"
+                            subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
+                            onCerrar={() => setPanelNegocio(null)}
                             panel={(
                                 <KpiDesgloseModal
                                     titulo="MRR de hoy (mensualizado)"
@@ -833,6 +877,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     params={{ fecha: resumenAdmin.hoy || hoyChileStr() }}
                                     columnas={COLS_MRR}
                                     onCerrar={() => setPanelNegocio(null)}
+                                    enHojaInferior
                                 />
                             )}>
                             <Kpi
@@ -850,6 +895,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'bazar'}
+                            titulo="Ventas Bazar"
+                            subtitulo={resumenAdmin.periodoTexto || ''}
+                            onCerrar={() => setPanelNegocio(null)}
                             panel={(
                                 <KpiDesgloseModal
                                     titulo="Ventas Bazar"
@@ -859,6 +907,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     params={{ periodo: 'mes', year: resumenAdmin.periodoAnio, month: resumenAdmin.periodoMes }}
                                     columnas={COLS_BAZAR}
                                     onCerrar={() => setPanelNegocio(null)}
+                                    enHojaInferior
                                 />
                             )}>
                             <Kpi
@@ -872,6 +921,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
                             abierto={panelNegocio === 'membresias'}
+                            onCerrar={() => setPanelNegocio(null)}
                             panel={(
                                 <PanelMembresiasMes
                                     ranking={resumenAdmin.membresiasMes}
@@ -921,7 +971,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         )}
                         {!resumenAdmin.cargando && desgloseNuevosMesQ.data?.total_cuadre != null && (
                             <button type="button" className="att-link"
-                                onClick={() => navigate('/admin/alumnos?alta=mes_sin_migracion')}
+                                onClick={() => setMostrarNuevosMes(true)}
                                 aria-label="Ver los alumnos nuevos de este mes">
                                 · <em>+{desgloseNuevosMesQ.data.total_cuadre}</em> nuevos este mes
                             </button>
@@ -930,6 +980,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     <div className="kpis">
                         <TarjetaMovilConPanel
                             abierto={mostrarAlumnosActivos}
+                            onCerrar={() => setMostrarAlumnosActivos(false)}
                             panel={(
                                 <PanelAlumnosActivos
                                     resumen={resumenAdmin.alumnosActivosResumen}
@@ -957,16 +1008,34 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 : 'Hoy · crítico + alto entre los activos · Clic para ver la lista filtrada'}
                             chevron onClick={() => navigate('/admin/fidelizacion?filtro=riesgo_activos')}
                         />
-                        <Kpi
-                            clase="k-prueba" icono="users" label="Nuevos del mes"
-                            valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
-                            error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
-                            sub="Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba · Clic para ver el padrón"
-                            nota={desgloseNuevosMesQ.data
-                                ? `${desgloseNuevosMesQ.data.migrados ?? 0} migrados de BoxMagic`
-                                : null}
-                            chevron onClick={() => navigate('/admin/alumnos?alta=mes_sin_migracion')}
-                        />
+                        <TarjetaMovilConPanel
+                            abierto={mostrarNuevosMes}
+                            titulo="Alumnos nuevos"
+                            subtitulo={resumenAdmin.periodoTexto || ''}
+                            onCerrar={() => setMostrarNuevosMes(false)}
+                            panel={(
+                                <KpiDesgloseModal
+                                    titulo="Alumnos nuevos"
+                                    subtitulo={resumenAdmin.periodoTexto || ''}
+                                    nota="Alumnos dados de alta en el mes que no vienen de migración BoxMagic y pagaron membresía/matrícula o entraron al plan Prueba. Las cuentas de prueba no se cuentan."
+                                    endpoint="/api/v1/kpis/desglose/alumnos"
+                                    params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true }}
+                                    columnas={COLS_ALUMNOS}
+                                    onCerrar={() => setMostrarNuevosMes(false)}
+                                    enHojaInferior
+                                />
+                            )}>
+                            <Kpi
+                                clase="k-prueba" icono="users" label="Nuevos del mes"
+                                valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
+                                error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
+                                sub="Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba · Clic para ver el desglose"
+                                nota={desgloseNuevosMesQ.data
+                                    ? `${desgloseNuevosMesQ.data.migrados ?? 0} migrados de BoxMagic`
+                                    : null}
+                                chevron onClick={() => setMostrarNuevosMes((v) => !v)}
+                            />
+                        </TarjetaMovilConPanel>
                     </div>
                 </section>
 
@@ -1003,6 +1072,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     <div className="kpis">
                         <TarjetaMovilConPanel
                             abierto={mostrarOcupacion}
+                            onCerrar={() => setMostrarOcupacion(false)}
                             panel={(
                                 <PanelOcupacionConDatos
                                     anio={Number(hoy.slice(0, 4))}

@@ -91,6 +91,13 @@ export const ETIQUETAS = {
     hito_racha_3: 'Hito de racha (3 meses)',
     hito_racha_6: 'Hito de racha (6 meses)',
     hito_racha_12: 'Hito de racha (12 meses)',
+    // Tipos técnicos de correos de planes/migración con nombre legible y
+    // disponibles en el filtro "Tipo" de Notificaciones.
+    plan_cargado: 'Plan cargado',
+    plan_activado_cola: 'Plan en cola activado',
+    plan_en_cola: 'Plan en cola',
+    prueba_clase_manual: 'Invitación a clase de prueba',
+    migracion_activacion: 'Activación de migración',
 };
 
 /** "hito_racha_N" -> "Hito de racha (N)"; el resto, fallback al slug. */

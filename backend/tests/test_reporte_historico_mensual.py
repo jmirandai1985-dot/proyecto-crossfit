@@ -207,10 +207,10 @@ class SesionFalsa:
         return None
 
     def first(self):
-        # El único `.first()` del flujo es `metricas.ventas_bazar_detalle` (monto,
-        # pedidos). Para estos tests devuelve 0/0: el Bazar no participa del MRR que
-        # se verifica y su consulta no usa el predicado compartido.
-        return (0, 0)
+        # `.first()` se usa para el desglose del Bazar (monto, pedidos) y para el
+        # resumen de alumnos nuevos (total_creados, migrados, nuevos). Ceros:
+        # esos datos no participan del MRR que se verifica acá.
+        return (0, 0, 0)
 
 
 def _consultas(sesion: SesionFalsa, fragmento: str) -> list:

@@ -667,7 +667,7 @@ const AdminDashboard = () => {
                             <KpiDesgloseModal
                                 titulo="Alumnos nuevos"
                                 subtitulo={resumenAdmin.periodoTexto || ''}
-                                nota="Alumnos dados de alta en el mes, excluidos los traspasos de migración (no son alumnos nuevos del negocio). Las cuentas de prueba no se cuentan."
+                                nota="Alumnos dados de alta en el mes que no vienen de migración BoxMagic y pagaron membresía/matrícula o entraron al plan Prueba. Los migrados se informan aparte y no se cuentan como nuevos."
                                 endpoint="/api/v1/kpis/desglose/alumnos"
                                 params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true }}
                                 columnas={COLS_ALUMNOS}

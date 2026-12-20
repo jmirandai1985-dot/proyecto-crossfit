@@ -83,7 +83,7 @@ def test_reportes_usa_las_definiciones_compartidas():
     fuente = _fuente_reportes()
     for pieza in (
         "listar_alumnos_activos(",
-        "contar_alumnos_nuevos(",
+        "resumen_alumnos_nuevos(",
         "listar_cancelaciones(",
         # Parte 1 de la auditoría: membresía vendida = transacción real de
         # membresía (`membresias_vendidas` / `sql_membresia_vendida`), no una

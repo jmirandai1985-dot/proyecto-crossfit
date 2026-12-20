@@ -36,12 +36,10 @@ const periodoDeParams = (searchParams) => {
 };
 
 /**
- * Detalle de la tarjeta "Convertidos": las altas de plan COMERCIAL del mes que
- * respaldan el número del BI (`GET /admin/alumnos-convertidos`).
- *
- * La tarjeta manda `?anio=&mes=` con el período EXACTO que publicó el BI, así el
- * total de esta pantalla y el de la tarjeta son el mismo dato. Sin params se abre
- * el último mes cerrado.
+ * Detalle de la tarjeta "Conversión prueba→plan": alumnos de la cohorte de
+ * Prueba del mes que pagaron un plan comercial con PAGO REAL
+ * (`GET /admin/alumnos-convertidos`). Excluye cargas sin cobro y migraciones;
+ * es la MISMA definición de la tarjeta y del embudo.
  */
 const AlumnosConvertidos = () => {
     const navigate = useNavigate();
@@ -77,9 +75,9 @@ const AlumnosConvertidos = () => {
                         </button>
                         <h1 className="text-3xl font-bold text-zinc-100">Alumnos convertidos</h1>
                         <p className="mt-1 text-zinc-400">
-                            Altas de plan pagado de {periodoLabel}: alumnos que pasaron de prueba a un
-                            plan comercial. Mismo criterio que la tarjeta Convertidos: planes con
-                            precio, sin pruebas ni regalos.
+                            Conversiones prueba→plan de {periodoLabel}: alumnos que pasaron de prueba a un
+                            plan comercial con pago real. Mismo criterio que la tarjeta de Conversión:
+                            sin cargas sin cobro ni migraciones.
                         </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -111,21 +109,21 @@ const AlumnosConvertidos = () => {
                     <div className="rounded-lg border-l-4 border-teal-500 bg-zinc-900 p-5 shadow">
                         <p className="text-xs font-bold uppercase tracking-wide text-zinc-400">Convertidos</p>
                         <p className="mt-1 text-3xl font-bold text-teal-400">{isPending ? '…' : total}</p>
-                        <p className="mt-1 text-xs text-zinc-500">Altas de plan comercial del mes</p>
+                        <p className="mt-1 text-xs text-zinc-500">Conversiones con pago real del mes</p>
                     </div>
                     <div className="rounded-lg border-l-4 border-emerald-500 bg-zinc-900 p-5 shadow">
-                        <p className="text-xs font-bold uppercase tracking-wide text-zinc-400">Valor de lista</p>
+                        <p className="text-xs font-bold uppercase tracking-wide text-zinc-400">Cobrado real</p>
                         <p className="mt-1 text-3xl font-bold text-emerald-400">
                             {isPending ? '…' : formatCLP(recaudado)}
                         </p>
-                        <p className="mt-1 text-xs text-zinc-500">Suma del precio de los planes comprados</p>
+                        <p className="mt-1 text-xs text-zinc-500">Suma de los pagos reales de membresía</p>
                     </div>
                     <div className="rounded-lg border-l-4 border-blue-500 bg-zinc-900 p-5 shadow">
                         <p className="text-xs font-bold uppercase tracking-wide text-zinc-400">Ticket promedio</p>
                         <p className="mt-1 text-3xl font-bold text-blue-400">
                             {isPending ? '…' : formatCLP(ticketPromedio)}
                         </p>
-                        <p className="mt-1 text-xs text-zinc-500">Precio de lista promedio por alta</p>
+                        <p className="mt-1 text-xs text-zinc-500">Pago real promedio por conversión</p>
                     </div>
                 </div>
 
@@ -137,14 +135,14 @@ const AlumnosConvertidos = () => {
                             onClick={() => refetch()}
                             className="rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-700"
                         >
-                            ⟳ Actualizar
+                            Actualizar
                         </button>
                     </div>
 
                     {isError ? (
                         <div className="p-8 text-center">
                             <p className="text-sm text-red-300">
-                                ⚠️ {mensajeError(error, 'No se pudieron cargar los alumnos convertidos')}
+                                Error: {mensajeError(error, 'No se pudieron cargar los alumnos convertidos')}
                             </p>
                             <button
                                 type="button"
@@ -158,9 +156,9 @@ const AlumnosConvertidos = () => {
                         <div className="p-10 text-center text-sm text-zinc-400">Cargando conversiones…</div>
                     ) : alumnos.length === 0 ? (
                         <div className="p-10 text-center">
-                            <p className="text-sm text-zinc-300">No hubo altas de plan en {periodoLabel}.</p>
+                            <p className="text-sm text-zinc-300">No hubo conversiones con pago real en {periodoLabel}.</p>
                             <p className="mt-1 text-xs text-zinc-500">
-                                Los alumnos con prueba gratuita o planes de regalo no cuentan como conversión.
+                                Las cargas sin cobro, las migraciones y los planes de regalo no cuentan como conversión.
                             </p>
                         </div>
                     ) : (
@@ -170,8 +168,8 @@ const AlumnosConvertidos = () => {
                                     <tr>
                                         <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Alumno</th>
                                         <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Plan</th>
-                                        <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Precio</th>
-                                        <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Fecha de conversión</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Cobrado</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Fecha de pago</th>
                                         <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Vence</th>
                                         <th className="px-6 py-3 text-left text-xs font-medium uppercase text-zinc-400">Estado</th>
                                     </tr>
@@ -180,7 +178,7 @@ const AlumnosConvertidos = () => {
 
                                     {alumnos.map((a, index) => (
                                         <tr
-                                            key={`${a.suscripcion_id}-${a.id}`}
+                                            key={`${a.suscripcion_id || a.transaccion_id}-${a.id}`}
                                             className={`${index % 2 === 0 ? 'bg-zinc-900' : 'bg-zinc-800/50'} cursor-pointer hover:bg-zinc-800`}
                                             onClick={() => navigate(`/admin/alumnos?alumno_id=${a.id}`)}
                                             title="Ver la ficha del alumno"

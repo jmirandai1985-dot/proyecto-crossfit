@@ -192,13 +192,16 @@ def test_listar_alumnos_nuevos_excluir_migracion_filtra_solo_si_se_pide():
     assert "pagos" in sql_sin
     assert "LOWER(TRIM(pl.nombre)) = 'prueba'" in sql_sin
     assert "candidatos_boxmagic" not in sql_sin
-    assert "origen_adquisicion" not in sql_sin
+    # Definición nueva: NUEVO excluye migración aunque pague o esté en Prueba.
+    assert "origen_adquisicion IS NULL" in sql_sin
+    assert "origen_adquisicion <> 'migracion'" in sql_sin
 
     db_default = _DbFalsa()
     alumnos_svc.listar_alumnos_nuevos(
         db_default, TENANT, date(2026, 12, 1), date(2027, 1, 1))
     sql_default = " && ".join(_sql(f) for f in db_default.ultima.filtros)
     assert "transacciones_financieras" in sql_default
+    assert "origen_adquisicion <> 'migracion'" in sql_default
     assert "candidatos_boxmagic" not in sql_default
 
 
@@ -210,7 +213,7 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
         return []
 
     def falso_resumen(db, tenant_id, desde, hasta):
-        return {"nuevos": 0, "migrados": 3, "total": 3}
+        return {"nuevos": 0, "migrados": 3, "total": 3, "total_creados": 3}
 
     monkeypatch.setattr(kpis.alumnos_svc, "listar_alumnos_nuevos", falso)
     monkeypatch.setattr(kpis.alumnos_svc, "resumen_alumnos_nuevos", falso_resumen)
@@ -226,14 +229,18 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
     assert datos["total_creados"] == 3
 
 
-def test_front_dashboard_y_movil_piden_sin_migracion_y_enlazan_la_lista():
+def test_front_dashboard_y_movil_piden_el_mismo_desglose_de_nuevos():
     dashboard = (RAIZ / "frontend/src/pages/admin/Dashboard.jsx").read_text(encoding="utf-8")
     movil = (RAIZ / "frontend/src/pages/admin/InicioMobileAdmin.jsx").read_text(encoding="utf-8")
     cols = (RAIZ / "frontend/src/components/kpis/columnasDesglose.js").read_text(encoding="utf-8")
 
     assert "excluir_migracion: true" in dashboard
     assert "params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true }}" in dashboard
-    assert "excluir_migracion: true" in movil
-    assert "navigate('/admin/alumnos?alta=mes_sin_migracion')" in movil
+    # En móvil Nuevos abre la MISMA hoja/desglose que el escritorio; ya no
+    # navega al padrón `?alta=mes_sin_migracion`.
+    assert "params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true }}" in movil
+    assert "setMostrarNuevosMes(true)" in movil
+    assert "hoja-inferior-movil" in movil and "enHojaInferior" in movil
+    assert "navigate('/admin/alumnos?alta=mes_sin_migracion')" not in movil
     assert "navigate('/admin/alumnos?alta=mes')" not in movil
     assert "Aporte mensual" in cols and "key: 'periodo'" in cols

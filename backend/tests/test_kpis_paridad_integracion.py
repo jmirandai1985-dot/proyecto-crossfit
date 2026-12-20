@@ -34,7 +34,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.api.v1 import kpis, kpis_populate  # noqa: E402
+from app.api.v1 import admin, kpis, kpis_populate  # noqa: E402
 from app.services import dashboard_admin as dashboard_svc  # noqa: E402
 from app.services import metricas_service as metricas  # noqa: E402
 from app.utils.santiago import SANTIAGO, ahora_santiago, hoy_santiago  # noqa: E402
@@ -270,6 +270,15 @@ def test_embudo_y_desglose_de_conversion_cuadran(db, box):
     assert desglose["total_filas"] == embudo["alumnos_prueba"]
     assert sum(1 for f in desglose["filas"]
                if f["estado"] == "Compró plan") == 1
+
+    # La pantalla /admin/alumnos-convertidos usa la MISMA definición y muestra
+    # solo la conversión con pago real (A), no la suscripción sin cobro de B.
+    convertidos = admin.get_alumnos_convertidos(
+        anio=hoy.year, mes=hoy.month, db=db, current_user=_cu(tenant))
+    assert convertidos["total"] == embudo["alumnos_plan_comprado"] == 1
+    assert len(convertidos["alumnos"]) == 1
+    assert convertidos["alumnos"][0]["nombre"] == f"Alumno a.{datos['suf']}"
+    assert convertidos["alumnos"][0]["precio_clp"] == 30000
 
 
 def test_asistencia_ocupacion_y_sus_desgloses_cuadran(db, box):

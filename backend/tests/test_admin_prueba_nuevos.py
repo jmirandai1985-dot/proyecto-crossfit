@@ -190,18 +190,19 @@ def test_d1_el_listado_usa_los_bordes_de_mes_de_reportes():
     assert "from app.api.v1.reportes import _inicio_fin_mes" in fuente
     endpoint = _bloque(fuente, "def get_alumnos_nuevos", "\n@router.")
     assert "_inicio_fin_mes()" in endpoint
-    # Rol alumno + ventana de created_at entre los dos bordes.
-    assert "RolUsuario.alumno" in endpoint
-    assert "Usuario.created_at >= inicio" in endpoint
-    assert "Usuario.created_at <= fin" in endpoint
+    # El endpoint delega el conteo y la lista en la definición compartida de
+    # Nuevos (creado en el mes, no migrado, pago real o plan Prueba).
+    assert "resumen_alumnos_nuevos(" in endpoint
+    assert "listar_alumnos_nuevos(" in endpoint
+    assert "migrados" in endpoint
 
 
 def test_d2_el_kpi_del_panel_cuenta_lo_mismo():
     reportes = _fuente("backend/app/api/v1/reportes.py")
     assert "nuevosAlumnosMes" in reportes
-    # Decisión 2026-12: el conteo ya NO se reescribe en Reportes; usa la función
-    # compartida de "alumno nuevo" (rol alumno, no es_prueba, día chileno).
-    assert "alumnos_nuevos_svc.contar_alumnos_nuevos(" in reportes
+    # El conteo ya NO se reescribe en Reportes; usa la definición compartida de
+    # "alumno nuevo" (resumen con nuevos/migrados).
+    assert "alumnos_nuevos_svc.resumen_alumnos_nuevos(" in reportes
     assert "SELECT COUNT(*) FROM usuarios" not in reportes
     assert "u.created_at >= :inicio" not in reportes
 

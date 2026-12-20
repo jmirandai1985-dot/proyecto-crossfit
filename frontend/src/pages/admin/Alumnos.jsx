@@ -548,7 +548,7 @@ const Alumnos = () => {
                             {altaFiltro && (
                                 <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-medium text-emerald-300">
                                     {altaFiltro === 'mes_sin_migracion'
-                                        ? 'Alta: este mes (sin migración)'
+                                        ? 'Alta: este mes (nuevos)'
                                         : 'Alta: este mes'}
                                     <button
                                         type="button"

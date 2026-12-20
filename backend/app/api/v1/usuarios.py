@@ -900,23 +900,29 @@ def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
 def _aplicar_alta_mes(query, alta, hoy: date):
     """Filtra el padrón por alta del MES EN CURSO (día chileno).
 
-    `alta='mes'` incluye todos los orígenes (contrato actual). `alta='mes_sin_migracion'`
-    excluye además `origen_adquisicion = 'migracion'` (traspasos del sistema viejo,
-    que no son alumnos nuevos del negocio): es el filtro que usa el enlace de la
-    tarjeta "Nuevos del mes" del Dashboard para que la lista coincida con la tarjeta
-    y su desglose. Los orígenes NULL (altas anteriores al campo) SÍ cuentan.
+    `alta='mes'` incluye todas las fichas de alumno creadas en el mes (contrato
+    histórico del padrón). `alta='mes_sin_migracion'` aplica la MISMA definición
+    de "Nuevo" que la tarjeta y el desglose del Dashboard: creado en el mes, NO
+    migrado (`origen_adquisicion <> 'migracion'` o NULL) y con pago real de
+    membresía/matrícula en el mes o suscripción al plan Prueba. Así el número de
+    la tarjeta, su detalle y esta lista coinciden exactamente.
     """
     if alta not in ("mes", "mes_sin_migracion"):
         return query
     # Día CHILENO del alta (no el de la sesión UTC de Postgres): el 1° de mes a
     # las 00:30 de Chile es el mes anterior en UTC y no puede quedar fuera.
+    inicio = date(hoy.year, hoy.month, 1)
+    fin = (date(hoy.year + 1, 1, 1) if hoy.month == 12
+           else date(hoy.year, hoy.month + 1, 1))
     query = query.filter(
-        dia_chile(Usuario.created_at) >= date(hoy.year, hoy.month, 1))
+        dia_chile(Usuario.created_at) >= inicio,
+        dia_chile(Usuario.created_at) < fin,
+    )
     if alta == "mes_sin_migracion":
-        query = query.filter(or_(
-            Usuario.origen_adquisicion.is_(None),
-            Usuario.origen_adquisicion != "migracion",
-        ))
+        from app.services import alumnos_nuevos as alumnos_nuevos_svc
+        query = query.filter(
+            text(alumnos_nuevos_svc._sql_es_nuevo("usuarios")).bindparams(
+                desde=inicio, hasta=fin))
     return query
 
 

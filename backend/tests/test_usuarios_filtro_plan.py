@@ -15,8 +15,9 @@ Qué fija este archivo
      la misma base del padrón (rol alumno, sin bajas por defecto) y los mismos filtros
      (estado, excluir_prueba, alta). `sin_plan` sigue siendo `todos - con_plan`
      (incluye a los vencidos; los chips no suman). El query `tenant_id` se ignora.
-     `alta=mes_sin_migracion` excluye `origen_adquisicion='migracion'` (compatible
-     con `alta=mes`, que sigue incluyendo todos los orígenes).
+     `alta=mes_sin_migracion` aplica la definición de NUEVO del Dashboard: creado
+     en el mes, no migrado y con pago real o plan Prueba (compatible con
+     `alta=mes`, que sigue incluyendo todas las fichas creadas en el mes).
   C. El endpoint se declara ANTES de `/{usuario_id}` (si no, FastAPI lo confunde con
      un id y responde 422).
 
@@ -246,7 +247,11 @@ def test_a7_listar_alta_mes_sin_migracion_excluye_migracion_y_conserva_mes():
     assert "timezone('America/Santiago', usuarios.created_at)" in sql_sin
     assert "usuarios.origen_adquisicion IS NULL" in sql_sin, (
         "los orígenes NULL (cuentas anteriores al campo) sí cuentan")
-    assert "usuarios.origen_adquisicion != 'migracion'" in sql_sin
+    assert "usuarios.origen_adquisicion <> 'migracion'" in sql_sin
+    # Definición NUEVO compartida con el Dashboard/Reportes/KPIs.
+    assert "transacciones_financieras" in sql_sin
+    assert "pagos pg" in sql_sin
+    assert "LOWER(TRIM(pl.nombre)) = 'prueba'" in sql_sin
 
     _, filtros_raro, _ = _listar(alta="otro")
     assert "origen_adquisicion" not in _filtros_sql(filtros_raro)
@@ -399,7 +404,8 @@ def test_b5b_alta_mes_sin_migracion_excluye_traspasos_en_el_conteo():
     sql = _filtros_sql(db.queries[0].filtros)
     assert "timezone('America/Santiago', usuarios.created_at)" in sql
     assert "usuarios.origen_adquisicion IS NULL" in sql
-    assert "usuarios.origen_adquisicion != 'migracion'" in sql
+    assert "usuarios.origen_adquisicion <> 'migracion'" in sql
+    assert "transacciones_financieras" in sql
 
 
 def test_b6_padron_vacio_y_sin_plan_no_negativo():

@@ -508,16 +508,12 @@ def get_alumnos_convertidos(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Altas de plan COMERCIAL de un mes, con el detalle que respalda el KPI.
+    """Conversiones prueba→plan COMERCIAL con PAGO REAL del mes, fila a fila.
 
-    La tarjeta "Convertidos" del Dashboard sale de `monthly_kpis` y sólo muestra un
-    número. Este endpoint permite abrir una vista dedicada con las MISMAS filas que
-    cuentan ese número: suscripciones con `fecha_inicio` dentro del mes y un plan de
-    precio > 0 (la definición de compra del BI, que deja fuera la prueba y los
-    regalos). No filtra por `estado`: una compra del período sigue siendo una compra
-    aunque el plan ya haya vencido.
-
-    El mes se interpreta en hora de Chile, igual que el resto de los cortes del panel.
+    Misma definición que la tarjeta de conversión del Dashboard y el embudo:
+    alumnos de la cohorte de Prueba del período (no `es_prueba`, no migrados)
+    con una transacción real de membresía en el período (`listar_convertidos_prueba`).
+    Excluye cargas sin cobro y migraciones. El mes se interpreta en Chile.
     """
     if mes < 1 or mes > 12:
         raise HTTPException(
@@ -533,43 +529,9 @@ def get_alumnos_convertidos(
 
     desde = date(anio, mes, 1)
     hasta = date(anio, mes, calendar.monthrange(anio, mes)[1])
-    inicio = datetime.combine(desde, time.min, tzinfo=SANTIAGO)
-    fin = datetime.combine(hasta + timedelta(days=1), time.min, tzinfo=SANTIAGO)
-
-    tenant_id = current_user["tenant_id"]
-    filas = (
-        db.query(Suscripcion, Usuario, Plan)
-        .join(Usuario, Usuario.id == Suscripcion.usuario_id)
-        .join(Plan, Plan.id == Suscripcion.plan_id)
-        .filter(
-            Suscripcion.tenant_id == tenant_id,
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Plan.tenant_id == tenant_id,
-            Plan.precio_clp.isnot(None),
-            Plan.precio_clp > 0,
-            Suscripcion.fecha_inicio >= inicio,
-            Suscripcion.fecha_inicio < fin,
-        )
-        .order_by(Suscripcion.fecha_inicio.desc(), Suscripcion.id.desc())
-        .all()
-    )
-
-    alumnos = [{
-        "id": usuario.id,
-        "suscripcion_id": suscripcion.id,
-        "nombre": usuario.nombre,
-        "correo": usuario.correo,
-        "plan_nombre": plan.nombre,
-        "precio_clp": int(plan.precio_clp or 0),
-        "fecha_inicio": (suscripcion.fecha_inicio.isoformat()
-                         if suscripcion.fecha_inicio else None),
-        "fecha_expiracion": (suscripcion.fecha_expiracion.isoformat()
-                             if suscripcion.fecha_expiracion else None),
-        "estado": (suscripcion.estado.value
-                   if hasattr(suscripcion.estado, "value") else suscripcion.estado),
-    } for suscripcion, usuario, plan in filas]
-
+    from app.api.v1 import kpis_populate
+    alumnos = kpis_populate.listar_convertidos_prueba(
+        db, current_user["tenant_id"], desde, hasta)
     return {
         "anio": anio,
         "mes": mes,

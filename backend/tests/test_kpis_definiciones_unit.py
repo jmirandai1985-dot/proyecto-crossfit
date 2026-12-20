@@ -78,14 +78,16 @@ def test_los_archivos_del_alcance_no_deciden_mes_dia_en_utc():
 
 
 def test_el_embudo_y_la_cohorte_usan_la_membresia_comercial():
+    # La definición única de compra real vive en `listar_convertidos_prueba`;
+    # el embudo y la cohorte la consumen (ya no duplican la consulta).
+    cuerpo = _cuerpo(kpis_populate, "listar_convertidos_prueba")
+    assert 'sql_membresia_comercial("u", "pl")' in cuerpo, (
+        "la conversión tiene que usar la definición única de membresía pagada")
+    assert "sql_membresia_vendida" in cuerpo
+    assert "Plan.precio_clp > 0" not in cuerpo or "pl.precio_clp > 0" in cuerpo
     for nombre in ("calcular_embudo_conversion", "listar_cohorte_prueba"):
-        cuerpo = _cuerpo(kpis_populate, nombre)
-        assert 'sql_membresia_comercial("usuarios", "planes")' in cuerpo, (
-            f"{nombre}: la compra de plan tiene que usar la definición única de "
-            f"membresía pagada (`metricas_service.sql_membresia_comercial`)")
-        assert "Plan.precio_clp > 0" not in cuerpo, (
-            f"{nombre}: `Plan.precio_clp > 0` a secas deja entrar el plan de prueba "
-            f"con precio simbólico (la definición 4 excluye esos planes por nombre)")
+        assert "listar_convertidos_prueba(" in _cuerpo(kpis_populate, nombre), (
+            f"{nombre}: debe usar la definición compartida de conversión real")
 
 
 def test_el_kpi_diario_cuenta_solo_alumnos_reales():

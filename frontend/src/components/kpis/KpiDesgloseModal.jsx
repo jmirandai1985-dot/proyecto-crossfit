@@ -75,6 +75,9 @@ export const KpiDesgloseModal = ({
     titulo, subtitulo, nota, endpoint, params = {}, columnas = [],
     totalEtiqueta = 'Total que cuadra',
     textoVacio: textoVacioOverride, onCerrar,
+    // En el Dashboard móvil el contenido se monta dentro de una hoja inferior
+    // (TarjetaMovilConPanel); ahí no se usa el overlay centrado de DetalleModal.
+    enHojaInferior = false,
 }) => {
     const [pagina, setPagina] = useState(1);
     const [cargando, setCargando] = useState(true);
@@ -185,6 +188,19 @@ export const KpiDesgloseModal = ({
             )}
         </div>
     );
+
+    if (enHojaInferior) {
+        return (
+            <div className="space-y-3" data-testid="desglose-hoja-inferior">
+                {contenido}
+                {nota && (
+                    <p className="rounded-lg border-l-4 border-sky-500 bg-zinc-800/40 p-3 text-xs leading-relaxed text-zinc-300">
+                        {nota}
+                    </p>
+                )}
+            </div>
+        );
+    }
 
     return (
         <DetalleModal titulo={titulo} subtitulo={subtitulo} explicacion={nota} onCerrar={onCerrar}>

@@ -21,14 +21,34 @@ from shared.estados import sql_fecha_en_chile
 
 ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
 
+ORIGEN_MIGRACION = "migracion"
 _PLAN_PRUEBA = "prueba"
 
 
+def _sql_es_migrado(alias_u: str = "u") -> str:
+    """Predicado SQL: la ficha es un traspaso del sistema viejo (BoxMagic)."""
+    return f"{alias_u}.origen_adquisicion = '{ORIGEN_MIGRACION}'"
+
+
+def _sql_no_migrado(alias_u: str = "u") -> str:
+    """Predicado SQL: ficha que NO viene de migración (NULL = alta histórica)."""
+    return (
+        f"({alias_u}.origen_adquisicion IS NULL"
+        f" OR {alias_u}.origen_adquisicion <> '{ORIGEN_MIGRACION}')"
+    )
+
+
 def _sql_es_nuevo(alias_u: str = "u") -> str:
-    """Predicado SQL: alumno creado que cumple la definición de NUEVO."""
+    """Predicado SQL: alumno NUEVO (no migrado) de la definición de negocio.
+
+    NUEVO = ficha creada en el período, con `origen_adquisicion != 'migracion'`
+    (NULL cuenta como no migrado), que pagó membresía/matrícula en el período o
+    se inscribió en el plan Prueba.
+    """
     u = alias_u
     return (
-        f"("
+        f"({_sql_no_migrado(u)}"
+        f" AND ("
         f" EXISTS ("
         f"   SELECT 1 FROM transacciones_financieras tx"
         f"   LEFT JOIN suscripciones sx"
@@ -59,7 +79,7 @@ def _sql_es_nuevo(alias_u: str = "u") -> str:
         f"   WHERE sp.tenant_id = {u}.tenant_id AND sp.usuario_id = {u}.id"
         f"     AND LOWER(TRIM(pl.nombre)) = '{_PLAN_PRUEBA}'"
         f" )"
-        f")"
+        f"))"
     )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
 
 
@@ -77,28 +97,40 @@ def _base_creados(alias_u: str = "u") -> str:
 
 def resumen_alumnos_nuevos(db: Session, tenant_id: int,
                            desde: date, hasta: date) -> dict:
-    """`{nuevos, migrados, total}` de las fichas creadas en `[desde, hasta)`."""
+    """`{nuevos, migrados, total, total_creados}` de fichas creadas en el rango.
+
+    * `nuevos`: creados en el rango, NO migrados, que pagaron membresía/matrícula
+      en el rango o entraron al plan Prueba.
+    * `migrados`: creados en el rango con `origen_adquisicion='migracion'`
+      (paguen o no; un migrado que paga sigue siendo migrado, nunca nuevo).
+    * `total_creados`: todas las fichas de alumno real creadas en el rango
+      (incluye los no migrados que no pagaron ni entraron a Prueba).
+    `total` se conserva como alias histórico de `total_creados`.
+    """
     fila = db.execute(text(f"""
-        SELECT COUNT(*) AS total,
+        SELECT COUNT(*) AS total_creados,
+               COUNT(*) FILTER (WHERE {_sql_es_migrado("u")}) AS migrados,
                COUNT(*) FILTER (WHERE {_sql_es_nuevo("u")}) AS nuevos
         FROM usuarios u
         WHERE {_base_creados("u")}
     """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).first()  # nosec B608
     total = int(fila[0] or 0) if fila else 0
-    nuevos = int(fila[1] or 0) if fila else 0
-    return {"nuevos": nuevos, "migrados": max(0, total - nuevos), "total": total}
+    migrados = int(fila[1] or 0) if fila else 0
+    nuevos = int(fila[2] or 0) if fila else 0
+    return {"nuevos": nuevos, "migrados": migrados, "total": total,
+            "total_creados": total}
 
 
 def contar_alumnos_nuevos(db: Session, tenant_id: int,
                           desde: date, hasta: date,
                           excluir_migracion: bool = False) -> int:
-    """Cantidad de alumnos NUEVOS de la decisión 4 en `[desde, hasta)`."""
+    """Cantidad de alumnos NUEVOS (no migrados) de la definición de negocio."""
     return resumen_alumnos_nuevos(db, tenant_id, desde, hasta)["nuevos"]
 
 
 def contar_alumnos_migrados(db: Session, tenant_id: int,
                             desde: date, hasta: date) -> int:
-    """Cantidad de MIGRADOS: resto de los creados en el período."""
+    """Cantidad de MIGRADOS: creados en el rango con origen migración."""
     return resumen_alumnos_nuevos(db, tenant_id, desde, hasta)["migrados"]
 
 
