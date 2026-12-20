@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import api from '../services/api';
-import SelectorPlanes from './planes/SelectorPlanes';
 // Vigente/Finalizado de la pestaña Planes y copy del aviso/recuadro del Resumen
 // (reglas puras, testeadas en `test:ficha-alumno`).
 import {
@@ -21,7 +20,7 @@ import {
 } from '../utils/descuentoConvenio';
 import {
     OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
-    calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
+    agruparPlanesSelect, calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
     clasesPorMesDelPlan, esSeleccionEspecial,
     etiquetaPeriodoPlan, nombrePlanEspecialMigracion,
     normalizarClasesEspeciales, periodoMesesDelPlan, planesBaseParaExtendidos,
@@ -112,6 +111,10 @@ const CargarPlanForm = ({
         () => (planes || []).filter((p) => periodoMesesDelPlan(p) === null),
         [planes],
     );
+    const gruposPlan = useMemo(
+        () => agruparPlanesSelect(planesSinExtendidos),
+        [planesSinExtendidos],
+    );
     const planElegido = planesActivos.find((p) => String(p.id) === String(planId)) || null;
     const esIlimitado = Boolean(planElegido && (planElegido.es_ilimitado || planElegido.creditos == null));
     const maxClases = planElegido && !esIlimitado ? Number(planElegido.creditos) : null;
@@ -184,15 +187,24 @@ const CargarPlanForm = ({
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
-                <div data-testid="cargar-plan-select">
-                    <SelectorPlanes
-                        planes={planesSinExtendidos}
-                        contexto="admin"
-                        seleccionado={planId}
-                        onSeleccionar={(opcion) => setPlanId(String(opcion.planId))}
-                        deshabilitado={confirmando}
-                    />
-                </div>
+                <select
+                    value={planId}
+                    disabled={confirmando}
+                    onChange={(e) => setPlanId(e.target.value)}
+                    data-testid="cargar-plan-select"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="">-- Elige un plan --</option>
+                    {gruposPlan.map((grupo) => (
+                        <optgroup key={grupo.id} label={grupo.etiqueta}>
+                            {grupo.opciones.map((opcion) => (
+                                <option key={opcion.planId} value={opcion.planId}>
+                                    {opcion.texto}
+                                </option>
+                            ))}
+                        </optgroup>
+                    ))}
+                </select>
                 <p
                     className="mt-2 text-[11px] text-zinc-500"
                     data-testid="cargar-plan-nota-extendidos"
@@ -629,6 +641,10 @@ const CargarPlanConCobroForm = ({
         () => planesParaCargaConCobro(planes),
         [planes],
     );
+    const gruposPlan = useMemo(
+        () => agruparPlanesSelect(planesCobrables, { conPrecio: true }),
+        [planesCobrables],
+    );
     const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
     const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
     const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
@@ -652,10 +668,11 @@ const CargarPlanConCobroForm = ({
         setter(e.target.value);
     };
 
-    const elegirPlan = (opcion) => {
+    const elegirPlan = (valor) => {
         setIdempotencia(null);
-        setPlanId(String(opcion.planId));
-        setValorCobrado(String(opcion.precioLista));
+        setPlanId(String(valor));
+        const plan = planesCobrables.find((p) => String(p.id) === String(valor));
+        setValorCobrado(plan ? String(Number(plan.precio_clp) || 0) : '');
     };
 
     const descuentoVisible = calc.ok && calc.descuentoClp > 0;
@@ -727,15 +744,24 @@ const CargarPlanConCobroForm = ({
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
-                <div data-testid="cargar-cobro-plan">
-                    <SelectorPlanes
-                        planes={planesCobrables}
-                        contexto="admin"
-                        seleccionado={planId}
-                        onSeleccionar={elegirPlan}
-                        deshabilitado={confirmando}
-                    />
-                </div>
+                <select
+                    value={planId}
+                    disabled={confirmando}
+                    onChange={(e) => elegirPlan(e.target.value)}
+                    data-testid="cargar-cobro-plan"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                    <option value="">-- Elige un plan --</option>
+                    {gruposPlan.map((grupo) => (
+                        <optgroup key={grupo.id} label={grupo.etiqueta}>
+                            {grupo.opciones.map((opcion) => (
+                                <option key={opcion.planId} value={opcion.planId}>
+                                    {opcion.texto}
+                                </option>
+                            ))}
+                        </optgroup>
+                    ))}
+                </select>
                 {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
                 {planElegido && (
                     <div

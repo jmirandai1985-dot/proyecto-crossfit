@@ -11,6 +11,7 @@
 // `scripts/test-planes-larga-duracion.mjs`.
 import { esPlanDePrueba } from './descuentoConvenio.js';
 import { planEsIlimitado } from './alumnos.js';
+import { formatCLP } from './formato.js';
 
 export const DIAS_CICLO = 30;
 
@@ -513,6 +514,59 @@ export const agruparPlanesSelector = (planes = [], { precios = null } = {}) => {
     resultado.masculino.estudiantes = _ordenTarjetas(resultado.masculino.estudiantes);
     resultado.otros = _ordenTarjetas(resultado.otros);
     return resultado;
+};
+
+/**
+ * Secciones para el `<select>` de planes de la ficha del admin.
+ *
+ * Reutiliza `agruparPlanesSelector` para clasificar y ordenar igual que las
+ * tarjetas (regulares / estudiantes / otros, por clases y con ilimitados al
+ * final) y aplana los periodos de cada tarjeta como opciones del select. El
+ * texto de cada opción es `"<Nombre> — <N> clases"` o `"— ilimitado"`; con
+ * `conPrecio` agrega el precio de lista en formato chileno (`$44.000`).
+ */
+export const agruparPlanesSelect = (planes = [], { conPrecio = false } = {}) => {
+    const grupos = agruparPlanesSelector(planes);
+    const secciones = [
+        {
+            id: 'regulares',
+            etiqueta: 'Planes regulares',
+            tarjetas: _ordenTarjetas([
+                ...grupos.femenino.regulares,
+                ...grupos.masculino.regulares,
+            ]),
+        },
+        {
+            id: 'estudiantes',
+            etiqueta: 'Planes para estudiantes',
+            tarjetas: _ordenTarjetas([
+                ...grupos.femenino.estudiantes,
+                ...grupos.masculino.estudiantes,
+            ]),
+        },
+        {
+            id: 'otros',
+            etiqueta: 'Otros planes',
+            tarjetas: grupos.otros,
+        },
+    ];
+    const opcionesDe = (tarjetas) => tarjetas.flatMap((tarjeta) => tarjeta.periodos.map((opcion) => {
+        const clases = opcion.esIlimitado
+            ? 'ilimitado'
+            : `${opcion.totalClases} ${opcion.totalClases === 1 ? 'clase' : 'clases'}`;
+        const precio = conPrecio ? ` — ${formatCLP(opcion.precioLista)}` : '';
+        return {
+            planId: opcion.planId,
+            texto: `${opcion.plan.nombre} — ${clases}${precio}`,
+        };
+    }));
+    return secciones
+        .map((seccion) => ({
+            id: seccion.id,
+            etiqueta: seccion.etiqueta,
+            opciones: opcionesDe(seccion.tarjetas),
+        }))
+        .filter((seccion) => seccion.opciones.length > 0);
 };
 
 /**

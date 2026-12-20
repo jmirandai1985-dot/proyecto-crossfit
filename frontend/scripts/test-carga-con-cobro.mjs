@@ -94,7 +94,8 @@ coincide(fichaSrc, /if \(tuvoPlanReal\) \{[\s\S]{0,120}CargarPlanConCobroForm/,
 coincide(fichaSrc, /tuvoSuscripcionReal\(props\.suscripciones/,
     'las opciones sin cobro se ocultan si ya tuvo plan real');
 coincide(fichaSrc, /data-testid="form-cargar-plan-con-cobro"/, 'formulario Con cobro');
-coincide(fichaSrc, /data-testid="cargar-cobro-plan"/, 'selector de plan');
+coincide(fichaSrc, /<select[\s\S]{0,250}?data-testid="cargar-cobro-plan"/,
+    'selector de plan es un <select>');
 coincide(fichaSrc, /precioLista\.toLocaleString/, 'muestra el precio de lista');
 coincide(fichaSrc, /data-testid="cargar-cobro-valor"/, 'input valor cobrado');
 coincide(fichaSrc, /Descuento: \$\{calc\.descuentoClp\.toLocaleString\('es-CL'\)\} \(\{calc\.porcentajeMostrado\} %\)/,
@@ -144,10 +145,13 @@ eq(calcularInicioPlan({
 }), {
     futura: false, fechaFutura: null, vigenteHasta: '2026-12-20', fechaInicio: '2026-12-21',
 }, 'misma disciplina sí se encola al día siguiente');
-coincide(fichaSrc, /<SelectorPlanes/, 'selector Cargar plan y Con cobro usan el selector de tarjetas');
-coincide(fichaSrc, /contexto="admin"/, 'el selector de la ficha usa el contexto admin');
-coincide(fichaSrc, /planes=\{planesCobrables\}/,
-    'Con cobro lista tambien los extendidos ilimitados (mismo agrupador)');
+ok(!/<SelectorPlanes/.test(fichaSrc), 'la ficha ya no usa el selector de tarjetas');
+coincide(fichaSrc, /agruparPlanesSelect\(planesCobrables, \{ conPrecio: true \}\)/,
+    'Con cobro lista los planes cobrables (incluye extendidos) con precio en el <select>');
+coincide(fichaSrc, /planesParaCargaConCobro\(planes\)/,
+    'Con cobro mantiene la regla planesParaCargaConCobro');
+coincide(fichaSrc, /setValorCobrado\(plan \? String\(Number\(plan\.precio_clp\) \|\| 0\) : ''\)/,
+    'elegir plan autocompleta el valor cobrado con el precio de lista');
 const planesSrc = leer('../src/pages/admin/Planes.jsx');
 coincide(planesSrc, /seccion-otros-planes/, 'Planes.jsx tiene la sección Otros planes');
 coincide(planesSrc, /data-testid="plan-disciplina"/, 'Otros planes permite elegir disciplina');
