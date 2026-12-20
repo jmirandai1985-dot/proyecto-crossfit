@@ -136,6 +136,92 @@ def _marcar_fallido(db, envio_id: int, error: str):
     db.commit()
 
 
+def guardar_contenido(db, envio_id: int, asunto, cuerpo_html, tipo: str = None) -> bool:
+    """Guarda `asunto` y `cuerpo_html` en la fila YA reclamada de notificaciones_enviadas.
+
+    Es el complemento de los envíos con `registrar=False` (alertas del scheduler,
+    invitaciones manuales, aviso de retiro): la fila existe desde ANTES del envío
+    (`_reclamar_envio` / `reclamar_envio_manual`) y `email_service` no vuelve a
+    escribirla. El contenido sale de `email_service.ULTIMO_ASUNTO` / `ULTIMO_HTML`
+    (lo que `_enviar` acaba de armar, también en `EMAIL_MODO=noop`).
+
+    `tipo` (o, si no llega, `email_service.ULTIMO_TIPO` que fija `_enviar`) se pasa
+    por `email_service.contenido_para_guardar`: los tipos sensibles
+    (`TIPOS_SIN_CONTENIDO`) guardan SOLO el asunto y dejan `cuerpo_html` en NULL.
+
+    Best-effort: sin `envio_id` o sin contenido no hace nada; un fallo al guardar
+    no convierte un correo enviado en fallido (se devuelve False y sigue).
+    """
+    if not envio_id:
+        return False
+    try:
+        from sqlalchemy import text
+        from app.services import email_service
+        tipo_efectivo = tipo if tipo is not None else email_service.ULTIMO_TIPO
+        asunto_ok, html_ok = email_service.contenido_para_guardar(
+            tipo_efectivo, asunto, cuerpo_html)
+        if asunto_ok is None and html_ok is None:
+            return False
+        db.execute(text("""
+            UPDATE notificaciones_enviadas
+               SET asunto = :asunto, cuerpo_html = :html
+             WHERE id = :id
+        """), {"asunto": asunto_ok, "html": html_ok, "id": envio_id})
+        db.commit()
+        return True
+    except Exception as error:  # noqa: BLE001 - guardar contenido es best-effort
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning(f"[notificaciones] no se guardo el contenido del envio {envio_id}: {error}")
+        return False
+
+
+def _guardar_contenido_ultimo(db, envio_id) -> bool:
+    """Guarda en la fila reclamada el asunto/html que `_enviar` acaba de armar.
+
+    Pasa `ULTIMO_TIPO` para que la regla de `TIPOS_SIN_CONTENIDO` se aplique también
+    acá aunque quien llame no conozca el tipo.
+    """
+    from app.services import email_service
+    return guardar_contenido(db, envio_id, email_service.ULTIMO_ASUNTO,
+                             email_service.ULTIMO_HTML,
+                             tipo=email_service.ULTIMO_TIPO)
+
+
+# Tipos de los correos MANUALES de invitación de prueba (los de `/admin/alumnos-prueba`
+# y el padrón de Alumnos). Propios del envío manual: no cuentan como alerta automática.
+TIPOS_INVITACION_PRUEBA = ("prueba_clase_manual", "prueba_plan_manual")
+
+
+def ultimos_envios_invitacion(db, alumno_ids, tipos=TIPOS_INVITACION_PRUEBA) -> dict:
+    """`{alumno_id: fecha_envio.isoformat()}` del último correo manual de invitación.
+
+    UNA sola consulta (MAX + GROUP BY) para toda la página: el padrón pinta el
+    botón "Enviado hoy HH:MM" / "Último envío: dd/mm" sin N+1. Sólo cuenta
+    `estado = 'enviado'`: una fila `fallido` (el correo NO salió) no marca la fila.
+    """
+    ids = [i for i in (alumno_ids or []) if i is not None]
+    if not ids:
+        return {}
+    from sqlalchemy import func
+    from app.models.notificacion_enviada import NotificacionEnviada
+    filas = (
+        db.query(NotificacionEnviada.alumno_id,
+                 func.max(NotificacionEnviada.fecha_envio))
+        .filter(
+            NotificacionEnviada.alumno_id.in_(ids),
+            NotificacionEnviada.tipo.in_(tuple(tipos)),
+            NotificacionEnviada.estado == "enviado",
+        )
+        .group_by(NotificacionEnviada.alumno_id)
+        .all()
+    )
+    return {alumno_id: fecha.isoformat()
+            for alumno_id, fecha in filas if fecha is not None}
+
+
 def reclamar_envio_manual(db, alumno_id: int, tipo: str, tenant_id: int = None):
     """Reclama el envío MANUAL de hoy, REABRIENDO la fila si el intento anterior falló.
 
@@ -217,6 +303,7 @@ def enviar_alertas_renovacion(db, tenant_id: int = 1, dias_aviso: int = 3) -> di
         # no inserte una SEGUNDA (antes eran 2 filas por envío, una con tenant NULL).
         ok = send_renovacion_plan(r.nombre, r.correo, fecha_es, LINK_RENOVAR,
                                   registrar=False)
+        _guardar_contenido_ultimo(db, envio_id)
         if ok:
             enviados.append(r.correo)
         else:
@@ -273,6 +360,7 @@ def enviar_alertas_inactividad(db, tenant_id: int = 1, umbral_dias: int = 7) -> 
             deduplicados += 1
             continue  # otra réplica ya lo reclamó hoy
         ok = send_alerta_inactividad(r.nombre, r.correo, registrar=False)
+        _guardar_contenido_ultimo(db, envio_id)
         if ok:
             enviados.append(r.correo)
         else:
@@ -327,6 +415,7 @@ def enviar_alertas_urgencia(db, tenant_id: int = 1) -> dict:
             deduplicados += 1
             continue  # otra réplica ya lo reclamó hoy
         ok = send_alerta_urgencia_renovacion(r.nombre, r.correo, registrar=False)
+        _guardar_contenido_ultimo(db, envio_id)
         if ok:
             enviados.append(r.correo)
         else:
@@ -412,6 +501,7 @@ def enviar_alertas_ultimo_credito(db, tenant_id: int = 1) -> dict:
             plan_en_cola=getattr(r, "plan_en_cola_nombre", None),
             creditos=disponibles if disponibles is not None else 1,
             registrar=False)
+        _guardar_contenido_ultimo(db, envio_id)
         if ok:
             enviados.append(r.correo)
         else:
@@ -460,6 +550,7 @@ def enviar_alertas_sin_creditos(db, tenant_id: int = 1) -> dict:
             deduplicados += 1
             continue  # otra réplica ya lo reclamó hoy
         ok = send_alerta_sin_creditos(r.nombre, r.correo, registrar=False)
+        _guardar_contenido_ultimo(db, envio_id)
         if ok:
             enviados.append(r.correo)
         else:

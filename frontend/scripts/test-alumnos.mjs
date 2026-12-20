@@ -17,8 +17,10 @@
 //      aprobación manual queda plegada y el camino es Admin → Pendientes
 import { readFileSync } from 'node:fs';
 import {
-    actualizarPlanEnUrl, badgeEstado, cambioFiltroPlan, conteoPlanDe, estadoSolicitudPlan,
-    etiquetaFiltroPlan, etiquetasPlanAlumnos, fechaBajaProgramada, fechaVenceTexto,
+    actualizarPlanEnUrl, badgeEstado, badgeEstadoTabla, cambioFiltroPlan,
+    columnaInvitacionVisible, conteoPlanDe, estadoBotonInvitacion, estadoSolicitudPlan,
+    etiquetaFiltroPlan, etiquetaInvitacionPrueba, etiquetasPlanAlumnos,
+    fechaBajaProgramada, fechaVenceTexto,
     nombrePlan, normalizarAlta, normalizarFiltroPlan, paginaFueraDeRango, paginaValida,
     paramsAlumnos, paramsConteoPlan, planEsIlimitado, rangoMostrado,
     solicitudConComprobante, suscripcionDeAlumno, suscripcionEsIlimitada,
@@ -275,7 +277,11 @@ for (const columna of ['Nombre', 'Correo', 'Teléfono', 'Estado', 'Registro', 'P
     ok(new RegExp(`<th className=\\{TH\\}>${columna}</th>`).test(tablaSrc),
         `la tabla tiene la columna "${columna}"`);
 }
-ok((tablaSrc.match(/<th className=\{TH\}>/g) || []).length === 8, 'la tabla tiene exactamente 8 columnas');
+ok((tablaSrc.match(/<th className=\{TH\}>/g) || []).length === 9,
+    'la tabla tiene 8 columnas fijas + la columna condicional "Correo" (plan=en_prueba)');
+ok(tablaSrc.includes('{columnaInvitacionVisible(planFiltro) && (')
+    && tablaSrc.includes('<th className={TH}>Correo</th>'),
+    'la columna final "Correo" sólo se pinta con el filtro plan=en_prueba');
 ok(paginaAlumnos.includes('title={alumno.correo}') && paginaAlumnos.includes('truncate'),
     'el correo se trunca con "..." y lleva `title` con el correo completo');
 ok(paginaAlumnos.includes('fechaVenceTexto(sus?.fecha_expiracion)'),
@@ -472,6 +478,87 @@ ok(/\.ub-planfiltro\s*\{[^}]*border:\s*2px solid #9a9aa6/.test(cssPlanSrc),
     'chip inactivo con borde gris igual que la tabla');
 ok(!filtrosSrc.includes('window.confirm') && !/[\u{1F300}-\u{1FAFF}]/u.test(filtrosSrc),
     'sin emojis en los chips');
+
+console.log('\n== 16. Columna "Correo" de invitación (plan=en_prueba) y estado plan vencido ==');
+const AMBAR = 'bg-amber-100 text-amber-800';
+eq(columnaInvitacionVisible('en_prueba'), true, 'la columna Correo se muestra con plan=en_prueba');
+for (const otro of ['', null, undefined, 'con', 'vencido', 'sin', 'beneficio', 'en_cola']) {
+    eq(columnaInvitacionVisible(otro), false, `sin plan=en_prueba no hay columna (${JSON.stringify(otro)})`);
+}
+eq(etiquetaInvitacionPrueba('prueba_clase_manual'), 'Recordatorio de clase de prueba',
+    'etiqueta del recordatorio de clase de prueba');
+eq(etiquetaInvitacionPrueba('prueba_plan_manual'), 'Invitación a contratar plan',
+    'etiqueta de la invitación a contratar plan');
+eq(etiquetaInvitacionPrueba('otro'), 'Invitación de prueba', 'tipo desconocido no rompe');
+
+// Estado del botón: el día se calcula en America/Santiago (día chileno).
+const ahoraMediodia = new Date('2026-12-18T15:00:00Z');   // 12:00 CLT del 18/12
+eq(estadoBotonInvitacion(null), { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: '' },
+    'sin envío previo: botón habilitado "Enviar"');
+eq(estadoBotonInvitacion('no-es-fecha'), { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: '' },
+    'fecha ilegible: botón habilitado (no se bloquea para siempre)');
+eq(estadoBotonInvitacion('2026-12-18T13:05:00Z', { ahora: ahoraMediodia }),
+    { enviadoHoy: true, deshabilitado: true, texto: 'Enviado hoy 10:05', nota: '' },
+    'enviado HOY (Chile): botón deshabilitado con "Enviado hoy HH:MM"');
+eq(estadoBotonInvitacion('2026-12-17T15:00:00Z', { ahora: ahoraMediodia }),
+    { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: 'Último envío: 17/12' },
+    'enviado otro día: botón reactivado con la nota "Último envío: dd/mm"');
+// Borde de medianoche: 01:00 UTC del 18 = 22:00 CLT del 17; "ahora" 02:00 UTC del 18 = 23:00 CLT del 17.
+eq(estadoBotonInvitacion('2026-12-18T01:00:00Z', { ahora: new Date('2026-12-18T02:00:00Z') }),
+    { enviadoHoy: true, deshabilitado: true, texto: 'Enviado hoy 22:00', nota: '' },
+    'un envío de las 22:00 CLT cuenta como HOY aunque en UTC ya sea mañana');
+eq(estadoBotonInvitacion('2026-12-18T01:00:00Z', { ahora: new Date('2026-12-18T04:00:00Z') }),
+    { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: 'Último envío: 17/12' },
+    'al día siguiente (Chile) el botón se reactiva con la fecha del envío');
+
+// Estado "plan vencido" en la TABLA (badgeEstadoTabla) sin tocar la vista móvil (badgeEstado).
+eq(badgeEstadoTabla({ estado: 'activo' }), { texto: 'activo', clase: 'bg-green-100 text-green-800' },
+    'activo sin plan vencido: verde de siempre');
+eq(badgeEstadoTabla({ estado: 'activo', plan_vencido: true }),
+    { texto: 'plan vencido', clase: AMBAR },
+    'activo con plan vencido: muestra "plan vencido" en ámbar (aviso)');
+eq(badgeEstadoTabla({ estado: 'baja', plan_vencido: true }),
+    { texto: 'dado de baja', clase: 'bg-zinc-700 text-zinc-300' },
+    'una baja sigue mostrando "dado de baja" aunque tuviera plan vencido');
+eq(badgeEstadoTabla({ estado: 'pendiente_activacion', plan_vencido: true }),
+    { texto: 'pendiente', clase: AMBAR },
+    'pendiente_activacion conserva su badge');
+eq(badgeEstadoTabla({ estado: 'activo', plan_vencido: true, baja_programada_en: '2026-12-31T23:59:59-03:00' }),
+    { texto: 'baja programada', clase: AMBAR },
+    'con baja programada se conserva la prioridad de "baja programada"');
+eq(badgeEstado({ estado: 'activo', plan_vencido: true }),
+    { texto: 'activo', clase: 'bg-green-100 text-green-800' },
+    'badgeEstado (vista móvil) NO cambia: sigue mostrando el estado de la cuenta');
+
+// Contrato de pantalla: columna, modal, iframe sandbox y mensajes de error.
+ok(paginaAlumnos.includes("import ModalInvitacionPrueba from '../../components/ModalInvitacionPrueba'"),
+    'Alumnos importa el modal de invitación');
+ok(paginaAlumnos.includes('badgeEstadoTabla(alumno)'),
+    'la columna Estado de la tabla usa badgeEstadoTabla');
+ok(paginaAlumnos.includes('estadoBotonInvitacion(alumno.ultimo_envio_invitacion)'),
+    'el botón de la fila usa ultimo_envio_invitacion');
+ok(paginaAlumnos.includes('colSpan={columnaInvitacionVisible(planFiltro) ? 9 : 8}'),
+    'la fila vacía ajusta el colSpan a la columna condicional');
+ok(paginaAlumnos.includes('<ModalInvitacionPrueba')
+    && paginaAlumnos.includes("onEnviado={() => qc.invalidateQueries({ queryKey: ['usuarios'] })}"),
+    'al enviar se refresca el padrón (botón "Enviado hoy HH:MM")');
+const modalSrc = readFileSync(
+    new URL('../src/components/ModalInvitacionPrueba.jsx', import.meta.url), 'utf8');
+ok(modalSrc.includes('/invitacion/vista-previa`'),
+    'el modal pide la vista previa al endpoint solo-admin');
+ok(modalSrc.includes('sandbox=""') && modalSrc.includes('srcDoc={preview.html'),
+    'el HTML del correo se muestra en iframe sandbox con srcdoc');
+ok(!modalSrc.includes('dangerouslySetInnerHTML') && !paginaAlumnos.includes('dangerouslySetInnerHTML'),
+    'nunca se usa dangerouslySetInnerHTML');
+ok(modalSrc.includes('etiquetaInvitacionPrueba(preview.tipo)'),
+    'la ventana indica cuál de los dos correos es');
+ok(modalSrc.includes('data?.exito') && modalSrc.includes('detalle_error')
+    && modalSrc.includes('setErrorEnvio'),
+    'si el envío falla se muestra el error y no se marca como enviado');
+ok(modalSrc.includes('Enviado hoy') || modalSrc.includes('estadoBoton.texto'),
+    'el botón del modal refleja el estado (Enviar / Enviado hoy HH:MM)');
+ok(!/[\u{1F300}-\u{1FAFF}]/u.test(modalSrc),
+    'sin emojis en el modal de invitación');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 

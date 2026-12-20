@@ -56,3 +56,10 @@ class NotificacionEnviada(Base):
     # manden el mismo aviso el mismo día). Lo llena `_reclamar_envio`; en las filas
     # anteriores a la migración 047 queda NULL.
     dia_chile = Column(Date, nullable=True)
+    # ── Contenido del correo (migración 104, 2026-12-18) ──────────────────────
+    # Asunto y cuerpo HTML TAL COMO SE ENVIARON, para verlo en /admin/notificaciones.
+    # Nullable: las filas anteriores a la migración 104 quedan en NULL y la pantalla
+    # avisa "Contenido no disponible". `asunto` se guarda en una sola línea y
+    # recortado a 500 (ver `email_service.normalizar_contenido_guardado`).
+    asunto = Column(String(500), nullable=True)
+    cuerpo_html = Column(Text, nullable=True)

@@ -11,7 +11,7 @@
  * Todo es puro (sin React ni fetch), así que se valida sin navegador:
  * `node scripts/test-alumnos.mjs` (`npm run test:alumnos`).
  */
-import { hoyChileStr, toChileFechaStr } from './fecha.js';
+import { hoyChileStr, horaChileStr, toChileFechaStr } from './fecha.js';
 
 /**
  * ¿La suscripción sigue vigente HOY? Se compara por DÍA CHILENO (el día de
@@ -173,6 +173,23 @@ export const badgeEstado = (usuario) => {
 };
 
 /**
+ * Badge de la columna Estado de la TABLA de escritorio del padrón.
+ *
+ * Diferencia con `badgeEstado` (que usan la vista móvil y los avisos de filtro):
+ * si el alumno está `activo` pero tiene el PLAN VENCIDO (`plan_vencido`, la MISMA
+ * bandera del chip "Vencidos" / filtro `plan=vencido`), se muestra "plan vencido"
+ * con color de aviso en lugar de "activo". Las bajas siguen mostrando su badge y
+ * una baja programada conserva la prioridad que ya tenía.
+ */
+export const badgeEstadoTabla = (usuario) => {
+    const est = estadoDe(usuario);
+    if (est === 'activo' && usuario?.plan_vencido && !usuario?.baja_programada_en) {
+        return { texto: 'plan vencido', clase: 'bg-amber-100 text-amber-800' };
+    }
+    return badgeEstado(usuario);
+};
+
+/**
  * Fecha de la baja programada en `DD/MM/YYYY` (día de CHILE), o `''` si no hay.
  * La fila del padrón la muestra al lado del badge "baja programada".
  */
@@ -181,6 +198,53 @@ export const fechaBajaProgramada = (usuario) => {
     if (!iso) return '';
     const [anio, mes, dia] = toChileFechaStr(iso).split('-');
     return `${dia}/${mes}/${anio}`;
+};
+
+// ── Invitación manual de prueba (columna "Correo" con el filtro En prueba) ────
+// Dos correos posibles (los decide el backend con `estado_prueba`): recordatorio
+// de la clase de prueba (`prueba_clase_manual`) o invitación a contratar plan
+// (`prueba_plan_manual`). El padrón pide la vista previa al endpoint solo-admin
+// `.../invitacion/vista-previa` (mismo armado que el envío real).
+export const ETIQUETAS_INVITACION_PRUEBA = {
+    prueba_clase_manual: 'Recordatorio de clase de prueba',
+    prueba_plan_manual: 'Invitación a contratar plan',
+};
+
+export const etiquetaInvitacionPrueba = (tipo) =>
+    ETIQUETAS_INVITACION_PRUEBA[tipo] || 'Invitación de prueba';
+
+/** ¿La tabla de Alumnos muestra la columna final "Correo" (botón de invitación)? */
+export const columnaInvitacionVisible = (planFiltro) => planFiltro === 'en_prueba';
+
+/**
+ * Estado del botón de invitación de una fila a partir del último envío manual
+ * (`ultimo_envio_invitacion`, instante ISO o null). El día se compara en
+ * America/Santiago (día chileno), igual que la dedupe diaria del backend:
+ *   * enviado HOY (Chile)  -> { enviadoHoy: true, deshabilitado: true,
+ *                               texto: 'Enviado hoy HH:MM', nota: '' }
+ *   * enviado otro día     -> { enviadoHoy: false, deshabilitado: false,
+ *                               texto: 'Enviar', nota: 'Último envío: dd/mm' }
+ *   * sin envío / ilegible -> { enviadoHoy: false, deshabilitado: false,
+ *                               texto: 'Enviar', nota: '' }
+ */
+export const estadoBotonInvitacion = (ultimoEnvio, { ahora = new Date() } = {}) => {
+    const sinEnvio = { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: '' };
+    if (!ultimoEnvio) return sinEnvio;
+    const fecha = ultimoEnvio instanceof Date ? ultimoEnvio : new Date(ultimoEnvio);
+    if (isNaN(fecha.getTime())) return sinEnvio;
+    const diaEnvio = toChileFechaStr(fecha);
+    if (!diaEnvio) return sinEnvio;
+    if (diaEnvio === toChileFechaStr(ahora)) {
+        const hora = horaChileStr(fecha);
+        return {
+            enviadoHoy: true,
+            deshabilitado: true,
+            texto: hora ? `Enviado hoy ${hora}` : 'Enviado hoy',
+            nota: '',
+        };
+    }
+    const [, mes, dia] = diaEnvio.split('-');
+    return { ...sinEnvio, nota: `Último envío: ${dia}/${mes}` };
 };
 
 // ── Filtros rápidos (chips Todos / Con plan / Vencidos / Sin plan / En prueba + beneficios) ─

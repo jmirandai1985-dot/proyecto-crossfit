@@ -164,8 +164,8 @@ ok(pagina.includes('md:hidden'), 'las tarjetas sólo se montan <768px (md:hidden
 ok(pagina.includes('hidden md:block'), 'la tabla de escritorio sigue oculta en móvil (hidden md:block)');
 ok(pagina.includes('data-testid="padron-movil"'), 'el bloque móvil del padrón está identificado');
 ok(pagina.includes('<AlumnosMovil'), 'la pantalla monta el componente de tarjetas');
-ok((pagina.match(/<th className=\{TH\}>/g) || []).length === 8,
-    'la tabla de escritorio conserva sus 8 columnas');
+ok((pagina.match(/<th className=\{TH\}>/g) || []).length === 9,
+    'la tabla de escritorio conserva sus 8 columnas + la condicional "Correo" (plan=en_prueba)');
 ok(pagina.includes('overflow-x-auto'), 'la tabla de escritorio sigue con su contenedor de scroll');
 ok(pagina.includes('onVoucher={openVoucherModal}') && pagina.includes('onEliminar={handleDelete}'),
     'el móvil usa los MISMOS manejadores de la tabla (no hay segunda copia)');

@@ -51,7 +51,7 @@ from app.services.pedidos_estado import (  # noqa: F401  (re-export)
 # Recordatorio MANUAL de retiro (panel móvil): dedupe del envío humano (tipos
 # `*_manual`, reabriendo la fila del día si el intento falló) y la traza en auditoría.
 from app.services.alertas_email_service import (
-    _marcar_fallido, reclamar_envio_manual,
+    _marcar_fallido, guardar_contenido, reclamar_envio_manual,
 )
 from app.services.auditoria_service import registrar_auditoria
 from app.services import email_service
@@ -1135,6 +1135,10 @@ def enviar_aviso_retiro(
 
     exito = send_aviso_retiro(alumno.nombre, alumno.correo, nombre_producto,
                               pedido.cantidad, pedido.codigo_retiro, registrar=False)
+    # La fila ya la reclamó `reclamar_envio_manual` (registrar=False): se guarda el
+    # contenido que `_enviar` acaba de armar (migración 104), también en noop.
+    guardar_contenido(db, envio_id, email_service.ULTIMO_ASUNTO,
+                      email_service.ULTIMO_HTML, tipo=AVISO_RETIRO_TIPO)
 
     detalle_error = None
     if not exito:

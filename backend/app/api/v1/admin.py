@@ -35,7 +35,7 @@ from app.api.v1.referidos import _codigo_propio
 # Se importan las privadas a propósito: duplicar el INSERT ... ON CONFLICT sería la
 # forma de que las dos copias se desincronicen.
 from app.services.alertas_email_service import (
-    _marcar_fallido, reclamar_envio_manual,
+    _marcar_fallido, guardar_contenido, reclamar_envio_manual,
 )
 from app.services.auditoria_service import registrar_auditoria
 from app.services import aprobacion_planes
@@ -772,6 +772,23 @@ def preview_invitacion_prueba(
 
 
 
+@router.get("/alumnos-prueba/{alumno_id}/invitacion/vista-previa")
+def vista_previa_invitacion_prueba(
+    alumno_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Vista previa SOLO ADMIN del correo manual (la usa el padrón de escritorio).
+
+    Es el MISMO payload que `preview_invitacion_prueba` (mismo armado: las funciones
+    de render de `email_service` y el contacto del box), sin enviar ni registrar
+    nada. La única diferencia es el guard: acá sólo administrador; el `preview` del
+    panel móvil sigue admitiendo coach porque ese flujo ya existía así.
+    """
+    return preview_invitacion_prueba(alumno_id=alumno_id, db=db,
+                                     current_user=current_user)
+
+
 @router.post("/alumnos-prueba/{alumno_id}/invitacion")
 def enviar_invitacion_prueba(
     alumno_id: int,
@@ -811,6 +828,11 @@ def enviar_invitacion_prueba(
         exito = send_clase_prueba(alumno.nombre, alumno.correo, dias, registrar=False)
     else:
         exito = send_contratar_plan(alumno.nombre, alumno.correo, registrar=False)
+    # La fila ya la reclamó `reclamar_envio_manual` (el envío no registra otra): acá
+    # se guarda el asunto y el cuerpo HTML que `_enviar` acaba de armar, también en
+    # `EMAIL_MODO=noop` (migración 104), para verlo en /admin/notificaciones.
+    guardar_contenido(db, envio_id, email_service.ULTIMO_ASUNTO,
+                      email_service.ULTIMO_HTML, tipo=tipo)
 
     detalle_error = None
     if not exito:
@@ -957,10 +979,14 @@ def membresias_mes(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Ranking de planes PAGADOS más vendidos del mes (`pagos` aprobados).
+    """Membresías VENDIDAS del mes, por plan (fuente ÚNICA: `membresias_vendidas`).
 
-    Sólo planes con `precio_clp > 0`: el plan de prueba gratis no es una
-    membresía vendida y no aparece en el ranking.
+    Filas de `transacciones_financieras` con tipo `ingreso` y categoría
+    `membresia` que pasan `sql_transaccion_real` (sin cuentas `es_prueba`) del
+    mes calendario de Chile; el plan se resuelve por la referencia (suscripción
+    o solicitud). NO usa `pagos` ni suscripciones por `fecha_inicio`.
+    `cargas_sin_cobro` = suscripciones comerciales del período sin transacción de
+    membresía: línea aparte, nunca se suma a `total_altas`.
     """
     return dashboard_svc.ranking_planes_mes(
         db, current_user["tenant_id"], anio=anio, mes=mes)

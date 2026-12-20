@@ -8,6 +8,7 @@ import sys
 import time
 from email.message import EmailMessage
 from datetime import datetime, timezone
+from typing import Final
 # `_escape_html`: el WhatsApp del box lo escribe el admin a mano y termina en el HTML del
 # correo (`bloque_contacto`) y en el preview del panel — hay que escaparlo. Se importa con
 # alias porque en este módulo `html` es el nombre de las variables con el cuerpo del correo.
@@ -62,6 +63,93 @@ ULTIMO_ERROR_SMTP = None
 # cada `_enviar`, así el id que se lee es el del envío que acaba de terminar (misma
 # mecánica que `ULTIMO_ERROR_SMTP`, que ya se usa así en este módulo).
 ULTIMO_ENVIO_ID = None
+
+# Asunto y cuerpo HTML del último correo que pasó por `_enviar` (ya saneados y con
+# el contacto del box puesto). Los usan los flujos que reclaman su fila ANTES de
+# mandar (`registrar=False`: alertas del scheduler, invitaciones manuales, aviso de
+# retiro) para guardar el contenido en ESA fila con `guardar_contenido`. Se
+# resetean al principio de cada `_enviar`, igual que `ULTIMO_ENVIO_ID`.
+# `ULTIMO_HTML` ya viene filtrado por `contenido_para_guardar`: en los tipos
+# sensibles queda en None (ver `TIPOS_SIN_CONTENIDO`).
+ULTIMO_TIPO = None
+ULTIMO_ASUNTO = None
+ULTIMO_HTML = None
+# Largo máximo de `notificaciones_enviadas.asunto` (migración 104).
+MAX_ASUNTO_GUARDADO = 500
+
+# Tipos de correo cuyo contenido NO se guarda en `notificaciones_enviadas` (migración 104).
+# Motivo: el modal de Notificaciones deja a cualquier admin leer el HTML completo, así
+# que un correo con contraseña provisional, token de un solo uso o link de
+# activación/reset quedaría expuesto para siempre en la base y en los respaldos. Para
+# estos tipos se guarda SOLO el asunto; `cuerpo_html` queda en NULL.
+# Es la ÚNICA fuente de la lista: los demás módulos (endpoint de contenido, tests) la
+# importan desde acá; ningún archivo repite los valores.
+TIPOS_SIN_CONTENIDO: Final[frozenset] = frozenset({
+    # Valores de `tipo` que el código usa hoy.
+    "reset_password",             # link de un solo uso /reset-password?token=...
+    "bienvenida",                 # bienvenida con onboarding/token
+    "activacion",                 # contraseña provisional del alumno en texto
+    "bienvenida_activacion",      # credenciales de activación del alumno
+    "credenciales_coach",         # contraseña provisional del coach en texto
+    "solicitud_prueba_clase",     # contraseña temporal del lead en texto
+    "migracion_activacion",       # link de un solo uso /migracion/activar?token=...
+    "invitacion_referido",        # código de referido + link con token de rastreo
+    "invitacion_externa_manual",  # invitación externa a la landing de registro
+    # Nombres que la regla nombra pero que hoy no existen como `tipo` en el código:
+    # se dejan como alias para que un flujo futuro no guarde contenido por un typo.
+    "migracion_boxmagic",
+    "invitacion_externa",
+    "invitacion_alumno",
+})
+
+
+def normalizar_contenido_guardado(asunto, cuerpo_html):
+    """Normaliza `(asunto, cuerpo_html)` antes de guardarlos en notificaciones_enviadas.
+
+    * `asunto`: una sola línea (colapsa saltos/espacios), sin extremos, recortado a
+      `MAX_ASUNTO_GUARDADO`; vacío/None → None.
+    * `cuerpo_html`: se guarda TAL CUAL si es un texto con contenido; cualquier otro
+      valor (None, "", espacios) → None.
+
+    Nunca lanza: un contenido raro no puede romper el registro de un envío.
+    """
+    try:
+        if asunto is None:
+            asunto_limpio = None
+        else:
+            asunto_limpio = re.sub(r"\s+", " ", str(asunto)).strip()
+            if asunto_limpio:
+                asunto_limpio = asunto_limpio[:MAX_ASUNTO_GUARDADO]
+            asunto_limpio = asunto_limpio or None
+    except Exception:  # noqa: BLE001 - el contenido nunca rompe el registro
+        asunto_limpio = None
+    html_limpio = (cuerpo_html if isinstance(cuerpo_html, str)
+                   and cuerpo_html.strip() else None)
+    return asunto_limpio, html_limpio
+
+
+def es_tipo_sin_contenido(tipo) -> bool:
+    """True si `tipo` está en `TIPOS_SIN_CONTENIDO` (se guarda solo el asunto)."""
+    try:
+        return str(tipo or "").strip().lower() in TIPOS_SIN_CONTENIDO
+    except Exception:  # noqa: BLE001 - un tipo raro nunca rompe el registro
+        return False
+
+
+def contenido_para_guardar(tipo, asunto, cuerpo_html):
+    """ÚNICO punto que decide qué contenido se persiste en `notificaciones_enviadas`.
+
+    Regla de seguridad (migración 104): si `tipo` está en `TIPOS_SIN_CONTENIDO`, se
+    guarda SOLO el asunto normalizado y `cuerpo_html` queda en NULL; para el resto se
+    guardan asunto y cuerpo normalizados. Lo usan `_enviar`, `_registrar_envio` y
+    `alertas_email_service.guardar_contenido` (flujos `registrar=False`), así un flujo
+    nuevo no puede olvidar la regla.
+    """
+    asunto_limpio, html_limpio = normalizar_contenido_guardado(asunto, cuerpo_html)
+    if es_tipo_sin_contenido(tipo):
+        return asunto_limpio, None
+    return asunto_limpio, html_limpio
+
 
 # Este placeholder va en el pie del template y `_enviar` lo reemplaza por el contacto
 # REAL del box del alumno: el template es el mismo para todos los tenants, así que no
@@ -395,11 +483,18 @@ def _template(titulo: str, saludo: str, cuerpo: str, boton_texto: str, boton_url
 
 def _registrar_envio(alumno_id, tipo, estado, detalle_error=None, mes_referencia=None,
                      destinatario_correo=None, destinatario_nombre=None,
-                     destinatario_rol=None, tenant_id=None):
+                     destinatario_rol=None, tenant_id=None,
+                     asunto=None, cuerpo_html=None):
     """Inserta registro en notificaciones_enviadas.
 
     `alumno_id` puede ser None (correos al admin/lead): en ese caso el tenant y el
     destinatario salen de los parámetros `tenant_id` / `destinatario_*`.
+
+    `asunto` y `cuerpo_html` (migración 104): el correo completo TAL COMO SE ENVIÓ
+    (o se habría enviado en `EMAIL_MODO=noop`), normalizados con
+    `contenido_para_guardar`: si `tipo` es sensible (`TIPOS_SIN_CONTENIDO`) se guarda
+    solo el asunto y `cuerpo_html` queda en NULL. Se guardan también en `fallido` y
+    `simulado`.
 
     Devuelve el id de la fila creada (o `None` si no se pudo registrar) y lo deja en
     `ULTIMO_ENVIO_ID`: hay un solo consumidor del id (el correo que acompaña a un
@@ -410,6 +505,8 @@ def _registrar_envio(alumno_id, tipo, estado, detalle_error=None, mes_referencia
         from app.db.database import SessionLocal
         from app.models.notificacion_enviada import NotificacionEnviada
         from app.models.usuario import Usuario
+        asunto_guardado, html_guardado = contenido_para_guardar(
+            tipo, asunto, cuerpo_html)
         db = SessionLocal()
         if alumno_id:
             alumno = db.query(Usuario).filter(Usuario.id == alumno_id).first()
@@ -425,7 +522,8 @@ def _registrar_envio(alumno_id, tipo, estado, detalle_error=None, mes_referencia
             tenant_id=tenant_id, mes_referencia=mes_referencia,
             destinatario_correo=destinatario_correo,
             destinatario_nombre=destinatario_nombre,
-            destinatario_rol=destinatario_rol)
+            destinatario_rol=destinatario_rol,
+            asunto=asunto_guardado, cuerpo_html=html_guardado)
         db.add(reg)
         db.commit()
         ULTIMO_ENVIO_ID = reg.id
@@ -603,8 +701,11 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
     conectarse a Gmail, así que el 100% de los correos de ese entorno fallaba (107 filas
     `fallido` en PROD el 26/09). Ahora se sanea acá y también en el login SMTP.
     """
-    global ULTIMO_ENVIO_ID
+    global ULTIMO_ENVIO_ID, ULTIMO_TIPO, ULTIMO_ASUNTO, ULTIMO_HTML
     ULTIMO_ENVIO_ID = None
+    ULTIMO_TIPO = None
+    ULTIMO_ASUNTO = None
+    ULTIMO_HTML = None
     try:
         from app.core.config import settings
 
@@ -619,6 +720,13 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
         # unitarios con "<p>x</p>", correos armados por otro servicio) no toca la BD.
         if PLACEHOLDER_CONTACTO in (html or ""):
             html = render_con_contacto(html, _tenant_de_alumno(alumno_id) or tenant_id)
+        # Contenido que se PERSISTE (migración 104) y que, con `registrar=False`,
+        # consume quien reclamó la fila (`guardar_contenido`). Para los tipos
+        # sensibles (`TIPOS_SIN_CONTENIDO`) solo se expone el asunto: el HTML
+        # completo nunca sale de este frame (se sigue mandando crudo al SMTP). Se
+        # fija ANTES del modo prueba para que `EMAIL_MODO=noop` guarde lo permitido.
+        ULTIMO_TIPO = tipo
+        ULTIMO_ASUNTO, ULTIMO_HTML = contenido_para_guardar(tipo, asunto, html)
         # ── Modo prueba (EMAIL_MODO=noop): no se abre SMTP ──
         # El intento se registra como `simulado` (no `enviado`): el log de correos no
         # puede decir que algo salió cuando no salió.
@@ -630,7 +738,8 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
                                  mes_referencia=mes_referencia,
                                  destinatario_correo=destinatario,
                                  destinatario_nombre=destinatario_nombre,
-                                 destinatario_rol=destinatario_rol, tenant_id=tenant_id)
+                                 destinatario_rol=destinatario_rol, tenant_id=tenant_id,
+                                 asunto=ULTIMO_ASUNTO, cuerpo_html=ULTIMO_HTML)
             return True
         # Env vars que se pegan a mano en un dashboard: hay que sanearlas siempre.
         remitente = _limpiar_header(settings.GMAIL_SMTP_USER or "").strip()
@@ -679,7 +788,8 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
             _registrar_envio(alumno_id, tipo, "enviado", mes_referencia=mes_referencia,
                              destinatario_correo=destinatario,
                              destinatario_nombre=destinatario_nombre,
-                             destinatario_rol=destinatario_rol, tenant_id=tenant_id)
+                             destinatario_rol=destinatario_rol, tenant_id=tenant_id,
+                             asunto=ULTIMO_ASUNTO, cuerpo_html=ULTIMO_HTML)
         return True
     except Exception as e:
         global ULTIMO_ERROR_SMTP
@@ -691,7 +801,8 @@ def _enviar(destinatario: str, asunto: str, html: str, alumno_id: int = None, ti
                 _registrar_envio(alumno_id, tipo, "fallido", str(e), mes_referencia,
                                  destinatario_correo=destinatario,
                                  destinatario_nombre=destinatario_nombre,
-                                 destinatario_rol=destinatario_rol, tenant_id=tenant_id)
+                                 destinatario_rol=destinatario_rol, tenant_id=tenant_id,
+                                 asunto=ULTIMO_ASUNTO, cuerpo_html=ULTIMO_HTML)
         except Exception as err_registro:
             _log_seguro(f"[SMTP ERROR] no se pudo registrar el fallo: {err_registro!r}")
         _log_seguro(f"[SMTP ERROR] destinatario={destinatario!r}: {e!r}")

@@ -8,6 +8,11 @@ import { DataTable } from '../../components/kpis/DataTable';
 import {
     ETIQUETAS, etiquetaDe, destinoDe, urlDestino,
 } from '../../components/kpis/destinoNotificacion';
+import {
+    MENSAJE_CONTENIDO_NO_DISPONIBLE, MENSAJE_CONTENIDO_SENSIBLE,
+    esContenidoSensible, etiquetaEstadoNotificacion,
+    tieneContenidoNotificacion,
+} from '../../utils/notificacionesEnviadas';
 
 const LIMITE = 50;
 
@@ -47,6 +52,28 @@ const Notificaciones = () => {
     const irA = (n) => {
         const url = urlDestino(n.tipo, n.alumno_id);
         if (url) navigate(url);
+    };
+
+    // Visor del correo tal como salió: la fila abre esta ventana (GET solo lectura
+    // `/notificaciones-enviadas/{id}/contenido`). El contenido se muestra en un
+    // iframe `sandbox=""` + `srcDoc`, sin inyectar HTML crudo en el DOM.
+    const [correoAbierto, setCorreoAbierto] = useState(null);
+    const abrirCorreo = async (item) => {
+        if (!item?.id) return;
+        setCorreoAbierto({ item, cargando: true, data: null, error: '' });
+        try {
+            const { data } = await api.get(
+                `/api/v1/notificaciones-enviadas/${item.id}/contenido`);
+            setCorreoAbierto((actual) => (
+                actual && actual.item?.id === item.id
+                    ? { item, cargando: false, data, error: '' } : actual));
+        } catch (err) {
+            setCorreoAbierto((actual) => (
+                actual && actual.item?.id === item.id
+                    ? { item, cargando: false, data: null,
+                        error: err.response?.data?.detail || 'No se pudo cargar el correo' }
+                    : actual));
+        }
     };
 
     const reenviar = async (id) => {
@@ -91,7 +118,7 @@ const Notificaciones = () => {
                 return (
                     <button
                         type="button"
-                        onClick={() => irA(row)}
+                        onClick={(e) => { e.stopPropagation(); irA(row); }}
                         aria-label={`Ir a ${d?.label || 'el detalle'}: ${v}`}
                         className="text-left font-medium text-zinc-100 underline decoration-dotted transition hover:text-orange-300"
                     >
@@ -143,23 +170,34 @@ const Notificaciones = () => {
         },
         {
             key: 'accion', label: 'Acción',
-            render: (v, row) => (row.estado === 'fallido' ? (
-                <button
-                    type="button"
-                    // stopPropagation: sin esto, el click en "Reenviar" también disparaba el
-                    // onRowClick de la fila y te sacaba de la pantalla antes de ver el
-                    // resultado del reenvío (el estado de la fila no se veía actualizar).
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        // fire-and-forget: `reenviar` captura el error y lo pinta con setError.
-                        void reenviar(row.id);
-                    }}
-                    disabled={reenviando === row.id}
-                    className="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600 disabled:opacity-50"
-                >
-                    {reenviando === row.id ? '⏳ Reenviando…' : '↻ Reenviar'}
-                </button>
-            ) : null),
+            render: (v, row) => (
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); void abrirCorreo(row); }}
+                        data-testid={`ver-correo-${row.id}`}
+                        className="rounded border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700/60"
+                    >
+                        Ver correo
+                    </button>
+                    {row.estado === 'fallido' && (
+                        <button
+                            type="button"
+                            // stopPropagation: sin esto, el click en "Reenviar" también disparaba el
+                            // onRowClick de la fila (ahora abre el visor del correo) en vez de reenviar.
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                // fire-and-forget: `reenviar` captura el error y lo pinta con setError.
+                                void reenviar(row.id);
+                            }}
+                            disabled={reenviando === row.id}
+                            className="rounded bg-orange-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-600 disabled:opacity-50"
+                        >
+                            {reenviando === row.id ? 'Reenviando...' : 'Reenviar'}
+                        </button>
+                    )}
+                </div>
+            ),
         },
     ];
 
@@ -248,7 +286,95 @@ const Notificaciones = () => {
                     </div>
                 </div>
 
-                <DataTable columns={columnas} data={items} onRowClick={(row) => irA(row)} />
+                <DataTable columns={columnas} data={items} onRowClick={(row) => abrirCorreo(row)} />
+
+                {correoAbierto && (
+                    <div
+                        className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Correo enviado"
+                        data-testid="modal-correo-notificacion"
+                    >
+                        <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-lg bg-zinc-900 shadow-xl">
+                            <div className="flex items-center justify-between rounded-t-lg bg-blue-900 px-6 py-4 text-white">
+                                <div>
+                                    <h2 className="text-xl font-bold">Correo enviado</h2>
+                                    <p className="mt-0.5 text-xs text-blue-100">
+                                        {correoAbierto.data?.destinatario_nombre || correoAbierto.item?.alumno_nombre || ''}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setCorreoAbierto(null)}
+                                    className="text-sm font-medium text-white hover:text-gray-200"
+                                    aria-label="Cerrar"
+                                >
+                                    Cerrar
+                                </button>
+                            </div>
+                            <div className="space-y-4 overflow-y-auto p-6">
+                                {correoAbierto.cargando ? (
+                                    <div className="flex items-center justify-center p-8">
+                                        <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-500" />
+                                    </div>
+                                ) : correoAbierto.error ? (
+                                    <p className="text-sm text-red-400" role="alert" data-testid="error-correo-notificacion">
+                                        {correoAbierto.error}
+                                    </p>
+                                ) : correoAbierto.data ? (
+                                    <>
+                                        <div className="grid grid-cols-1 gap-2 rounded-lg bg-zinc-800/50 px-4 py-3 text-xs text-zinc-300 sm:grid-cols-2">
+                                            <p><span className="text-zinc-500">Destinatario: </span>{correoAbierto.data.destinatario_nombre}{correoAbierto.data.destinatario ? ` (${correoAbierto.data.destinatario})` : ''}</p>
+                                            <p><span className="text-zinc-500">Tipo: </span>{etiquetaDe(correoAbierto.data.tipo)}</p>
+                                            <p><span className="text-zinc-500">Fecha: </span>{correoAbierto.data.fecha_envio ? String(correoAbierto.data.fecha_envio).slice(0, 19).replace('T', ' ') : '—'}</p>
+                                            <p><span className="text-zinc-500">Estado: </span>{etiquetaEstadoNotificacion(correoAbierto.data.estado)}</p>
+                                        </div>
+                                        {esContenidoSensible(correoAbierto.data) ? (
+                                            <>
+                                                <div className="rounded-lg bg-zinc-800/50 px-4 py-3">
+                                                    <p className="text-xs text-zinc-400">Asunto</p>
+                                                    <p className="text-sm font-semibold text-zinc-100" data-testid="asunto-correo-notificacion">
+                                                        {correoAbierto.data.asunto || '(sin asunto)'}
+                                                    </p>
+                                                </div>
+                                                <p
+                                                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+                                                    data-testid="contenido-sensible"
+                                                >
+                                                    {MENSAJE_CONTENIDO_SENSIBLE}
+                                                </p>
+                                            </>
+                                        ) : tieneContenidoNotificacion(correoAbierto.data) ? (
+                                            <>
+                                                <div className="rounded-lg bg-zinc-800/50 px-4 py-3">
+                                                    <p className="text-xs text-zinc-400">Asunto</p>
+                                                    <p className="text-sm font-semibold text-zinc-100" data-testid="asunto-correo-notificacion">
+                                                        {correoAbierto.data.asunto || '(sin asunto)'}
+                                                    </p>
+                                                </div>
+                                                <iframe
+                                                    className="h-80 w-full rounded border border-zinc-700 bg-white"
+                                                    title="Contenido del correo"
+                                                    sandbox=""
+                                                    srcDoc={correoAbierto.data.cuerpo_html}
+                                                    data-testid="iframe-correo-notificacion"
+                                                />
+                                            </>
+                                        ) : (
+                                            <p
+                                                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+                                                data-testid="contenido-no-disponible"
+                                            >
+                                                {MENSAJE_CONTENIDO_NO_DISPONIBLE}
+                                            </p>
+                                        )}
+                                    </>
+                                ) : null}
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
         </Layout>
     );

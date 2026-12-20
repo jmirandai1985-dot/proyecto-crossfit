@@ -23,6 +23,9 @@ import AlumnosMovil from './AlumnosMovil';
 // esta pantalla.
 import PagoRecurrentePanel from '../../components/PagoRecurrentePanel';
 import ModalMotivoRechazo from '../../components/pendientes/ModalMotivoRechazo';
+// Invitación manual de prueba (columna "Correo" con el filtro En prueba): vista
+// previa del correo + envío real (dedupe diaria del backend).
+import ModalInvitacionPrueba from '../../components/ModalInvitacionPrueba';
 // Chips de filtro rápido del padrón: Todos / Con plan / Sin plan (server-side).
 import FiltrosPlanAlumnos from '../../components/FiltrosPlanAlumnos';
 import { fmtFechaChile } from '../../utils/fecha';
@@ -38,7 +41,8 @@ import {
 // listado paginado, tramos de la paginación) viven en `utils/alumnos`: las comparte la
 // tabla de escritorio con la vista móvil del padrón (A5) y no pueden divergir.
 import {
-    badgeEstado, cambioFiltroPlan, estadoSolicitudPlan, etiquetaFiltroPlan,
+    badgeEstado, badgeEstadoTabla, cambioFiltroPlan, columnaInvitacionVisible,
+    estadoBotonInvitacion, estadoSolicitudPlan, etiquetaFiltroPlan,
     fechaBajaProgramada, fechaVenceTexto, iconosBeneficiosAlumno, nombrePlan,
     normalizarAlta, normalizarFiltroPlan, paginaFueraDeRango, paginaValida,
     rangoMostrado, solicitudConComprobante, suscripcionDeAlumno,
@@ -106,6 +110,9 @@ const Alumnos = () => {
     const [showModal, setShowModal] = useState(false);
     const [showVoucherModal, setShowVoucherModal] = useState(false);
     const [selectedAlumnoVoucher, setSelectedAlumnoVoucher] = useState(null);
+    // Modal de invitación manual (columna "Correo" con el filtro En prueba): el
+    // alumno cuya vista previa está abierta (null = cerrado).
+    const [invitacionAlumno, setInvitacionAlumno] = useState(null);
     // Resultado de la última acción sobre el comprobante (aprobar o rechazar).
     const [mensajeSolicitud, setMensajeSolicitud] = useState('');
     // Ventana de motivo del rechazo: el MISMO componente de las colas de Pendientes.
@@ -347,6 +354,11 @@ const Alumnos = () => {
         setShowVoucherModal(true);
         // El COMPROBANTE lo resuelve `useSolicitudesPlanAlumno` (arranca al quedar
         // puesto `selectedAlumnoVoucher`).
+    };
+
+    // Invitación manual de prueba (columna "Correo" del padrón con plan=en_prueba).
+    const abrirInvitacion = (alumno) => {
+        setInvitacionAlumno(alumno);
     };
 
     const closeVoucherModal = () => {
@@ -655,14 +667,20 @@ const Alumnos = () => {
                                     <th className={TH}>Plan activo</th>
                                     <th className={TH}>Vence</th>
                                     <th className={TH}>Créditos</th>
+                                    {/* Columna final "Correo" SOLO con el filtro plan=en_prueba:
+                                        botón de invitación manual (vista previa + envío). */}
+                                    {columnaInvitacionVisible(planFiltro) && (
+                                        <th className={TH}>Correo</th>
+                                    )}
                                 </tr>
                             </thead>
                             <tbody>
                                 {alumnos.length > 0 ? (
                                     alumnos.map((alumno) => {
                                         const sus = getSuscripcionAlumno(alumno.id);
-                                        const estado = badgeEstado(alumno);
+                                        const estado = badgeEstadoTabla(alumno);
                                         const iconosBeneficio = iconosBeneficiosAlumno(alumno);
+                                        const correoEstado = estadoBotonInvitacion(alumno.ultimo_envio_invitacion);
                                         return (
                                             <tr
                                                 key={alumno.id}
@@ -751,12 +769,35 @@ const Alumnos = () => {
                                                 <td className={`${TD} font-bold text-zinc-100`} data-testid={`creditos-${alumno.id}`}>
                                                     {textoCreditos(sus, planes)}
                                                 </td>
+                                                {columnaInvitacionVisible(planFiltro) && (
+                                                    <td className={TD} data-testid={`correo-invitacion-${alumno.id}`}>
+                                                        <div className="flex flex-col items-start gap-1">
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => { e.stopPropagation(); abrirInvitacion(alumno); }}
+                                                                disabled={correoEstado.deshabilitado}
+                                                                data-testid={`btn-correo-invitacion-${alumno.id}`}
+                                                                title={correoEstado.deshabilitado
+                                                                    ? 'Ya se envió un correo de invitación hoy'
+                                                                    : 'Ver y enviar la invitación de prueba'}
+                                                                className="rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
+                                                            >
+                                                                {correoEstado.texto}
+                                                            </button>
+                                                            {correoEstado.nota && (
+                                                                <span className="text-[11px] text-zinc-400">
+                                                                    {correoEstado.nota}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                )}
                                             </tr>
                                         );
                                     })
                                 ) : (
                                     <tr>
-                                        <td colSpan="8" className="px-6 py-8 text-center text-zinc-400">
+                                        <td colSpan={columnaInvitacionVisible(planFiltro) ? 9 : 8} className="px-6 py-8 text-center text-zinc-400">
                                             No se encontraron alumnos
                                         </td>
                                     </tr>
@@ -833,6 +874,17 @@ const Alumnos = () => {
 
                 {/* Confirmación de la baja: va por ENCIMA de la ficha (capa `confirmacion`)
                     y usa la misma mutación de siempre (`useDesactivarUsuario`). */}
+                {/* Invitación manual de prueba (columna "Correo"): vista previa del
+                    correo + envío. Al salir bien se refresca el padrón para que la
+                    fila muestre el botón "Enviado hoy HH:MM". */}
+                {invitacionAlumno && (
+                    <ModalInvitacionPrueba
+                        alumno={invitacionAlumno}
+                        onClose={() => setInvitacionAlumno(null)}
+                        onEnviado={() => qc.invalidateQueries({ queryKey: ['usuarios'] })}
+                    />
+                )}
+
                 {bajaPendiente && (
                     <ModalConfirmarBaja
                         alumno={bajaPendiente}

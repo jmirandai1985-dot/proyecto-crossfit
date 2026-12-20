@@ -11,7 +11,8 @@ Qué fija este archivo
      beneficio (`ofrecido` + `vigente_hasta > ahora`) y `estado='en_cola'`.
   C. El filtro `plan=beneficio|en_cola` de `GET /usuarios/` usa EXISTS
      correlacionados al usuario y al tenant; `?con_beneficios=true` devuelve la
-     fila enriquecida (aditiva, validada contra `UsuarioListItem`).
+     fila enriquecida (aditiva, validada contra `UsuarioListItem`), incluida la
+     bandera `plan_vencido` y el `ultimo_envio_invitacion` (lotes, sin N+1).
   D. Los conteos (`GET /usuarios/conteo-plan`) agregan `con_beneficio` y `en_cola`
      en la MISMA consulta con agregados condicionales.
   E. El Resumen de la ficha (`historial_alumno_service`):
@@ -79,6 +80,9 @@ class QueryFalsa:
 
     def distinct(self):
         self.distinct_llamado = True
+        return self
+
+    def group_by(self, *a, **k):
         return self
 
     def count(self):
@@ -188,15 +192,18 @@ def test_b2_pagina_vacia_no_consulta():
 
 def test_b3_items_con_beneficios_arma_filas_sin_n_plus_1():
     db = SesionFalsa([
-        {"filas": [(2,)]},
-        {"filas": [(3,)]},
+        {"filas": [(2,)]},   # beneficios vivos
+        {"filas": [(3,)]},   # planes en cola
+        {"filas": []},       # plan vencido
+        {"filas": []},       # invitaciones manuales
     ])
     filas = _items_con_beneficios(db, TENANT, [_alumno(1, pct=16.6667), _alumno(2)])
-    assert len(db.queries) == 2
+    assert len(db.queries) == 4
     assert filas[0]["id"] == 1 and filas[0]["descuento_pct_mostrado"] == 17
     assert filas[0]["tiene_convenio"] is True
     assert filas[1]["tiene_beneficio"] is True and filas[1]["en_cola"] is False
     assert "created_at" in filas[0] and "correo" in filas[0]
+    assert filas[0]["plan_vencido"] is False and filas[0]["ultimo_envio_invitacion"] is None
 
 
 def test_b4_schema_aditivo_acepta_banderas_y_defaults():
@@ -262,12 +269,21 @@ def test_c4_con_beneficios_enriquece_la_pagina_con_banderas():
         {"filas": [_alumno(1), _alumno(2, pct=16.6667), _alumno(3)]},
         {"filas": [(3,)]},   # beneficios vivos
         {"filas": [(1,)]},   # planes en cola
+        {"filas": [(2,)]},   # plan vencido (misma regla del chip "Vencidos")
+        {"filas": [(1, AHORA)]},   # último correo manual de invitación de prueba
     ])
     filas = _listar(None, db, con_beneficios=True)
-    assert len(db.queries) == 3, "1 listado + 2 lotes de banderas"
+    assert len(db.queries) == 5, (
+        "1 listado + 2 lotes de banderas + 1 de plan vencido + 1 de invitaciones"
+    )
     assert filas[0]["en_cola"] is True and filas[0]["tiene_beneficio"] is False
+    assert filas[0]["plan_vencido"] is False
+    assert filas[0]["ultimo_envio_invitacion"] == AHORA.isoformat()
     assert filas[1]["descuento_pct_mostrado"] == 17
+    assert filas[1]["plan_vencido"] is True
+    assert filas[1]["ultimo_envio_invitacion"] is None
     assert filas[2]["tiene_beneficio"] is True
+    assert filas[2]["plan_vencido"] is False
 
 
 # ── D. Conteos de los chips ───────────────────────────────────────────────────

@@ -34,6 +34,9 @@ from app.services.asignaciones_clases import (
     liberar_coach,
 )
 from app.services.asistencia_real import ultima_asistencia_por_alumno
+# Último correo manual de invitación de prueba por alumno (columna "Correo" del
+# padrón con plan=en_prueba): misma consulta en lote que usa el panel de prueba.
+from app.services.alertas_email_service import ultimos_envios_invitacion
 from app.services import descuento_convenio
 from app.services.auditoria_service import registrar_auditoria
 # Cancelación del cobro automático (preapproval) al dar de baja: el cliente de MP
@@ -838,13 +841,43 @@ def _banderas_beneficios_en_lote(db: Session, tenant_id: int, usuarios,
     }
 
 
-def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
-    """Filas del listado + banderas de beneficios/cola (solo con `?con_beneficios=true`).
+def _plan_vencido_en_lote(db: Session, tenant_id: int, usuarios,
+                          hoy: Optional[date] = None) -> set:
+    """Ids de los alumnos con PLAN VENCIDO en esta página, en UNA consulta.
 
-    Las banderas se calculan en lote (`_banderas_beneficios_en_lote`: 2 consultas
-    para toda la página), así que el listado no se convierte en un N+1.
+    Usa EXACTAMENTE `_suscripcion_vencida_existe` (la misma expresión del chip
+    "Vencidos" y del filtro `plan=vencido`): la bandera `plan_vencido` de la fila
+    no puede discrepar del chip. Una sola consulta con IN para toda la página
+    (sin N+1); sin ids no consulta.
+    """
+    ids = [u.id for u in usuarios]
+    if not ids:
+        return set()
+    hoy = hoy or hoy_santiago()
+    filas = (
+        db.query(Usuario.id)
+        .filter(
+            Usuario.id.in_(ids),
+            Usuario.tenant_id == tenant_id,
+            _suscripcion_vencida_existe(tenant_id, hoy),
+        )
+        .all()
+    )
+    return {fila[0] for fila in filas}
+
+
+def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
+    """Filas del listado + banderas del padrón (solo con `?con_beneficios=true`).
+
+    Todo se calcula en lote para la página (sin N+1): `_banderas_beneficios_en_lote`
+    (2 consultas), `_plan_vencido_en_lote` (1) y `ultimos_envios_invitacion` (1).
+    `plan_vencido` usa la MISMA regla del chip "Vencidos" y `ultimo_envio_invitacion`
+    es el último correo manual de invitación de prueba (`estado='enviado'`), que el
+    padrón pinta como "Enviado hoy HH:MM" / "Último envío: dd/mm".
     """
     banderas = _banderas_beneficios_en_lote(db, tenant_id, usuarios)
+    vencidos = _plan_vencido_en_lote(db, tenant_id, usuarios)
+    ultimos_invitacion = ultimos_envios_invitacion(db, [u.id for u in usuarios])
     return [
         {
             "id": u.id,
@@ -856,6 +889,8 @@ def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
             "estado": u.estado,
             "baja_programada_en": getattr(u, "baja_programada_en", None),
             "created_at": getattr(u, "created_at", None),
+            "plan_vencido": u.id in vencidos,
+            "ultimo_envio_invitacion": ultimos_invitacion.get(u.id),
             **banderas.get(u.id, {}),
         }
         for u in usuarios

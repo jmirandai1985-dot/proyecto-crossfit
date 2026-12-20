@@ -237,6 +237,12 @@ class UsuarioListItem(BaseModel):
     descuento_pct_mostrado: Optional[int] = None
     tiene_beneficio: bool = False
     en_cola: bool = False
+    # Plan vencido (MISMA regla que el chip "Vencidos" / `plan=vencido`): la
+    # columna Estado del padrón muestra "plan vencido" en vez de "activo".
+    plan_vencido: bool = False
+    # Último correo manual de invitación de prueba (`estado='enviado'`), para el
+    # botón "Enviado hoy HH:MM" / "Último envío: dd/mm" de la columna Correo.
+    ultimo_envio_invitacion: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True, serialize_by_alias=True)
 

@@ -15,6 +15,7 @@ from app.services.email_service import (
     enviar_email_bienvenida,
     enviar_email_vencimiento_plan,
     enviar_email_fidelizacion,
+    es_tipo_sin_contenido,
 )
 
 router = APIRouter()
@@ -147,6 +148,83 @@ def listar_notificaciones_enviadas(
         })
     return {"total": total, "items": result, "skip": skip, "limit": limit,
             "resumen": resumen}
+
+
+@router.get("/{notif_id}/contenido")
+def obtener_contenido_notificacion(
+    notif_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Contenido guardado (asunto + cuerpo HTML) de UN correo registrado (solo admin).
+
+    Filtrado por el tenant del token (misma regla que el listado): un registro de
+    otro box responde 404 sin revelar que existe.
+
+    `contenido_disponible` es False en las filas anteriores a la migración 104
+    (`asunto` y `cuerpo_html` en NULL): la pantalla muestra "Contenido no
+    disponible" en vez de un correo vacío.
+
+    Defensa en profundidad: si `reg.tipo` está en `TIPOS_SIN_CONTENIDO` (correos con
+    contraseña provisional o token de un solo uso) NUNCA se devuelve `cuerpo_html`,
+    aunque la fila lo tenga: se responde `contenido_disponible=False` y
+    `motivo="sensible"` (el modal muestra el asunto y el aviso de datos de acceso).
+    `motivo` es `"sin_contenido"` en una fila legacy sin asunto ni cuerpo y `None`
+    cuando el contenido normal se puede mostrar.
+    """
+    tenant_id = current_user["tenant_id"]
+    reg = db.query(NotificacionEnviada).filter(
+        NotificacionEnviada.id == notif_id,
+        NotificacionEnviada.tenant_id == tenant_id,
+    ).first()
+    if not reg:
+        raise HTTPException(404, "Registro no encontrado")
+
+    nombre = None
+    correo_dest = reg.destinatario_correo
+    if reg.alumno_id:
+        alumno = db.query(Usuario).filter(
+            Usuario.id == reg.alumno_id,
+            Usuario.tenant_id == tenant_id,
+        ).first()
+        if alumno:
+            nombre = alumno.nombre
+            correo_dest = correo_dest or alumno.correo
+    nombre = (nombre or reg.destinatario_nombre or correo_dest
+              or (f"Alumno #{reg.alumno_id}" if reg.alumno_id else "(sin destinatario)"))
+
+    asunto = reg.asunto or None
+    if es_tipo_sin_contenido(reg.tipo):
+        return {
+            "id": reg.id,
+            "tipo": reg.tipo,
+            "estado": reg.estado,
+            "fecha_envio": str(reg.fecha_envio),
+            "destinatario": correo_dest,
+            "destinatario_nombre": nombre,
+            "destinatario_rol": reg.destinatario_rol,
+            "asunto": asunto,
+            "cuerpo_html": None,
+            "contenido_disponible": False,
+            "motivo": "sensible",
+            "detalle_error": reg.detalle_error,
+        }
+
+    html = reg.cuerpo_html or None
+    return {
+        "id": reg.id,
+        "tipo": reg.tipo,
+        "estado": reg.estado,
+        "fecha_envio": str(reg.fecha_envio),
+        "destinatario": correo_dest,
+        "destinatario_nombre": nombre,
+        "destinatario_rol": reg.destinatario_rol,
+        "asunto": asunto,
+        "cuerpo_html": html,
+        "contenido_disponible": bool(asunto or html),
+        "motivo": None if (asunto or html) else "sin_contenido",
+        "detalle_error": reg.detalle_error,
+    }
 
 
 @router.post("/enviar-manual")
