@@ -87,7 +87,41 @@ def test_sql_mrr_confirmada_no_mezcla_estimado():
     assert "transacciones_financieras tx" in bruto
     assert "tx.categoria = 'membresia'" in bruto
     assert bruto.startswith("(s.pago_id IS NOT NULL")
-    # No es el predicado del estimado (no exige la negación "NOT (...)").
+
+
+def test_sql_mrr_confirmada_incluye_solicitud_plan_aprobada_y_ventana_temporal():
+    bruto = metricas.sql_mrr_confirmada("s")
+    for pieza in (
+        "JOIN solicitudes_planes sp",
+        "sp.id = tx.referencia_id",
+        "sp.tenant_id = tx.tenant_id",
+        "tx.referencia_tipo = 'solicitud_plan'",
+        "sp.alumno_id = s.usuario_id",
+        "sp.plan_id = s.plan_id",
+        "sp.estado IN ('approved', 'aprobado')",
+        "tx.tipo = 'ingreso'",
+        "tx.categoria = 'membresia'",
+        "s.fecha_inicio AT TIME ZONE 'America/Santiago'",
+        f"- {metricas.MRR_SOLICITUD_DIAS_ANTES}",
+        f"+ {metricas.MRR_SOLICITUD_DIAS_DESPUES}",
+    ):
+        assert pieza in bruto, pieza
+    # La transacción de solicitud no puede confirmar por sí sola una
+    # suscripción de otro alumno u otro plan (los dos enlaces son obligatorios).
+    assert "sp.alumno_id = s.usuario_id" in bruto
+    assert "sp.plan_id = s.plan_id" in bruto
+
+
+def test_mrr_confirmado_y_estimado_son_complemento_exacto():
+    db = _SesionSql([_Res(0), _Res(0)])
+    metricas.mrr(db, 7, date(2026, 12, 19))
+    metricas.mrr_estimado(db, 7, date(2026, 12, 19))
+    sql_conf = db.consultas[0][0]
+    sql_est = db.consultas[1][0]
+    predicado = metricas.sql_mrr_confirmada("s")
+    assert f"WHEN {predicado}" in sql_conf
+    assert f"WHEN NOT {predicado}" in sql_est
+    assert predicado in sql_conf and predicado in sql_est
 
 
 

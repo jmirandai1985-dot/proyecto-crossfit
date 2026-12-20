@@ -294,8 +294,9 @@ def test_mrr_usa_la_regla_de_creditos_de_plan_vigente_usable():
     assert "Suscripcion.creditos_disponibles > 0" in fuente
     # Decisión 3: el MRR principal solo cuenta suscripciones CONFIRMADAS
     # (pago o transacción asociada); las cargas sin cobro van al estimado.
-    assert "Suscripcion.pago_id.isnot(None)" in fuente
-    assert 'TransaccionFinanciera.categoria == "membresia"' in fuente
+    # El flag usa el MISMO predicado compartido que metricas.mrr (incluye
+    # transacciones de solicitud_plan aprobadas).
+    assert "sql_mrr_confirmada('suscripciones')" in fuente
     assert "agrupar_mrr_estimado" in fuente
 
 
@@ -314,7 +315,7 @@ def test_las_fuentes_de_cada_tarjeta_estan_declaradas_en_el_codigo():
     # cobro a precio de lista, aparte y sin sumarse.
     assert "def agrupar_mrr_estimado(" in fuente
     assert "mrr_estimado_clp" in fuente
-    assert "TransaccionFinanciera.referencia_tipo == \"suscripcion\"" in fuente
+    assert "sql_mrr_confirmada('suscripciones')" in fuente
     # Membresías del mes: fuente ÚNICA = membresias_vendidas (transacciones),
     # NO pagos ni suscripciones por fecha_inicio. `cargas_sin_cobro` va aparte.
     inicio = fuente.index("def ranking_planes_mes(")

@@ -232,13 +232,32 @@ def redondear_monto_clp(valor) -> float:
     return float(numero.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+# Ventana de coincidencia para transacciones que referencian una SOLICITUD de
+# plan (no la suscripción): la solicitud no tiene `suscripcion_id`, así que se
+# enlaza por tenant + alumno + plan. La transacción puede ser del mismo día de
+# la activación o de unos días antes (compra en cola); un pago viejo no debe
+# confirmar una suscripción nueva distinta.
+MRR_SOLICITUD_DIAS_ANTES = 30
+MRR_SOLICITUD_DIAS_DESPUES = 1
+
+
 def sql_mrr_confirmada(alias_s: str = "s") -> str:
     """Predicado SQL: la suscripción tiene pago o transacción de membresía asociada.
 
     MRR CONFIRMADO (decisión 3 de la auditoría de cifras): una suscripción cuenta
-    como confirmada si tiene `pago_id`, un `pago` aprobado que la referencia o una
-    `transaccion_financiera` de ingreso/membresía que la referencia. Las que no lo
-    tienen son cargas sin cobro y van al MRR ESTIMADO (a precio de lista), aparte.
+    como confirmada si tiene:
+      * `pago_id` o un `pago` aprobado que la referencia;
+      * una `transaccion_financiera` real de ingreso/membresía con
+        `referencia_tipo='suscripcion'` y `referencia_id = s.id`;
+      * una `transaccion_financiera` real de ingreso/membresía con
+        `referencia_tipo='solicitud_plan'` cuya `solicitudes_planes` coincida
+        con la suscripción en `tenant_id`, `alumno_id = s.usuario_id` y
+        `plan_id = s.plan_id`, esté aprobada (`approved`/`aprobado`) y cuya
+        fecha esté cerca del inicio de la suscripción (`MRR_SOLICITUD_DIAS_ANTES`
+        días antes a `MRR_SOLICITUD_DIAS_DESPUES` día después; fechas de Chile).
+
+    Las que no cumplen son cargas sin cobro y van al MRR ESTIMADO (a precio de
+    lista), que usa exactamente `NOT sql_mrr_confirmada(...)`.
     """
     s = alias_s
     return (
@@ -257,6 +276,24 @@ def sql_mrr_confirmada(alias_s: str = "s") -> str:
         f"     AND tx.referencia_id = {s}.id"
         f"     AND tx.tipo = 'ingreso'"
         f"     AND tx.categoria = 'membresia'"
+        f"     AND {sql_transaccion_real('tx')}"
+        f" )"
+        f" OR EXISTS ("
+        f"   SELECT 1 FROM transacciones_financieras tx"
+        f"   JOIN solicitudes_planes sp"
+        f"     ON sp.id = tx.referencia_id"
+        f"    AND sp.tenant_id = tx.tenant_id"
+        f"   WHERE tx.tenant_id = {s}.tenant_id"
+        f"     AND tx.referencia_tipo = 'solicitud_plan'"
+        f"     AND tx.tipo = 'ingreso'"
+        f"     AND tx.categoria = 'membresia'"
+        f"     AND sp.alumno_id = {s}.usuario_id"
+        f"     AND sp.plan_id = {s}.plan_id"
+        f"     AND sp.estado IN ('approved', 'aprobado')"
+        f"     AND tx.fecha >= (({s}.fecha_inicio AT TIME ZONE 'America/Santiago')::date"
+        f" - {MRR_SOLICITUD_DIAS_ANTES})"
+        f"     AND tx.fecha <= (({s}.fecha_inicio AT TIME ZONE 'America/Santiago')::date"
+        f" + {MRR_SOLICITUD_DIAS_DESPUES})"
         f"     AND {sql_transaccion_real('tx')}"
         f" ))"
     )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros

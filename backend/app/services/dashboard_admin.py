@@ -52,7 +52,7 @@ from collections.abc import Sequence
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import and_, exists, func, or_, text
+from sqlalchemy import and_, func, literal_column, or_, text
 from sqlalchemy.orm import Session, aliased
 
 from app.core.estados import vigente_hoy
@@ -60,7 +60,6 @@ from app.models.pago import Pago
 from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
-from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
 from app.services.beneficios_service import NOMBRE_PLAN_PASE
 from app.services.clases_service import sql_clase_realizada
@@ -74,7 +73,8 @@ from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
                                            cargas_sin_cobro,
                                            es_plan_de_prueba,
                                            membresias_vendidas,
-                                           redondear_monto_clp)
+                                           redondear_monto_clp,
+                                           sql_mrr_confirmada)
 from app.services.pagos_del_dia import (
     CONCEPTO_BAZAR,
     CONCEPTO_MEMBRESIA,
@@ -464,28 +464,19 @@ def _filas_mrr(db: Session, tenant_id: int, hoy: date):
     La base es la MISMA de `metricas_service.mrr`: suscripción vigente por fecha
     (`sql_suscripcion_vigente`: estado no pendiente/rechazado), alumno real rol
     alumno no es_prueba, usuario no rechazado, plan comercial y no de prueba,
-    créditos disponibles > 0 (o NULL). El flag `confirmada` es True si la
-    suscripción tiene pago o transacción de membresía asociada; si no, es una
-    carga sin cobro y va al MRR estimado (a precio de lista), nunca al principal.
+    créditos disponibles > 0 (o NULL). El flag `mrr_confirmada` usa EXACTAMENTE
+    el mismo predicado SQL `metricas_service.sql_mrr_confirmada()` (incluye la
+    transacción de `solicitud_plan` aprobada del mismo alumno y plan, con ventana
+    temporal), así que `agrupar_mrr_estimado` es su complemento exacto y nunca
+    se cuenta dos veces la misma suscripción. Si no está confirmada, es una carga
+    sin cobro y va al MRR estimado (a precio de lista), nunca al principal.
 
     Un alumno puede tener varios planes vigentes: se devuelven TODOS.
     """
-    confirmada = or_(
-        Suscripcion.pago_id.isnot(None),
-        exists().where(and_(
-            Pago.tenant_id == Suscripcion.tenant_id,
-            Pago.referencia_tipo == "suscripcion",
-            Pago.referencia_id == Suscripcion.id,
-            Pago.estado == ESTADO_APROBADO,
-        )),
-        exists().where(and_(
-            TransaccionFinanciera.tenant_id == Suscripcion.tenant_id,
-            TransaccionFinanciera.referencia_tipo == "suscripcion",
-            TransaccionFinanciera.referencia_id == Suscripcion.id,
-            TransaccionFinanciera.tipo == "ingreso",
-            TransaccionFinanciera.categoria == "membresia",
-        )),
-    )
+    # SQL compartido con metricas.mrr: una sola definición de "confirmada" para
+    # tarjeta, /admin/mrr y desglose. El alias es la tabla real de este query.
+    confirmada = literal_column(
+        f"({sql_mrr_confirmada('suscripciones')})")  # nosec B608
     return (
         db.query(Suscripcion, Plan, confirmada.label("mrr_confirmada"))
         .join(Plan, and_(Plan.id == Suscripcion.plan_id,
