@@ -2076,7 +2076,9 @@ def desglose_ocupacion(
     db: Session = Depends(get_db),
 ):
     """OCUPACIÓN por clase (asistentes reales / cupo). total_cuadre = % agregado
-    (misma fórmula que `metricas_service.ocupacion_promedio`)."""
+    (misma fórmula que `metricas_service.ocupacion_promedio`). Las filas listan
+    solo clases con asistencia confirmada; los totales y el umbral se calculan
+    sobre todas las clases realizadas."""
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
     sql = f"""
@@ -2105,6 +2107,8 @@ def desglose_ocupacion(
         })
     tot_asis = sum(f["asistentes"] for f in filas)
     tot_cupo = sum(f["cupo"] for f in filas)
+    # Más reciente primero (la consulta ya ordena, se asegura también acá).
+    filas.sort(key=lambda f: f["fecha"] or "", reverse=True)
     clases_realizadas = len(filas)
     clases_con_asistencia = sum(1 for f in filas if f["asistentes"] > 0)
     total = None
@@ -2112,6 +2116,9 @@ def desglose_ocupacion(
             and ocupacion_cumple_umbral(clases_con_asistencia,
                                         clases_realizadas)):
         total = round(tot_asis / tot_cupo * 100, 2)
+    # Solo se listan clases con asistencia confirmada; los totales y el
+    # porcentaje agregado se calculan sobre todas las clases realizadas.
+    filas = [f for f in filas if f["asistentes"] > 0]
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "porcentaje", "total_cuadre": total,

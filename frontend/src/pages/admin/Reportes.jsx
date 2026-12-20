@@ -11,7 +11,7 @@ import {
 } from '../../hooks/queries';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { hoyChileStr } from '../../utils/fecha';
-import { formatCLP, formatCompactCLP, textoOcupacion } from '../../utils/formato';
+import { formatCLP, formatCompactCLP, formatPorcentaje, textoOcupacion } from '../../utils/formato';
 // Filtros del detalle "Membresías del mes": las MISMAS reglas puras del modal del
 // Dashboard (`utils/membresiasMes`). Sin esto, el mismo listado se filtraba distinto
 // en cada pantalla (o no se filtraba acá, que es lo que pasaba: 263 filas seguidas).
@@ -376,9 +376,7 @@ const Reportes = () => {
                                 <p className="text-zinc-400 text-sm font-medium"
                                     title="Asistencia confirmada (reservas con asistencia marcada) sobre el cupo de las clases realizadas del mes. Si no hay asistencia confirmada se muestra Sin datos.">Asistencia real</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">
-                                    {reportData?.asistenciaPromedio == null
-                                        ? 'Sin datos'
-                                        : `${reportData.asistenciaPromedio}%`}
+                                    {formatPorcentaje(reportData?.asistenciaPromedio)}
                                 </p>
                                 <p className="text-xs text-zinc-400 mt-2">
                                     {reportData?.ocupacionDetalle
@@ -391,9 +389,7 @@ const Reportes = () => {
                                 <p className="text-xs text-zinc-300 mt-1"
                                     title="Reservas confirmadas divididas por el cupo ofrecido. Es un indicador independiente: una reserva puede ocupar cupo y no asistir.">
                                     Reservas sobre cupo:{' '}
-                                    {reportData?.reservasSobreCupo == null
-                                        ? 'Sin datos'
-                                        : `${reportData.reservasSobreCupo}%`}
+                                    {formatPorcentaje(reportData?.reservasSobreCupo)}
                                     {' '}— no es asistencia real
                                 </p>
                                 <p className="text-[11px] text-zinc-500 mt-2">

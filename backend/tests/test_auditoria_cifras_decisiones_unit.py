@@ -265,6 +265,11 @@ def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
     assert res["total_pct"] is None
     assert res["clases_realizadas"] == 9
     assert res["clases_con_asistencia"] == 4
+    # La lista solo trae clases con asistencia confirmada, más reciente primero.
+    assert len(res["clases"]) == 4
+    assert all(c["asistentes"] > 0 for c in res["clases"])
+    assert [c["fecha"] for c in res["clases"]] == [
+        "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
 
     # 10 clases, asistencia en 5 (50%) -> publica porcentaje.
     filas = [_clase(i + 1, 1 if i < 5 else 0) for i in range(10)]
@@ -272,11 +277,24 @@ def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
     assert res["total_pct"] == 5.0  # 5 asistentes / 100 cupos
     assert res["clases_realizadas"] == 10
     assert res["clases_con_asistencia"] == 5
+    assert len(res["clases"]) == 5
+
+    # Clases realizadas sin ninguna asistencia marcada: lista vacía y totales
+    # completos (el cupo y las clases realizadas se conservan).
+    filas = [_clase(i + 1, 0) for i in range(3)]
+    res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
+    assert res["clases"] == []
+    assert res["clases_realizadas"] == 3
+    assert res["clases_con_asistencia"] == 0
+    assert res["asistentes"] == 0
+    assert res["cupo"] == 30
+    assert res["total_pct"] is None
 
     # Cero clases -> None.
     res = svc.ocupacion_mes_por_clase(_DbOc([]), 7, anio=2026, mes=12)
     assert res["total_pct"] is None
     assert res["clases_realizadas"] == 0
+    assert res["clases"] == []
 
     # Desglose /kpis/desglose/ocupacion: 4 de 9 clases -> total None.
     class _ResDesglose:
@@ -302,6 +320,25 @@ def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
     assert datos["total_cuadre"] is None
     assert datos["clases_realizadas"] == 9
     assert datos["clases_con_asistencia"] == 4
+    # Solo filas con asistencia confirmada, ordenadas de más reciente a más antigua.
+    assert len(datos["filas"]) == 4
+    assert datos["total_filas"] == 4
+    assert all(f["asistentes"] > 0 for f in datos["filas"])
+    assert [f["fecha"] for f in datos["filas"]] == [
+        "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
+
+    # Sin asistencia confirmada: filas vacías, totales y base intactos.
+    raw_sin = [SimpleNamespace(fecha=date(2026, 12, i + 1), disciplina="CrossFit",
+                               cupo_maximo=10, asistentes=0)
+               for i in range(3)]
+    datos = kpis.desglose_ocupacion(
+        periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
+        current_user={"tenant_id": 7}, db=_DbDesglose(raw_sin))
+    assert datos["filas"] == []
+    assert datos["total_filas"] == 0
+    assert datos["clases_realizadas"] == 3
+    assert datos["clases_con_asistencia"] == 0
+    assert datos["total_cuadre"] is None
 
 
 def test_umbral_ocupacion_en_reportes_por_disciplina_y_ui():
@@ -366,17 +403,72 @@ def test_migracion_105_hace_nullable_ocupacion_y_asistencia():
     assert MonthlyKpi.__table__.columns["asistencia_promedio"].nullable is True
 
 
-def test_no_hay_datos_en_ui_y_existe_reservas_sobre_cupo():
+def test_no_hay_datos_en_ui_y_reservas_sobre_cupo_solo_en_reportes_y_kpis():
     dashboard = (RAIZ / "frontend/src/pages/admin/Dashboard.jsx").read_text(encoding="utf-8")
+    movil = (RAIZ / "frontend/src/pages/admin/InicioMobileAdmin.jsx").read_text(
+        encoding="utf-8")
     reportes = (RAIZ / "frontend/src/pages/admin/Reportes.jsx").read_text(encoding="utf-8")
     kpis_jsx = (RAIZ / "frontend/src/pages/admin/Kpis.jsx").read_text(encoding="utf-8")
-    for fuente in (dashboard, reportes, kpis_jsx):
+    formato_src = (RAIZ / "frontend/src/utils/formato.js").read_text(encoding="utf-8")
+    assert "Sin datos" in formato_src
+    for fuente in (dashboard, movil):
+        assert "formatPorcentaje" in fuente
+    for fuente in (reportes, kpis_jsx):
         assert "Sin datos" in fuente
+    # "Reservas sobre cupo" se oculta del dashboard (escritorio y celular),
+    # pero sigue existiendo en Reportes y KPIs junto a su definición.
+    assert "Reservas sobre cupo" not in dashboard
+    assert "reservasSobreCupo" not in dashboard
+    assert "Reservas sobre cupo" not in movil
+    assert "reservasSobreCupo" not in movil
+    for fuente in (reportes, kpis_jsx):
         assert "Reservas sobre cupo" in fuente or "reservas sobre cupo" in fuente.lower()
         assert "no es asistencia real" in fuente.lower()
     assert "porcentajeConBase" in (RAIZ / "frontend/src/utils/formato.js").read_text(
         encoding="utf-8") or "en ${conDato} de ${total} clases" in (
         RAIZ / "frontend/src/utils/formato.js").read_text(encoding="utf-8")
+
+
+def test_detalle_ocupacion_simplificado_lista_con_tope_y_formato_coma():
+    panel = (RAIZ / "frontend/src/components/dashboard/PanelesNegocio.jsx").read_text(
+        encoding="utf-8")
+    dashboard = (RAIZ / "frontend/src/pages/admin/Dashboard.jsx").read_text(
+        encoding="utf-8")
+    movil = (RAIZ / "frontend/src/pages/admin/InicioMobileAdmin.jsx").read_text(
+        encoding="utf-8")
+    formato = (RAIZ / "frontend/src/utils/formato.js").read_text(encoding="utf-8")
+
+    # Resumen sin tarjetas repetidas y "Clases sin tope" condicional.
+    assert 'label="Base de ocupación"' not in panel
+    assert 'label="Clases con cupo"' not in panel
+    assert 'label="Ocupación del mes"' in panel
+    assert 'label="Asistencias / cupo"' in panel
+    assert 'label="Clases realizadas"' in panel
+    assert 'sinTope > 0 &&' in panel
+    # Lista con tope de 10, botón Ver más y mensaje cuando no hay asistencia.
+    assert "CLASES_VISIBLES = 10" in panel
+    assert "Ver más" in panel
+    assert "Aun no hay clases con asistencia marcada este mes." in panel
+    assert ".filter((clase) => Number(clase?.asistentes || 0) > 0)" in panel
+    # Formato chileno centralizado en formato.js (coma decimal, nunca punto).
+    assert "export const formatPorcentaje" in formato
+    assert "toLocaleString('es-CL'" in formato
+    for fuente in (dashboard, movil, panel):
+        assert "formatPorcentaje" in fuente
+    assert "`${resumenAdmin.ocupacionReal}%`" not in dashboard
+    assert "`${resumenAdmin.asistenciaReal}%`" not in dashboard
+    assert "`${resumenAdmin.ocupacionReal}%`" not in movil
+    assert "`${resumenAdmin.asistenciaReal}%`" not in movil
+    assert "`${totalPct}%`" not in panel
+    assert "`${clase.pct}%`" not in panel
+    # El detalle de Ocupación muestra solo la base, sin repetir el porcentaje.
+    assert "incluirPorcentaje: false" in panel
+    # Reportes conserva sus tarjetas y también formatea con coma.
+    reportes = (RAIZ / "frontend/src/pages/admin/Reportes.jsx").read_text(
+        encoding="utf-8")
+    assert "formatPorcentaje" in reportes
+    assert "`${reportData.asistenciaPromedio}%`" not in reportes
+    assert "`${reportData.reservasSobreCupo}%`" not in reportes
 
 
 # ── Decisión 6: En riesgo activo y vencimientos 7 días ───────────────────────

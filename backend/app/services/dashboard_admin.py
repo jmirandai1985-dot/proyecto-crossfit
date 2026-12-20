@@ -697,6 +697,10 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
     (`UMBRAL_OCUPACION_COBERTURA`: asistencia marcada en >= 50% de las clases
     realizadas); si no se cumple, `total_pct` es None ("Sin datos"). La base
     (`clases_realizadas`, `clases_con_asistencia`) viaja siempre para la UI.
+
+    La lista `clases` incluye SOLO las clases con asistencia confirmada
+    (`asistentes > 0`), de la más reciente a la más antigua. Los totales y el
+    umbral se calculan sobre TODAS las clases realizadas con cupo.
     """
     primer_dia, ultimo_dia, _, _ = rango_del_mes(anio, mes)
 
@@ -725,7 +729,7 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
           AND c.cupo_maximo IS NOT NULL
           AND {sql_clase_realizada("c")}
         GROUP BY c.id, c.fecha, c.hora_inicio, d.nombre, uc.nombre, c.cupo_maximo
-        ORDER BY c.fecha ASC, c.hora_inicio ASC
+        ORDER BY c.fecha DESC, c.hora_inicio DESC
     """), {"tid": tenant_id, "ini": primer_dia, "fin": ultimo_dia}).fetchall()  # nosec B608
 
     clases = []
@@ -749,6 +753,9 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
                     else None),
         })
 
+    # Más reciente primero (independiente del ORDER BY de la consulta).
+    clases.sort(key=lambda c: (c["fecha"] or "", c["hora_inicio"] or ""),
+                reverse=True)
     asistentes = sum(clase["asistentes"] for clase in clases)
     cupo = sum(clase["cupo"] for clase in clases)
     clases_realizadas = len(clases)
@@ -760,6 +767,9 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
             and ocupacion_cumple_umbral(clases_con_asistencia, clases_realizadas))
         else None
     )
+    # La lista visible solo incluye clases con asistencia confirmada; los
+    # totales y la regla del umbral se conservan sobre todas las realizadas.
+    clases = [clase for clase in clases if clase["asistentes"] > 0]
 
     # Clases realizadas SIN tope: no entran al %, pero el panel las informa.
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros

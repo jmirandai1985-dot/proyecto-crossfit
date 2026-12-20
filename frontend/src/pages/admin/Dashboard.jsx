@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Activity, Banknote, DollarSign, Percent, ShoppingCart,
+    Activity, Banknote, DollarSign, ShoppingCart,
     Target, TrendingUp, TriangleAlert, UserPlus, Users,
 } from 'lucide-react';
 import Layout from '../../components/Layout';
@@ -38,7 +38,7 @@ import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHo
 import AvisoCarga from '../../components/AvisoCarga';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import { useResumenAdmin } from '../../components/dashboard/useResumenAdmin';
-import { formatCLP, textoOcupacion } from '../../utils/formato';
+import { formatCLP, formatPorcentaje, textoOcupacion } from '../../utils/formato';
 // Vista previa/descarga del voucher: la lógica del blob autenticado (y su
 // descarga forzada) vive en el hook compartido, no en cada pantalla.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
@@ -710,7 +710,7 @@ const AdminDashboard = () => {
                             {resumenAdmin.periodoTexto ? ` (${resumenAdmin.periodoTexto})` : ''}
                         </p>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <TarjetaConPanel
                             abierto={panelActivo === 'ocupacion'}
                             panel={(
@@ -722,10 +722,7 @@ const AdminDashboard = () => {
                             )}>
                             <KpiCard
                                 label="Ocupación (asistencia confirmada)"
-                                value={resumenAdmin.ocupacionReal === null
-                                    ? 'Sin datos'
-                                    : resumenAdmin.ocupacionReal}
-                                unit={resumenAdmin.ocupacionReal === null ? '' : '%'}
+                                value={formatPorcentaje(resumenAdmin.ocupacionReal)}
                                 icon={Target}
                                 color="border-amber-500"
                                 hint={resumenAdmin.periodoTexto
@@ -737,25 +734,12 @@ const AdminDashboard = () => {
                         </TarjetaConPanel>
                         <KpiCard
                             label="Asistencia real"
-                            value={resumenAdmin.asistenciaReal === null
-                                ? 'Sin datos'
-                                : resumenAdmin.asistenciaReal}
-                            unit={resumenAdmin.asistenciaReal === null ? '' : '%'}
+                            value={formatPorcentaje(resumenAdmin.asistenciaReal)}
                             icon={Activity}
                             color="border-purple-500"
                             hint={resumenAdmin.periodoTexto
                                 ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`
                                 : 'Mes en curso · asistencias marcadas ÷ reservas confirmadas (no es ocupación)'}
-                        />
-                        <KpiCard
-                            label="Reservas sobre cupo"
-                            value={resumenAdmin.reservasSobreCupo === null
-                                ? 'Sin datos'
-                                : resumenAdmin.reservasSobreCupo}
-                            unit={resumenAdmin.reservasSobreCupo === null ? '' : '%'}
-                            icon={Percent}
-                            color="border-sky-500"
-                            hint="Reservas confirmadas ÷ cupo de clases realizadas. NO es asistencia real."
                         />
                     </div>
                 </section>

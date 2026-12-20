@@ -13,11 +13,11 @@
  * hoy" y "Pagos del día" del Dashboard. Los componentes son de presentación:
  * no piden datos ni deciden reglas de negocio.
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { useOcupacionMes } from '../../hooks/queries';
 import { mensajeError } from '../../services/queryClient';
 import { fmtFechaCortaChile } from '../../utils/fecha';
-import { textoOcupacion } from '../../utils/formato';
+import { formatPorcentaje, textoOcupacion } from '../../utils/formato';
 
 /** "$40.000" (o "—" si no hay número: nunca "$NaN"). */
 export const clp = (valor) => {
@@ -136,8 +136,15 @@ export function PanelMembresiasMes({ ranking, cargando, error, onCerrar }) {
  * (`metricas_service.ocupacion_promedio`): asistencias reales (sin cuentas
  * `es_prueba`) / cupo. Las clases sin tope se informan aparte.
  */
+const CLASES_VISIBLES = 10;
+
 export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
+    const [verTodas, setVerTodas] = useState(false);
     const clases = Array.isArray(data?.clases) ? data.clases : [];
+    const clasesAtendidas = clases
+        .filter((clase) => Number(clase?.asistentes || 0) > 0)
+        .sort((a, b) => `${b?.fecha || ''}T${b?.hora_inicio || ''}`
+            .localeCompare(`${a?.fecha || ''}T${a?.hora_inicio || ''}`));
     const totalPct = data?.total_pct ?? null;
     const asistentes = data?.asistentes ?? 0;
     const cupo = data?.cupo ?? 0;
@@ -145,6 +152,10 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
     const totalClases = data?.clases_realizadas ?? clases.length;
     const clasesConAsistencia = data?.clases_con_asistencia
         ?? clases.filter((c) => (c.asistentes || 0) > 0).length;
+    const hayMas = clasesAtendidas.length > CLASES_VISIBLES;
+    const visibles = verTodas
+        ? clasesAtendidas
+        : clasesAtendidas.slice(0, CLASES_VISIBLES);
 
     return (
         <PanelDetalle
@@ -155,66 +166,62 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
             <EstadoCarga cargando={cargando} error={error}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <KpiResumen label="Ocupación del mes"
-                        valor={totalPct === null ? 'Sin datos' : `${totalPct}%`}
-                        detalle={textoOcupacion(totalPct, clasesConAsistencia, totalClases)} />
-                    <KpiResumen label="Base de ocupación"
-                        valor={`${clasesConAsistencia} de ${totalClases}`}
-                        detalle="Clases con asistencia marcada" />
+                        valor={formatPorcentaje(totalPct)}
+                        detalle={textoOcupacion(totalPct, clasesConAsistencia,
+                            totalClases, { incluirPorcentaje: false })} />
                     <KpiResumen label="Asistencias / cupo"
                         valor={`${asistentes} / ${cupo}`}
                         detalle="Total del período" />
-                    <KpiResumen label="Clases con cupo" valor={totalClases}
-                        detalle="Realizadas este mes" />
-                    <KpiResumen label="Clases sin tope" valor={sinTope}
-                        detalle="Musculación / Open Box" />
+                    <KpiResumen label="Clases realizadas" valor={totalClases} />
+                    {sinTope > 0 && (
+                        <KpiResumen label="Clases sin tope" valor={sinTope}
+                            detalle="Musculación / Open Box" />
+                    )}
                 </div>
-                {clases.length === 0 ? (
-                    <p className="text-sm text-zinc-500">
-                        Todavía no hay clases realizadas con cupo este mes: sin
-                        denominador no se publica un porcentaje.
+                {clasesAtendidas.length === 0 ? (
+                    <p className="text-sm text-zinc-500" data-testid="ocupacion-sin-clases">
+                        Aun no hay clases con asistencia marcada este mes.
                     </p>
                 ) : (
-                    <div className="max-h-80 overflow-auto rounded-lg border border-zinc-800">
-                        <table className="w-full text-sm">
-                            <thead className="sticky top-0 bg-zinc-900">
-                                <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-500">
-                                    <th className="px-3 py-2">Clase</th>
-                                    <th className="px-3 py-2 text-right">Asistencia</th>
-                                    <th className="px-3 py-2 text-right">Cupo</th>
-                                    <th className="px-3 py-2 text-right">Ocupación</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {clases.map((clase) => (
-                                    <tr key={clase.id} className="border-t border-zinc-800/70">
-                                        <td className="px-3 py-2 text-zinc-200">
-                                            <span className="text-zinc-400">
-                                                {fmtFechaCortaChile(clase.fecha)} · {clase.hora_inicio}
-                                            </span>
-                                            <br />
-                                            {clase.disciplina}
-                                            {clase.coach ? ` · ${clase.coach}` : ''}
-                                        </td>
-                                        <td className="px-3 py-2 text-right text-zinc-300">
-                                            {clase.asistentes}
-                                        </td>
-                                        <td className="px-3 py-2 text-right text-zinc-400">
-                                            {clase.cupo}
-                                        </td>
-                                        <td className={`px-3 py-2 text-right font-semibold ${clase.pct >= 80 ? 'text-emerald-300' : clase.pct >= 50 ? 'text-amber-300' : 'text-zinc-300'}`}>
-                                            {clase.pct == null ? 'Sin datos' : `${clase.pct}%`}
-                                        </td>
+                    <>
+                        <div className="rounded-lg border border-zinc-800">
+                            <table className="w-full text-sm" data-testid="ocupacion-clases">
+                                <thead className="bg-zinc-900">
+                                    <tr className="text-left text-[11px] uppercase tracking-wide text-zinc-500">
+                                        <th className="px-3 py-2">Clase</th>
+                                        <th className="px-3 py-2 text-right">Asistencias / cupo</th>
+                                        <th className="px-3 py-2 text-right">Ocupación</th>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-                {sinTope > 0 && (
-                    <p className="text-[11px] text-zinc-500">
-                        {sinTope} clases realizadas sin cupo (Musculación / Open Box):
-                        se cuentan aparte y no entran en el porcentaje.
-                    </p>
+                                </thead>
+                                <tbody>
+                                    {visibles.map((clase) => (
+                                        <tr key={clase.id} className="border-t border-zinc-800/70">
+                                            <td className="px-3 py-2 text-zinc-200">
+                                                <span className="text-zinc-400">
+                                                    {fmtFechaCortaChile(clase.fecha)} · {clase.hora_inicio}
+                                                </span>
+                                                <br />
+                                                {clase.disciplina}
+                                            </td>
+                                            <td className="px-3 py-2 text-right text-zinc-300">
+                                                {clase.asistentes} / {clase.cupo}
+                                            </td>
+                                            <td className={`px-3 py-2 text-right font-semibold ${clase.pct >= 80 ? 'text-emerald-300' : clase.pct >= 50 ? 'text-amber-300' : 'text-zinc-300'}`}>
+                                                {formatPorcentaje(clase.pct)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                        {hayMas && !verTodas && (
+                            <button type="button" onClick={() => setVerTodas(true)}
+                                data-testid="ocupacion-ver-mas"
+                                className="w-full rounded-lg border border-zinc-700 bg-zinc-800/60 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-700 transition-colors">
+                                Ver más
+                            </button>
+                        )}
+                    </>
                 )}
             </EstadoCarga>
         </PanelDetalle>

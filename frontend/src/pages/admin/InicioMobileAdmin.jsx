@@ -14,7 +14,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // Fecha de CHILE (el navegador puede estar en otra zona) para el rótulo "hoy/ayer",
 // el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
 import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
-import { formatCLP, textoOcupacion } from '../../utils/formato';
+import { formatCLP, formatPorcentaje, textoOcupacion } from '../../utils/formato';
 import { useClasesAsistenciaHoy, useDesgloseAlumnos } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
@@ -1082,9 +1082,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             )}>
                             <Kpi
                                 clase="k-caja" icono="chart" label="Ocupación (asistencia confirmada)"
-                                valor={resumenAdmin.ocupacionReal === null
-                                    ? 'Sin datos'
-                                    : `${resumenAdmin.ocupacionReal}%`}
+                                valor={formatPorcentaje(resumenAdmin.ocupacionReal)}
                                 error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
                                 sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)} — Clic para ver el detalle por clase`}
                                 chevron onClick={() => setMostrarOcupacion((v) => !v)}
@@ -1092,19 +1090,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         </TarjetaMovilConPanel>
                         <Kpi
                             clase="k-activos" icono="check" label="Asistencia real"
-                            valor={resumenAdmin.asistenciaReal === null
-                                ? 'Sin datos'
-                                : `${resumenAdmin.asistenciaReal}%`}
+                            valor={formatPorcentaje(resumenAdmin.asistenciaReal)}
                             error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
                             sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`}
-                        />
-                        <Kpi
-                            clase="k-caja" icono="chart" label="Reservas sobre cupo"
-                            valor={resumenAdmin.reservasSobreCupo === null
-                                ? 'Sin datos'
-                                : `${resumenAdmin.reservasSobreCupo}%`}
-                            error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                            sub="Reservas confirmadas ÷ cupo. NO es asistencia real."
                         />
                     </div>
                 </section>

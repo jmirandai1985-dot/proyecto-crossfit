@@ -475,9 +475,60 @@ def test_ocupacion_por_clase_suma_asistentes_y_cupos():
     assert resultado["asistentes"] == 5
     assert resultado["cupo"] == 20
     assert resultado["total_pct"] == 25.0
+    assert resultado["clases_realizadas"] == 2
+    assert resultado["clases_con_asistencia"] == 2
     assert resultado["clases_sin_cupo"] == 7
-    assert [c["pct"] for c in resultado["clases"]] == [40.0, 10.0]
-    assert resultado["clases"][0]["hora_inicio"] == "18:00"
+    # Más reciente primero.
+    assert [c["pct"] for c in resultado["clases"]] == [10.0, 40.0]
+    assert resultado["clases"][0]["hora_inicio"] == "19:00"
+
+
+def test_ocupacion_por_clase_solo_lista_clases_con_asistencia_y_ordena_reciente():
+    filas = [
+        SimpleNamespace(id=1, fecha=date(2026, 11, 2), hora_inicio=time(18, 0),
+                        disciplina="CrossFit", coach="Ana", cupo_maximo=10,
+                        asistentes=4),
+        SimpleNamespace(id=2, fecha=date(2026, 11, 3), hora_inicio=time(19, 0),
+                        disciplina="CrossFit", coach="Ana", cupo_maximo=10,
+                        asistentes=0),
+        SimpleNamespace(id=3, fecha=date(2026, 11, 4), hora_inicio=time(20, 0),
+                        disciplina="CrossFit", coach="Ana", cupo_maximo=10,
+                        asistentes=2),
+    ]
+
+    resultado = svc.ocupacion_mes_por_clase(
+        _SesionOcupacion(filas, sin_cupo=7), 1, anio=2026, mes=11)
+
+    assert resultado["clases_realizadas"] == 3
+    assert resultado["clases_con_asistencia"] == 2
+    assert resultado["asistentes"] == 6
+    assert resultado["cupo"] == 30
+    assert resultado["total_pct"] == 20.0
+    assert [c["fecha"] for c in resultado["clases"]] == [
+        "2026-11-04", "2026-11-02"]
+    assert all(c["asistentes"] > 0 for c in resultado["clases"])
+
+
+def test_ocupacion_por_clase_sin_asistencia_devuelve_lista_vacia_y_totales():
+    filas = [
+        SimpleNamespace(id=1, fecha=date(2026, 11, 2), hora_inicio=time(18, 0),
+                        disciplina="CrossFit", coach="Ana", cupo_maximo=10,
+                        asistentes=0),
+        SimpleNamespace(id=2, fecha=date(2026, 11, 3), hora_inicio=time(19, 0),
+                        disciplina="CrossFit", coach="Ana", cupo_maximo=15,
+                        asistentes=0),
+    ]
+
+    resultado = svc.ocupacion_mes_por_clase(
+        _SesionOcupacion(filas, sin_cupo=7), 1, anio=2026, mes=11)
+
+    assert resultado["clases"] == []
+    assert resultado["clases_realizadas"] == 2
+    assert resultado["clases_con_asistencia"] == 0
+    assert resultado["asistentes"] == 0
+    assert resultado["cupo"] == 25
+    assert resultado["total_pct"] is None
+    assert resultado["clases_sin_cupo"] == 7
 
 
 # ── Cuentas de prueba (es_prueba) fuera de las cifras de NEGOCIO ────────────

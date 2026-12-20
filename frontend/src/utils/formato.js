@@ -39,12 +39,20 @@ export const formatCompactCLP = (value) => {
     return `$${numero.toLocaleString('es-CL')}`;
 };
 
+/** Porcentaje con coma decimal chilena: "50%" o "62,5%". Sin dato -> "Sin datos". */
+export const formatPorcentaje = (value) => {
+    if (value === null || value === undefined || value === '') return 'Sin datos';
+    const numero = Number(value);
+    if (!Number.isFinite(numero)) return 'Sin datos';
+    return `${numero.toLocaleString('es-CL', { maximumFractionDigits: 2 })}%`;
+};
+
 /** "62% (en 4 de 9 clases)" o "Sin datos". */
 export const porcentajeConBase = (pct, conDato, total) => {
     if (pct === null || pct === undefined) return 'Sin datos';
     const numero = Number(pct);
     if (!Number.isFinite(numero)) return 'Sin datos';
-    const texto = `${numero.toLocaleString('es-CL')}%`;
+    const texto = formatPorcentaje(numero);
     if (conDato === null || conDato === undefined
         || total === null || total === undefined) return texto;
     return `${texto} (en ${conDato} de ${total} clases)`;
@@ -54,13 +62,15 @@ export const porcentajeConBase = (pct, conDato, total) => {
  * Texto de ocupación con su base de cobertura:
  *  - con datos: "62% (en 4 de 9 clases)"
  *  - sin datos (None por umbral o falta de asistencia): "Asistencia marcada en 4 de 9 clases"
+ *  - `incluirPorcentaje: false` devuelve solo la base ("Asistencia marcada en X de Y clases").
  */
-export const textoOcupacion = (pct, conAsistencia, totalClases) => {
+export const textoOcupacion = (pct, conAsistencia, totalClases,
+    { incluirPorcentaje = true } = {}) => {
     const con = Number(conAsistencia || 0);
     const total = Number(totalClases || 0);
-    if (pct === null || pct === undefined
+    if (!incluirPorcentaje || pct === null || pct === undefined
         || !Number.isFinite(Number(pct))) {
         return `Asistencia marcada en ${con} de ${total} clases`;
     }
-    return `${Number(pct).toLocaleString('es-CL')}% (en ${con} de ${total} clases)`;
+    return `${formatPorcentaje(pct)} (en ${con} de ${total} clases)`;
 };
