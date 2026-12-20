@@ -410,10 +410,10 @@ def test_los_tres_bloques_devuelven_exactamente_lo_mismo_que_antes(db_test):
     """Paridad de los helpers optimizados contra su implementación anterior.
 
     OJO: `historicoMembresias` cambió de DEFINICIÓN por decisión de negocio
-    (2026-12): ahora sólo cuenta MEMBRESÍAS PAGADAS de alumnos reales (plan con
-    `precio_clp > 0`, sin cuentas de prueba y sin planes de prueba por nombre).
-    El contraste se hace contra esa definición, no contra el COUNT de todas las
-    suscripciones (que incluía las gratuitas de clase de prueba).
+    (Parte 1 de la auditoría de cifras): una membresía vendida es una fila de
+    `transacciones_financieras` con `tipo='ingreso'` y `categoria='membresia'`
+    que pasa `sql_transaccion_real` (sin cuentas `es_prueba`), en el día chileno
+    de `fecha`. NO se cuentan suscripciones por `fecha_inicio`.
     """
     reportes = _reportes()
     tenant_id = _tenant_con_clases(db_test)
@@ -429,29 +429,23 @@ def test_los_tres_bloques_devuelven_exactamente_lo_mismo_que_antes(db_test):
     assert datos["ocupacionPorDisciplina"] == _legacy_ocupacion(
         db_test, tenant_id, inicio, fin)
 
-    # 2. Membresías PAGADAS: 6 COUNT por mes con la definición nueva.
+    # 2. Membresías VENDIDAS: COUNT por mes de transacciones ingreso/membresía
+    # reales (misma definición que `metricas_service.membresias_vendidas`).
     from sqlalchemy import text
 
+    from app.services import metricas_service as metricas
     from app.utils.santiago import hoy_santiago
     hoy = hoy_santiago()
     esperado_membresias = []
     for i in range(5, -1, -1):
         ini, fin_mes = reportes._inicio_fin_mes(-i)
-        cantidad = db_test.execute(text("""
-            SELECT COUNT(*) FROM suscripciones s
-            JOIN usuarios u ON u.id = s.usuario_id
-            JOIN planes p ON p.id = s.plan_id
-            WHERE s.tenant_id = :tid
-              AND u.tenant_id = :tid
-              AND p.tenant_id = :tid
-              AND u.rol = 'alumno' AND NOT u.es_prueba
-              AND p.precio_clp IS NOT NULL AND p.precio_clp > 0
-              AND LOWER(p.nombre) NOT LIKE '%prueba%'
-              AND LOWER(p.nombre) NOT LIKE '%test%'
-              AND LOWER(p.nombre) NOT LIKE '%trial%'
-              AND s.fecha_inicio >= :ini
-              AND s.fecha_inicio <= :fin
-        """), {"tid": tenant_id, "ini": ini, "fin": fin_mes}).scalar() or 0
+        cantidad = db_test.execute(text(f"""
+            SELECT COUNT(*) FROM transacciones_financieras t
+            WHERE t.tenant_id = :tid
+              AND t.fecha >= :ini AND t.fecha <= :fin
+              AND {metricas.sql_membresia_vendida("t")}
+        """), {"tid": tenant_id, "ini": ini.date(),
+                "fin": fin_mes.date()}).scalar() or 0
         esperado_membresias.append({
             "mes": f"{reportes.MESES[ini.month - 1]} {ini.year}",
             "anio": ini.year,

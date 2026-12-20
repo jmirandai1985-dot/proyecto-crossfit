@@ -12,6 +12,7 @@ import React from 'react';
  *                             clickear (y con Enter/Espacio) y muestra el aviso "Ver detalle":
  *                             es el MISMO patrón de las otras tarjetas del BI.
  * @param {string}   hint      Período o contexto corto debajo del valor (ej. "Hoy · ..." / "Mes cerrado · ...").
+ * @param {string}   nota      Línea secundaria opcional debajo del hint (ej. "Cargas sin cobro: 2").
  * @param {boolean}  chevron   Muestra el chevron "›" de las tarjetas que abren un panel/pantalla
  *                             (mismo indicador que el Inicio móvil del admin).
  */
@@ -24,6 +25,7 @@ export const KpiCard = ({
     icon: Icon = null,
     onDetalle = null,
     hint = null,
+    nota = null,
     chevron = false,
 }) => {
     const isPositive = delta !== null ? delta >= 0 : null;
@@ -67,6 +69,9 @@ export const KpiCard = ({
                     )}
                     {hint && (
                         <p className="text-[11px] text-zinc-500 mt-1">{hint}</p>
+                    )}
+                    {nota && (
+                        <p className="text-[11px] text-zinc-500 mt-0.5" data-testid="kpi-nota">{nota}</p>
                     )}
                 </div>
                 <div className="flex items-center gap-1">

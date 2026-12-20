@@ -146,21 +146,63 @@ def test_ingreso_del_mes_sin_pagos_devuelve_cero_no_un_error(monkeypatch):
     assert all(d["total_clp"] == 0 for d in resumen["dias"])
 
 
-# ── Membresías del mes: el plan de prueba gratis NO entra ───────────────────
-def test_membresias_del_mes_excluye_el_plan_gratis():
+# ── Membresías del mes: fuente ÚNICA `membresias_vendidas` ──────────────────
+class _ResultadoMembresias:
+    def __init__(self, filas=None, escalar=None):
+        self._filas = filas or []
+        self._escalar = escalar
+
+    def fetchall(self):
+        return self._filas
+
+    def scalar(self):
+        return self._escalar
+
+
+class _SesionMembresias:
+    """Sesión falsa: `membresias_vendidas` pide filas y `cargas_sin_cobro` un COUNT."""
+
+    def __init__(self, filas, cargas=0):
+        self.filas = filas
+        self.cargas = cargas
+        self.consultas = []
+
+    def execute(self, sentencia, params=None):
+        texto = str(sentencia)
+        self.consultas.append((texto, dict(params or {})))
+        if "SELECT COUNT(*) AS n" in texto:   # cargas_sin_cobro
+            return _ResultadoMembresias(escalar=self.cargas)
+        return _ResultadoMembresias(filas=self.filas)
+
+
+def _fila_venta(plan_id, nombre, monto, *, alumno="Ana Pérez", precio=40000,
+                dia="2026-01-10"):
+    return SimpleNamespace(
+        fecha=date.fromisoformat(dia),
+        created_at=datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc),
+        monto=monto, plan_id=plan_id, plan_nombre=nombre, precio_lista=precio,
+        alumno=alumno, origen="Alta manual")
+
+
+def test_membresias_del_mes_cuenta_transacciones_y_suma_cargas_aparte():
     filas = [
-        (2, "Plan Full", 40000, 2, 80000),
-        (5, "Plan Test", 0, 4, 0),
-        # El plan de prueba de $1.500 tampoco es una membresía.
-        (6, "Prueba", 1500, 3, 4500),
+        _fila_venta(2, "Plan Full", 40000),
+        _fila_venta(2, "Plan Full", 40000, alumno="Beto Díaz"),
+        _fila_venta(6, "Plan Básico", 25000, precio=25000),
     ]
+    db = _SesionMembresias(filas, cargas=4)
 
-    resultado = svc.ranking_planes_mes(_Sesion(filas), 1, anio=2020, mes=1)
+    resultado = svc.ranking_planes_mes(db, 1, anio=2020, mes=1)
 
-    assert resultado["total_altas"] == 2
-    assert [p["plan_nombre"] for p in resultado["planes"]] == ["Plan Full"]
+    assert resultado["total_altas"] == 3
+    assert resultado["monto"] == 105000.0
+    assert [p["plan_nombre"] for p in resultado["planes"]] == ["Plan Full", "Plan Básico"]
+    assert resultado["planes"][0]["altas"] == 2
     assert resultado["planes"][0]["total_clp"] == 80000
-    assert resultado["planes"][0]["porcentaje"] == 100.0
+    assert resultado["planes"][0]["porcentaje"] == 66.7
+    # Las cargas sin cobro son una línea APARTE: informan y NO suman al total.
+    assert resultado["cargas_sin_cobro"] == 4
+    assert "WITH tx_plan AS (" in db.consultas[0][0]
 
 
 

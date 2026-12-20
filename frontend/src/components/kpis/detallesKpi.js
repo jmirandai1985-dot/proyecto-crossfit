@@ -28,11 +28,12 @@ export const DETALLES_KPI = {
     // ── Pestaña DIARIO: el día del dato (el job puebla AYER) ─────────────────────
     'diario:alumnos_activos': kpi(
         'Alumnos activos',
-        'Alumnos con plan vigente ese día',
-        'Cuántos alumnos tenían un plan vigente el día del dato: es la foto del tamaño del box ese día.',
-        'Se cuentan alumnos distintos con al menos una membresía de pago vigente al cerrar ese día de un '
-        + 'plan que se vende. Los planes internos de regalo dan acceso pero NO cuentan como cliente, y un '
-        + 'alumno con dos planes vigentes (p. ej. CrossFit + Musculación) cuenta una sola vez.',
+        'Alumnos con suscripción vigente ese día',
+        'Cuántos alumnos tenían una suscripción vigente el día del dato: es la foto del tamaño del box ese día.',
+        'Se cuentan alumnos distintos (rol alumno, usuario activo, cuenta real) con al menos una '
+        + 'suscripción activa vigente ese día (día de Chile) de CUALQUIER plan EXCEPTO el "Pase de '
+        + 'regreso". Los planes especiales de migración sí cuentan y un alumno con dos planes vigentes '
+        + '(p. ej. CrossFit + Musculación) cuenta una sola vez.',
         'Más alto es mejor, pero lo que importa es la tendencia: si baja varios días seguidos, se están '
         + 'yendo más alumnos de los que entran.',
         'Si viene bajando, abrir Fidelización y revisar el riesgo de abandono de esos alumnos: ahí están '
@@ -233,12 +234,13 @@ export const DETALLES_KPI = {
         + 'horario de Inteligencia de Negocio dice en qué franja está el problema.',
     ),
     'mensual:alumnos_activos_inicio': kpi(
-        'Alumnos activos (inicio)',
-        'Alumnos con plan vigente al abrir el mes',
-        'Cuántos alumnos tenían un plan vigente el primer día del mes: el punto de partida del mes.',
-        'Se cuentan los alumnos con plan vigente al abrir el mes (los planes valen hasta el último día, '
-        + 'hora de Chile). Los planes internos de regalo no cuentan y el número es HISTÓRICO: no cambia '
-        + 'con el tiempo, dice lo que había ese día.',
+        'Alumnos con plan comercial (inicio)',
+        'Alumnos con plan comercial vigente al abrir el mes',
+        'Cuántos alumnos tenían un plan comercial vigente el primer día del mes: el punto de partida del mes.',
+        'Se cuentan los alumnos con un plan COMERCIAL vigente al abrir el mes (los planes valen hasta el '
+        + 'último día, hora de Chile). El "Pase de regreso" no cuenta y el número es HISTÓRICO: no cambia '
+        + 'con el tiempo, dice lo que había ese día. Es la base de dinero/retención, no la tarjeta '
+        + '"Alumnos activos" (que usa cualquier plan excepto el Pase de regreso).',
         'Muestra si el box crece mes a mes. Como el riesgo de abandono se calcula sobre esta base, un mes '
         + 'con pocos alumnos al inicio puede quedar sin porcentaje publicado.',
         'Si cae respecto del mes anterior, fue un mes de más bajas que altas: revisar el riesgo de '
@@ -249,9 +251,11 @@ export const DETALLES_KPI = {
     'bi:alumnos_activos': kpi(
         'Alumnos activos',
         'Alumnos con suscripción vigente hoy',
-        'Cuántos alumnos tienen hoy una suscripción de un plan comercial vigente.',
-        'Se cuentan alumnos distintos con al menos una suscripción vigente a HOY y de un plan que se '
-        + 'vende. Quedan fuera las cuentas de prueba, los usuarios rechazados y los que ya están de baja.',
+        'Cuántos alumnos tienen hoy una suscripción vigente.',
+        'Se cuentan alumnos distintos (rol alumno, usuario activo, cuenta real) con al menos una '
+        + 'suscripción activa vigente HOY (día de Chile) de cualquier plan EXCEPTO el "Pase de regreso". '
+        + 'Los planes especiales de migración sí cuentan; quedan fuera las cuentas de prueba, los usuarios '
+        + 'rechazados y los que ya están de baja.',
         'Es el tamaño actual de la base de clientes. Leerlo junto con el riesgo de abandono: una base '
         + 'grande con mucho riesgo puede estar a punto de encogerse.',
         'Si baja, revisar las bajas y el riesgo de abandono en Fidelización. Si sube, comprobar que la '

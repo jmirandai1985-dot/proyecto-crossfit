@@ -2,9 +2,13 @@
  * Datos y reglas compartidas por el Dashboard admin (escritorio y móvil).
  *
  * Reglas de negocio que viven acá para que las dos vistas no diverjan:
- *  - Alumnos activos: `/admin/alumnos-activos` (suscripción vigente HOY, día
- *    chileno). Es la MISMA base que usa `/kpis/churn` para `total_activos`, así
- *    que el riesgo es por construcción un subconjunto de los activos.
+ *  - Alumnos activos: `/admin/alumnos-activos` (fuente única
+ *    `dashboard_admin.ids_alumnos_activos`): rol alumno, usuario activo, NO
+ *    es_prueba, suscripción activa vigente HOY (día chileno) de CUALQUIER plan
+ *    EXCEPTO el "Pase de regreso". Es la MISMA base que usan `/kpis/churn`
+ *    (`total_activos`), Reportes y `/desglose/activos`, así que el riesgo es por
+ *    construcción un subconjunto de los activos. NO confundir con los "alumnos
+ *    con plan comercial" de `metricas_service.alumnos_vigentes` (dinero/MRR).
  *  - Alumnos en riesgo: `criticos_activos + altos_activos` de `/kpis/churn`
  *    (predicciones intersectadas con los alumnos activos). La lista de
  *    Fidelización sigue mostrando todas las predicciones del box; el CONTADOR
@@ -22,12 +26,16 @@
  *    (`kpis_populate.calcular_asistencia_mes`). Son dos denominadores distintos:
  *    ocupación mide uso del cupo; asistencia real mide cumplimiento de reservas.
  *    El panel de ocupación usa exactamente la misma fórmula que la tarjeta.
- *  - Ingreso del mes, Ventas Bazar y Membresías del mes: `pagos` aprobados del
- *    mes (misma fuente que "Pagos del día"). El MRR sale de `/kpis/desglose/mrr`
- *    (misma fuente que Kpis) y es MENSUALIZADO: los planes extendidos aportan
- *    su precio total dividido por `periodo_meses`. NUNCA `transacciones_financieras`
- *    (esa es la caja). Los planes de prueba (nombre con "prueba"/"test"/"trial",
- *    incluido el de $1.500) NO son membresías: quedan fuera del ranking y del MRR.
+ *  - Negocio del mes: MISMA fuente que Kpis (`/kpis/desglose/*`).
+ *    · Ingreso neto del mes: `/kpis/desglose/ingresos?periodo=mes` (transacciones
+ *      ingreso − egreso del mes, sin cuentas `es_prueba`).
+ *    · Ventas Bazar: `/kpis/desglose/bazar` (pedidos cobrados `validado/entregado`).
+ *    · Membresías del mes: `/admin/membresias-mes` → `membresias_vendidas`
+ *      (filas de `transacciones_financieras` ingreso/membresía reales del mes;
+ *      plan resuelto por referencia) + `cargas_sin_cobro` como línea APARTE que
+ *      nunca se suma al total.
+ *    · MRR: `/kpis/desglose/mrr` (misma fuente que Kpis), MENSUALIZADO: los
+ *      planes extendidos aportan su precio total dividido por `periodo_meses`.
  */
 import { useCallback, useEffect, useState } from 'react';
 import api from '../../services/api';
@@ -52,8 +60,8 @@ const motivoError = (error) => error?.response?.data?.detail
 
 export function useResumenAdmin() {
     // `churn` y `mesCurso` son lecturas EN VIVO: el snapshot diario del BI ya no
-    // se usa para "Alumnos activos" (ese número sale de `/reportes/`, que cuenta
-    // las suscripciones vigentes hoy) ni para la asistencia del día.
+    // se usa para "Alumnos activos" (ese número sale de `/admin/alumnos-activos`,
+    // la misma base de `ids_alumnos_activos`) ni para la asistencia del día.
     const [datos, setDatos] = useState({ churn: null, mesCurso: null });
     const [errores, setErrores] = useState({});
     const [cargando, setCargando] = useState(true);

@@ -187,7 +187,7 @@ def _add_line_chart(ws, data_rows, data_col, cat_col, title, position, color=ORA
 
 
 def _corte_suscripciones(ultimo_dia: date) -> date:
-    """La fecha de corte de las columnas de suscripciones ("Alumnos" y "MRR") de un mes.
+    """La fecha de corte de las columnas de suscripciones ("Alumnos con plan comercial" y "MRR") de un mes.
 
     El corte de un mes ya cerrado es su ULTIMO DIA: la vigencia de una suscripcion es un intervalo
     de fechas, asi que el numero de ese mes no puede depender del estado de HOY (una `vencido` de
@@ -530,7 +530,7 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     _apply_kpi_card(ws, kpi, 3, "Vs. mes anterior",
                     _fmt_pct(_pct(actual['neto'], anterior['neto'])),
                     label_ant, BLUE_KPI, "📊")
-    _apply_kpi_card(ws, kpi, 4, "Alumnos activos", f"{alumnos_hoy}",
+    _apply_kpi_card(ws, kpi, 4, "Alumnos con plan comercial", f"{alumnos_hoy}",
                     "Con suscripción vigente", GREEN_KPI, "👥")
     _apply_kpi_card(ws, kpi, 5, "Lo que vas a facturar este mes",
                     f"${actual['mrr']:,.0f}",
@@ -584,7 +584,8 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
             ("Neto", actual["neto"], mismo_mes_anterior["neto"]),
             ("Lo que ibas a facturar ese mes (al corte)",
              actual["mrr"], mismo_mes_anterior["mrr"]),
-            ("Alumnos (al corte)", actual["alumnos"], mismo_mes_anterior["alumnos"]),
+            ("Alumnos con plan comercial (al corte)",
+             actual["alumnos"], mismo_mes_anterior["alumnos"]),
             ("Nuevos alumnos", actual["nuevos"], mismo_mes_anterior["nuevos"]),
             ("Ventas Bazar", actual["ventas"], mismo_mes_anterior["ventas"]),
         ]
@@ -646,7 +647,7 @@ def crear_reporte_ventas_mensual_bytes(db, tenant_id, mes, anio):
     kpi = 5
     _apply_kpi_card(ws, kpi, 2, "Cuánto deja cada alumno al mes", f"${arpu:,.0f}",
                     "Último mes cerrado", PURPLE_KPI, "🎯")
-    _apply_kpi_card(ws, kpi, 3, "Alumnos activos", f"{alumnos_hoy}",
+    _apply_kpi_card(ws, kpi, 3, "Alumnos con plan comercial", f"{alumnos_hoy}",
                     "Con suscripción vigente", BLUE_KPI, "👥")
     ws.row_dimensions[kpi].height = 32
     ws.row_dimensions[kpi + 1].height = 35

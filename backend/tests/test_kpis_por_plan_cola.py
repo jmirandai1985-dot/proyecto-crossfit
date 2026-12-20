@@ -37,6 +37,7 @@ if str(BACKEND) not in sys.path:
 import app.models  # noqa: E402,F401
 from app.core.config import is_test_db_url, settings  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
+from app.models.configuracion import ConfiguracionNegocio  # noqa: E402
 from app.models.plan import Plan  # noqa: E402
 from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion  # noqa: E402
@@ -145,6 +146,26 @@ def _token(usuario_id: int, tenant_id: int, rol: str) -> dict:
     return {"Authorization": "Bearer " + token}
 
 
+def _desbloquear_bi(db, tenant_id: int, *, meses: int = 7) -> None:
+    """Abre la ventana del BI para el box temporal sembrando su 1ª activación.
+
+    `/api/v1/kpis/financiero` es BI-exclusivo: responde 423 mientras el box no
+    tenga 6 meses desde la primera activación (`bi_primera_activacion_en`). Un box
+    recién creado no tiene esa fecha; se escribe la misma que guarda la activación
+    real (`marcar_primera_activacion`), `meses` atrás. Es DATO de prueba: la regla
+    del bloqueo no se toca (mismo criterio que `test_matricula_cobro_integracion`).
+    """
+    momento = datetime.now(timezone.utc) - timedelta(days=meses * 30)
+    fila = (db.query(ConfiguracionNegocio)
+            .filter(ConfiguracionNegocio.tenant_id == tenant_id).first())
+    if fila is None:
+        db.add(ConfiguracionNegocio(tenant_id=tenant_id,
+                                    bi_primera_activacion_en=momento))
+    else:
+        fila.bi_primera_activacion_en = momento
+    db.commit()
+
+
 def _limpiar(db, tenant_id: int) -> None:
     """Borra el box temporal en el orden que exigen las FKs sin CASCADE."""
     db.rollback()
@@ -157,6 +178,8 @@ def _limpiar(db, tenant_id: int) -> None:
             "DELETE FROM notificaciones_enviadas WHERE alumno_id IN "
             "(SELECT id FROM usuarios WHERE tenant_id = :t)"), ids)
         db.execute(text("DELETE FROM solicitudes_planes WHERE tenant_id = :t"), ids)
+        db.execute(text(
+            "DELETE FROM configuracion_negocio WHERE tenant_id = :t"), ids)
         db.execute(text("DELETE FROM tenants WHERE id = :t"), ids)
         db.commit()
     except Exception as error:  # pragma: no cover - best-effort de limpieza
@@ -183,6 +206,7 @@ def test_por_plan_incluye_compra_en_cola_y_no_duplica(cliente, db):
     sufijo = box["sufijo"]
     nombre_a = f"Plan A {sufijo}"
     nombre_b = f"Plan B {sufijo}"
+    _desbloquear_bi(db, tenant)
     try:
         admin = _token(box["admin_id"], tenant, "administrador")
         plan_a = _crear_plan(db, tenant, nombre_a, precio=PRECIO_A)

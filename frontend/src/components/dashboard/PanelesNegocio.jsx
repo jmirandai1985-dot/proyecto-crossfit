@@ -4,7 +4,8 @@
  * Cada tarjeta abre su panel DEBAJO de la fila de KPIs (no navega a Reportes ni
  * a otra pantalla). Los datos llegan ya calculados por el backend:
  *
- *  - Membresías mes   → `GET /admin/membresias-mes` (ranking de planes pagados).
+ *  - Membresías mes   → `GET /admin/membresias-mes` (membresías vendidas del mes
+ *                       + `cargas_sin_cobro` como línea aparte).
  *  - Ocupación        → `GET /admin/ocupacion-mes` (una fila por clase, misma
  *                       fórmula que la tarjeta: asistencias reales / cupo).
  *
@@ -73,23 +74,26 @@ const VerTodo = ({ onClick, texto = 'Ver todo' }) => (
     </button>
 );
 
-// ── Membresías del mes (ranking de planes pagados) ──────────────────────────
+// ── Membresías del mes (ranking de membresías vendidas) ─────────────────────
 export function PanelMembresiasMes({ ranking, cargando, error, onCerrar }) {
     const planes = Array.isArray(ranking?.planes) ? ranking.planes : [];
     return (
         <PanelDetalle
             id="dashboard-membresias-mes"
             titulo="Membresías del mes · planes vendidos"
-            subtitulo="Ranking de planes de membresía con precio mayor a $0 vendidos este mes. Los planes de prueba (gratis o de precio simbólico) no son membresías."
+            subtitulo="Ventas de membresía del mes (cobros de membresía reales, sin cuentas de prueba). El plan sale de la referencia del cobro (suscripción o solicitud)."
             onCerrar={onCerrar}>
             <EstadoCarga cargando={cargando} error={error}>
-                <KpiResumen label="Planes pagados vendidos"
+                <KpiResumen label="Membresías vendidas"
                     valor={ranking?.total_altas ?? 0}
-                    detalle="Excluye el plan de prueba gratis" />
+                    detalle="Cobros de membresía reales del mes" />
+                <p className="text-xs text-zinc-500" data-testid="panel-cargas-sin-cobro">
+                    Cargas sin cobro: {ranking?.cargas_sin_cobro ?? 0}
+                </p>
                 {planes.length === 0 ? (
                     <p className="text-sm text-zinc-500">
-                        Sin membresías pagadas este mes. Los planes de prueba (gratis o
-                        de precio simbólico) no cuentan como membresía y no entran al ranking.
+                        Sin membresías vendidas este mes. Las cargas sin cobro se
+                        informan aparte y no se suman al total.
                     </p>
                 ) : (
                     <div className="rounded-lg border border-zinc-800 overflow-hidden">
@@ -237,7 +241,7 @@ export function PanelAlumnosActivos({ resumen, cargando, error, onCerrar, onVerT
         <PanelDetalle
             id="dashboard-alumnos-activos"
             titulo="Alumnos activos"
-            subtitulo="Alumnos con una suscripción vigente hoy (día de Chile). El total es la base de la tarjeta y del riesgo."
+            subtitulo="Alumnos con una suscripción vigente hoy (día de Chile), de cualquier plan excepto el Pase de regreso. El total es la base de la tarjeta y del riesgo."
             onCerrar={onCerrar}>
             <EstadoCarga cargando={cargando} error={error}>
                 <KpiResumen label="Alumnos activos" valor={resumen?.total ?? 0}

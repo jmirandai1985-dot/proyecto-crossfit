@@ -7,9 +7,13 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   día" (`services/pagos_del_dia.py`), no la caja de
   `transacciones_financieras`: esa tabla se queda en $0 cuando el webhook no
   escribe la transacción y mezcla egresos, así que no sirve para "cuánto entró".
-* **Membresías del mes** es el ranking de PLANES PAGADOS vendidos en el mes
-  (`pagos` de membresía aprobados + `planes.precio_clp > 0`). El plan de prueba
-  gratis NO es una venta: sus alumnos son "alumnos en prueba", no una membresía.
+* **Membresías del mes** son las membresías VENDIDAS del mes según la definición
+  ÚNICA de `metricas_service.membresias_vendidas`: filas de
+  `transacciones_financieras` con `tipo='ingreso'` y `categoria='membresia'` que
+  pasan `sql_transaccion_real` (sin cuentas `es_prueba`), agrupadas por el plan
+  que resuelve la referencia (suscripción o solicitud). NO se usa `pagos` ni se
+  cuentan suscripciones por `fecha_inicio`. Las suscripciones comerciales sin
+  transacción se informan aparte (`cargas_sin_cobro`) y NUNCA se suman.
 * **MRR** son las membresías de pago vigentes HOY, agrupadas por plan. Una
   membresía deja de contar cuando vence su fecha O cuando se agotan sus
   créditos: se exige `estado='activo'`, fecha vigente en día chileno,
@@ -24,18 +28,22 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   Se excluyen del ingreso del mes, de "Ventas Bazar", de "Membresías del mes" y
   del ranking de planes; el MRR ya las excluía. Un pago SIN usuario se conserva
   (la plata entró aunque la fila del alumno ya no exista).
-* **Planes de prueba**: no son membresías. No hay un flag dedicado en `planes`
-  (`es_comercial` sigue en True para "Prueba"), así que se excluyen por NOMBRE
-  (`prueba`/`test`/`trial`) tanto en el ranking como en el MRR: el plan de
-  prueba gratis y el de precio simbólico ($1.500) quedan fuera.
+* **Planes de prueba en el MRR**: no son membresías de pago. No hay un flag
+  dedicado en `planes` (`es_comercial` sigue en True para "Prueba"), así que se
+  excluyen por NOMBRE (`prueba`/`test`/`trial`) en el MRR.
 * **Alumnos activos** (`ids_alumnos_activos`) es la base compartida con
-  `/kpis/churn`: el riesgo se intersecta con esos IDs, así que nunca supera a
-  los activos. `listar_alumnos_activos` devuelve el total + el resumen.
+  `/kpis/churn`, Reportes y `/desglose/activos`: alumno rol `alumno`, usuario
+  `estado='activo'`, `NOT es_prueba`, con una suscripción `activo` vigente HOY
+  (día de Chile) de CUALQUIER plan EXCEPTO el "Pase de regreso" (nombre
+  `NOMBRE_PLAN_PASE` de `beneficios_service`). Los planes especiales de
+  migración (precio 0, `es_comercial=false`) SÍ cuentan. NO es
+  `metricas_service.alumnos_vigentes` (esa exige `planes.es_comercial` y se usa
+  solo para dinero/retención: "alumnos con plan comercial").
 * **Ocupación por clase** (`ocupacion_mes_por_clase`) repite EXACTAMENTE los
   predicados de `metricas_service.ocupacion_promedio`, para que el panel y la
   tarjeta den el mismo porcentaje.
 
-Los cálculos puros (`dias_del_mes`, `agrupar_por_dia`, `serializar_ranking`,
+Los cálculos puros (`dias_del_mes`, `agrupar_por_dia`, `_ranking_desde_ventas`,
 `agrupar_mrr_por_plan`, `resumir_ingreso_mes`) no tocan la base: se prueban
 aislados en `tests/test_dashboard_admin.py`.
 """
@@ -53,12 +61,16 @@ from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
 from app.models.usuario import Usuario
+from app.services.beneficios_service import NOMBRE_PLAN_PASE
 from app.services.clases_service import sql_clase_realizada
-# "Plan de prueba" y "membresía comercial": UNA sola definición compartida con
-# Reportes (`metricas_service`). Antes cada módulo tenía su copia de la lista.
+# "Plan de prueba", "membresía comercial" y "membresías vendidas": UNA sola
+# definición compartida con Reportes/Kpis (`metricas_service`). Antes cada
+# módulo tenía su copia de la lista.
 from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
                                            aporte_mensual_clp,
+                                           cargas_sin_cobro,
                                            es_plan_de_prueba,
+                                           membresias_vendidas,
                                            redondear_monto_clp)
 from app.services.pagos_del_dia import (
     CONCEPTO_BAZAR,
@@ -194,34 +206,23 @@ def resumir_ingreso_mes(cobros: Sequence[dict], pagos: Sequence[dict],
     }
 
 
-def serializar_ranking(filas: Sequence) -> dict:
-    """Ranking de planes vendidos: excluye precios <= 0 y calcula el % de altas.
+def _ranking_desde_ventas(ventas: dict) -> dict:
+    """Formato de la tarjeta "Membresías del mes" a partir de `membresias_vendidas`.
 
-    `filas` = `[(plan_id, nombre, precio_clp, altas, total_clp)]`. Se descartan
-    acá ADEMÁS del filtro SQL: los precios <= 0 (plan gratis) y los planes de
-    PRUEBA (nombre con "prueba"/"test"/"trial", incluido el de $1.500). Un plan
-    de prueba no es una membresía vendida ni suma en el denominador del %.
+    `ventas` es la salida de `metricas_service.membresias_vendidas` (n, monto,
+    planes). Se conservan los nombres de campos del contrato (`total_altas`,
+    `planes[].altas`, `planes[].total_clp`) para no romper Dashboard/Kpis; el
+    detalle y la tarjeta salen de la MISMA función.
     """
-    planes = []
-    for plan_id, nombre, precio, altas, total in filas:
-        precio = int(precio or 0)
-        if precio <= 0 or es_plan_de_prueba(nombre):
-            continue
-        planes.append({
-            "plan_id": plan_id,
-            "plan_nombre": nombre,
-            "precio_clp": precio,
-            "altas": int(altas or 0),
-            "total_clp": int(total or 0),
-        })
-    total_altas = sum(p["altas"] for p in planes)
-    for plan in planes:
-        plan["porcentaje"] = (
-            round(plan["altas"] / total_altas * 100, 1) if total_altas else 0.0
-        )
-    # Más vendidos primero; empate por nombre para que el orden sea estable.
-    planes.sort(key=lambda p: (-p["altas"], p["plan_nombre"] or ""))
-    return {"total_altas": total_altas, "planes": planes}
+    planes = [{
+        "plan_id": p["plan_id"],
+        "plan_nombre": p["plan_nombre"],
+        "precio_clp": int(p.get("precio_clp") or 0),
+        "altas": int(p["n"]),
+        "total_clp": int(round(p["monto"])),
+        "porcentaje": p["porcentaje"],
+    } for p in ventas["planes"]]
+    return {"total_altas": int(ventas["n"]), "planes": planes}
 
 
 def agrupar_mrr_por_plan(filas: Sequence) -> dict:
@@ -386,71 +387,21 @@ def resumen_ingreso_mes(db: Session, tenant_id: int,
 def ranking_planes_mes(db: Session, tenant_id: int,
                        anio: int | None = None,
                        mes: int | None = None) -> dict:
-    """`GET /admin/membresias-mes`: ranking de planes PAGADOS vendidos en el mes.
+    """`GET /admin/membresias-mes`: membresías VENDIDAS del mes, por plan.
 
-    Cuenta cobros de membresía APROBADOS (`pagos`) agrupados por plan y sólo
-    incluye `planes.precio_clp > 0`: el plan de prueba gratis no es una venta.
-    Excluye los cobros de cuentas `es_prueba=true` (demo/testers); los de un pago
-    sin usuario se conservan.
+    Única fuente: `metricas_service.membresias_vendidas` (filas de
+    `transacciones_financieras` ingreso/membresía reales del mes calendario de
+    Chile, sin cuentas `es_prueba`; plan resuelto por referencia). NO usa
+    `pagos` ni suscripciones por `fecha_inicio`. `cargas_sin_cobro` viaja aparte
+    (suscripciones comerciales del período sin transacción) y nunca se suma a
+    `total_altas`.
     """
-    primer_dia, ultimo_dia, inicio, fin = rango_del_mes(anio, mes)
-    fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
-    # Un cobro de membresía puede apuntar a una SOLICITUD (checkout único) o a
-    # una SUSCRIPCIÓN recurrente de MP (`suscripciones_mp` crea el pago con
-    # `referencia_tipo='suscripcion'`). Se resuelven los dos caminos: si no, el
-    # ranking perdería las ventas recurrentes. Los cobros viejos sin
-    # `referencia_tipo` se prueban contra la solicitud (su link histórico).
-    plan_solicitud = aliased(Plan)
-    plan_suscripcion = aliased(Plan)
-    plan_id = func.coalesce(plan_solicitud.id, plan_suscripcion.id)
-    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre)
-    plan_precio = func.coalesce(
-        plan_solicitud.precio_clp, plan_suscripcion.precio_clp)
-    filas = (
-        db.query(
-            plan_id,
-            plan_nombre,
-            plan_precio,
-            func.count(Pago.id),
-            func.coalesce(func.sum(Pago.monto_clp), 0),
-        )
-        .select_from(Pago)
-        .outerjoin(SolicitudPlan, and_(
-            SolicitudPlan.id == Pago.referencia_id,
-            SolicitudPlan.tenant_id == Pago.tenant_id,
-            or_(Pago.referencia_tipo == "solicitud_plan",
-                Pago.referencia_tipo.is_(None)),
-        ))
-        .outerjoin(plan_solicitud, and_(
-            plan_solicitud.id == SolicitudPlan.plan_id,
-            plan_solicitud.tenant_id == Pago.tenant_id,
-        ))
-        .outerjoin(Suscripcion, and_(
-            Suscripcion.id == Pago.referencia_id,
-            Suscripcion.tenant_id == Pago.tenant_id,
-            Pago.referencia_tipo == "suscripcion",
-        ))
-        .outerjoin(plan_suscripcion, and_(
-            plan_suscripcion.id == Suscripcion.plan_id,
-            plan_suscripcion.tenant_id == Pago.tenant_id,
-        ))
-        .outerjoin(Usuario, and_(
-            Usuario.id == Pago.usuario_id,
-            Usuario.tenant_id == Pago.tenant_id,
-        ))
-        .filter(_pagador_no_es_prueba())
-        .filter(Pago.tenant_id == tenant_id)
-        .filter(Pago.concepto == CONCEPTO_MEMBRESIA)
-        .filter(Pago.estado == ESTADO_APROBADO)
-        .filter(plan_precio > 0)
-        .filter(_no_es_plan_prueba(plan_nombre))
-        .filter(fecha_cobro >= inicio)
-        .filter(fecha_cobro <= fin)
-        .group_by(plan_id, plan_nombre, plan_precio)
-        .all()
-    )
-    resultado = serializar_ranking(filas)
+    primer_dia, ultimo_dia, _, _ = rango_del_mes(anio, mes)
+    ventas = membresias_vendidas(db, tenant_id, primer_dia, ultimo_dia)
+    resultado = _ranking_desde_ventas(ventas)
     resultado.update({
+        "monto": ventas["monto"],
+        "cargas_sin_cobro": cargas_sin_cobro(db, tenant_id, primer_dia, ultimo_dia),
         "anio": primer_dia.year,
         "mes": primer_dia.month,
         "desde": primer_dia.isoformat(),
@@ -534,25 +485,45 @@ def mrr_por_plan(db: Session, tenant_id: int,
 
 
 # ── Alumnos ACTIVOS (la base del padrón y del riesgo) ───────────────────────
+def _no_es_plan_del_pase(columna_nombre):
+    """Predicado ORM: el plan NO es el "Pase de regreso" (`NOMBRE_PLAN_PASE`).
+
+    Se permite el plan ausente (`NULL`, p. ej. un plan borrado): un alumno con
+    una suscripción vigente no desaparece del padrón activo por eso. La
+    exclusión es por NOMBRE exacto, la misma regla con la que
+    `beneficios_service` identifica el plan del pase. Los planes especiales de
+    migración (precio 0, `es_comercial=false`) SÍ cuentan.
+    """
+    return or_(columna_nombre.is_(None), columna_nombre != NOMBRE_PLAN_PASE)
+
+
 def ids_alumnos_activos(db: Session, tenant_id: int,
                         hoy: date | None = None) -> set[int]:
-    """IDs de alumnos con una suscripción VIGENTE HOY (misma regla del Dashboard).
+    """IDs de alumnos ACTIVOS hoy: FUENTE ÚNICA de "alumnos activos".
 
     "Activo" = alumno real (`rol='alumno'`, `es_prueba=false`), usuario en estado
     `activo` y al menos una suscripción `activo` cuya vigencia (día chileno)
-    incluye hoy. Es la MISMA base para la tarjeta "Alumnos activos" y para
-    contar "Alumnos en riesgo": el riesgo se intersecta con estos IDs, así que
-    nunca puede superar a los activos.
+    incluye hoy, de CUALQUIER plan EXCEPTO el "Pase de regreso"
+    (`NOMBRE_PLAN_PASE`). Es la MISMA base para la tarjeta "Alumnos activos",
+    Reportes, `/desglose/activos` y para contar "Alumnos en riesgo": el riesgo
+    se intersecta con estos IDs, así que nunca puede superar a los activos.
+    No es `metricas_service.alumnos_vigentes` (esa exige `planes.es_comercial`
+    y es para dinero/retención: "alumnos con plan comercial").
     """
     hoy = hoy or hoy_santiago()
     tiene_plan = (
         db.query(Suscripcion.id)
+        .outerjoin(Plan, and_(
+            Plan.id == Suscripcion.plan_id,
+            Plan.tenant_id == Suscripcion.tenant_id,
+        ))
         .filter(
             Suscripcion.usuario_id == Usuario.id,
             Suscripcion.tenant_id == tenant_id,
             Suscripcion.estado == "activo",
             vigente_hoy(Suscripcion.fecha_expiracion,
                         Suscripcion.fecha_inicio, hoy=hoy),
+            _no_es_plan_del_pase(Plan.nombre),
         )
         .exists()
     )
@@ -573,7 +544,10 @@ def _filas_alumnos_activos(db: Session, tenant_id: int, hoy: date):
         .join(Usuario, Usuario.id == Suscripcion.usuario_id)
         # outerjoin: un plan borrado no puede hacer desaparecer al alumno del
         # padrón activo (la suscripción sigue vigente).
-        .outerjoin(Plan, Plan.id == Suscripcion.plan_id)
+        .outerjoin(Plan, and_(
+            Plan.id == Suscripcion.plan_id,
+            Plan.tenant_id == Suscripcion.tenant_id,
+        ))
         .filter(
             Suscripcion.tenant_id == tenant_id,
             Usuario.tenant_id == tenant_id,
@@ -583,6 +557,7 @@ def _filas_alumnos_activos(db: Session, tenant_id: int, hoy: date):
             Suscripcion.estado == "activo",
             vigente_hoy(Suscripcion.fecha_expiracion,
                         Suscripcion.fecha_inicio, hoy=hoy),
+            _no_es_plan_del_pase(Plan.nombre),
         )
         .order_by(
             Suscripcion.usuario_id.asc(),
@@ -607,6 +582,10 @@ def listar_alumnos_activos(db: Session, tenant_id: int,
     alumnos = []
     for suscripcion, alumno, plan in _filas_alumnos_activos(db, tenant_id, hoy):
         if alumno.id in vistos:
+            continue
+        # Guard defensivo (la consulta ya excluye el pase): si una fila del
+        # "Pase de regreso" llegara igual, no se cuenta como activo.
+        if plan is not None and getattr(plan, "nombre", None) == NOMBRE_PLAN_PASE:
             continue
         vistos.add(alumno.id)
         alumnos.append({

@@ -85,7 +85,12 @@ def test_reportes_usa_las_definiciones_compartidas():
         "listar_alumnos_activos(",
         "contar_alumnos_nuevos(",
         "listar_cancelaciones(",
-        "sql_membresia_comercial(",
+        # Parte 1 de la auditoría: membresía vendida = transacción real de
+        # membresía (`membresias_vendidas` / `sql_membresia_vendida`), no una
+        # suscripción por fecha_inicio.
+        "membresias_vendidas(",
+        "sql_membresia_vendida(",
+        "cargas_sin_cobro(",
         'sql_clase_realizada("c")',
         'sql_clase_ejecutada("clases")',
     ):

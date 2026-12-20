@@ -160,12 +160,14 @@ def sql_membresia_comercial(alias_usuario: str = "u",
 
 
 def _vigente_sql(param_fecha):
-    """Predicado SQL (alias u = usuarios): alumno con suscripcion VIGENTE en la
+    """Predicado SQL (alias u = usuarios): alumno con PLAN COMERCIAL vigente en la
     fecha del parametro indicado (:desde, :hasta, ...).
 
-    Definicion unica de alumno vigente, alineada con el criterio cohorte de
-    /kpis/cohortes: se define sobre quienes estaban vigentes en un momento y
-    luego se evalua cuantos siguen vigentes.
+    Es la definicion de "alumno con plan comercial vigente" (la usan
+    `alumnos_vigentes`, la retencion y las metricas de dinero): NO es "alumno
+    activo". "Alumno activo" (tarjeta Alumnos activos) vive en
+    `dashboard_admin.ids_alumnos_activos` y usa otra regla (cualquier plan
+    excepto el "Pase de regreso"; ver Parte 1 de la auditoria de cifras).
 
     La vigencia en una fecha la decide `sql_suscripcion_vigente()` (la MISMA que
     usa el SQL del mantenimiento), no el estado de hoy: filtrar por
@@ -361,6 +363,228 @@ def ingresos_categoria(db: Session, tenant_id: int, inicio: date, fin: date,
 
 
 
+# ── Membresías VENDIDAS: UNA sola fuente (`transacciones_financieras`) ───────
+# Decisión de la Parte 1 de la auditoría de cifras: una membresía vendida es
+# una fila de `transacciones_financieras` con `tipo='ingreso'` y
+# `categoria='membresia'` que pasa `sql_transaccion_real` (excluye cuentas
+# `es_prueba`). NO se usa la tabla `pagos` ni se cuentan suscripciones por
+# `fecha_inicio`: el plan se resuelve por la referencia de la transacción
+# (`suscripcion` o `solicitud_plan`), igual que el CTE de `/kpis/financiero`.
+def sql_membresia_vendida(alias: str = "t") -> str:
+    """Predicado SQL de "esta fila es una membresía vendida" (ingreso real).
+
+    `alias` es una constante del código (p. ej. "t"), nunca texto de un request.
+    """
+    return (
+        f"{alias}.tipo = 'ingreso' AND {alias}.categoria = 'membresia'"
+        f" AND {sql_transaccion_real(alias)}"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
+def sql_cte_tx_plan_membresia() -> str:
+    """CTE `tx_plan` (plan_id, tx_id, monto, fecha) de las compras de membresía.
+
+    Resuelve el PLAN de cada transacción real de membresía por su referencia:
+      * compras normales: la transacción referencia la suscripción
+        (`referencia_tipo='suscripcion'`);
+      * compras EN COLA: todavía no hay suscripción; la transacción referencia la
+        solicitud (`referencia_tipo='solicitud_plan'`).
+
+    UNA sola definición: la reutilizan `GET /kpis/financiero` y
+    `membresias_vendidas()`. Requiere el parámetro `:tid` (tenant del token).
+    """
+    return (
+        "tx_plan AS ("
+        " SELECT s.plan_id, t.id AS tx_id, t.monto, t.fecha"
+        " FROM transacciones_financieras t"
+        " JOIN suscripciones s"
+        "   ON s.id = t.referencia_id"
+        "  AND s.tenant_id = t.tenant_id"
+        " WHERE t.tenant_id = :tid"
+        "   AND t.tipo = 'ingreso'"
+        "   AND t.categoria = 'membresia'"
+        "   AND t.referencia_tipo = 'suscripcion'"
+        f"   AND {sql_transaccion_real('t')}"
+        " UNION ALL"
+        " SELECT sp.plan_id, t.id AS tx_id, t.monto, t.fecha"
+        " FROM transacciones_financieras t"
+        " JOIN solicitudes_planes sp"
+        "   ON sp.id = t.referencia_id"
+        "  AND sp.tenant_id = t.tenant_id"
+        " WHERE t.tenant_id = :tid"
+        "   AND t.tipo = 'ingreso'"
+        "   AND t.categoria = 'membresia'"
+        "   AND t.referencia_tipo = 'solicitud_plan'"
+        f"   AND {sql_transaccion_real('t')}"
+        ")"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
+def sql_origen_movimiento(alias: str = "t") -> str:
+    """Etiqueta del ORIGEN del movimiento (columna, NO suma). `s` = join a
+    suscripciones y `pg` = join a pagos (se resuelve por suscripcion.pago_id).
+
+    La usan los desgloses de plata de Kpis y `membresias_vendidas()`.
+    """
+    return (
+        f"CASE "
+        f" WHEN {alias}.referencia_tipo = 'suscripcion' THEN "
+        f"   CASE WHEN pg.id IS NOT NULL AND pg.origen = 'manual_admin' "
+        f"        THEN 'Cobro manual' "
+        f"        WHEN s.mp_preapproval_id IS NOT NULL OR s.pago_id IS NOT NULL "
+        f"        THEN 'Mercado Pago' "
+        f"        WHEN s.id IS NOT NULL THEN 'Alta manual' ELSE 'Carga manual' END "
+        f" WHEN {alias}.referencia_tipo = 'solicitud_plan' THEN 'Solicitud de plan' "
+        f" ELSE 'Carga manual' END"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
+def _monto_decimal(valor) -> Decimal:
+    """Monto a Decimal sin perder centavos (acepta None/str/Decimal/float)."""
+    try:
+        return Decimal(str(valor if valor is not None else 0))
+    except (InvalidOperation, ValueError):
+        return Decimal(0)
+
+
+def membresias_vendidas(db: Session, tenant_id: int, desde: date,
+                        hasta: date) -> dict:
+    """Membresías VENDIDAS en `[desde, hasta]` (días chilenos, inclusivos).
+
+    Definición ÚNICA: filas de `transacciones_financieras` con `tipo='ingreso'` y
+    `categoria='membresia'` que pasan `sql_transaccion_real` (excluye cuentas
+    `es_prueba`). El plan se resuelve por la referencia con el MISMO CTE de
+    `/kpis/financiero` (`sql_cte_tx_plan_membresia()`). Una transacción sin
+    referencia válida TAMBIÉN es una venta y se agrupa como "Sin plan".
+
+    Devuelve:
+      n      : cantidad de ventas (filas de transacción)
+      monto  : suma de montos (2 decimales)
+      planes : [{plan_id, plan_nombre, precio_clp, n, monto, porcentaje}] con el
+               % sobre `n` (más vendidos primero; empate por nombre)
+      filas  : detalle [{fecha, hora, alumno, plan, plan_id, plan_nombre, monto,
+               origen}] (más recientes primero). La suma de `filas[].monto` es
+               `monto` (el detalle cuadra con la tarjeta).
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+    rows = db.execute(text(f"""
+        WITH {sql_cte_tx_plan_membresia()}
+        SELECT t.id AS tx_id, t.fecha, t.created_at, t.monto,
+               tp.plan_id AS plan_id,
+               pl.nombre AS plan_nombre,
+               pl.precio_clp AS precio_lista,
+               COALESCE(us.nombre, usp.nombre) AS alumno,
+               {sql_origen_movimiento("t")} AS origen
+        FROM transacciones_financieras t
+        LEFT JOIN tx_plan tp ON tp.tx_id = t.id
+        LEFT JOIN planes pl ON pl.id = tp.plan_id
+               AND pl.tenant_id = t.tenant_id
+        LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
+               AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
+        LEFT JOIN pagos pg ON pg.id = s.pago_id AND pg.tenant_id = t.tenant_id
+        LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
+        LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'
+               AND sp.id = t.referencia_id AND sp.tenant_id = t.tenant_id
+        LEFT JOIN usuarios usp ON usp.id = sp.alumno_id AND usp.tenant_id = sp.tenant_id
+        WHERE t.tenant_id = :tid
+          AND t.fecha >= :desde AND t.fecha <= :hasta
+          AND {sql_membresia_vendida("t")}
+        ORDER BY t.fecha DESC, t.created_at DESC, t.id DESC
+    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).fetchall()  # nosec B608
+
+    def _iso(valor, solo_fecha=False):
+        if valor is None:
+            return None
+        if hasattr(valor, "isoformat"):
+            return valor.isoformat()
+        texto = str(valor)
+        return texto[:10] if solo_fecha else texto
+
+    filas = []
+    por_plan = {}
+    total_exacto = Decimal(0)
+    for r in rows:
+        monto = _monto_decimal(r.monto)
+        total_exacto += monto
+        nombre_plan = r.plan_nombre or "Sin plan"
+        filas.append({
+            "fecha": _iso(r.fecha, solo_fecha=True),
+            "hora": _iso(r.created_at),
+            "alumno": r.alumno,
+            "plan": nombre_plan,
+            "plan_id": r.plan_id,
+            "plan_nombre": nombre_plan,
+            "monto": redondear_monto_clp(monto),
+            "origen": r.origen,
+        })
+        clave = (r.plan_id, nombre_plan)
+        bucket = por_plan.get(clave)
+        if bucket is None:
+            bucket = {
+                "plan_id": r.plan_id,
+                "plan_nombre": nombre_plan,
+                "precio_clp": int(getattr(r, "precio_lista", None) or 0),
+                "n": 0,
+                "_monto": Decimal(0),
+            }
+            por_plan[clave] = bucket
+        bucket["n"] += 1
+        bucket["_monto"] += monto
+
+    n = len(filas)
+    planes = []
+    for bucket in por_plan.values():
+        monto_plan = bucket.pop("_monto")
+        bucket["monto"] = redondear_monto_clp(monto_plan)
+        bucket["porcentaje"] = round(bucket["n"] / n * 100, 1) if n else 0.0
+        planes.append(bucket)
+    planes.sort(key=lambda p: (-p["n"], p["plan_nombre"] or ""))
+
+    return {
+        "n": n,
+        "monto": redondear_monto_clp(total_exacto) if n else 0.0,
+        "planes": planes,
+        "filas": filas,
+    }
+
+
+def cargas_sin_cobro(db: Session, tenant_id: int, desde: date,
+                     hasta: date) -> int:
+    """Suscripciones comerciales del período que NO tienen transacción de membresía.
+
+    "Comercial" = la definición única `sql_membresia_comercial("u", "p")`: rol
+    alumno, usuario real (`NOT es_prueba`), plan con `precio_clp > 0` y que no sea
+    plan de prueba por nombre. El período es el día CHILENO de `fecha_inicio`
+    (el alta del plan en el box), inclusivo en `[desde, hasta]`.
+
+    "Sin cobro" = no existe en `transacciones_financieras` una fila de membresía
+    (`tipo='ingreso'`, `categoria='membresia'`) que apunte a ESA suscripción
+    (`referencia_tipo='suscripcion'`, `referencia_id = s.id`). Son las cargas
+    manuales sin cobro (migración, cortesías, regalos, extendidos): se informan
+    como LÍNEA APARTE y NUNCA se suman a las membresías vendidas.
+    """
+    # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
+    valor = db.execute(text(f"""
+        SELECT COUNT(*) AS n
+        FROM suscripciones s
+        JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
+        JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
+        WHERE s.tenant_id = :tid
+          AND {sql_membresia_comercial("u", "p")}
+          AND {sql_fecha_en_chile("s.fecha_inicio")} >= :desde
+          AND {sql_fecha_en_chile("s.fecha_inicio")} <= :hasta
+          AND NOT EXISTS (
+              SELECT 1 FROM transacciones_financieras t
+              WHERE t.tenant_id = s.tenant_id
+                AND t.referencia_tipo = 'suscripcion'
+                AND t.referencia_id = s.id
+                AND t.tipo = 'ingreso'
+                AND t.categoria = 'membresia'
+          )
+    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).scalar() or 0  # nosec B608
+    return int(valor)
+
+
 def _ultimo_mes_cerrado(hoy: date):
     """(year, month, inicio, fin) del último mes CERRADO (el mes anterior a `hoy`).
 
@@ -533,7 +757,14 @@ def reservas_sin_tope(db: Session, tenant_id: int, inicio: date, fin: date) -> i
 
 
 def alumnos_vigentes(db: Session, tenant_id: int, fecha: date) -> int:
-    """Alumnos con suscripción VIGENTE **EN LA FECHA** `fecha` (el criterio de esta capa).
+    """ALUMNOS CON PLAN COMERCIAL vigente **EN LA FECHA** `fecha` (criterio de esta capa).
+
+    OJO: esta función NO es "alumnos activos" (la tarjeta del panel). Los
+    "alumnos activos" son `dashboard_admin.ids_alumnos_activos`: cualquier plan
+    vigente hoy excepto el "Pase de regreso". Esta función, en cambio, exige
+    `planes.es_comercial` y se usa SOLO para el dinero y la retención (ARPU, MRR,
+    retención/cohorte, alumnos al inicio del mes del data mart). Por eso su
+    rótulo en pantalla es "alumnos con plan comercial".
 
     Es la MISMA definición que la cohorte de retención (`_vigente_sql`): rol `alumno`,
     `estado = 'activo'`, una suscripción que no sea de las que nunca dieron acceso

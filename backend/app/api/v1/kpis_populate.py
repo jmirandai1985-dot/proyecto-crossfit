@@ -24,6 +24,7 @@ from app.core.estados import (ESTADOS_CANCELADA, dia_chile,   # dia_chile = dia 
                               plan_comercial)  # las MISMAS listas que el mantenimiento
 from app.db.database import get_db
 from app.services import metricas_service as metricas
+from app.services import dashboard_admin as dashboard_svc
 from app.services import plan_vencimiento
 from app.services import churn_service
 from app.services import alumnos_nuevos as alumnos_svc
@@ -163,26 +164,15 @@ def populate_daily_kpis(
     tenant_id = TENANT_ID
     objetivo = fecha or (hoy_santiago() - timedelta(days=1))
 
-    # Sólo planes COMERCIALES: el "Pase de regreso" da acceso pero no es un alumno de pago
-    # (misma columna y mismo criterio que el BI y el ML: `shared.estados.sql_plan_comercial`).
-    # Cuenta ALUMNOS DISTINTOS: un alumno con dos planes vigentes (p. ej.
-    # CrossFit + Musculación) cuenta una sola vez, igual que el Dashboard
-    # (`dashboard_admin.listar_alumnos_activos`) y `/desglose/activos`.
-    alumnos_activos = db.query(
-        func.count(func.distinct(Suscripcion.usuario_id))
-    ).join(
-        Plan, Suscripcion.plan_id == Plan.id
-    ).join(
-        Usuario, Usuario.id == Suscripcion.usuario_id
-    ).filter(
-        Suscripcion.tenant_id == tenant_id,
-        Usuario.tenant_id == tenant_id,
-        Usuario.rol == RolUsuario.alumno,
-        Usuario.es_prueba.is_(False),
-        Suscripcion.estado == "activo",
-        dia_chile(Suscripcion.fecha_expiracion) >= objetivo,
-        plan_comercial(Plan.es_comercial),
-    ).scalar() or 0
+    # "Alumnos activos" = FUENTE ÚNICA `dashboard_admin.ids_alumnos_activos` (la
+    # misma de la tarjeta Alumnos activos, Reportes, churn y /desglose/activos):
+    # rol alumno, usuario estado activo, no es_prueba, suscripción activa vigente
+    # en el día `objetivo` (día chileno) de CUALQUIER plan EXCEPTO el "Pase de
+    # regreso". Los planes especiales de migración (precio 0, es_comercial=false)
+    # SÍ cuentan. Un alumno con dos planes vigentes cuenta una sola vez.
+    alumnos_activos = len(
+        dashboard_svc.ids_alumnos_activos(db, tenant_id, hoy=objetivo)
+    )
 
     # Definición ÚNICA de "alumno nuevo" (services.alumnos_nuevos): mismo criterio
     # que Diario/Mensual/Dashboard. `objetivo` es un día; el rango es [objetivo,+1).

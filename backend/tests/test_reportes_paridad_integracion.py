@@ -88,6 +88,18 @@ def _ins_suscripcion(db, tenant_id, usuario_id, plan_id, inicio, fin):
          "ini": inicio, "fin": fin}).scalar()
 
 
+def _ins_venta_membresia(db, tenant_id, suscripcion_id, monto=30000, fecha=None):
+    """Membresía VENDIDA = transacción real de membresía (`membresias_vendidas`)."""
+    db.execute(text("""
+        INSERT INTO transacciones_financieras
+            (tenant_id, tipo, categoria, monto, descripcion, referencia_tipo,
+             referencia_id, fecha, created_at)
+        VALUES (:t, 'ingreso', 'membresia', :m, 'x', 'suscripcion', :ref,
+                :fecha, now())"""),
+        {"t": tenant_id, "m": monto, "ref": suscripcion_id,
+         "fecha": fecha or hoy_santiago()})
+
+
 def _ins_disciplina(db, tenant_id, nombre):
     return db.execute(text(
         "INSERT INTO disciplinas (tenant_id, nombre) VALUES (:t, :n) RETURNING id"),
@@ -134,6 +146,7 @@ def _ins_reserva(db, tenant_id, clase_id, alumno_id, estado="reserved",
 def _borrar_tenant(db, tenant_id):
     sub = "(SELECT id FROM usuarios WHERE tenant_id = :t)"
     pasos = [
+        "DELETE FROM transacciones_financieras WHERE tenant_id = :t",
         "DELETE FROM pagos WHERE tenant_id = :t",
         "DELETE FROM creditos_referido WHERE tenant_id = :t",
         "DELETE FROM premios_tramo_ciclo WHERE tenant_id = :t",
@@ -193,9 +206,11 @@ def _escenario(db, *, sufijo=None, base=True):
     al1 = _ins_usuario(db, tenant, f"al1.{suf}")
     al2 = _ins_usuario(db, tenant, f"al2.{suf}")
     for alumno in (al1, al2):
-        _ins_suscripcion(db, tenant, alumno, plan,
-                         _inicio_dia_chile(hoy),
-                         _fin_dia_chile(hoy + timedelta(days=30)))
+        suscripcion_id = _ins_suscripcion(
+            db, tenant, alumno, plan,
+            _inicio_dia_chile(hoy), _fin_dia_chile(hoy + timedelta(days=30)))
+        # Cada membresía vendida del mes tiene su transacción real de membresía.
+        _ins_venta_membresia(db, tenant, suscripcion_id, monto=30000)
     clase_ayer = _ins_clase(db, tenant, disc, coach, hoy - timedelta(days=1))
     clase_manana = _ins_clase(db, tenant, disc, coach, hoy + timedelta(days=1))
     _ins_reserva(db, tenant, clase_ayer, al1, estado="confirmada", asistio=True)
@@ -279,9 +294,11 @@ def test_cuenta_de_prueba_con_plan_pagado_no_cuenta(db, box):
     suf = datos["suf"]
     hoy = hoy_santiago()
     prueba = _ins_usuario(db, tenant, f"prueba.{suf}", es_prueba=True)
-    _ins_suscripcion(db, tenant, prueba, datos["plan"],
-                     _inicio_dia_chile(hoy),
-                     _fin_dia_chile(hoy + timedelta(days=30)))
+    suscripcion_prueba = _ins_suscripcion(
+        db, tenant, prueba, datos["plan"],
+        _inicio_dia_chile(hoy), _fin_dia_chile(hoy + timedelta(days=30)))
+    # Aunque tenga su transacción de membresía, la cuenta es_prueba NO es venta.
+    _ins_venta_membresia(db, tenant, suscripcion_prueba, monto=30000)
     _ins_reserva(db, tenant, datos["clases"][0], prueba, estado="cancelada")
     db.commit()
 
@@ -333,8 +350,12 @@ def test_borde_de_mes_en_chile_2330_cuenta_en_su_mes(db, box):
                                 created_at=creado_0030)
     for alumno, inicio in ((borde_anterior, creado_2330),
                            (borde_actual, creado_0030)):
-        _ins_suscripcion(db, tenant, alumno, datos["plan"], inicio,
-                         _fin_dia_chile(inicio_actual + timedelta(days=30)))
+        suscripcion_id = _ins_suscripcion(
+            db, tenant, alumno, datos["plan"], inicio,
+            _fin_dia_chile(inicio_actual + timedelta(days=30)))
+        # La fecha de la transacción es el DÍA CHILENO del alta (DATE).
+        _ins_venta_membresia(db, tenant, suscripcion_id, monto=30000,
+                             fecha=inicio.date())
     db.commit()
 
     # El alta de las 23:30 del último día es del mes ANTERIOR, no del actual.
@@ -366,9 +387,10 @@ def test_aislamiento_entre_tenants(db, box):
 
     plan_anual = _ins_plan(db, dos["tenant"], "Plan Anual", 200000)
     alumno = _ins_usuario(db, dos["tenant"], f"al3.{dos['suf']}")
-    _ins_suscripcion(db, dos["tenant"], alumno, plan_anual,
-                     _inicio_dia_chile(hoy),
-                     _fin_dia_chile(hoy + timedelta(days=365)))
+    suscripcion_id = _ins_suscripcion(
+        db, dos["tenant"], alumno, plan_anual,
+        _inicio_dia_chile(hoy), _fin_dia_chile(hoy + timedelta(days=365)))
+    _ins_venta_membresia(db, dos["tenant"], suscripcion_id, monto=200000)
     db.commit()
 
     reporte_uno = _reporte(db, uno["tenant"])

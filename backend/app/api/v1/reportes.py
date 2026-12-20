@@ -24,7 +24,6 @@ from app.services import dashboard_admin as dashboard_svc
 from app.services import metricas_service as metricas
 from app.services.clases_service import (sql_clase_ejecutada,
                                          sql_clase_realizada)
-from app.services.metricas_service import sql_membresia_comercial
 from app.utils.santiago import SANTIAGO, ahora_santiago, hoy_santiago
 
 logger = logging.getLogger(__name__)
@@ -197,33 +196,34 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
 
 
 def _historico_membresias_6m(db: Session, tenant_id: int):
-    """Altas de MEMBRESÍA PAGADA de los últimos 6 meses en UNA consulta.
+    """Membresías VENDIDAS de los últimos 6 meses en UNA consulta.
 
-    "Membresía" = plan con `precio_clp > 0`, de un alumno real (`rol='alumno'`,
-    `NOT es_prueba`, sin planes de prueba por nombre). Es la MISMA definición
-    que `suscripcionesMes` y `planesMasVendidos` (`sql_membresia_comercial`) y
-    la que usa el Dashboard para "Membresías del mes": las suscripciones
-    gratuitas (clase de prueba) NO cuentan como membresía.
+    Única definición (Parte 1 de la auditoría de cifras): membresía vendida =
+    fila de `transacciones_financieras` con `tipo='ingreso'` y
+    `categoria='membresia'` que pasa `sql_transaccion_real` (excluye cuentas
+    `es_prueba`), en el día chileno de `fecha`. Es la MISMA definición de
+    `metricas_service.membresias_vendidas`, `suscripcionesMes`,
+    `planesMasVendidos` y el "Membresías del mes" del Dashboard. NO se cuentan
+    suscripciones por `fecha_inicio`.
 
-    El mes se agrupa en hora de CHILE (`AT TIME ZONE 'America/Santiago'`) y las
-    claves del dict son los primeros días de mes chilenos que devuelve
-    `_inicio_fin_mes`, así el gráfico y los bordes de mes no se corren.
+    El mes se agrupa por `t.fecha` (DATE, ya en día chileno) y las claves del
+    dict son los primeros días de mes chilenos que devuelve `_inicio_fin_mes`,
+    así el gráfico y los bordes de mes no se corren.
     """
     desde, _ = _inicio_fin_mes(-5)
     _, hasta = _inicio_fin_mes(0)
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     filas = db.execute(sql_text(f"""
-        SELECT date_trunc('month', s.fecha_inicio AT TIME ZONE 'America/Santiago')::date AS mes,
+        SELECT date_trunc('month', t.fecha)::date AS mes,
                COUNT(*) AS membresias
-        FROM suscripciones s
-        JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
-        JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
-        WHERE s.tenant_id = :tid
-          AND s.fecha_inicio >= :desde
-          AND s.fecha_inicio <= :hasta
-          AND {sql_membresia_comercial("u", "p")}
+        FROM transacciones_financieras t
+        WHERE t.tenant_id = :tid
+          AND t.fecha >= :desde
+          AND t.fecha <= :hasta
+          AND {metricas.sql_membresia_vendida("t")}
         GROUP BY 1
-    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+    """), {"tid": tenant_id, "desde": desde.date(),
+          "hasta": hasta.date()}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
     por_mes = {r.mes: int(r.membresias or 0) for r in filas}
     hoy = hoy_santiago()
 
@@ -522,54 +522,37 @@ def obtener_reportes_analytics(
               AND created_at <= :fin
         """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).scalar() or 0
 
-        # --- 14. MEMBRESÍAS PAGADAS DEL MES (detalle por alumno/plan/fecha) ---
-        # Definición ÚNICA (`sql_membresia_comercial`): plan con precio > 0, de un
-        # alumno real (rol alumno, no es_prueba) y sin planes de prueba por nombre.
-        # Las suscripciones GRATUITAS (clase de prueba) ya no se listan: no son
-        # membresías. Debe coincidir con "Membresías del mes" del Dashboard.
-        suscripciones_mes = []
-        # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
-        sub_rows = db.execute(sql_text(f"""
-            SELECT u.nombre AS alumno_nombre, p.nombre AS plan_nombre, s.fecha_inicio
-            FROM suscripciones s
-            JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
-            JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
-            WHERE s.tenant_id = :tid
-              AND {sql_membresia_comercial("u", "p")}
-              AND s.fecha_inicio >= :inicio
-              AND s.fecha_inicio <= :fin
-            ORDER BY s.fecha_inicio DESC
-        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
-        for r in sub_rows:
-            suscripciones_mes.append({
-                "alumno_nombre": r.alumno_nombre,
-                "plan_nombre": r.plan_nombre,
-                "fecha_inicio": str(r.fecha_inicio)[:10] if r.fecha_inicio else None,
-            })
+        # --- 14. MEMBRESÍAS VENDIDAS DEL MES (detalle por alumno/plan/fecha) ---
+        # Definición ÚNICA (`metricas_service.membresias_vendidas`): filas de
+        # `transacciones_financieras` ingreso/membresía que pasan
+        # `sql_transaccion_real` (sin cuentas es_prueba), del mes calendario de
+        # Chile; el plan se resuelve por la referencia (suscripción o solicitud).
+        # El detalle, el ranking y "Membresías del mes" del Dashboard salen de la
+        # MISMA función: el detalle suma exactamente la tarjeta. Las cargas sin
+        # cobro (suscripciones comerciales sin transacción) van aparte.
+        ventas_mes = metricas.membresias_vendidas(
+            db, tenant_id, inicio_mes.date(), fin_mes.date())
+        cargas_sin_cobro_mes = metricas.cargas_sin_cobro(
+            db, tenant_id, inicio_mes.date(), fin_mes.date())
+        suscripciones_mes = [{
+            "alumno_nombre": f["alumno"],
+            "plan_nombre": f["plan"],
+            # `fecha_inicio` se conserva por compatibilidad con la grilla del
+            # frontend (muestra la columna "Fecha"): es la fecha del movimiento.
+            "fecha_inicio": f["fecha"],
+            "fecha": f["fecha"],
+            "monto": f["monto"],
+        } for f in ventas_mes["filas"]]
 
         # --- 14b. RANKING DE PLANES DEL MES ---
-        # Misma definición de membresía que el detalle (`sql_membresia_comercial`),
-        # así el total del ranking y el listado del modal cuadran. El porcentaje
-        # se calcula sobre las altas comerciales del mes.
-        plan_rows = db.execute(sql_text(f"""
-            SELECT p.nombre AS plan_nombre, COUNT(*) AS altas
-            FROM suscripciones s
-            JOIN usuarios u ON u.id = s.usuario_id AND u.tenant_id = s.tenant_id
-            JOIN planes p ON p.id = s.plan_id AND p.tenant_id = s.tenant_id
-            WHERE s.tenant_id = :tid
-              AND {sql_membresia_comercial("u", "p")}
-              AND s.fecha_inicio >= :inicio
-              AND s.fecha_inicio <= :fin
-            GROUP BY p.nombre
-            ORDER BY altas DESC, p.nombre ASC
-        """), {"tid": tenant_id, "inicio": inicio_mes, "fin": fin_mes}).fetchall()  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
-        total_altas_comerciales = sum(r.altas or 0 for r in plan_rows)
+        # Mismo origen que el detalle (`membresias_vendidas`): la suma de `altas`
+        # es `totalSuscripcionesMes`. El % se calcula sobre las ventas del mes.
         planes_mas_vendidos = [{
-            "plan_nombre": r.plan_nombre,
-            "altas": r.altas or 0,
-            "porcentaje": (round((r.altas / total_altas_comerciales) * 100, 1)
-                           if total_altas_comerciales else 0),
-        } for r in plan_rows]
+            "plan_nombre": p["plan_nombre"],
+            "altas": p["n"],
+            "porcentaje": p["porcentaje"],
+            "total_clp": p["monto"],
+        } for p in ventas_mes["planes"]]
         # --- 15. HISTORICO 6 MESES (suscripciones nuevas por mes) ---
         # UNA consulta con GROUP BY (antes eran 6 COUNT, uno por mes).
         historico_membresias = _historico_membresias_6m(db, tenant_id)
@@ -583,13 +566,15 @@ def obtener_reportes_analytics(
 
         # --- RESPUESTA COMPLETA ---
         result = {
-            # Membresías PAGADAS del mes (detalle para el modal). Cambio de
-            # significado (decisión 4): antes traía TODAS las suscripciones,
-            # incluidas las gratuitas de clase de prueba. Hoy sólo membresías
-            # pagadas de alumnos reales.
+            # Membresías VENDIDAS del mes (detalle para el modal/lista): filas de
+            # `transacciones_financieras` ingreso/membresía reales (definición
+            # ÚNICA `metricas_service.membresias_vendidas`, misma del Dashboard).
             "suscripcionesMes": suscripciones_mes,
-            "totalSuscripcionesMes": len(suscripciones_mes),
-            # Ranking de planes de membresía del mes (misma definición que el
+            "totalSuscripcionesMes": ventas_mes["n"],
+            # Suscripciones comerciales del período SIN transacción de membresía
+            # (cargas manuales sin cobro): línea APARTE, nunca suma al total.
+            "cargasSinCobro": cargas_sin_cobro_mes,
+            # Ranking de planes de membresía del mes (misma función que el
             # detalle): la suma de `altas` es `totalSuscripcionesMes`.
             "planesMasVendidos": planes_mas_vendidos,
             # Membresía / Clientes

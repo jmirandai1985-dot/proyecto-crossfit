@@ -714,7 +714,7 @@ const AdminKpis = () => {
             <Line type="monotone" dataKey="indice_ingresos" name="Ingresos"
                 stroke="#10b981" strokeWidth={2} dot={{ r: 3 }} />
             {alumnosDisponible && (
-                <Line type="monotone" dataKey="indice_alumnos" name="Alumnos activos"
+                <Line type="monotone" dataKey="indice_alumnos" name="Alumnos con plan comercial"
                     stroke="#38bdf8" strokeWidth={2} dot={{ r: 3 }} />
             )}
         </LineChart>
@@ -730,7 +730,7 @@ const AdminKpis = () => {
                 },
                 { key: 'indice_ingresos', label: 'Índice ingresos', render: (v) => fmtIndice(v) },
                 {
-                    key: 'alumnos_activos', label: 'Alumnos activos',
+                    key: 'alumnos_activos', label: 'Alumnos con plan comercial',
                     render: (v) => (v === null ? 'sin datos' : v),
                 },
                 { key: 'indice_alumnos', label: 'Índice alumnos', render: (v) => fmtIndice(v) },
@@ -745,7 +745,7 @@ const AdminKpis = () => {
             contra el promedio del período: <span className="text-zinc-100">1,00×</span> es un mes
             igual al promedio, más de 1,00× un mes fuerte y menos de 1,00× un mes flojo. Se calcula
             {' '}<em>valor del mes ÷ promedio de los meses</em> con los meses ya cerrados (los
-            ingresos netos del mes, en CLP, y los alumnos activos al inicio del mes). El mes en
+            ingresos netos del mes, en CLP, y los alumnos con plan comercial al inicio del mes). El mes en
             curso queda afuera porque todavía no cerró: sus números son parciales.
             {mesFuerte && mesDebil && (
                 <> En este perfil el mes más fuerte es
@@ -760,7 +760,7 @@ const AdminKpis = () => {
             perfil se está moviendo.
             {estacionalidad?.suficiente && notaEstacionalidad ? ` ${notaEstacionalidad}` : ''}
             {!alumnosDisponible && estacionalidad?.alumnos_activos?.motivo
-                ? ` Alumnos activos: ${estacionalidad.alumnos_activos.motivo}` : ''}
+                ? ` Alumnos con plan comercial: ${estacionalidad.alumnos_activos.motivo}` : ''}
         </>
     );
 
@@ -1022,9 +1022,9 @@ const AdminKpis = () => {
 
                         <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">Actividad y ocupación</h3>
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                            <KpiCard label="Alumnos activos (inicio)" value={mes.alumnos_activos_inicio} icon={Users} color="border-sky-500"
+                            <KpiCard label="Alumnos con plan comercial (inicio)" value={mes.alumnos_activos_inicio} icon={Users} color="border-sky-500"
                                 hint={notaSnapshot || undefined}
-                                onDetalle={() => abrirDesglose({ titulo: 'Alumnos activos', subtitulo: 'Hoy', nota: 'Alumnos con suscripción vigente hoy; las cuentas de prueba no se cuentan.', endpoint: '/api/v1/kpis/desglose/activos', params: {}, columnas: COLS_ACTIVOS })} />
+                                onDetalle={() => abrirDesglose({ titulo: 'Alumnos activos (hoy)', subtitulo: 'Hoy', nota: 'Alumnos activos de hoy (suscripción vigente hoy, sin el Pase de regreso ni cuentas de prueba). La tarjeta es el inicio del mes con plan comercial: otra ventana.', endpoint: '/api/v1/kpis/desglose/activos', params: {}, columnas: COLS_ACTIVOS })} />
                             <KpiCard label="Asistencia real" value={numOrNull(mes.asistencia_promedio)} unit="%" icon={Activity} color="border-purple-500"
                                 onDetalle={verKpiMensual('mensual:asistencia_promedio', numOrNull(mes.asistencia_promedio), '%')} />
                             <KpiCard label="Frecuencia semanal" value={numOrNull(mes.frecuencia_semanal)} unit="clases/sem" icon={Gauge} color="border-cyan-500"
@@ -1706,8 +1706,8 @@ const AdminKpis = () => {
                                     {' '}{estacionalidad.ingresos.observaciones} meses cerrados de
                                     ingresos
                                     {alumnosDisponible
-                                        ? ` y ${estacionalidad.alumnos_activos.observaciones} de alumnos activos.`
-                                        : '. Alumnos activos: todavía sin serie histórica.'}
+                                        ? ` y ${estacionalidad.alumnos_activos.observaciones} de alumnos con plan comercial.`
+                                        : '. Alumnos con plan comercial: todavía sin serie histórica.'}
                                 </p>
                             </div>
                         </>

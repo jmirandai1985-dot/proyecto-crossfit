@@ -47,7 +47,7 @@ import { mensajeError } from '../../services/queryClient';
 import {
     useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
     useClasesAsistenciaHoy, useCountPendientesActivacion,
-    useDesgloseAlumnos, useDesgloseIngresosMembresia,
+    useDesgloseAlumnos,
     useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
 } from '../../hooks/queries';
@@ -122,9 +122,10 @@ const AdminDashboard = () => {
         periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true,
     });
     const [desgloseNuevos, setDesgloseNuevos] = useState(false);
-    // "Membresías del mes": MISMA definición que "Ingresos por membresía" (sin
-    // cuentas de prueba). El número es la cantidad de cobros de membresía del mes.
-    const desgloseMembresiasQ = useDesgloseIngresosMembresia({ periodo: 'mes', year: anioNuevos, month: mesNuevos });
+    // "Membresías del mes": MISMA fuente que el móvil (`/admin/membresias-mes`):
+    // membresías vendidas = cobros de membresía reales del mes (definición única
+    // `membresias_vendidas`). Las cargas sin cobro (`cargas_sin_cobro`) van como
+    // línea aparte y NO se suman.
     // "Clases de hoy": el listado y la asistencia viven en /admin/asistencia. Acá
     // quedan los contadores de la tarjeta y la alerta compacta de coach.
     const aprobarSolicitud = useAprobarSolicitud();
@@ -583,7 +584,7 @@ const AdminDashboard = () => {
                                 <KpiDesgloseModal
                                     titulo="Membresías del mes"
                                     subtitulo={resumenAdmin.periodoTexto || ''}
-                                    nota="Cobros de membresía del mes (misma fuente que Kpis: ingresos por membresía, sin cuentas de prueba)."
+                                    nota="Cobros de membresía del mes (transacciones reales, sin cuentas de prueba). Misma fuente que la tarjeta y el ranking."
                                     endpoint="/api/v1/kpis/desglose/ingresos-membresia"
                                     params={{ periodo: 'mes', year: anioNuevos, month: mesNuevos }}
                                     columnas={COLS_INGRESOS_MEMBRESIA}
@@ -592,10 +593,15 @@ const AdminDashboard = () => {
                             )}>
                             <KpiCard
                                 label="Membresías del mes"
-                                value={desgloseMembresiasQ.data ? desgloseMembresiasQ.data.total_filas : null}
+                                value={resumenAdmin.membresiasMesCargando ? '…'
+                                    : (resumenAdmin.membresiasMes?.total_altas ?? null)}
                                 icon={Users}
                                 color="border-green-500"
-                                hint="Mes en curso · cobros de membresía (sin cuentas de prueba) — Clic para ver el desglose"
+                                hint={resumenAdmin.membresiasMesError
+                                    || 'Mes en curso · cobros de membresía reales (sin cuentas de prueba) — Clic para ver el desglose'}
+                                nota={resumenAdmin.membresiasMes
+                                    ? `Cargas sin cobro: ${resumenAdmin.membresiasMes.cargas_sin_cobro ?? 0}`
+                                    : null}
                                 onDetalle={() => alternarPanel('membresias')}
                                 chevron
                             />
@@ -966,7 +972,10 @@ const AdminDashboard = () => {
                             <button onClick={() => setFidelizacionModal('membresias')} className="bg-zinc-900 rounded-lg shadow p-5 border-l-4 border-green-600 hover:shadow-md hover:border-green-700 transition-all cursor-pointer text-left">
                                 <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Membresías Mensuales</p>
                                 <p className="text-3xl font-bold text-green-700 mt-1">{stats.totalSuscripcionesMes || 0}</p>
-                                <p className="text-xs text-zinc-500 mt-1">Suscripciones iniciadas este mes (incluye pruebas) — Clic para ver detalle</p>
+                                <p className="text-xs text-zinc-500 mt-1">Membresías vendidas este mes (cobros reales) — Clic para ver detalle</p>
+                                <p className="text-xs text-zinc-500 mt-0.5" data-testid="dashboard-cargas-sin-cobro">
+                                    Cargas sin cobro: {stats.cargasSinCobro ?? 0}
+                                </p>
                             </button>
                             <div className="bg-zinc-900 rounded-lg shadow p-5 border-l-4 border-amber-600">
                                 <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Ingreso neto del mes</p>

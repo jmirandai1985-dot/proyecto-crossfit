@@ -105,24 +105,32 @@ def test_resumir_ingreso_mes_separa_membresia_y_bazar_sin_cambiar_el_total():
                                     + resumen["total_bazar_clp"])
 
 
-# ── Ranking de planes ──────────────────────────────────────────────────────
-def test_ranking_excluye_el_plan_de_prueba_gratis():
-    filas = [
-        (2, "Plan Full", 40000, 3, 120000),
-        (5, "Plan Test", 0, 10, 0),
-        (6, "Plan Básico", 25000, 1, 25000),
-    ]
+# ── Ranking de planes (formato desde `membresias_vendidas`) ─────────────────
+def test_ranking_desde_ventas_mapea_los_campos_del_contrato():
+    ventas = {
+        "n": 4,
+        "monto": 145000.0,
+        "planes": [
+            {"plan_id": 2, "plan_nombre": "Plan Full", "precio_clp": 40000,
+             "n": 3, "monto": 120000.0, "porcentaje": 75.0},
+            {"plan_id": 6, "plan_nombre": "Plan Básico", "precio_clp": 25000,
+             "n": 1, "monto": 25000.0, "porcentaje": 25.0},
+        ],
+    }
 
-    ranking = svc.serializar_ranking(filas)
+    ranking = svc._ranking_desde_ventas(ventas)
 
+    assert ranking["total_altas"] == 4
     assert [p["plan_nombre"] for p in ranking["planes"]] == ["Plan Full", "Plan Básico"]
-    assert ranking["total_altas"] == 4          # 3 + 1: la prueba NO suma
+    assert ranking["planes"][0]["altas"] == 3
+    assert ranking["planes"][0]["total_clp"] == 120000
     assert ranking["planes"][0]["porcentaje"] == 75.0
-    assert ranking["planes"][1]["porcentaje"] == 25.0
+    assert ranking["planes"][1]["precio_clp"] == 25000
 
 
 def test_ranking_vacio_no_inventa_porcentajes():
-    assert svc.serializar_ranking([(5, "Plan Test", 0, 4, 0)]) == {
+    assert svc._ranking_desde_ventas(
+        {"n": 0, "monto": 0.0, "planes": []}) == {
         "total_altas": 0, "planes": []}
 
 
@@ -287,22 +295,28 @@ def test_mrr_usa_la_regla_de_creditos_de_plan_vigente_usable():
 
 
 # ── La fuente, en el código ────────────────────────────────────────────────
-def test_la_fuente_es_pagos_aprobados_y_no_la_caja():
+def test_las_fuentes_de_cada_tarjeta_estan_declaradas_en_el_codigo():
     fuente = (BACKEND / "app" / "services" / "dashboard_admin.py").read_text(
         encoding="utf-8")
 
+    # Ingreso del mes (pagos): sigue leyendo `pagos` aprobados del día chileno.
     assert "func.coalesce(Pago.pagado_en, Pago.created_at)" in fuente, (
         "el día de un cobro se decide por pagado_en (o created_at si no vino)")
     assert "Pago.estado == ESTADO_APROBADO" in fuente
     assert "Pago.concepto.in_(CONCEPTOS_DEL_DIA)" in fuente, (
         "Ingreso del mes incluye membresías Y Bazar")
-    assert "Pago.concepto == CONCEPTO_MEMBRESIA" in fuente
-    assert "plan_precio > 0" in fuente, (
-        "el plan de prueba gratis no entra en el ranking")
+    # MRR: precio pagado o de lista > 0 (cortesías fuera).
     assert "func.coalesce(Suscripcion.precio_pagado_clp, Plan.precio_clp) > 0" in fuente, (
         "el plan de prueba gratis y las cortesías (precio pagado 0) no entran en el MRR")
-    assert "plan_suscripcion" in fuente, (
-        "el ranking también resuelve los cobros recurrentes (referencia=suscripción)")
+    # Membresías del mes: fuente ÚNICA = membresias_vendidas (transacciones),
+    # NO pagos ni suscripciones por fecha_inicio. `cargas_sin_cobro` va aparte.
+    inicio = fuente.index("def ranking_planes_mes(")
+    bloque_ranking = fuente[inicio:fuente.index("def _filas_mrr(", inicio)]
+    assert "membresias_vendidas(" in bloque_ranking
+    assert "cargas_sin_cobro(" in bloque_ranking
+    assert "func.coalesce(Pago.pagado_en" not in bloque_ranking
+    assert "Pago.estado ==" not in bloque_ranking
+    assert "plan_precio > 0" not in bloque_ranking
 
 
 
@@ -320,14 +334,16 @@ def test_es_plan_de_prueba_por_nombre():
     assert svc.es_plan_de_prueba(None) is False
 
 
-def test_ranking_excluye_plan_prueba_con_precio_simbolico():
-    ranking = svc.serializar_ranking([
-        (2, "Plan Full", 40000, 2, 80000),
-        (5, "Prueba", 1500, 9, 13500),   # clase de prueba: NO es membresía
-    ])
-
-    assert ranking["total_altas"] == 2
-    assert [p["plan_nombre"] for p in ranking["planes"]] == ["Plan Full"]
+def test_ranking_delega_en_membresias_vendidas_y_cargas_sin_cobro():
+    """El ranking del mes ya no lee `pagos`: usa `membresias_vendidas` + `cargas_sin_cobro`."""
+    fuente = (BACKEND / "app" / "services" / "dashboard_admin.py").read_text(
+        encoding="utf-8")
+    inicio = fuente.index("def ranking_planes_mes(")
+    bloque = fuente[inicio:fuente.index("def _filas_mrr(", inicio)]
+    assert "membresias_vendidas(" in bloque
+    assert "cargas_sin_cobro(" in bloque
+    assert "_ranking_desde_ventas(" in bloque
+    assert "Pago" not in bloque
 
 
 def test_mrr_excluye_plan_prueba_con_precio_simbolico():
@@ -481,15 +497,18 @@ def _motor_negocio(tmp_path):
     from sqlalchemy.pool import NullPool
 
     from app.models.pago import Pago
+    from app.models.pedido import Pedido
     from app.models.plan import Plan
     from app.models.solicitud_plan import SolicitudPlan
     from app.models.suscripcion import Suscripcion
+    from app.models.transaccion_financiera import TransaccionFinanciera
     from app.models.usuario import Usuario
 
     engine = create_engine(f"sqlite:///{tmp_path / 'negocio.sqlite'}",
                            poolclass=NullPool)
     metadatos = MetaData()
-    for modelo in (Usuario, Plan, SolicitudPlan, Pago, Suscripcion):
+    for modelo in (Usuario, Plan, SolicitudPlan, Pago, Pedido, Suscripcion,
+                   TransaccionFinanciera):
         columnas = [
             Column(col.name,
                    Text() if isinstance(col.type, JSONB) else col.type,
@@ -513,8 +532,8 @@ def _sembrar_negocio(engine):
             "INSERT INTO planes (id, tenant_id, nombre, precio_clp) "
             "VALUES (10, 1, 'Mensual', 30000)"))
         conn.execute(text(
-            "INSERT INTO solicitudes_planes (id, tenant_id, plan_id) "
-            "VALUES (100, 1, 10)"))
+            "INSERT INTO solicitudes_planes (id, tenant_id, alumno_id, plan_id) "
+            "VALUES (100, 1, 1, 10), (101, 1, 2, 10)"))
         conn.execute(text(
             "INSERT INTO pagos (id, tenant_id, usuario_id, concepto, "
             " referencia_tipo, referencia_id, monto_clp, moneda, estado, "
@@ -525,6 +544,20 @@ def _sembrar_negocio(engine):
             " 'aprobado', 'mercadopago', 'ext-1001', '2026-11-11 12:00:00'),"
             "(1002, 1, 999, 'membresia', 'solicitud_plan', 100, 5000, 'CLP', "
             " 'aprobado', 'mercadopago', 'ext-1002', '2026-11-12 12:00:00')"))
+        # Membresías vendidas (Parte 1): transacciones ingreso/membresía reales.
+        # 1) real por solicitud 100 -> SUMA (plan Mensual)
+        # 2) solicitud 101 de cuenta es_prueba -> FUERA
+        # 3) sin referencia -> SUMA (agrupada "Sin plan")
+        conn.execute(text(
+            "INSERT INTO transacciones_financieras "
+            "(id, tenant_id, tipo, categoria, monto, descripcion, "
+            " referencia_tipo, referencia_id, fecha, created_at) VALUES "
+            "(1, 1, 'ingreso', 'membresia', 30000, 'real', "
+            " 'solicitud_plan', 100, '2026-11-10', '2026-11-10 12:00:00'),"
+            "(2, 1, 'ingreso', 'membresia', 99000, 'prueba', "
+            " 'solicitud_plan', 101, '2026-11-11', '2026-11-11 12:00:00'),"
+            "(3, 1, 'ingreso', 'membresia', 5000, 'sin ref', "
+            " NULL, NULL, '2026-11-12', '2026-11-12 12:00:00')"))
 def test_integracion_resumen_mes_excluye_solo_las_cuentas_de_prueba(tmp_path):
     from sqlalchemy.orm import Session
 
@@ -550,20 +583,28 @@ def test_integracion_resumen_mes_excluye_solo_las_cuentas_de_prueba(tmp_path):
         engine.dispose()
 
 
-def test_integracion_ranking_mes_excluye_la_cuenta_de_prueba(tmp_path):
+def test_integracion_ranking_mes_excluye_la_cuenta_de_prueba(tmp_path, monkeypatch):
     from sqlalchemy.orm import Session
 
     engine = _motor_negocio(tmp_path)
     _sembrar_negocio(engine)
+    # `cargas_sin_cobro` usa `AT TIME ZONE` (Postgres): se aísla en la prueba
+    # SQLite; su comportamiento real se cubre en el test de integración TEST.
+    monkeypatch.setattr(svc, "cargas_sin_cobro", lambda *a, **k: 0)
     session = Session(bind=engine)
     try:
         ranking = svc.ranking_planes_mes(session, 1, anio=2026, mes=11)
+        # 2 membresías vendidas: real (plan Mensual, 30.000) + sin referencia
+        # (agrupada "Sin plan", 5.000). La cuenta es_prueba NO suma.
         assert ranking["total_altas"] == 2
-        assert len(ranking["planes"]) == 1
-        plan = ranking["planes"][0]
-        assert plan["plan_id"] == 10
-        assert plan["altas"] == 2
-        assert plan["total_clp"] == 35000
+        assert ranking["monto"] == 35000.0
+        assert ranking["cargas_sin_cobro"] == 0
+        por_plan = {p["plan_nombre"]: p for p in ranking["planes"]}
+        assert por_plan["Mensual"]["plan_id"] == 10
+        assert por_plan["Mensual"]["altas"] == 1
+        assert por_plan["Mensual"]["total_clp"] == 30000
+        assert por_plan["Sin plan"]["altas"] == 1
+        assert por_plan["Sin plan"]["total_clp"] == 5000
     finally:
         session.close()
         engine.dispose()

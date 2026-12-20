@@ -38,10 +38,14 @@ from app.services import alumnos_nuevos as alumnos_svc
 from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_activos
 from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            aporte_mensual_clp,
+                                           cargas_sin_cobro,
                                            ingresos_brutos,
                                            ingresos_categoria, ingresos_netos,
+                                           membresias_vendidas,
                                            mrr as mrr_metrica, ocupacion_promedio,
                                            redondear_monto_clp,
+                                           sql_cte_tx_plan_membresia,
+                                           sql_origen_movimiento,
                                            sql_plan_no_prueba, sql_usuario_real,
                                            sql_transaccion_real, ventas_bazar)
 # El embudo prueba→plan y la asistencia real del MES EN CURSO se calculan con las MISMAS
@@ -823,8 +827,9 @@ def get_estacionalidad(
 
     suficiente = len(cerradas) >= MESES_MIN_ESTACIONALIDAD
     motivo_alumnos = None if alumnos["disponible"] else (
-        "Todavía no hay serie histórica de alumnos activos: ningún mes cargado tiene alumnos con "
-        "un plan vigente al ABRIR el mes, así que la línea no se dibuja (parecería un dato).")
+        "Todavía no hay serie histórica de alumnos con plan comercial: ningún mes cargado tiene "
+        "alumnos con un plan comercial vigente al ABRIR el mes, así que la línea no se dibuja "
+        "(parecería un dato).")
 
     return {
         "suficiente": suficiente,
@@ -850,7 +855,7 @@ def get_estacionalidad(
             **_meta_serie(ingresos),
         },
         "alumnos_activos": {
-            "etiqueta": "Alumnos activos (inicio del mes)",
+            "etiqueta": "Alumnos con plan comercial (inicio del mes)",
             "columna": "monthly_kpis.alumnos_activos_inicio",
             **_meta_serie(alumnos),
             "motivo": motivo_alumnos,
@@ -1175,38 +1180,7 @@ def get_financiero(
 
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     planes = db.execute(sql_text(f"""
-        WITH tx_plan AS (
-            -- Compras normales: la transacción referencia la suscripción.
-            SELECT s.plan_id,
-                   t.id AS tx_id,
-                   t.monto
-            FROM transacciones_financieras t
-            JOIN suscripciones s
-              ON s.id = t.referencia_id
-             AND s.tenant_id = t.tenant_id
-            WHERE t.tenant_id = :tid
-              AND t.tipo = 'ingreso'
-              AND t.categoria = 'membresia'
-              AND t.referencia_tipo = 'suscripcion'
-              AND {sql_transaccion_real("t")}
-
-            UNION ALL
-
-            -- Compras EN COLA: todavía no hay suscripción; la transacción
-            -- referencia la solicitud y `solicitudes_planes.plan_id` da el plan.
-            SELECT sp.plan_id,
-                   t.id AS tx_id,
-                   t.monto
-            FROM transacciones_financieras t
-            JOIN solicitudes_planes sp
-              ON sp.id = t.referencia_id
-             AND sp.tenant_id = t.tenant_id
-            WHERE t.tenant_id = :tid
-              AND t.tipo = 'ingreso'
-              AND t.categoria = 'membresia'
-              AND t.referencia_tipo = 'solicitud_plan'
-              AND {sql_transaccion_real("t")}
-        ),
+        WITH {sql_cte_tx_plan_membresia()},
         tx_agg AS (
             -- Se agrega ANTES de unir con `planes`: si las transacciones se
             -- cruzaran con las N suscripciones del plan, cada compra en cola se
@@ -1588,18 +1562,12 @@ def _paginar_desglose(filas: list, pagina, por_pagina):
 
 def _origen_movimiento(alias: str = "t") -> str:
     """Etiqueta del ORIGEN del movimiento (columna, NO suma). `s` = join a
-    suscripciones y `pg` = join a pagos (se resuelve por suscripcion.pago_id)."""
-    return (
-        f"CASE "
-        f" WHEN {alias}.referencia_tipo = 'suscripcion' THEN "
-        f"   CASE WHEN pg.id IS NOT NULL AND pg.origen = 'manual_admin' "
-        f"        THEN 'Cobro manual' "
-        f"        WHEN s.mp_preapproval_id IS NOT NULL OR s.pago_id IS NOT NULL "
-        f"        THEN 'Mercado Pago' "
-        f"        WHEN s.id IS NOT NULL THEN 'Alta manual' ELSE 'Carga manual' END "
-        f" WHEN {alias}.referencia_tipo = 'solicitud_plan' THEN 'Solicitud de plan' "
-        f" ELSE 'Carga manual' END"
-    )
+    suscripciones y `pg` = join a pagos (se resuelve por suscripcion.pago_id).
+
+    La definición vive en `metricas_service.sql_origen_movimiento` (la comparten
+    `membresias_vendidas` y estos desgloses).
+    """
+    return sql_origen_movimiento(alias)
 
 
 @router.get("/desglose/ingresos")
@@ -2144,41 +2112,34 @@ def desglose_ingresos_membresia(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """INGRESOS por MEMBRESÍA del período (transacciones categoria='membresia',
-    sin es_prueba). total_cuadre = suma = `ingresos_categoria(membresia)` (§11.4)."""
+    """MEMBRESÍAS VENDIDAS del período (definición ÚNICA `membresias_vendidas`).
+
+    El detalle (`filas`) sale de la MISMA función que la tarjeta y el ranking de
+    `GET /admin/membresias-mes`: filas de `transacciones_financieras` con
+    `tipo='ingreso'` y `categoria='membresia'` que pasan `sql_transaccion_real`
+    (sin cuentas `es_prueba`); plan resuelto por referencia (suscripción o
+    solicitud, mismo CTE que `/kpis/financiero`). `total_cuadre` = suma del
+    detalle = `ingresos_categoria(membresia)` del período. `total_filas` = n.
+    `cargas_sin_cobro` informa aparte las suscripciones comerciales sin
+    transacción: NUNCA se suma a este total.
+    """
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
-    real = sql_transaccion_real("t")
-    rows = db.execute(sql_text(f"""
-        SELECT t.fecha, t.created_at, t.monto,
-               {_origen_movimiento('t')} AS origen,
-               COALESCE(us.nombre, usp.nombre) AS alumno,
-               COALESCE(pl.nombre, plp.nombre) AS plan
-        FROM transacciones_financieras t
-        LEFT JOIN suscripciones s ON t.referencia_tipo = 'suscripcion'
-               AND s.id = t.referencia_id AND s.tenant_id = t.tenant_id
-        LEFT JOIN pagos pg ON pg.id = s.pago_id AND pg.tenant_id = t.tenant_id
-        LEFT JOIN usuarios us ON us.id = s.usuario_id AND us.tenant_id = s.tenant_id
-        LEFT JOIN planes pl ON pl.id = s.plan_id
-        LEFT JOIN solicitudes_planes sp ON t.referencia_tipo = 'solicitud_plan'
-               AND sp.id = t.referencia_id AND sp.tenant_id = t.tenant_id
-        LEFT JOIN usuarios usp ON usp.id = sp.alumno_id AND usp.tenant_id = sp.tenant_id
-        LEFT JOIN planes plp ON plp.id = sp.plan_id
-        WHERE t.tenant_id = :tid AND t.fecha >= :ini AND t.fecha <= :fin
-          AND t.tipo = 'ingreso' AND t.categoria = 'membresia' AND {real}
-        ORDER BY t.fecha DESC, t.created_at DESC
-    """), {"tid": tenant_id, "ini": inicio, "fin": fin}).fetchall()  # nosec B608
+    ventas = membresias_vendidas(db, tenant_id, inicio, fin)
     filas = [{
-        "fecha": r.fecha.isoformat() if r.fecha else None,
-        "hora": r.created_at.isoformat() if r.created_at else None,
-        "alumno": r.alumno, "plan": r.plan, "origen": r.origen,
-        "monto": float(r.monto or 0),
-    } for r in rows]
+        "fecha": f["fecha"],
+        "hora": f["hora"],
+        "origen": f["origen"],
+        "alumno": f["alumno"],
+        "plan": f["plan"],
+        "monto": f["monto"],
+    } for f in ventas["filas"]]
     total = round(sum(f["monto"] for f in filas), 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "plata", "total_cuadre": total,
-            "total_filas": len(filas), "pagina": pg,
+            "cargas_sin_cobro": cargas_sin_cobro(db, tenant_id, inicio, fin),
+            "total_filas": ventas["n"], "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 
 
@@ -2189,8 +2150,9 @@ def desglose_activos(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """ALUMNOS ACTIVOS hoy (suscripción vigente; sin es_prueba). total_cuadre = nº
-    (misma base que `ids_alumnos_activos` / la tarjeta "Alumnos activos")."""
+    """ALUMNOS ACTIVOS hoy (suscripción vigente; sin es_prueba; cualquier plan
+    EXCEPTO el "Pase de regreso"). total_cuadre = nº de filas (misma base que
+    `ids_alumnos_activos` / la tarjeta "Alumnos activos")."""
     tenant_id = current_user["tenant_id"]
     data = listar_alumnos_activos(db, tenant_id, limite=100000)
     filas = [{

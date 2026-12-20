@@ -197,7 +197,7 @@ const ultimaVisita = (fecha) => {
  * no lleva el cursor de enlace (`.ub-admin button { cursor: pointer }`) y el teclado no
  * la enfoca. Con `onClick` sigue siendo el botón de siempre.
  */
-const Kpi = ({ clase, icono, label, valor, sub, error, cargando, dinero, pulso, onClick,
+const Kpi = ({ clase, icono, label, valor, sub, nota, error, cargando, dinero, pulso, onClick,
     chevron, testid }) => {
     const Etiqueta = onClick ? 'button' : 'div';
     return (
@@ -219,7 +219,11 @@ const Kpi = ({ clase, icono, label, valor, sub, error, cargando, dinero, pulso, 
                 </span>
                 {error
                     ? <span className="kpi-error">{error}</span>
-                    : <span className="kpi-sub">{sub}</span>}
+                    : <><span className="kpi-sub">{sub}</span>
+                        {nota && (
+                            <span className="kpi-sub" style={{ display: 'block' }}
+                                data-testid="kpi-nota">{nota}</span>
+                        )}</>}
             </span>
         </Etiqueta>
     );
@@ -300,7 +304,8 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         setCargando(true);
         const [rReportes, rVencen, rVouchers, rCaja, rPedidos, rPendientes] = await Promise.allSettled([
             // Alumnos activos + nuevos del mes: el MISMO /reportes/ del panel ≥768px
-            // (definición única del BI: `metricas_service.alumnos_vigentes`).
+            // (alumnos activos = dashboard_admin.ids_alumnos_activos: cualquier plan
+            // excepto el "Pase de regreso"; no confundir con alumnos con plan comercial).
             api.get('/api/v1/reportes/', { params: { tenant_id } }),
             // Vencen en los próximos 5 días: el endpoint que ya usa Fidelización.
             api.get(`/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`),
@@ -876,7 +881,10 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.membresiasMes?.total_altas ?? null}
                                 error={resumenAdmin.membresiasMesError}
                                 cargando={resumenAdmin.membresiasMesCargando}
-                                sub="Mes en curso · planes de membresía pagados (sin pruebas) · Clic para ver el ranking"
+                                sub="Mes en curso · cobros de membresía reales (sin cuentas de prueba) · Clic para ver el ranking"
+                                nota={resumenAdmin.membresiasMes
+                                    ? `Cargas sin cobro: ${resumenAdmin.membresiasMes.cargas_sin_cobro ?? 0}`
+                                    : null}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'membresias' ? null : 'membresias'))}
                             />

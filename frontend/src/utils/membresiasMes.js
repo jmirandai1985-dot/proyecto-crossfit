@@ -1,11 +1,12 @@
 /**
  * membresiasMes — filtros del modal "Membresías del Mes" (Dashboard del admin).
  *
- * POR QUÉ EXISTE: el modal lista TODAS las suscripciones del mes (263 en un mes
- * normal) sin forma de encontrar a un alumno ni de sacar las cuentas de "Prueba" del
- * medio, que no son ventas. El endpoint del Dashboard ya trae el mes completo, así
- * que los filtros se resuelven en el cliente y este archivo guarda las reglas en JS
- * puro (sin JSX) para poder testearlas con Node.
+ * POR QUÉ EXISTE: el modal lista TODAS las membresías vendidas del mes (cobros de
+ * membresía reales del mes según `membresias_vendidas`) y necesita buscador por
+ * alumno, filtro de plan y orden por fecha. El endpoint del Dashboard ya trae el mes
+ * completo, así que los filtros se resuelven en el cliente y este archivo guarda las
+ * reglas en JS puro (sin JSX) para poder testearlas con Node. `fecha_inicio` es la
+ * fecha del movimiento (se conserva el nombre del campo por compatibilidad).
  */
 
 /** Valor del select: sin filtro por tipo de plan. */

@@ -388,7 +388,12 @@ export function useIngresoMes() {
     });
 }
 
-/** Ranking de planes PAGADOS vendidos este mes (el plan de prueba no entra). */
+/**
+ * Membresías VENDIDAS del mes (`GET /admin/membresias-mes` → `membresias_vendidas`):
+ * cobros de membresía reales (transacciones ingreso/membresía sin cuentas de
+ * prueba), agrupados por plan, + `cargas_sin_cobro` (suscripciones comerciales
+ * sin transacción) como línea aparte que nunca se suma al total.
+ */
 export function useMembresiasMes() {
     return useQuery({
         queryKey: claves.membresiasMes,
@@ -466,8 +471,10 @@ export function useDesgloseIngresosMembresia(params, opciones = {}) {
 
 /**
  * Alumnos ACTIVOS hoy: total + los últimos `limite` (para el panel de la
- * tarjeta). La base es la misma que la del riesgo (`/kpis/churn`), así que el
- * riesgo nunca puede superar a los activos.
+ * tarjeta). Fuente única `dashboard_admin.ids_alumnos_activos`: rol alumno,
+ * usuario activo, no es_prueba, suscripción activa vigente hoy (día Chile) de
+ * cualquier plan EXCEPTO el "Pase de regreso". Es la misma base que la del
+ * riesgo (`/kpis/churn`), así que el riesgo nunca puede superar a los activos.
  */
 export function useAlumnosActivosResumen(limite = 10) {
     return useQuery({

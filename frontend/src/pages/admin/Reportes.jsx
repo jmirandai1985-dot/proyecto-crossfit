@@ -203,9 +203,10 @@ const Reportes = () => {
             ingresos: item.ingresos,
         }));
 
-    // Ranking de planes del mes: lo entrega `/reportes/` ya agrupado y con el
-    // MISMO criterio de compra que Convertidos (plan con precio > 0), así no
-    // cuenta pruebas ni regalos. No se recalcula en el cliente.
+    // Ranking de planes del mes: lo entrega `/reportes/` ya agrupado con la
+    // definición ÚNICA de membresía vendida (`membresias_vendidas`: cobros de
+    // membresía reales del mes, sin cuentas de prueba; el plan sale de la
+    // referencia). No se recalcula en el cliente.
     const rankingPlanes = reportData?.planesMasVendidos || [];
     // `null` con cero altas comerciales: la tarjeta muestra "sin altas", no 0.
     const planTop = rankingPlanes[0] || null;
@@ -216,11 +217,11 @@ const Reportes = () => {
     const cancelacionesDetalle = reportData?.cancelacionesDetalle || [];
 
     // ── Membresías del mes: filtro y orden EN MEMORIA ────────────────────────
-    // `/reportes/` ya manda TODAS las suscripciones del mes (`suscripcionesMes`, 263
-    // en un mes normal), así que acá se recorta y se ordena para leerlas: no hay
-    // endpoint nuevo ni otra petición. La lista NO se copia con `|| []` (crearía un
-    // array nuevo en cada render y rompería los `useMemo`): los auxiliares aceptan
-    // `undefined` mientras el reporte carga.
+    // `/reportes/` manda TODAS las membresías vendidas del mes (`suscripcionesMes`
+    // = detalle de `membresias_vendidas`: cobros de membresía reales), así que acá
+    // se recorta y se ordena para leerlas. La lista NO se copia con `|| []`
+    // (crearía un array nuevo en cada render y rompería los `useMemo`): los
+    // auxiliares aceptan `undefined` mientras el reporte carga.
     const suscripcionesMes = reportData?.suscripcionesMes;
     const [busquedaMembresias, setBusquedaMembresias] = useState('');
     const [planMembresias, setPlanMembresias] = useState(FILTRO_PLAN_TODOS);
@@ -332,8 +333,10 @@ const Reportes = () => {
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium">Alumnos Activos</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">{reportData?.alumnosActivos || 0}</p>
-                                {/* Mismo criterio que el endpoint: alumno con suscripcion vigente hoy. */}
-                                <p className="text-xs text-zinc-400 mt-2">Con suscripción vigente — Clic para ver</p>
+                                {/* Fuente única `dashboard_admin.ids_alumnos_activos`: rol alumno,
+                                    usuario activo, no es_prueba, suscripción activa vigente hoy (día
+                                    Chile) de cualquier plan excepto el "Pase de regreso". */}
+                                <p className="text-xs text-zinc-400 mt-2">Con suscripción vigente hoy (sin Pase de regreso) — Clic para ver</p>
                             </div>
                             <span className="text-2xl">👥</span>
                         </div>
@@ -506,16 +509,16 @@ const Reportes = () => {
                         <p className="text-zinc-400 text-sm font-medium">Ingresos Recurrentes Mensuales (MRR)</p>
                         <p className="text-2xl font-bold text-zinc-100 mt-1">{formatCompact(reportData?.mrr || 0)}</p>
                         <p className="text-xs text-zinc-400 mt-2"
-                            title="ARPU = ingreso NETO del mes (ingresos - egresos) dividido por los alumnos activos. No es bruto: los egresos del mes lo reducen.">
-                            ARPU (neto): {formatCompact(reportData?.arpu || 0)}/alumno
+                            title="ARPU = MRR de hoy dividido por los alumnos con plan comercial vigentes hoy. Es la misma definición que reusa el LTV.">
+                            ARPU: {formatCompact(reportData?.arpu || 0)}/alumno
                         </p>
                         {/* Definición explícita: el LTV del BI reusa ESTE mismo número. */}
                         <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
-                            <span className="text-zinc-400">ARPU = ingreso neto del mes ÷ alumnos activos</span>
-                            {' '}(neto = ingresos − egresos), no bruto: los egresos del mes lo bajan.
+                            <span className="text-zinc-400">ARPU = MRR de hoy ÷ alumnos con plan comercial vigentes hoy</span>
+                            {' '}(la base de dinero/retención de `metricas_service.alumnos_vigentes`).
                             {' '}Es el mismo ARPU que reusa el <span className="text-zinc-400">LTV de Inteligencia de Negocio</span>
-                            {' '}(LTV = ARPU × vida promedio), así que un mes con muchos egresos también baja ese LTV.
-                            {' '}El MRR, en cambio, es el precio de lista de los planes con suscripción activa vigente.
+                            {' '}(LTV = ARPU × vida promedio).
+                            {' '}El MRR es el precio mensualizado de los planes comerciales con suscripción vigente.
                         </p>
                         <p className="text-[11px] text-zinc-500 mt-2">Clic para ver los planes</p>
                     </button>
@@ -630,7 +633,7 @@ const Reportes = () => {
                         <div>
                             <h2 className="text-lg font-bold text-zinc-100">🏆 Ranking de planes del mes</h2>
                             <p className="text-xs text-zinc-500 mt-0.5">
-                                Altas de membresías pagadas del mes (sin cuentas de prueba ni planes de prueba)
+                                Membresías vendidas del mes por plan (cobros de membresía reales, sin cuentas de prueba)
                             </p>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-zinc-400">
@@ -686,7 +689,10 @@ const Reportes = () => {
                         <div>
                             <h2 className="text-lg font-bold text-zinc-100">📦 Membresías del mes</h2>
                             <p className="text-xs text-zinc-500 mt-0.5">
-                                Membresías pagadas del mes (sin cuentas de prueba), con su alumno, plan y fecha
+                                Membresías vendidas del mes (cobros de membresía reales, sin cuentas de prueba), con su alumno, plan y fecha
+                            </p>
+                            <p className="text-xs text-zinc-500 mt-0.5" data-testid="reportes-cargas-sin-cobro">
+                                Cargas sin cobro: {reportData?.cargasSinCobro ?? 0}
                             </p>
                         </div>
                         <span className="shrink-0 text-xs font-semibold text-zinc-400"
