@@ -161,7 +161,8 @@ def test_b3_ocupacion_promedio_del_mes_en_curso_solo_cuenta_realizadas(db):
     # Migración 066: sólo las clases CON cupo entran al cociente (Musculación y
     # Open Box tienen cupo NULL = sin tope y sus reservas no tienen denominador).
     fila = db.execute(text(
-        "SELECT COALESCE(SUM(asis.asistentes), 0), COALESCE(SUM(asis.cupo), 0) "
+        "SELECT COALESCE(SUM(asis.asistentes), 0), COALESCE(SUM(asis.cupo), 0), "
+        "       COUNT(*), COUNT(*) FILTER (WHERE asis.asistentes > 0) "
         "FROM ("
         "  SELECT c.id, c.cupo_maximo AS cupo, "
         "         COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND NOT u.es_prueba) "
@@ -173,8 +174,13 @@ def test_b3_ocupacion_promedio_del_mes_en_curso_solo_cuenta_realizadas(db):
         "     AND c.cupo_maximo IS NOT NULL AND "
         + cs.sql_clase_realizada("c") +
         "   GROUP BY c.id, c.cupo_maximo) AS asis"), params).first()
-    cupo = int(fila[1])
-    esperado = round(int(fila[0]) / cupo * 100, 2) if cupo > 0 else None
+    asistentes, cupo = int(fila[0]), int(fila[1])
+    clases, clases_con_asistencia = int(fila[2]), int(fila[3])
+    esperado = None
+    if (cupo > 0 and asistentes > 0
+            and metricas.ocupacion_cumple_umbral(
+                clases_con_asistencia, clases)):
+        esperado = round(asistentes / cupo * 100, 2)
     assert metricas.ocupacion_promedio(db, TENANT_ID, ini, hoy) == esperado
 
 

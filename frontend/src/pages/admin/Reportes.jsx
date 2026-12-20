@@ -11,7 +11,7 @@ import {
 } from '../../hooks/queries';
 import { DetalleModal } from '../../components/kpis/DetalleModal';
 import { hoyChileStr } from '../../utils/fecha';
-import { formatCLP, formatCompactCLP } from '../../utils/formato';
+import { formatCLP, formatCompactCLP, textoOcupacion } from '../../utils/formato';
 // Filtros del detalle "Membresías del mes": las MISMAS reglas puras del modal del
 // Dashboard (`utils/membresiasMes`). Sin esto, el mismo listado se filtraba distinto
 // en cada pantalla (o no se filtraba acá, que es lo que pasaba: 263 filas seguidas).
@@ -382,8 +382,11 @@ const Reportes = () => {
                                 </p>
                                 <p className="text-xs text-zinc-400 mt-2">
                                     {reportData?.ocupacionDetalle
-                                        ? `en ${reportData.ocupacionDetalle.clases_con_asistencia} de ${reportData.ocupacionDetalle.clases} clases`
-                                        : 'Asistencias confirmadas ÷ cupo'}
+                                        ? textoOcupacion(
+                                            reportData.asistenciaPromedio,
+                                            reportData.ocupacionDetalle.clases_con_asistencia,
+                                            reportData.ocupacionDetalle.clases)
+                                        : 'Sin datos'}
                                 </p>
                                 <p className="text-xs text-zinc-300 mt-1"
                                     title="Reservas confirmadas divididas por el cupo ofrecido. Es un indicador independiente: una reserva puede ocupar cupo y no asistir.">
@@ -824,14 +827,25 @@ const Reportes = () => {
                                             <td className="px-6 py-4 text-sm">
                                                 {/* Migración 066: sin cupo no hay %; se muestra el
                                                     conteo de reservas de esa disciplina. */}
-                                                {d.sin_tope || d.ocupacion_pct === null ? (
+                                                {d.sin_tope ? (
                                                     <span className="px-3 py-1 rounded-full text-xs font-medium bg-sky-100 text-sky-800"
                                                         title="Sala de acceso libre: no tiene cupo, se informa el conteo de reservas">
                                                         {d.reservas || 0} reservas (sin cupo)
                                                     </span>
                                                 ) : (
-                                                    <span className={`px-3 py-1 rounded-full text-xs font-medium ${d.ocupacion_pct >= 70 ? 'bg-green-100 text-green-800' : d.ocupacion_pct >= 40 ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'}`}>
-                                                        {d.ocupacion_pct}%
+                                                    <span className="flex flex-col gap-1">
+                                                        {d.ocupacion_pct === null ? (
+                                                            <span className="px-3 py-1 rounded-full text-xs font-medium bg-zinc-700 text-zinc-300">
+                                                                Sin datos
+                                                            </span>
+                                                        ) : (
+                                                            <span className={`px-3 py-1 rounded-full text-xs font-medium ${d.ocupacion_pct >= 70 ? 'bg-green-100 text-green-800' : d.ocupacion_pct >= 40 ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'}`}>
+                                                                {d.ocupacion_pct}%
+                                                            </span>
+                                                        )}
+                                                        <span className="text-[11px] text-zinc-500">
+                                                            {textoOcupacion(d.ocupacion_pct, d.clases_con_asistencia, d.clases_con_cupo ?? d.clases)}
+                                                        </span>
                                                     </span>
                                                 )}
                                             </td>

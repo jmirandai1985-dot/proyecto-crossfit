@@ -38,7 +38,7 @@ import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHo
 import AvisoCarga from '../../components/AvisoCarga';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import { useResumenAdmin } from '../../components/dashboard/useResumenAdmin';
-import { formatCLP } from '../../utils/formato';
+import { formatCLP, textoOcupacion } from '../../utils/formato';
 // Vista previa/descarga del voucher: la lógica del blob autenticado (y su
 // descarga forzada) vive en el hook compartido, no en cada pantalla.
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
@@ -729,8 +729,8 @@ const AdminDashboard = () => {
                                 icon={Target}
                                 color="border-amber-500"
                                 hint={resumenAdmin.periodoTexto
-                                    ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias confirmadas ÷ cupo${resumenAdmin.ocupacionDetalle ? ` · en ${resumenAdmin.ocupacionDetalle.clases_con_asistencia} de ${resumenAdmin.ocupacionDetalle.clases} clases` : ''} — Clic para ver el detalle por clase`
-                                    : 'Mes en curso · asistencias confirmadas ÷ cupo de clases realizadas — Clic para ver el detalle por clase'}
+                                    ? `Mes en curso · ${resumenAdmin.periodoTexto} · ${textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)} — Clic para ver el detalle por clase`
+                                    : `Mes en curso · ${textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)} — Clic para ver el detalle por clase`}
                                 onDetalle={() => alternarPanel('ocupacion')}
                                 chevron
                             />

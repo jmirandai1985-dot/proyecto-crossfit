@@ -14,7 +14,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // Fecha de CHILE (el navegador puede estar en otra zona) para el rótulo "hoy/ayer",
 // el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
 import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
-import { formatCLP } from '../../utils/formato';
+import { formatCLP, textoOcupacion } from '../../utils/formato';
 import { useClasesAsistenciaHoy, useDesgloseAlumnos } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
@@ -1086,7 +1086,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     ? 'Sin datos'
                                     : `${resumenAdmin.ocupacionReal}%`}
                                 error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias confirmadas ÷ cupo — Clic para ver el detalle por clase`}
+                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)} — Clic para ver el detalle por clase`}
                                 chevron onClick={() => setMostrarOcupacion((v) => !v)}
                             />
                         </TarjetaMovilConPanel>

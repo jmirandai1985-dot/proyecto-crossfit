@@ -793,6 +793,26 @@ def ventas_bazar(db: Session, tenant_id: int, inicio: date, fin: date) -> float:
     return ventas_bazar_detalle(db, tenant_id, inicio, fin)["monto"]
 
 
+UMBRAL_OCUPACION_COBERTURA = 0.5
+
+
+def ocupacion_cumple_umbral(clases_con_asistencia, clases_realizadas) -> bool:
+    """True si hay asistencia marcada en al menos el 50% de las clases realizadas.
+
+    El umbral es único (`UMBRAL_OCUPACION_COBERTURA`) y lo usan todos los
+    lugares que calculan/muestran ocupación. Cero clases realizadas no cumple:
+    no hay base para publicar un porcentaje.
+    """
+    try:
+        total = int(clases_realizadas or 0)
+        con_asistencia = int(clases_con_asistencia or 0)
+    except (TypeError, ValueError):
+        return False
+    if total <= 0:
+        return False
+    return (con_asistencia / total) >= UMBRAL_OCUPACION_COBERTURA
+
+
 def _porcentaje_o_sin_datos(numerador, denominador):
     """Porcentaje con 2 decimales; None (\"Sin datos\") si falta base o asistencia."""
     if not denominador or not numerador:
@@ -804,10 +824,13 @@ def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> d
     """Detalle de ocupación/asistencia del período para las tarjetas y desgloses.
 
     - `asistentes` / `cupo` / `pct`: asistencia CONFIRMADA (`reservas.asistio=true`)
-      sobre cupo de clases realizadas con tope. `pct` es None si no hay asistencia
-      confirmada o no hay cupo (\"Sin datos\", no un 0% falso).
+      sobre cupo de clases realizadas con tope. `pct` es None si no hay cupo,
+      asistencia confirmada o si la asistencia marcada no cubre al menos el 50%
+      de las clases realizadas (`UMBRAL_OCUPACION_COBERTURA`): en esos casos la
+      UI muestra \"Sin datos\", no un 0%/0.1% falso.
     - `reservas` / `pct_reservas`: reservas confirmadas sobre cupo. Es el
-      indicador independiente \"Reservas sobre cupo\" y NO es asistencia real.
+      indicador independiente \"Reservas sobre cupo\" y NO es asistencia real;
+      no depende del umbral de cobertura.
     - `clases` / `clases_con_asistencia`: base de cobertura para mostrar el
       porcentaje con su base (p. ej. \"en 4 de 9 clases\").
     """
@@ -845,13 +868,21 @@ def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> d
     asistentes = int(fila[0] or 0) if fila else 0
     cupo = int(fila[1] or 0) if fila else 0
     reservas = int(fila[2] or 0) if fila else 0
+    clases = int(fila[3] or 0) if fila else 0
+    clases_con_asistencia = int(fila[4] or 0) if fila else 0
+    cobertura_suficiente = ocupacion_cumple_umbral(
+        clases_con_asistencia, clases)
+    pct = None
+    if cobertura_suficiente:
+        pct = _porcentaje_o_sin_datos(asistentes, cupo)
     return {
         "asistentes": asistentes,
         "cupo": cupo,
         "reservas": reservas,
-        "clases": int(fila[3] or 0) if fila else 0,
-        "clases_con_asistencia": int(fila[4] or 0) if fila else 0,
-        "pct": _porcentaje_o_sin_datos(asistentes, cupo),
+        "clases": clases,
+        "clases_con_asistencia": clases_con_asistencia,
+        "cobertura_suficiente": cobertura_suficiente,
+        "pct": pct,
         "pct_reservas": round(reservas / cupo * 100, 2) if cupo > 0 else None,
     }
 
@@ -859,10 +890,9 @@ def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> d
 def ocupacion_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
     """Ocupación del período: asistencias REALES sobre cupos disponibles.
 
-    Devuelve `None` cuando no hay cupo o cuando NO hay asistencia confirmada
-    (`reservas.asistio=true`): la UI muestra \"Sin datos\" en vez de un 0%/0.1%
-    falso. El resto de la definición no cambia: asistencia real de clases
-    realizadas con cupo, sin cuentas `es_prueba`.
+    Devuelve `None` si no hay cupo, si no hay asistencia confirmada o si la
+    cobertura de asistencia marcada es menor al 50% de las clases realizadas
+    (`UMBRAL_OCUPACION_COBERTURA`): la UI muestra \"Sin datos\".
     """
     return ocupacion_detalle(db, tenant_id, inicio, fin)["pct"]
 

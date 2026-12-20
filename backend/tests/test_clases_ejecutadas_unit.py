@@ -147,8 +147,12 @@ def test_ocupacion_y_asistencia_no_cambian_su_formula():
     asistencia = inspect.getsource(kpis_populate.calcular_asistencia_mes)
     assert 'Reserva.estado == "confirmada"' in asistencia
     assert "Usuario.es_prueba.is_(False)" in asistencia
-    assert "sql_clase_realizada(" in inspect.getsource(
+    # La definición de clases realizadas vive en `ocupacion_detalle`; el
+    # promedio delega ahí para aplicar también el umbral de cobertura.
+    assert "ocupacion_detalle(" in inspect.getsource(
         metricas_service.ocupacion_promedio)
+    assert "sql_clase_realizada(" in inspect.getsource(
+        metricas_service.ocupacion_detalle)
 
 
 def test_reportes_usa_el_mismo_helper_para_clases_impartidas_y_por_coach():

@@ -216,12 +216,10 @@ def populate_daily_kpis(
     ).scalar() or 0
 
     # Ocupación del día = asistentes REALES (alumnos, sin `es_prueba`) sobre el cupo
-    # ofrecido por las clases dictadas. Es la MISMA fórmula de
-    # `metricas_service.ocupacion_promedio` para un solo día. Si no hay asistencia
-    # confirmada o cupo, se guarda NULL ("Sin datos"), no 0 (decisión 5).
+    # ofrecido por las clases dictadas. `metricas.ocupacion_promedio` aplica la
+    # definición única (incluido el umbral de cobertura >= 50% de clases con
+    # asistencia marcada): si no se cumple, se guarda NULL ("Sin datos").
     ocupacion = metricas.ocupacion_promedio(db, tenant_id, objetivo, objetivo)
-    if ocupacion is None and asistentes and cupo_total:
-        ocupacion = round((asistentes / cupo_total * 100), 2)
 
     # ⚠️ Criterio PROPIO del KPI diario: la ventana es la FECHA DE LA RESERVA
     # (`reservas.fecha_reserva`), no la fecha de la clase. Está documentado así en la

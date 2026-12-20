@@ -96,14 +96,33 @@ class _ConsultaFalsa:
         return self._fila
 
 
+class _ResultadoFalso:
+    def __init__(self, first=None):
+        self._first = first
+
+    def first(self):
+        return self._first
+
+    def all(self):
+        return []
+
+
 class _SesionFalsa:
-    """Sesión mínima: sólo lo que usa `get_kpis_mensual` (query().filter().first())."""
+    """Sesión mínima para `get_kpis_mensual` (snapshot + detalle de ocupación)."""
 
     def __init__(self, fila):
         self._fila = fila
 
     def query(self, *args, **kwargs):
         return _ConsultaFalsa(self._fila)
+
+    def execute(self, sentencia, params=None):
+        sql = str(sentencia)
+        if "clases_con_asistencia" in sql:
+            # (asistentes, cupo, reservas, clases, clases_con_asistencia):
+            # 5 de 10 clases con asistencia => cumple el umbral y conserva 64.30.
+            return _ResultadoFalso(first=(643, 1000, 0, 10, 5))
+        return _ResultadoFalso(first=(0, 0, 0))
 
 
 def _fila_mensual(**overrides):

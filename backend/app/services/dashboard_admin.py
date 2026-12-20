@@ -73,6 +73,7 @@ from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
                                            cargas_sin_cobro,
                                            es_plan_de_prueba,
                                            membresias_vendidas,
+                                           ocupacion_cumple_umbral,
                                            redondear_monto_clp,
                                            sql_mrr_confirmada)
 from app.services.pagos_del_dia import (
@@ -692,6 +693,10 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
 
     Las clases sin tope (Musculación / Open Box) no tienen denominador: se
     informan como conteo (`clases_sin_cupo`) y quedan fuera del porcentaje.
+    El total aplica el MISMO umbral de cobertura que la tarjeta
+    (`UMBRAL_OCUPACION_COBERTURA`: asistencia marcada en >= 50% de las clases
+    realizadas); si no se cumple, `total_pct` es None ("Sin datos"). La base
+    (`clases_realizadas`, `clases_con_asistencia`) viaja siempre para la UI.
     """
     primer_dia, ultimo_dia, _, _ = rango_del_mes(anio, mes)
 
@@ -723,25 +728,38 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
         ORDER BY c.fecha ASC, c.hora_inicio ASC
     """), {"tid": tenant_id, "ini": primer_dia, "fin": ultimo_dia}).fetchall()  # nosec B608
 
-    clases = [{
-        "id": fila.id,
-        "fecha": fila.fecha.isoformat() if fila.fecha else None,
-        "hora_inicio": (fila.hora_inicio.strftime("%H:%M")
-                        if fila.hora_inicio else None),
-        "disciplina": fila.disciplina or "Clase",
-        "coach": fila.coach,
-        "cupo": int(fila.cupo_maximo or 0),
-        "asistentes": int(fila.asistentes or 0),
-        # Decisión 5: sin asistencia confirmada es "Sin datos" (None), no 0%.
-        "pct": (round(int(fila.asistentes or 0) / int(fila.cupo_maximo) * 100, 2)
-                if (fila.cupo_maximo and int(fila.asistentes or 0) > 0)
-                else None),
-    } for fila in filas]
+    clases = []
+    for fila in filas:
+        asistentes_clase = int(fila.asistentes or 0)
+        cupo_clase = int(fila.cupo_maximo or 0)
+        tiene_asistencia = asistentes_clase > 0
+        clases.append({
+            "id": fila.id,
+            "fecha": fila.fecha.isoformat() if fila.fecha else None,
+            "hora_inicio": (fila.hora_inicio.strftime("%H:%M")
+                            if fila.hora_inicio else None),
+            "disciplina": fila.disciplina or "Clase",
+            "coach": fila.coach,
+            "cupo": cupo_clase,
+            "asistentes": asistentes_clase,
+            # Per-class: una clase sin asistencia confirmada es "Sin datos".
+            "pct": (round(asistentes_clase / cupo_clase * 100, 2)
+                    if (cupo_clase > 0 and tiene_asistencia
+                        and ocupacion_cumple_umbral(1 if tiene_asistencia else 0, 1))
+                    else None),
+        })
 
     asistentes = sum(clase["asistentes"] for clase in clases)
     cupo = sum(clase["cupo"] for clase in clases)
-    total_pct = (round(asistentes / cupo * 100, 2)
-                 if (cupo > 0 and asistentes > 0) else None)
+    clases_realizadas = len(clases)
+    clases_con_asistencia = sum(
+        1 for clase in clases if clase["asistentes"] > 0)
+    total_pct = (
+        round(asistentes / cupo * 100, 2)
+        if (cupo > 0 and asistentes > 0
+            and ocupacion_cumple_umbral(clases_con_asistencia, clases_realizadas))
+        else None
+    )
 
     # Clases realizadas SIN tope: no entran al %, pero el panel las informa.
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
@@ -761,6 +779,8 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
         "desde": primer_dia.isoformat(),
         "hasta": ultimo_dia.isoformat(),
         "total_pct": total_pct,
+        "clases_realizadas": clases_realizadas,
+        "clases_con_asistencia": clases_con_asistencia,
         "asistentes": asistentes,
         "cupo": cupo,
         "clases_sin_cupo": int(sin_cupo),

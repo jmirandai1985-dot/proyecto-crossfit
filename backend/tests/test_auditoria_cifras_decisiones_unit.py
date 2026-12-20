@@ -14,7 +14,7 @@ Sin BD ni red. Fija:
 """
 import inspect
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -193,7 +193,163 @@ def test_ocupacion_detalle_separa_asistencia_de_reservas_sobre_cupo():
     assert det["pct"] is None, "sin asistencia confirmada -> Sin datos"
     assert det["pct_reservas"] == 40.0, "reservas/cupo es el indicador independiente"
     assert det["clases"] == 9 and det["clases_con_asistencia"] == 0
-    assert "Salida" not in det  # sanity
+    assert det["cobertura_suficiente"] is False
+
+
+def test_umbral_ocupacion_justo_bajo_50_da_none_y_50_o_mas_da_porcentaje():
+    assert metricas.UMBRAL_OCUPACION_COBERTURA == 0.5
+    # 4 de 9 = 44.44% -> justo bajo el 50%, no se publica porcentaje.
+    assert metricas.ocupacion_cumple_umbral(4, 9) is False
+    db = _SesionSql([_Res((70, 1000, 100, 9, 4))])
+    det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
+                                     date(2026, 12, 19))
+    assert det["pct"] is None
+    assert det["pct_reservas"] == 10.0, "Reservas sobre cupo no cambia por el umbral"
+    assert det["clases"] == 9 and det["clases_con_asistencia"] == 4
+
+    # 5 de 10 = 50% -> cumple (inclusive).
+    assert metricas.ocupacion_cumple_umbral(5, 10) is True
+    db = _SesionSql([_Res((62, 100, 50, 10, 5))])
+    det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
+                                     date(2026, 12, 19))
+    assert det["pct"] == 62.0
+    assert det["pct_reservas"] == 50.0
+    assert det["cobertura_suficiente"] is True
+
+
+def test_umbral_ocupacion_cero_clases_da_none():
+    assert metricas.ocupacion_cumple_umbral(0, 0) is False
+    assert metricas.ocupacion_cumple_umbral(0, 10) is False
+    db = _SesionSql([_Res((0, 0, 0, 0, 0))])
+    det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
+                                     date(2026, 12, 19))
+    assert det["pct"] is None
+    assert det["clases"] == 0 and det["clases_con_asistencia"] == 0
+
+
+def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
+    from app.services import dashboard_admin as svc
+    from app.api.v1 import kpis
+
+    class _ResFila:
+        def __init__(self, filas=None, scalar=0):
+            self._filas = filas or []
+            self._scalar = scalar
+
+        def fetchall(self):
+            return self._filas
+
+        def scalar(self):
+            return self._scalar
+
+    class _DbOc:
+        def __init__(self, filas):
+            self.filas = filas
+            self.llamadas = 0
+
+        def execute(self, *args, **kwargs):
+            self.llamadas += 1
+            if self.llamadas == 1:
+                return _ResFila(filas=self.filas)
+            return _ResFila(scalar=0)
+
+    def _clase(idx, asistentes):
+        return SimpleNamespace(
+            id=idx, fecha=date(2026, 12, idx), hora_inicio=None,
+            disciplina="CrossFit", coach=None, cupo_maximo=10,
+            asistentes=asistentes)
+
+    # 9 clases, asistencia marcada en 4 (44.4%) -> total None, base visible.
+    filas = [_clase(i + 1, 1 if i < 4 else 0) for i in range(9)]
+    res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
+    assert res["total_pct"] is None
+    assert res["clases_realizadas"] == 9
+    assert res["clases_con_asistencia"] == 4
+
+    # 10 clases, asistencia en 5 (50%) -> publica porcentaje.
+    filas = [_clase(i + 1, 1 if i < 5 else 0) for i in range(10)]
+    res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
+    assert res["total_pct"] == 5.0  # 5 asistentes / 100 cupos
+    assert res["clases_realizadas"] == 10
+    assert res["clases_con_asistencia"] == 5
+
+    # Cero clases -> None.
+    res = svc.ocupacion_mes_por_clase(_DbOc([]), 7, anio=2026, mes=12)
+    assert res["total_pct"] is None
+    assert res["clases_realizadas"] == 0
+
+    # Desglose /kpis/desglose/ocupacion: 4 de 9 clases -> total None.
+    class _ResDesglose:
+        def __init__(self, filas):
+            self._filas = filas
+
+        def fetchall(self):
+            return self._filas
+
+    class _DbDesglose:
+        def __init__(self, filas):
+            self._filas = filas
+
+        def execute(self, *args, **kwargs):
+            return _ResDesglose(self._filas)
+
+    raw = [SimpleNamespace(fecha=date(2026, 12, i + 1), disciplina="CrossFit",
+                           cupo_maximo=10, asistentes=1 if i < 4 else 0)
+           for i in range(9)]
+    datos = kpis.desglose_ocupacion(
+        periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
+        current_user={"tenant_id": 7}, db=_DbDesglose(raw))
+    assert datos["total_cuadre"] is None
+    assert datos["clases_realizadas"] == 9
+    assert datos["clases_con_asistencia"] == 4
+
+
+def test_umbral_ocupacion_en_reportes_por_disciplina_y_ui():
+    from app.api.v1 import reportes
+
+    class _Res:
+        def __init__(self, filas):
+            self._filas = filas
+
+        def fetchall(self):
+            return self._filas
+
+    class _Db:
+        def __init__(self, fila):
+            self._fila = fila
+
+        def execute(self, *args, **kwargs):
+            return _Res([self._fila])
+
+    # 4 de 9 clases con asistencia (44.4%): sin porcentaje.
+    fila = SimpleNamespace(
+        id=1, nombre="CrossFit", total_clases=9, clases_sin_tope=0,
+        asistentes=70, asistentes_con_tope=70, cupo=1000,
+        alumnos_unicos=5, reservas=80, clases_con_asistencia=4)
+    res = reportes._ocupacion_por_disciplina(
+        _Db(fila), 7, datetime(2026, 12, 1), datetime(2026, 12, 19))
+    assert res[0]["ocupacion_pct"] is None
+    assert res[0]["clases_con_asistencia"] == 4
+    assert res[0]["clases_con_cupo"] == 9
+
+    # 5 de 10 (50%): porcentaje.
+    fila.clases, fila.clases_con_asistencia = 10, 5
+    fila.cupo, fila.asistentes_con_tope = 100, 50
+    res = reportes._ocupacion_por_disciplina(
+        _Db(fila), 7, datetime(2026, 12, 1), datetime(2026, 12, 19))
+    assert res[0]["ocupacion_pct"] == 50
+
+    formato = (RAIZ / "frontend/src/utils/formato.js").read_text(
+        encoding="utf-8")
+    assert "Asistencia marcada en ${con} de ${total} clases" in formato
+    for rel in (
+        "frontend/src/pages/admin/Dashboard.jsx",
+        "frontend/src/pages/admin/Reportes.jsx",
+        "frontend/src/pages/admin/Kpis.jsx",
+        "frontend/src/pages/admin/InicioMobileAdmin.jsx",
+        "frontend/src/components/dashboard/PanelesNegocio.jsx",
+    ):
+        assert "textoOcupacion" in (RAIZ / rel).read_text(encoding="utf-8"), rel
 
 
 def test_migracion_105_hace_nullable_ocupacion_y_asistencia():

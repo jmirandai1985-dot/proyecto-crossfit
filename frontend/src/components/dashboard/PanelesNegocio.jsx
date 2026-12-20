@@ -17,6 +17,7 @@ import React from 'react';
 import { useOcupacionMes } from '../../hooks/queries';
 import { mensajeError } from '../../services/queryClient';
 import { fmtFechaCortaChile } from '../../utils/fecha';
+import { textoOcupacion } from '../../utils/formato';
 
 /** "$40.000" (o "—" si no hay número: nunca "$NaN"). */
 export const clp = (valor) => {
@@ -141,19 +142,28 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
     const asistentes = data?.asistentes ?? 0;
     const cupo = data?.cupo ?? 0;
     const sinTope = data?.clases_sin_cupo ?? 0;
+    const totalClases = data?.clases_realizadas ?? clases.length;
+    const clasesConAsistencia = data?.clases_con_asistencia
+        ?? clases.filter((c) => (c.asistentes || 0) > 0).length;
 
     return (
         <PanelDetalle
             id="dashboard-ocupacion-mes"
             titulo="Ocupación del mes · por clase"
-            subtitulo="Asistencias reales (marcadas, sin cuentas de prueba) sobre el cupo de cada clase realizada. Es la MISMA fórmula de la tarjeta. Las clases sin tope no tienen porcentaje."
+            subtitulo="Asistencias reales (marcadas, sin cuentas de prueba) sobre el cupo de cada clase realizada. Porcentaje solo si hay asistencia marcada en al menos el 50% de las clases realizadas. Las clases sin tope no tienen porcentaje."
             onCerrar={onCerrar}>
             <EstadoCarga cargando={cargando} error={error}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <KpiResumen label="Ocupación del mes"
                         valor={totalPct === null ? 'Sin datos' : `${totalPct}%`}
-                        detalle={`${asistentes} asistencias / ${cupo} cupos`} />
-                    <KpiResumen label="Clases con cupo" valor={clases.length}
+                        detalle={textoOcupacion(totalPct, clasesConAsistencia, totalClases)} />
+                    <KpiResumen label="Base de ocupación"
+                        valor={`${clasesConAsistencia} de ${totalClases}`}
+                        detalle="Clases con asistencia marcada" />
+                    <KpiResumen label="Asistencias / cupo"
+                        valor={`${asistentes} / ${cupo}`}
+                        detalle="Total del período" />
+                    <KpiResumen label="Clases con cupo" valor={totalClases}
                         detalle="Realizadas este mes" />
                     <KpiResumen label="Clases sin tope" valor={sinTope}
                         detalle="Musculación / Open Box" />

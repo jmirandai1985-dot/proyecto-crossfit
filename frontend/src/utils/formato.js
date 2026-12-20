@@ -49,3 +49,18 @@ export const porcentajeConBase = (pct, conDato, total) => {
         || total === null || total === undefined) return texto;
     return `${texto} (en ${conDato} de ${total} clases)`;
 };
+
+/**
+ * Texto de ocupación con su base de cobertura:
+ *  - con datos: "62% (en 4 de 9 clases)"
+ *  - sin datos (None por umbral o falta de asistencia): "Asistencia marcada en 4 de 9 clases"
+ */
+export const textoOcupacion = (pct, conAsistencia, totalClases) => {
+    const con = Number(conAsistencia || 0);
+    const total = Number(totalClases || 0);
+    if (pct === null || pct === undefined
+        || !Number.isFinite(Number(pct))) {
+        return `Asistencia marcada en ${con} de ${total} clases`;
+    }
+    return `${Number(pct).toLocaleString('es-CL')}% (en ${con} de ${total} clases)`;
+};

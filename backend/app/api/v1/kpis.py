@@ -44,6 +44,7 @@ from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            membresias_vendidas,
                                            mrr as mrr_metrica,
                                            mrr_estimado as mrr_estimado_metrica,
+                                           ocupacion_cumple_umbral,
                                            ocupacion_detalle,
                                            ocupacion_promedio,
                                            redondear_monto_clp,
@@ -511,6 +512,12 @@ def get_kpis_diario(
 
     resumen_nuevos = alumnos_svc.resumen_alumnos_nuevos(
         db, tenant_id, fecha, fecha + timedelta(days=1))
+    oc_detalle = ocupacion_detalle(db, tenant_id, fecha, fecha)
+    ocupacion = None
+    if oc_detalle["pct"] is not None:
+        ocupacion = (float(kpi.ocupacion_promedio)
+                     if kpi.ocupacion_promedio is not None
+                     else oc_detalle["pct"])
     return {
         "fecha": kpi.fecha,
         "alumnos_activos": kpi.alumnos_activos,
@@ -519,9 +526,11 @@ def get_kpis_diario(
         # Histórico: valor guardado en `daily_kpis` (no se recalcula ni reescribe).
         "clases_ejecutadas": kpi.clases_ejecutadas,
         "asistentes_totales": kpi.asistentes_totales,
-        # Migración 105: NULL = "Sin datos" (no hay asistencia confirmada/cupo).
-        "ocupacion_promedio": (float(kpi.ocupacion_promedio)
-                               if kpi.ocupacion_promedio is not None else None),
+        # Umbral de cobertura: NULL = "Sin datos"; la base viaja siempre.
+        "ocupacion_promedio": ocupacion,
+        "ocupacion_detalle": oc_detalle,
+        "clases_realizadas": oc_detalle["clases"],
+        "clases_con_asistencia": oc_detalle["clases_con_asistencia"],
         "ingresos_membresia": float(kpi.ingresos_membresia),
         "ingresos_bazar": float(kpi.ingresos_bazar),
         "ingresos_total": float(kpi.ingresos_total),
@@ -552,6 +561,16 @@ def get_kpis_mensual(
     if not kpi:
         raise HTTPException(status_code=404, detail="KPI mensual no encontrado")
 
+    inicio_mes = date(kpi.year, kpi.month, 1)
+    fin_mes = inicio_mes + timedelta(
+        days=calendar.monthrange(kpi.year, kpi.month)[1] - 1)
+    oc_detalle = ocupacion_detalle(db, tenant_id, inicio_mes, fin_mes)
+    ocupacion = None
+    if oc_detalle["pct"] is not None:
+        ocupacion = (float(kpi.ocupacion_promedio)
+                     if kpi.ocupacion_promedio is not None
+                     else oc_detalle["pct"])
+
     return {
         "year": kpi.year,
         "month": kpi.month,
@@ -579,8 +598,11 @@ def get_kpis_mensual(
         "asistencia_promedio": (float(kpi.asistencia_promedio)
                                 if kpi.asistencia_promedio is not None else None),
         "frecuencia_semanal": float(kpi.frecuencia_semanal),
-        "ocupacion_promedio": (float(kpi.ocupacion_promedio)
-                               if kpi.ocupacion_promedio is not None else None),
+        # Umbral de cobertura: NULL = "Sin datos"; la base viaja siempre.
+        "ocupacion_promedio": ocupacion,
+        "ocupacion_detalle": oc_detalle,
+        "clases_realizadas": oc_detalle["clases"],
+        "clases_con_asistencia": oc_detalle["clases_con_asistencia"],
         # Alumnos NUEVOS/MIGRADOS del mes (decisión 4, misma función compartida).
         "alumnos_nuevos": _resumen_nuevos_mes(db, tenant_id, year, month)["nuevos"],
         "alumnos_migrados": _resumen_nuevos_mes(db, tenant_id, year, month)["migrados"],
@@ -703,8 +725,8 @@ def get_kpis_mes_en_curso(
             db, tenant_id, inicio, hoy + timedelta(days=1)),
         "asistentes": asistencia["asistentes"],
         "reservas_confirmadas": asistencia["reservas"],
-        "clases_realizadas": asistencia.get("clases_realizadas"),
-        "clases_con_asistencia": asistencia.get("clases_con_asistencia"),
+        "clases_realizadas": oc_detalle["clases"],
+        "clases_con_asistencia": oc_detalle["clases_con_asistencia"],
         "asistencia_promedio": asistencia["asistencia_promedio"],
         "ocupacion_promedio": ocupacion,
         # Indicador independiente: reservas confirmadas / cupo (NO asistencia).
@@ -2083,10 +2105,18 @@ def desglose_ocupacion(
         })
     tot_asis = sum(f["asistentes"] for f in filas)
     tot_cupo = sum(f["cupo"] for f in filas)
-    total = round(tot_asis / tot_cupo * 100, 2) if (tot_cupo and tot_asis) else None
+    clases_realizadas = len(filas)
+    clases_con_asistencia = sum(1 for f in filas if f["asistentes"] > 0)
+    total = None
+    if (tot_cupo and tot_asis
+            and ocupacion_cumple_umbral(clases_con_asistencia,
+                                        clases_realizadas)):
+        total = round(tot_asis / tot_cupo * 100, 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "porcentaje", "total_cuadre": total,
+            "clases_realizadas": clases_realizadas,
+            "clases_con_asistencia": clases_con_asistencia,
             "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 

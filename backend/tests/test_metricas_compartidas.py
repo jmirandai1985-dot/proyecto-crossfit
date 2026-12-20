@@ -74,14 +74,16 @@ def test_reportes_y_populate_no_divergen(admin_headers):
 
     # (1) integridad del guardado (incluye MRR)
     assert float(fila["ingresos_total"]) == float(valores["ingresos_total"])
-    assert float(fila["ocupacion_promedio"]) == float(valores["ocupacion_promedio"])
+    assert fila["ocupacion_promedio"] == valores["ocupacion_promedio"]
     assert float(fila["mrr"]) == float(valores["mrr"])
 
     # (2) anti-divergencia: mismo numero en las dos pantallas
     assert float(reportes["ingresoMensual"]) == float(valores["ingresos_total"]), (
         "ingresos del mes diverge: Reportes="
         f"{reportes['ingresoMensual']} vs populate={valores['ingresos_total']}")
-    assert float(reportes["asistenciaPromedio"]) == float(valores["ocupacion_promedio"]), (
+    # Ocupación puede ser None por umbral de cobertura (<50% de clases con
+    # asistencia marcada); en ese caso ambas pantallas deben mostrar "Sin datos".
+    assert reportes["asistenciaPromedio"] == valores["ocupacion_promedio"], (
         "ocupacion diverge: Reportes="
         f"{reportes['asistenciaPromedio']} vs populate={valores['ocupacion_promedio']}")
 

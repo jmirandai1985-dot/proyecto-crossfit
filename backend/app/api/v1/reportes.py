@@ -117,7 +117,10 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
             -- Asistencia REAL (`reservas.asistio`), no el contador de reservas.
             SELECT c.disciplina_id,
                    COUNT(r.id) as asistentes,
-                   COUNT(r.id) FILTER (WHERE c.cupo_maximo IS NOT NULL) as asistentes_con_tope
+                   COUNT(r.id) FILTER (WHERE c.cupo_maximo IS NOT NULL) as asistentes_con_tope,
+                   COUNT(DISTINCT c.id) FILTER (
+                       WHERE c.cupo_maximo IS NOT NULL
+                   ) as clases_con_asistencia
             FROM reservas r
             JOIN clases c ON r.clase_id = c.id
             JOIN usuarios u ON u.id = r.alumno_id
@@ -159,6 +162,7 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
         SELECT cd.id, cd.nombre, cd.total_clases, cd.clases_sin_tope,
                COALESCE(ad.asistentes, 0) as asistentes,
                COALESCE(ad.asistentes_con_tope, 0) as asistentes_con_tope,
+               COALESCE(ad.clases_con_asistencia, 0) as clases_con_asistencia,
                cd.cupo,
                COALESCE(al.alumnos_unicos, 0) as alumnos_unicos,
                COALESCE(rd.reservas, 0) as reservas
@@ -176,15 +180,25 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
     resultado = []
     for r in filas:
         cupo = r.cupo or 0
+        total_clases = int(r.total_clases or 0)
+        clases_sin_tope = int(r.clases_sin_tope or 0)
+        clases_con_cupo = max(0, total_clases - clases_sin_tope)
+        clases_con_asistencia = int(getattr(r, "clases_con_asistencia", 0) or 0)
         # Sin tope = sin denominador: % None (el front pinta las reservas).
-        sin_tope = (r.total_clases or 0) > 0 and (r.clases_sin_tope or 0) == r.total_clases
-        pct = None if (sin_tope or cupo <= 0) else round(
-            r.asistentes_con_tope / cupo * 100)
+        sin_tope = total_clases > 0 and clases_sin_tope == total_clases
+        cumple_umbral = metricas.ocupacion_cumple_umbral(
+            clases_con_asistencia, clases_con_cupo)
+        pct = None
+        if (not sin_tope and cupo > 0 and cumple_umbral
+                and (r.asistentes_con_tope or 0) > 0):
+            pct = round(r.asistentes_con_tope / cupo * 100)
         resultado.append({
             "id": r.id,
             "nombre": r.nombre.strip() if r.nombre else "—",
-            "clases": r.total_clases,
-            "clases_sin_tope": r.clases_sin_tope or 0,
+            "clases": total_clases,
+            "clases_sin_tope": clases_sin_tope,
+            "clases_con_cupo": clases_con_cupo,
+            "clases_con_asistencia": clases_con_asistencia,
             "sin_tope": sin_tope,
             "asistentes": r.asistentes,
             "reservas": r.reservas,
@@ -637,6 +651,10 @@ def obtener_reportes_analytics(
             "ocupacionDetalle": {
                 **ocupacion_detalle,
                 "etiqueta_base": (
+                    f"Asistencia marcada en "
+                    f"{ocupacion_detalle['clases_con_asistencia']} de "
+                    f"{ocupacion_detalle['clases']} clases"
+                    if ocupacion_promedio is None else
                     f"en {ocupacion_detalle['clases_con_asistencia']} de "
                     f"{ocupacion_detalle['clases']} clases"
                 ),

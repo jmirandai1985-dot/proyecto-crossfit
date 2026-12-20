@@ -122,7 +122,7 @@ def test_ocupacion_por_disciplina_es_una_consulta_y_conserva_los_calculos():
     fila = SimpleNamespace(
         id=1, nombre=" CrossFit ", total_clases=10, clases_sin_tope=0,
         asistentes=50, asistentes_con_tope=50, cupo=100, alumnos_unicos=7,
-        reservas=52,
+        reservas=52, clases_con_asistencia=5,
     )
     db = _DbFalsa(_ResultadoFalso(filas=[fila]))
 
@@ -135,12 +135,14 @@ def test_ocupacion_por_disciplina_es_una_consulta_y_conserva_los_calculos():
         "nombre": "CrossFit",
         "clases": 10,
         "clases_sin_tope": 0,
+        "clases_con_cupo": 10,
+        "clases_con_asistencia": 5,
         "sin_tope": False,
         "asistentes": 50,
         "reservas": 52,
         "cupo_total": 100,
         "alumnos_unicos": 7,
-        "ocupacion_pct": 50,        # round(50 / 100 * 100)
+        "ocupacion_pct": 50,        # 5 de 10 clases con asistencia = cumple 50%
     }]
 
 
@@ -324,6 +326,7 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
     from sqlalchemy import text
 
     from app.core.estados import lista_sql
+    from app.services import metricas_service as metricas
     from app.services.clases_service import sql_clase_realizada
 
     parametros = {
@@ -350,6 +353,9 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
         SELECT d.id, d.nombre,
                COUNT(cp.id) as total_clases,
                COUNT(cp.id) FILTER (WHERE cp.cupo_maximo IS NULL) as clases_sin_tope,
+               COUNT(cp.id) FILTER (
+                   WHERE cp.cupo_maximo IS NOT NULL AND cp.asistentes > 0
+               ) as clases_con_asistencia,
                COALESCE(SUM(cp.asistentes), 0) as asistentes,
                COALESCE(SUM(cp.asistentes)
                         FILTER (WHERE cp.cupo_maximo IS NOT NULL), 0) as asistentes_con_tope,
@@ -387,21 +393,30 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
             "  AND r.estado NOT IN (" + lista_sql() + ")"
         ), {**parametros, "did": r.id}).scalar() or 0
         cupo = r.cupo or 0
-        sin_tope = (r.total_clases or 0) > 0 and (
-            r.clases_sin_tope or 0) == r.total_clases
+        total_clases = int(r.total_clases or 0)
+        clases_sin_tope = int(r.clases_sin_tope or 0)
+        clases_con_cupo = max(0, total_clases - clases_sin_tope)
+        clases_con_asistencia = int(r.clases_con_asistencia or 0)
+        sin_tope = total_clases > 0 and clases_sin_tope == total_clases
+        cumple = metricas.ocupacion_cumple_umbral(
+            clases_con_asistencia, clases_con_cupo)
+        pct = None
+        if (not sin_tope and cupo > 0 and cumple
+                and (r.asistentes_con_tope or 0) > 0):
+            pct = round(r.asistentes_con_tope / cupo * 100)
         resultado.append({
             "id": r.id,
             "nombre": r.nombre.strip() if r.nombre else "—",
-            "clases": r.total_clases,
-            "clases_sin_tope": r.clases_sin_tope or 0,
+            "clases": total_clases,
+            "clases_sin_tope": clases_sin_tope,
+            "clases_con_cupo": clases_con_cupo,
+            "clases_con_asistencia": clases_con_asistencia,
             "sin_tope": sin_tope,
             "asistentes": r.asistentes,
             "reservas": reservas,
             "cupo_total": cupo,
             "alumnos_unicos": alumnos,
-            # Sin tope o sin denominador: None (la decisión 066), no 0%.
-            "ocupacion_pct": None if (sin_tope or cupo <= 0) else round(
-                r.asistentes_con_tope / cupo * 100),
+            "ocupacion_pct": pct,
         })
     return resultado
 

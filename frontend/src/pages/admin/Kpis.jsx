@@ -26,6 +26,7 @@ import {
     COLS_INGRESOS_MES, COLS_MRR, COLS_OCUPACION, COLS_RIESGO,
 } from '../../components/kpis/columnasDesglose';
 import AvisoCarga from '../../components/AvisoCarga';
+import { textoOcupacion } from '../../utils/formato';
 
 // ── Bloqueo temporal de Inteligencia de Negocio (6 meses) ───────────────────
 // El backend responde `GET /kpis/estado-bi` sin 423 para que la pestaña pueda
@@ -872,6 +873,7 @@ const AdminKpis = () => {
                             <KpiCard label="Ocupación promedio"
                                 value={numOrNull(dia.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(dia.ocupacion_promedio)}
                                 unit={numOrNull(dia.ocupacion_promedio) === null ? '' : '%'}
+                                nota={textoOcupacion(numOrNull(dia.ocupacion_promedio), dia.ocupacion_detalle?.clases_con_asistencia, dia.ocupacion_detalle?.clases)}
                                 icon={Percent} color="border-amber-500"
                                 onDetalle={verKpiDiario('diario:ocupacion_promedio', numOrNull(dia.ocupacion_promedio), '%')} />
                             <KpiCard label="Reservas confirmadas" value={dia.reservas_confirmadas} icon={Gauge} color="border-sky-500"
@@ -947,8 +949,9 @@ const AdminKpis = () => {
                                     <KpiCard label="Ocupación promedio"
                                         value={numOrNull(mesEnCurso.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(mesEnCurso.ocupacion_promedio)}
                                         unit={numOrNull(mesEnCurso.ocupacion_promedio) === null ? '' : '%'}
+                                        nota={textoOcupacion(numOrNull(mesEnCurso.ocupacion_promedio), mesEnCurso.ocupacion_detalle?.clases_con_asistencia, mesEnCurso.ocupacion_detalle?.clases)}
                                         icon={Target} color="border-amber-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistencias confirmadas sobre el cupo de las clases realizadas. Sin asistencia confirmada se muestra Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistencias confirmadas sobre el cupo de las clases realizadas. Solo hay porcentaje si hay asistencia marcada en al menos el 50% de las clases realizadas; si no, Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
                                     <KpiCard label="Asistencia promedio"
                                         value={numOrNull(mesEnCurso.asistencia_promedio) === null ? 'Sin datos' : numOrNull(mesEnCurso.asistencia_promedio)}
                                         unit={numOrNull(mesEnCurso.asistencia_promedio) === null ? '' : '%'}
@@ -1062,7 +1065,9 @@ const AdminKpis = () => {
                                 onDetalle={verKpiMensual('mensual:frecuencia_semanal', numOrNull(mes.frecuencia_semanal), 'clases/sem')} />
                             <KpiCard label="Ocupación promedio"
                                 value={numOrNull(mes.ocupacion_promedio) === null ? 'Sin datos' : numOrNull(mes.ocupacion_promedio)}
-                                unit={numOrNull(mes.ocupacion_promedio) === null ? '' : '%'} icon={Target} color="border-amber-500"
+                                unit={numOrNull(mes.ocupacion_promedio) === null ? '' : '%'}
+                                nota={textoOcupacion(numOrNull(mes.ocupacion_promedio), mes.ocupacion_detalle?.clases_con_asistencia ?? mes.clases_con_asistencia, mes.ocupacion_detalle?.clases ?? mes.clases_realizadas)}
+                                icon={Target} color="border-amber-500"
                                 onDetalle={verKpiMensual('mensual:ocupacion_promedio', numOrNull(mes.ocupacion_promedio), '%')} />
                         </div>
 
@@ -1302,6 +1307,10 @@ const AdminKpis = () => {
                                 icon={Target}
                                 color="border-amber-500"
                                 hint={periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado'}
+                                nota={textoOcupacion(
+                                    ocupacionBi,
+                                    mesBi?.ocupacion_detalle?.clases_con_asistencia ?? mesBi?.clases_con_asistencia,
+                                    mesBi?.ocupacion_detalle?.clases ?? mesBi?.clases_realizadas)}
                                 onDetalle={verKpiBi('bi:ocupacion', ocupacionBi, '%',
                                     periodoBiTexto ? `Mes cerrado · ${periodoBiTexto}` : 'Sin mes cerrado')}
                             />
