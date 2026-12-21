@@ -186,6 +186,21 @@ export const reservasDe = (clase) => {
  */
 export const sinTopeDe = (clase) => clase?.cupo_maximo === null || clase?.cupo_maximo === undefined;
 
+/**
+ * Las clases que el Historial MUESTRA: sólo las que tienen al menos una reserva
+ * vigente (`reservasDe > 0`, la MISMA cuenta de los totales). Una clase vacía no es
+ * asistencia: antes aparecía en el detalle del día, en las listas de filtro de
+ * disciplina y horario, en el calendario y en el conteo de "clases".
+ *
+ * No cambia NINGÚN porcentaje: una clase con 0 reservas no tiene asistencia medida
+ * (`marcada` es False en el backend cuando no hay reservas vigentes, ver
+ * `_contadores_de_clases`), así que tampoco sumaba cupos al denominador.
+ *
+ * Un alumno que entró SIN reserva (walk-in) no se pierde: el backend le crea una
+ * reserva real (con `tokens_gastados = 0`), así que cuenta como reserva vigente.
+ */
+export const clasesConReservas = (clases) => (clases || []).filter((c) => reservasDe(c) > 0);
+
 /** Cupos de la clase (`cupo_maximo`: el mismo tope que pinta el donut del Resumen). */
 export const cuposDe = (clase) => Math.max(Number(clase?.cupo_maximo) || 0, 0);
 

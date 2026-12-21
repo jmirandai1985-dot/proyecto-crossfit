@@ -1,0 +1,308 @@
+/* horariosMovil.css — vista de Horarios en el teléfono (<768px).
+ *
+ * POR QUÉ EXISTE: en el celular el grid de escritorio (mínimo 800px) obliga a scroll
+ * lateral, el detalle se abre debajo de una fila de 7 columnas y los botones quedan
+ * diminutos. Acá cada día es un botón de la fila superior y cada franja horaria una
+ * tarjeta con acordeón (mismo lenguaje de tarjeta que el padrón móvil `alumnosMovil.css`
+ * y la Fidelización móvil `fidelizacionMovil.css`: superficie propia, línea de 1px,
+ * radio 20px y sombra sutil).
+ *
+ * NO importa esos archivos: traen reglas globales bajo `.ub-admin` (`button
+ * { background: none }`, `svg { width: 22px }`) que apagarían los botones.
+ *
+ * Todo va scopeado bajo `.ub-hor` y el componente sólo se monta en <768px (`md:hidden`
+ * en `pages/admin/Horarios.jsx`): en >=768px no llega ninguna de estas reglas, así que
+ * el grid de escritorio queda EXACTAMENTE como estaba.
+ */
+
+.ub-hor {
+    --hor-surface: #1e232c;
+    --hor-surface-abierto: #161a21;
+    --hor-line: #313846;
+
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    /* Aire abajo: el botón "Nuevo horario" es fijo y no debe tapar la última tarjeta. */
+    padding: 12px 12px 88px;
+}
+
+/* ── Fila de días (Lun a Dom) ──────────────────────────────────────────────── */
+/* Sólo esta fila puede desplazarse en horizontal si el teléfono es muy angosto. */
+.ub-hor .ub-hor-dias {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+}
+
+.ub-hor .ub-hor-dia {
+    flex: 1 0 auto;
+    min-width: 48px;
+    min-height: 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    padding: 4px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--hor-line);
+    background: var(--hor-surface);
+    color: #c8cdd8;
+    font-size: .75rem;
+    font-weight: 700;
+    line-height: 1.1;
+}
+
+.ub-hor .ub-hor-dia.activo {
+    border-color: #f97316;
+    background: rgba(249, 115, 22, .16);
+    color: #ffd0a3;
+}
+
+/* Marca del día de HOY: siempre visible, aunque el día elegido sea otro. */
+.ub-hor .ub-hor-hoy {
+    font-size: .5625rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: #f97316;
+}
+
+/* ── Lista de franjas del día elegido ──────────────────────────────────────── */
+.ub-hor .ub-hor-lista {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ub-hor .ub-hor-vacio {
+    margin: 0;
+    padding: 28px 12px;
+    text-align: center;
+    font-size: .875rem;
+    color: #8d95a4;
+}
+
+.ub-hor .ub-hor-card {
+    position: relative;
+    border-radius: 20px;
+    border: 1px solid var(--hor-line);
+    background: var(--hor-surface);
+    box-shadow:
+        0 1px 2px rgba(0, 0, 0, .5),
+        0 10px 24px -20px rgba(0, 0, 0, .95);
+    overflow: hidden;
+}
+
+.ub-hor .ub-hor-card[data-abierta='true'] {
+    border-color: #46516b;
+    background: var(--hor-surface-abierto);
+}
+
+/* Fila cerrada: es un <button> (teclado y lector de pantalla ven el acordeón). */
+.ub-hor .ub-hor-cabecera {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    padding: 14px 16px;
+    text-align: left;
+}
+
+.ub-hor .ub-hor-linea {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ub-hor .ub-hor-hora {
+    font-size: .9375rem;
+    font-weight: 700;
+    color: #eceef2;
+    white-space: nowrap;
+}
+
+.ub-hor .ub-hor-turno {
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: #374151;
+    color: #eceef2;
+    font-size: .625rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+}
+
+.ub-hor .ub-hor-chevron {
+    margin-left: auto;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: #8d95a4;
+    transition: transform .18s ease;
+}
+
+.ub-hor .ub-hor-card[data-abierta='true'] .ub-hor-chevron {
+    transform: rotate(90deg);
+}
+
+/* Chips de disciplina: el color lo trae `estiloChip` (utils/horariosGrid), el MISMO
+   del grid de escritorio; acá sólo se ajusta el tamaño para el teléfono. */
+.ub-hor .ub-hor-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ub-hor .ub-hor-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-width: 1px;
+    border-style: solid;
+    border-radius: 999px;
+    font-size: .6875rem;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+.ub-hor .ub-hor-cupo {
+    font-size: .75rem;
+    font-weight: 600;
+    color: #8d95a4;
+}
+
+/* ── Panel abierto: mismo marco, un peldaño más oscuro ────────────────────── */
+.ub-hor .ub-hor-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-top: 1px solid var(--hor-line);
+    background: var(--hor-surface-abierto);
+    padding: 12px 16px;
+}
+
+.ub-hor .ub-hor-disc {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--hor-line);
+}
+
+.ub-hor .ub-hor-disc:last-of-type {
+    padding-bottom: 0;
+    border-bottom: none;
+}
+
+.ub-hor .ub-hor-nombre {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: .875rem;
+    font-weight: 700;
+    color: #eceef2;
+}
+
+.ub-hor .ub-hor-fijo {
+    font-size: .625rem;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: #8d95a4;
+}
+
+/* Editar y Eliminar: alto de dedo (44px) y dos columnas. */
+.ub-hor .ub-hor-acciones {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.ub-hor .ub-hor-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: 12px;
+    border: 1px solid var(--hor-line);
+    background: #262c37;
+    color: #eceef2;
+    font-size: .8125rem;
+    font-weight: 700;
+}
+
+.ub-hor .ub-hor-btn:active {
+    filter: brightness(1.25);
+}
+
+.ub-hor .ub-hor-btn.editar {
+    border-color: rgba(59, 130, 246, .4);
+    background: rgba(59, 130, 246, .16);
+    color: #bfdbfe;
+}
+
+.ub-hor .ub-hor-btn.eliminar {
+    border-color: rgba(239, 68, 68, .4);
+    background: rgba(239, 68, 68, .14);
+    color: #fecaca;
+}
+
+.ub-hor .ub-hor-agregar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: 12px;
+    border: 1px dashed #46516b;
+    background: transparent;
+    color: #93c5fd;
+    font-size: .8125rem;
+    font-weight: 700;
+}
+
+.ub-hor .ub-hor-agregar:active {
+    filter: brightness(1.25);
+}
+
+/* ── Botón fijo "Nuevo horario" ─────────────────────────────────────────────── */
+/* Fijo abajo, a lo ancho y de 48px: siempre a mano, sin scroll lateral. La franja
+   lleva el fondo del panel para que el contenido no se lea por detrás y respeta el
+   área segura del teléfono (`env(safe-area-inset-bottom)`). */
+.ub-hor .ub-hor-pie {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(to top, #0b0b0d 62%, rgba(11, 11, 13, 0));
+}
+
+.ub-hor .ub-hor-nuevo {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 48px;
+    border-radius: 12px;
+    background: #f97316;
+    color: #fff;
+    font-size: .9375rem;
+    font-weight: 700;
+    box-shadow: 0 8px 20px -12px rgba(0, 0, 0, .95);
+}
+
+.ub-hor .ub-hor-nuevo:active {
+    filter: brightness(1.1);
+}

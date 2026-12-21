@@ -18,11 +18,12 @@ import { readFileSync } from 'node:fs';
 
 import { COACH_SUBTABS, MENU_BY_ROL } from '../src/config/menu.js';
 import {
-    DIAS_SEMANA, MESES, aniosDisponibles, calendarioDelMes, clasesOcurridas,
+    DIAS_SEMANA, MESES, aniosDisponibles, calendarioDelMes, clasesConReservas, clasesOcurridas,
     filtrarPorHorario, horariosDe, mesesDelAnio, porcentaje, presentesDe,
-    presentesMarcadosDe, resumenDia, resumenPorDiaSemana, tieneAsistenciaMarcada,
+    presentesMarcadosDe, reservasDe, resumenDia, resumenPorDiaSemana, tieneAsistenciaMarcada,
     totalesDe, totalesTarjetaMes,
 } from '../src/utils/historialAsistencia.js';
+import { disciplinasDe } from '../src/utils/filtroDisciplina.js';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 // Sin comentarios: un patrón que sólo vive en un comentario no es una guarda (mismo criterio que
@@ -147,7 +148,7 @@ ok(PANTALLA.includes('sólo lectura: acá no se marca asistencia'),
     'y lo dice en pantalla (el usuario no tiene que adivinar por qué no hay botones)');
 const importados = (PANTALLA.match(/\{([^}]+)\}\s*from '\.\.\/utils\/historialAsistencia'/) || [null, ''])[1]
     .split(',').map((s) => s.trim()).filter(Boolean);
-eq(importados.length, 12, `la pantalla importa sus ${importados.length} helpers del util COMPARTIDO`);
+eq(importados.length, 13, `la pantalla importa sus ${importados.length} helpers del util COMPARTIDO`);
 for (const nombre of importados) {
     ok(new RegExp(`export const ${nombre} =`).test(UTIL), `el util exporta ${nombre} (lo que usa existe)`);
 }
@@ -512,6 +513,93 @@ eq(tarjetaSinMarcar.ausentes, 3,
 eq(tarjetaSinMarcar.presentes, 0, '... y ningún presente');
 eq(tarjetaSinMarcar.personasMarcadas, 3, '... 3 personas con asistencia marcada (las 3 no show)');
 eq(tarjetaSinMarcar.pctMarcadas, 0, '0 de 3 = 0 %, no "—"');
+
+console.log('== 11. Sólo clases CON reservas (el mismo filtro para el admin y el coach) ==');
+// La clase VACÍA no tiene reservas vigentes: es la que ensuciaba el detalle del día, las
+// listas de filtro de disciplina y horario, el calendario y el conteo de "clases".
+// `marcada: false` es lo que manda el backend: `_contadores_de_clases` exige al menos una
+// reserva vigente para marcar una clase.
+const VACIA = {
+    id: 31, fecha: '2026-10-13', hora_inicio: '06:00', hora_fin: '07:00', disciplina_nombre: 'GAP',
+    coach: 'Seba', cupo_maximo: 20, reservas_count: 0, marcados_count: 0, asistieron_count: 0,
+    marcada: false, estado: 'realizada', alumnos: [],
+};
+// El que entró SIN reserva (walk-in): el backend le crea una reserva real con
+// `tokens_gastados = 0`, así que cuenta como reserva vigente y NO se excluye.
+const WALKIN = {
+    id: 32, fecha: '2026-10-05', hora_inicio: '08:00', hora_fin: '09:00', disciplina_nombre: 'WOD',
+    coach: 'Seba', cupo_maximo: 10, reservas_count: 1, marcados_count: 1, asistieron_count: 1,
+    marcada: true, estado: 'realizada',
+    alumnos: [{ alumno_id: 9, nombre: 'Ema', asistio: true, tokens_gastados: 0 }],
+};
+const MES = [CLASE, VACIA, WALKIN];
+const visiblesMes = clasesConReservas(MES);
+eq(visiblesMes.map((c) => c.id).join(','), '7,32', 'las clases con 0 reservas quedan fuera');
+eq(clasesConReservas([VACIA]).length, 0, 'un mes con sólo clases vacías no muestra ninguna');
+eq(clasesConReservas([]).length, 0, 'sin clases no revienta');
+eq(clasesConReservas(null).length, 0, 'sin datos tampoco');
+eq(clasesConReservas([WALKIN]).length, 1, 'el que entró sin reserva (sin cargo) SÍ aparece');
+eq(clasesConReservas([{ ...WALKIN, reservas_count: undefined }]).length, 1,
+    'sin `reservas_count` (backend viejo) se cuenta la lista de alumnos');
+eq(reservasDe(VACIA), 0, '`reservasDe` es la única definición de "tiene reservas"');
+
+eq(JSON.stringify(disciplinasDe(visiblesMes)), JSON.stringify(['WOD']),
+    'la disciplina de la clase vacía (GAP) no aparece en el filtro de disciplina');
+eq(JSON.stringify(horariosDe(visiblesMes)), JSON.stringify(['08:00', '19:00']),
+    'el horario de la clase vacía (06:00) no aparece en el filtro de horario');
+eq(resumenDia(visiblesMes, '2026-10-05').fichas.map((f) => f.id).join(','), '32,7',
+    'el detalle del día trae las dos clases con reservas, ordenadas por hora');
+eq(resumenDia(MES, '2026-10-13').fichas.length, 1, 'antes el detalle del día mostraba la clase vacía');
+eq(resumenDia(visiblesMes, '2026-10-13').fichas.length, 0,
+    'después el día que sólo tenía una clase vacía queda sin fichas');
+const dia13 = (lista) => calendarioDelMes(2026, 10, lista, '2026-10-16').flat().filter(Boolean)
+    .find((c) => c.dia === 13);
+eq(dia13(MES).totales.clases, 1, 'antes el 13 se abría en el calendario por su clase vacía');
+eq(dia13(visiblesMes).totales.clases, 0, 'después el 13 queda como un día sin clases');
+
+// El % de asistencia NO cambia de significado: presentes ÷ cupos de las clases CON
+// asistencia. La clase vacía no sumaba cupos (no tiene asistencia que medir), así que
+// sacarla deja el mismo número.
+const antesFiltro = totalesDe(MES);
+const despuesFiltro = totalesDe(visiblesMes);
+eq(antesFiltro.clases, 3, 'antes el mes contaba 3 clases (la vacía incluida)');
+eq(despuesFiltro.clases, 2, 'después cuenta 2: la clase vacía ya no se cuenta');
+eq(despuesFiltro.cupos, antesFiltro.cupos, 'el denominador (cupos de clases con asistencia) NO cambia');
+eq(despuesFiltro.presentes, antesFiltro.presentes, 'los presentes NO cambian');
+eq(despuesFiltro.ausentes, antesFiltro.ausentes, 'los no show tampoco');
+eq(despuesFiltro.pct, antesFiltro.pct, 'el % de asistencia (presentes ÷ cupos) es el MISMO');
+eq(despuesFiltro.pct, 15, 'y vale 4 de 26 cupos = 15% en el ejemplo');
+const tarjetaAntes = totalesTarjetaMes(MES);
+const tarjetaDespues = totalesTarjetaMes(visiblesMes);
+eq(tarjetaDespues.pctMarcadas, tarjetaAntes.pctMarcadas,
+    'el % de la tarjeta del mes (asistieron ÷ personas marcadas) tampoco cambia');
+eq(tarjetaDespues.personasMarcadas, tarjetaAntes.personasMarcadas, 'ni las personas marcadas');
+eq(tarjetaDespues.personasMarcadas, tarjetaDespues.presentes + tarjetaDespues.ausentes,
+    'personas marcadas siguen siendo asistieron + no show');
+
+// Guardas de FUENTE: el filtro vive en UNA sola línea (el memo `clases`) y los textos
+// vacíos dicen lo que corresponde.
+ok(/export const clasesConReservas = \(clases\) => \(clases \|\| \[\]\)\.filter\(\(c\) => reservasDe\(c\) > 0\)/.test(UTIL),
+    'el filtro usa `reservasDe > 0`: la misma cuenta de los totales, sin una segunda definición');
+ok(PANTALLA.includes('clasesConReservas(historialQ.data?.clases)'),
+    'la pantalla filtra en el ÚNICO punto: el memo `clases`');
+const pantallaSinComentarios = sinComentarios(PANTALLA);
+eq(pantallaSinComentarios.replace('clasesConReservas(historialQ.data?.clases)', '')
+    .includes('historialQ.data?.clases'), false,
+    'no queda ninguna otra lectura directa de las clases del mes');
+ok(/const disciplinasDisponibles = useMemo\(\(\) => disciplinasDe\(clases\)/.test(PANTALLA)
+    && /const horariosDisponibles = useMemo\(\(\) => horariosDe\(clases\)/.test(PANTALLA),
+    'las opciones de los filtros salen del conjunto filtrado');
+ok(/const clases = useMemo\(/.test(PANTALLA)
+    && /const visibles = useMemo\(/.test(PANTALLA)
+    && /const totalMes = useMemo\(/.test(PANTALLA),
+    'anillos, totales, calendario y detalle cuelgan del mismo conjunto filtrado');
+ok(PANTALLA.includes('No hay clases con reservas este mes.'),
+    'mes sin clases con reservas: se dice tal cual');
+ok(PANTALLA.includes('Ese día no hubo clases con reservas.'),
+    'día sin clases con reservas: se dice tal cual');
+ok(!PANTALLA.includes('no tiene clases cargadas'), 'se fue el texto viejo del mes vacío');
+ok(!PANTALLA.includes('Ese día no hubo clases.'), 'y el texto viejo del día vacío');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

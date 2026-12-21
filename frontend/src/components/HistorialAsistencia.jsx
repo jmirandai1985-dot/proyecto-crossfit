@@ -5,8 +5,8 @@ import { useHistorialAsistencia } from '../hooks/queries';
 // Todas las cuentas (anillos, totales, grilla del calendario) viven en el util COMPARTIDO y
 // puro: la pantalla no hace aritmética propia (ver `utils/historialAsistencia.js`).
 import {
-    DIAS_SEMANA, aniosDisponibles, calendarioDelMes, clasesOcurridas, fechaSola,
-    filtrarPorHorario, horariosDe, mesesDelAnio, nombreMes, resumenDia,
+    DIAS_SEMANA, aniosDisponibles, calendarioDelMes, clasesConReservas, clasesOcurridas,
+    fechaSola, filtrarPorHorario, horariosDe, mesesDelAnio, nombreMes, resumenDia,
     resumenPorDiaSemana, totalesTarjetaMes,
 } from '../utils/historialAsistencia';
 // El criterio de disciplina es el MISMO del resto del panel (`disciplina_nombre` que ya
@@ -182,9 +182,15 @@ const HistorialAsistencia = ({ permitirFiltros = false } = {}) => {
     const [pestaña, setPestaña] = useState('resumen');
 
     const historialQ = useHistorialAsistencia(anio, mes);
-    // Memorizado: el `|| []` crea un array NUEVO en cada render (mientras carga o si falla), y
-    // los cálculos de abajo —que sí valen la pena memorizar— se reharían en cada pasada.
-    const clases = useMemo(() => historialQ.data?.clases || [], [historialQ.data]);
+    // UN SOLO PUNTO de filtrado: sólo clases CON reservas vigentes (`clasesConReservas` usa
+    // `reservasDe`, la misma cuenta de los totales). Lo que queda de acá para abajo —las
+    // opciones de disciplina y horario, los anillos, el total del mes, el calendario y el
+    // detalle del día— se alimenta de este conjunto, así que una clase vacía ya no aparece
+    // en ninguna parte. Vale igual para el coach: los dos montan este componente.
+    const clases = useMemo(
+        () => clasesConReservas(historialQ.data?.clases),
+        [historialQ.data],
+    );
     // Opciones del mes completo: elegir una disciplina no hace desaparecer los horarios (ni al
     // revés). Si el mes cambia y la opción ya no existe, se cae a "Todas"/"Todos".
     const disciplinasDisponibles = useMemo(() => disciplinasDe(clases), [clases]);
@@ -385,9 +391,10 @@ const HistorialAsistencia = ({ permitirFiltros = false } = {}) => {
                     </div>
 
                     {visibles.length === 0 && (
-                        <p className="rounded-[14px] border border-[#2A2A2E] bg-[#18181B] p-4 text-[13px] text-zinc-400">
+                        <p className="rounded-[14px] border border-[#2A2A2E] bg-[#18181B] p-4 text-[13px] text-zinc-400"
+                            data-testid="historial-mes-vacio">
                             {clases.length === 0
-                                ? `${nombreMes(mes)} ${anio} no tiene clases cargadas.`
+                                ? 'No hay clases con reservas este mes.'
                                 : 'No hay clases con los filtros elegidos.'}
                             {clases.length === 0 && (historialQ.data?.alcance === 'coach'
                                 ? ' Prueba con otro mes: acá sólo aparecen las clases tuyas.'
@@ -407,7 +414,10 @@ const HistorialAsistencia = ({ permitirFiltros = false } = {}) => {
                                 Sólo clases ya ocurridas · Toca un círculo para ver quiénes vinieron
                             </p>
                         </div>
-                        <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-7 sm:gap-3">
+                        {/* En el celular van DOS anillos por fila: el círculo mide 78px y en
+                            4 columnas de un teléfono de 360px no entra (se pisaban entre sí).
+                            Desde `sm` vuelven a ser los 7 días en una sola línea. */}
+                        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-7 sm:gap-3">
                             {semana.map((d) => {
                                 const activo = diaSemana === d.indice;
                                 const vacio = d.totales.clases === 0;
@@ -617,8 +627,9 @@ const HistorialAsistencia = ({ permitirFiltros = false } = {}) => {
                             </div>
 
                             {detalle.fichas.length === 0 ? (
-                                <p className="mt-4 text-[13px] text-zinc-500">
-                                    Ese día no hubo clases.
+                                <p className="mt-4 text-[13px] text-zinc-500"
+                                    data-testid="historial-dia-vacio">
+                                    Ese día no hubo clases con reservas.
                                 </p>
                             ) : (
                                 <div className="mt-4 space-y-3">
