@@ -2,7 +2,8 @@ import React from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useAlumnosDeClase } from '../../hooks/queries';
 import {
-    esClaseTerminada, insigniaCercana, resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar,
+    esClaseTerminada, insigniaCercana, pendientesPrimero, resumenClase, sePuedeMarcar, sinCoach,
+    textoSinMarcar,
 } from '../../utils/asistenciaDia';
 import BarraReservas from './BarraReservas';
 import FilaAlumnoAsistencia from './FilaAlumnoAsistencia';
@@ -24,9 +25,12 @@ const hora = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
 const TarjetaClaseAsistencia = ({
     clase, abierta, onToggle, onMarcar, onDeshacer, onTodos,
     ocupadoReservaId = null, marcandoTodos = false, destacada = false,
+    priorizarPendientes = false,
 }) => {
     const detalleQ = useAlumnosDeClase(clase?.id, { enabled: Boolean(abierta) });
     const reservas = detalleQ.data?.reservas || [];
+    // Con el filtro "Sin marcar" activo, los pendientes van primero en la lista.
+    const reservasVisibles = priorizarPendientes ? pendientesPrimero(reservas) : reservas;
     const sePuede = sePuedeMarcar(clase);
     const pendientes = reservas.filter((r) => !r.asistio);
     const etiquetaPendientes = textoSinMarcar(clase);
@@ -125,7 +129,7 @@ const TarjetaClaseAsistencia = ({
                         </p>
                     ) : (
                         <ul>
-                            {reservas.map((reserva) => (
+                            {reservasVisibles.map((reserva) => (
                                 <FilaAlumnoAsistencia
                                     key={reserva.reserva_id}
                                     reserva={reserva}

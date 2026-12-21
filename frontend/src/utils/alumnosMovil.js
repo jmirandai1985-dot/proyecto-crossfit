@@ -19,8 +19,11 @@
  * (la fuente única que ya usaba la tabla), así que el teléfono no puede decir algo
  * distinto del escritorio. Todo es puro (sin React ni fetch): `npm run test:alumnos-movil`.
  */
-import { badgeEstado, estadoDe, nombrePlan, suscripcionDeAlumno } from './alumnos.js';
-import { fmtFechaChile } from './fecha.js';
+import {
+    badgeEstadoTabla, estadoDe, fechaVenceTexto, nombrePlan,
+    suscripcionDeAlumno, suscripcionVigenteHoy,
+} from './alumnos.js';
+import { fmtFechaChile, hoyChileStr, toChileFechaStr } from './fecha.js';
 
 /** Lo que se muestra cuando la fila no tiene suscripción (igual que la tabla). */
 export const SIN_PLAN = 'Sin plan';
@@ -67,17 +70,85 @@ export const creditosResumen = (suscripcion) => {
 export const fechaRegistroTexto = (createdAt) => fmtFechaChile(createdAt) || SIN_DATO;
 
 /**
- * La fila CERRADA: nombre, estado, plan y créditos de la suscripción del alumno en el
- * listado de ACTIVAS del box (esa lista ya viene filtrada por el servidor, igual que la
- * usa la columna "Plan Activo" de la tabla).
+ * Instante de una fecha de vencimiento con la MISMA normalización de `fechaVenceTexto`:
+ * una fecha sola (`YYYY-MM-DD`) se ancla a mediodía UTC para que la zona horaria no la
+ * corra un día. Devuelve `null` si no es legible.
+ */
+const instanteDeVencimiento = (fechaExpiracion) => {
+    if (!fechaExpiracion) return null;
+    let fecha;
+    if (fechaExpiracion instanceof Date) {
+        fecha = fechaExpiracion;
+    } else {
+        const texto = String(fechaExpiracion);
+        fecha = texto.length === 10 ? new Date(`${texto}T12:00:00Z`) : new Date(fechaExpiracion);
+    }
+    return isNaN(fecha.getTime()) ? null : fecha;
+};
+
+/** Día chileno (`YYYY-MM-DD`) de una fecha de vencimiento, o `''` si no es legible. */
+const diaChileDeVencimiento = (fechaExpiracion) => {
+    const fecha = instanteDeVencimiento(fechaExpiracion);
+    return fecha ? toChileFechaStr(fecha) : '';
+};
+
+/** Diferencia en días de calendario entre dos días `YYYY-MM-DD` (sin zona ni DST). */
+const diasEntre = (desde, hasta) => {
+    const [a1, m1, d1] = desde.split('-').map(Number);
+    const [a2, m2, d2] = hasta.split('-').map(Number);
+    return Math.round((Date.UTC(a2, m2 - 1, d2) - Date.UTC(a1, m1 - 1, d1)) / 86400000);
+};
+
+/**
+ * Línea de vencimiento de la tarjeta móvil. Reutiliza la MISMA regla de vigencia y el
+ * MISMO formateador de la columna "Vence" del escritorio (`suscripcionVigenteHoy` y
+ * `fechaVenceTexto`): el día de vencimiento vale completo en Chile, así que "Vence hoy"
+ * sigue vigente y "Venció" recién aparece desde el día siguiente.
+ *
+ *   plan vigente (más de 3 días) -> { tono: 'normal', texto: 'Vence 25-12-2026' }
+ *   vence hoy / en 1 a 3 días     -> { tono: 'aviso',  texto: 'Vence hoy' | 'Vence en N días' }
+ *   plan ya vencido               -> { tono: 'aviso',  texto: 'Venció 20-12-2026' }
+ *   sin suscripción               -> { hay: false, texto: null, tono: null }
+ */
+export const vencimientoDe = (suscripcion) => {
+    const sinVencimiento = { hay: false, texto: null, tono: null };
+    if (!suscripcion || !suscripcion.fecha_expiracion) return sinVencimiento;
+    const diaVence = diaChileDeVencimiento(suscripcion.fecha_expiracion);
+    const fecha = fechaVenceTexto(suscripcion.fecha_expiracion);
+    if (!diaVence || fecha === '-') return sinVencimiento;
+    const hoy = hoyChileStr();
+    const dias = diasEntre(hoy, diaVence);
+    if (suscripcionVigenteHoy(instanteDeVencimiento(suscripcion.fecha_expiracion))) {
+        if (dias === 0) return { hay: true, texto: 'Vence hoy', tono: 'aviso' };
+        if (dias >= 1 && dias <= 3) {
+            return {
+                hay: true,
+                texto: `Vence en ${dias} ${dias === 1 ? 'día' : 'días'}`,
+                tono: 'aviso',
+            };
+        }
+        return { hay: true, texto: `Vence ${fecha}`, tono: 'normal' };
+    }
+    return { hay: true, texto: `Venció ${fecha}`, tono: 'aviso' };
+};
+
+/**
+ * La fila CERRADA: nombre, estado, plan, créditos y vencimiento de la suscripción del
+ * alumno en `suscripciones` (activas + históricas ya combinadas por
+ * `suscripcionesParaMostrar`, la misma lista que usa la tabla de escritorio).
+ *
+ * El badge usa `badgeEstadoTabla`: la MISMA regla del escritorio y del chip "Vencidos"
+ * ("plan vencido" en ámbar si la cuenta está activa pero el plan venció; una baja
+ * programada conserva su prioridad).
  */
 export const resumenTarjeta = ({ alumno, suscripciones = [], planes = [] } = {}) => {
     const sus = suscripcionDeAlumno(suscripciones, alumno?.id);
     return {
         nombre: alumno?.nombre || `Alumno #${alumno?.id ?? ''}`,
-        estado: { key: estadoDe(alumno), ...badgeEstado(alumno) },
+        estado: { key: estadoDe(alumno), ...badgeEstadoTabla(alumno) },
         plan: { hay: Boolean(sus), texto: sus ? nombrePlan(planes, sus.plan_id) : SIN_PLAN },
         creditos: creditosResumen(sus),
+        vence: vencimientoDe(sus),
     };
 };
 

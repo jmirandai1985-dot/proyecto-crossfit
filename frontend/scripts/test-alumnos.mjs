@@ -27,7 +27,8 @@ import {
     suscripcionVigente, suscripcionVigenteHoy, suscripcionesParaMostrar,
     textoCreditos, totalPaginas,
 } from '../src/utils/alumnos.js';
-import { sumarDiasInstante } from '../src/utils/fecha.js';
+import { sumarDiasInstante, hoyChileStr } from '../src/utils/fecha.js';
+import { resumenTarjeta, vencimientoDe } from '../src/utils/alumnosMovil.js';
 
 let fallos = 0;
 const eq = (obtenido, esperado, msg) => {
@@ -511,7 +512,7 @@ eq(estadoBotonInvitacion('2026-12-18T01:00:00Z', { ahora: new Date('2026-12-18T0
     { enviadoHoy: false, deshabilitado: false, texto: 'Enviar', nota: 'Último envío: 17/12' },
     'al día siguiente (Chile) el botón se reactiva con la fecha del envío');
 
-// Estado "plan vencido" en la TABLA (badgeEstadoTabla) sin tocar la vista móvil (badgeEstado).
+// Estado "plan vencido" en la TABLA (badgeEstadoTabla); la tarjeta móvil usa la MISMA regla.
 eq(badgeEstadoTabla({ estado: 'activo' }), { texto: 'activo', clase: 'bg-green-100 text-green-800' },
     'activo sin plan vencido: verde de siempre');
 eq(badgeEstadoTabla({ estado: 'activo', plan_vencido: true }),
@@ -557,6 +558,44 @@ ok(modalSrc.includes('data?.exito') && modalSrc.includes('detalle_error')
     'si el envío falla se muestra el error y no se marca como enviado');
 ok(modalSrc.includes('Enviado hoy') || modalSrc.includes('estadoBoton.texto'),
     'el botón del modal refleja el estado (Enviar / Enviado hoy HH:MM)');
+
+console.log('\n== 17. Tarjeta móvil: vigencia del plan y línea de vencimiento ==');
+// La tarjeta cerrada muestra "plan vencido" (badgeEstadoTabla) y la fecha de vencimiento
+// con la MISMA regla de la columna "Vence" y de `suscripcionVigenteHoy`.
+const DIA_HOY = hoyChileStr();
+const diaRelativo = (dias) => {
+    const [anio, mes, dia] = DIA_HOY.split('-').map(Number);
+    return new Date(Date.UTC(anio, mes - 1, dia + dias)).toISOString().slice(0, 10);
+};
+const tarjetaDe = (suscripcion, alumnoExtra = {}) => resumenTarjeta({
+    alumno: { id: 40, nombre: 'Alumno Prueba', estado: 'activo', ...alumnoExtra },
+    suscripciones: suscripcion
+        ? [{ id: 70, usuario_id: 40, plan_id: 5, creditos_disponibles: 3, ...suscripcion }]
+        : [],
+    planes: [{ id: 5, nombre: 'Plan Mensual' }],
+});
+eq(vencimientoDe(null), { hay: false, texto: null, tono: null },
+    'sin suscripción: no se muestra línea de vencimiento');
+eq(tarjetaDe({ fecha_expiracion: diaRelativo(7) }).vence,
+    { hay: true, texto: `Vence ${fechaVenceTexto(diaRelativo(7))}`, tono: 'normal' },
+    'plan vigente: "Vence DD-MM-AAAA" en gris (tono normal)');
+eq(tarjetaDe({ fecha_expiracion: diaRelativo(0) }).vence,
+    { hay: true, texto: 'Vence hoy', tono: 'aviso' },
+    'vence hoy: todavía vigente, aviso en ámbar');
+eq(tarjetaDe({ fecha_expiracion: diaRelativo(2) }).vence,
+    { hay: true, texto: 'Vence en 2 días', tono: 'aviso' },
+    'vence en 2 días: aviso en ámbar');
+const tarjetaVencida = tarjetaDe({ fecha_expiracion: diaRelativo(-1) }, { plan_vencido: true });
+eq(tarjetaVencida.vence,
+    { hay: true, texto: `Venció ${fechaVenceTexto(diaRelativo(-1))}`, tono: 'aviso' },
+    'vencido ayer: "Venció DD-MM-AAAA" en ámbar');
+eq(tarjetaVencida.estado.texto, 'plan vencido',
+    'vencido ayer: la tarjeta muestra "plan vencido" (badgeEstadoTabla)');
+eq(tarjetaDe({ fecha_expiracion: diaRelativo(-1) }, {
+    plan_vencido: true, baja_programada_en: '2026-12-31T23:59:59-03:00',
+}).estado.texto, 'baja programada',
+    'la baja programada conserva su prioridad sobre "plan vencido"');
+eq(tarjetaDe(null).vence.hay, false, 'sin suscripción la tarjeta no pinta la línea');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(modalSrc),
     'sin emojis en el modal de invitación');
 

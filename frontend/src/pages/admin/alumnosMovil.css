@@ -169,6 +169,19 @@
     color: #c8cdd8;
 }
 
+/* Línea de vencimiento bajo Plan/Créditos: gris si el plan sigue vigente, ámbar cuando
+   vence hoy, en 1 a 3 días o ya venció (misma regla de la columna "Vence" del escritorio). */
+.ub-alu .ub-alu-vence {
+    margin: 4px 0 0;
+    font-size: .6875rem;
+    font-weight: 600;
+    color: #8d95a4;
+}
+
+.ub-alu .ub-alu-vence.aviso {
+    color: #f5a524;
+}
+
 /* ── Panel abierto: mismo marco, un peldaño más oscuro ────────────────────── */
 .ub-alu .ub-alu-panel {
     position: relative;

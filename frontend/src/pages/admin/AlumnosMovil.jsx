@@ -93,6 +93,14 @@ const AlumnosMovil = ({
                                         </span>
                                     </span>
                                 </div>
+                                {resumen.vence.hay && (
+                                    <p
+                                        className={`ub-alu-vence${resumen.vence.tono === 'aviso' ? ' aviso' : ''}`}
+                                        data-testid={`vence-alumno-movil-${alumno.id}`}
+                                    >
+                                        {resumen.vence.texto}
+                                    </p>
+                                )}
                             </div>
                             <ChevronRight
                                 aria-hidden="true"

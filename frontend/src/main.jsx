@@ -7,18 +7,19 @@ import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { queryClient } from './services/queryClient.js'
 import { iniciarInstalacionApp } from './services/instalacionApp.js'
-import { instalarRecargaPorChunk } from './utils/recargaAutomatica.js'
+import { instalarRecargaPorChunk, registrarVersionNueva } from './utils/recargaAutomatica.js'
 
 // ANTES del primer render (y del primer import() de una ruta `lazy`): si el navegador
 // pide un chunk que ya no existe —pestaña abierta desde el deploy anterior—, se recarga
 // solo una vez en vez de dejar la pantalla en blanco (ver utils/recargaAutomatica.js).
 instalarRecargaPorChunk();
 
-// PWA (vite-plugin-pwa con registerType: 'autoUpdate'): el service worker nuevo ya hace
-// skipWaiting + clientsClaim en segundo plano, pero la pestaña abierta sigue corriendo el
-// JS viejo que tiene en memoria. registerSW() engancha el evento 'activated' y fuerza un
-// reload silencioso apenas el SW nuevo toma control (sin banner ni decisión del usuario).
-registerSW({ immediate: true });
+// PWA (vite-plugin-pwa con registerType: 'prompt'): el service worker nuevo queda
+// ESPERANDO y no hace skipWaiting/clientsClaim por su cuenta. Al detectar la versión
+// nueva, `onNeedRefresh` levanta el estado global que muestra la barra "Hay una versión
+// nueva de la app." (components/AvisoVersionNueva.jsx): la pestaña NO se recarga sola y
+// no se pierde un formulario a medio llenar. "Actualizar" llama a updateSW(true).
+registrarVersionNueva(registerSW);
 
 // PWA instalable: engancha `beforeinstallprompt` ANTES del primer render. El evento
 // puede dispararse una sola vez y muy temprano; si el listener viviera recién en el

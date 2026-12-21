@@ -33,6 +33,61 @@ export const reservaronDe = (clase) => numero(clase?.reservas_count);
 export const asistieronDe = (clase) => numero(clase?.marcados_count);
 export const sinMarcarDe = (clase) => numero(clase?.pendientes_count);
 
+// ── Clases con reservas y filtros por contador ────────────────────────────────
+// La lista de la pantalla muestra SOLO clases con al menos una reserva activa (las de
+// "0 de 0" no aparecen). Los tres contadores son filtros pinchables que se combinan
+// con el filtro de disciplina; sus NÚMEROS no cambian de significado (siguen saliendo
+// de `contadoresDeClases` sobre el filtro de disciplina).
+export const CONTADOR_RESERVARON = 'reservaron';
+export const CONTADOR_ASISTIERON = 'asistieron';
+export const CONTADOR_SIN_MARCAR = 'sin_marcar';
+export const FILTROS_CONTADOR = [
+    CONTADOR_RESERVARON, CONTADOR_ASISTIERON, CONTADOR_SIN_MARCAR,
+];
+export const MENSAJE_SIN_RESERVAS = 'Aún no hay reservas para hoy.';
+
+/** ¿La clase tiene al menos una reserva activa? */
+export const tieneReservas = (clase) => reservaronDe(clase) > 0;
+
+/** Clases del día que se listan por defecto: sólo las que tienen reservas. */
+export const clasesConReservas = (clases = []) =>
+    (clases || []).filter(tieneReservas);
+
+/** Normaliza el filtro de contador: cualquier valor raro cae en "Reservaron". */
+export const normalizarFiltroContador = (valor) => (
+    FILTROS_CONTADOR.includes(valor) ? valor : CONTADOR_RESERVARON
+);
+
+/**
+ * Tocar la tarjeta que YA está activa vuelve al filtro por defecto ("Reservaron");
+ * tocar otra cambia a esa. (Para "Reservaron" activa el resultado es el mismo.)
+ */
+export const alternarFiltroContador = (actual, tocado) => {
+    const siguiente = normalizarFiltroContador(tocado);
+    return normalizarFiltroContador(actual) === siguiente
+        ? CONTADOR_RESERVARON
+        : siguiente;
+};
+
+/**
+ * Filtra la lista del día según el contador elegido:
+ *   reservaron -> clases con reservas (estado por defecto)
+ *   asistieron -> clases donde ya asistió al menos un alumno
+ *   sin_marcar -> clases con alumnos pendientes de marcar
+ * Las clases sin reservas NUNCA entran, sea cual sea el filtro.
+ */
+export const filtrarPorContador = (clases = [], filtro = CONTADOR_RESERVARON) => {
+    const base = clasesConReservas(clases);
+    switch (normalizarFiltroContador(filtro)) {
+        case CONTADOR_ASISTIERON:
+            return base.filter((clase) => asistieronDe(clase) > 0);
+        case CONTADOR_SIN_MARCAR:
+            return base.filter((clase) => sinMarcarDe(clase) > 0);
+        default:
+            return base;
+    }
+};
+
 /** ¿Se puede marcar/deshacer en esta clase? Sólo terminada o en curso (nunca futura). */
 export const sePuedeMarcar = (clase) => {
     const estado = clase?.estado;
@@ -75,6 +130,8 @@ export const sinCoach = (clase) => Boolean(clase?.requiere_coach) && !clase?.coa
 
 /** Disciplinas REALES con clases hoy, en el orden en que llegan (sin hardcodear). */
 export const disciplinasDeClases = (clases = []) => {
+    // (El llamador pasa `clasesConReservas(clases)` para que los chips muestren sólo
+    // disciplinas con al menos una clase con reservas.)
     const vistas = new Map();
     for (const clase of clases) {
         const id = clase?.disciplina_id ?? clase?.disciplina_nombre;
@@ -208,6 +265,18 @@ export const proximasClases = (clases = [], max = 3) => {
     const limite = Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
     if (limite === 0) return [];
     return clasesActivas(clases).slice(0, limite);
+};
+
+/**
+ * Para el filtro "Sin marcar": deja PRIMERO los alumnos pendientes (sin asistencia) y
+ * después los que ya tienen asistencia. No muta la lista original.
+ */
+export const pendientesPrimero = (reservas = []) => {
+    const lista = Array.isArray(reservas) ? reservas : [];
+    return [
+        ...lista.filter((reserva) => !reserva?.asistio),
+        ...lista.filter((reserva) => reserva?.asistio),
+    ];
 };
 
 /** Insignia de la clase destacada: "En curso" si ya empezó; si no, "Próxima". */

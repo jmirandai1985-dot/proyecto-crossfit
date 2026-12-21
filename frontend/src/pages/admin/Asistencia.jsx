@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Layout from '../../components/Layout';
 import ModalAgregarSinReserva from '../../components/ModalAgregarSinReserva';
 import Toast from '../../components/Toast';
@@ -9,8 +9,10 @@ import {
     useClasesAsistenciaHoy, useConfirmarAsistenciaClase, useDesmarcarAsistenciaReserva,
 } from '../../hooks/queries';
 import {
-    TODAS, claseMasCercana, contadoresDeClases, disciplinasDeClases, filtrarPorDisciplina,
-    ordenarClasesDia, tituloFecha,
+    CONTADOR_RESERVARON, CONTADOR_SIN_MARCAR, MENSAJE_SIN_RESERVAS, TODAS,
+    alternarFiltroContador, claseMasCercana, clasesConReservas, contadoresDeClases,
+    disciplinasDeClases, filtrarPorContador, filtrarPorDisciplina, ordenarClasesDia,
+    tituloFecha,
 } from '../../utils/asistenciaDia';
 
 const AVISO_MS = 3200;
@@ -40,13 +42,16 @@ const AdminAsistencia = () => {
     const desmarcar = useDesmarcarAsistenciaReserva();
 
     const [disciplina, setDisciplina] = useState(TODAS);
-    // Despliegues por clase, guardados POR FILTRO: al cambiar de disciplina el día se
-    // reordena y la clase más cercana vuelve a abrirse por defecto (sin arrastrar el
-    // estado de la disciplina anterior). `abiertas` = overrides explícitos del filtro.
+    // Filtro por contador: "Reservaron" (por defecto = clases con reservas),
+    // "Asistieron" (al menos un presente) o "Sin marcar" (alumnos pendientes).
+    // Se combina con el filtro de disciplina.
+    const [filtroContador, setFiltroContador] = useState(CONTADOR_RESERVARON);
+    // Despliegues por clase, guardados POR FILTRO: al cambiar de disciplina o de
+    // contador el día se reordena y la clase más cercana vuelve a abrirse por defecto
+    // (sin arrastrar el estado del filtro anterior). `abiertas` = overrides explícitos.
     const [abiertasPorFiltro, setAbiertasPorFiltro] = useState({});
     // "Terminadas hoy (N)" arranca plegado en cada filtro.
     const [terminadasPorFiltro, setTerminadasPorFiltro] = useState({});
-    const claseRefs = useRef(new Map());
     // { tipo: 'reserva'|'todos', claseId, reservaId? } de la acción en vuelo.
     const [ocupado, setOcupado] = useState(null);
     const [toast, setToast] = useState(null);
@@ -55,23 +60,35 @@ const AdminAsistencia = () => {
     const [modalSinReserva, setModalSinReserva] = useState(false);
 
     const clases = useMemo(() => clasesQ.data || [], [clasesQ.data]);
-    const disciplinas = useMemo(() => disciplinasDeClases(clases), [clases]);
+    // La lista muestra SÓLO clases con al menos una reserva activa; las de 0 reservas
+    // no aparecen (pero siguen disponibles en "Agregar alumno sin reserva", que usa
+    // la lista completa `clases`).
+    const conReservas = useMemo(() => clasesConReservas(clases), [clases]);
+    // Los chips de disciplina salen SOLO de las clases con reservas de hoy.
+    const disciplinas = useMemo(() => disciplinasDeClases(conReservas), [conReservas]);
     // Se deriva en el render (sin efecto): si la disciplina elegida ya no tiene clases
-    // hoy, se muestra "Todas" y no queda un filtro fantasma.
+    // con reservas hoy, se muestra "Todas" y no queda un filtro fantasma.
     const disciplinaEfectiva = useMemo(() => (
         disciplina === TODAS || disciplinas.some((d) => String(d.id) === String(disciplina))
             ? disciplina : TODAS
     ), [disciplina, disciplinas]);
+    const porDisciplina = useMemo(
+        () => filtrarPorDisciplina(conReservas, disciplinaEfectiva),
+        [conReservas, disciplinaEfectiva],
+    );
+    // Los NÚMEROS de los contadores se recalcular sobre el filtro de disciplina
+    // (mismo significado de siempre); el filtro por contador sólo acota la lista.
+    const contadores = useMemo(() => contadoresDeClases(porDisciplina), [porDisciplina]);
     const visibles = useMemo(
-        () => filtrarPorDisciplina(clases, disciplinaEfectiva), [clases, disciplinaEfectiva],
+        () => filtrarPorContador(porDisciplina, filtroContador),
+        [porDisciplina, filtroContador],
     );
     // Orden del día (también con filtro): activas primero (en curso / próximas) y
     // terminadas al final. `cercana` es la que se muestra abierta por defecto.
     const { activas, terminadas } = useMemo(() => ordenarClasesDia(visibles), [visibles]);
     const cercana = useMemo(() => claseMasCercana(visibles), [visibles]);
-    const contadores = useMemo(() => contadoresDeClases(visibles), [visibles]);
 
-    const claveFiltro = String(disciplinaEfectiva);
+    const claveFiltro = `${disciplinaEfectiva}:${filtroContador}`;
     const abiertas = abiertasPorFiltro[claveFiltro] || {};
     const terminadasAbierta = Boolean(terminadasPorFiltro[claveFiltro]);
 
@@ -95,27 +112,15 @@ const AdminAsistencia = () => {
         return { ...previo, [claveFiltro]: { ...actuales, [claseId]: !actual } };
     });
 
-    // "Reservaron" (contador pinchable): abre la clase más cercana y baja hasta ella.
-    const irACercana = () => {
-        if (!cercana) return;
-        setAbiertasPorFiltro((previo) => ({
-            ...previo,
-            [claveFiltro]: { ...(previo[claveFiltro] || {}), [cercana.id]: true },
-        }));
-        const nodo = claseRefs.current.get(cercana.id);
-        if (nodo && typeof nodo.scrollIntoView === 'function') {
-            nodo.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+    // Contador pinchable: cambia el filtro de la lista; tocar el activo vuelve a
+    // "Reservaron" (estado por defecto). Se combina con la disciplina elegida.
+    const alternarFiltroDeContador = (tocado) => {
+        setFiltroContador((actual) => alternarFiltroContador(actual, tocado));
     };
 
     const alternarTerminadas = () => setTerminadasPorFiltro((previo) => ({
         ...previo, [claveFiltro]: !previo[claveFiltro],
     }));
-
-    const guardarRefClase = (claseId) => (el) => {
-        if (el) claseRefs.current.set(claseId, el);
-        else claseRefs.current.delete(claseId);
-    };
 
     // Props comunes de las tarjetas (marcar / deshacer / todos): un solo lugar.
     const propsTarjeta = (clase) => ({
@@ -217,29 +222,37 @@ const AdminAsistencia = () => {
                         />
                         <ContadoresAsistencia
                             {...contadores}
-                            onIrACercana={cercana ? irACercana : null}
+                            filtro={filtroContador}
+                            onFiltrar={alternarFiltroDeContador}
                         />
 
                         {clases.length === 0 ? (
                             <p className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400">
                                 No hay clases hoy.
                             </p>
+                        ) : conReservas.length === 0 ? (
+                            <p
+                                className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400"
+                                data-testid="asistencia-sin-reservas"
+                            >
+                                {MENSAJE_SIN_RESERVAS}
+                            </p>
                         ) : visibles.length === 0 ? (
                             <p className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-10 text-center text-sm text-zinc-400">
-                                No hay clases de esta disciplina hoy.
+                                No hay clases para este filtro.
                             </p>
                         ) : (
                             <div className="space-y-3">
                                 {/* Clases en curso o próximas: la más cercana primero y ABIERTA
                                     por defecto (borde naranja + insignia). */}
                                 {activas.map((clase) => (
-                                    <div key={clase.id} ref={guardarRefClase(clase.id)}>
-                                        <TarjetaClaseAsistencia
-                                            {...propsTarjeta(clase)}
-                                            abierta={estaAbierta(clase.id)}
-                                            destacada={Boolean(cercana && cercana.id === clase.id)}
-                                        />
-                                    </div>
+                                    <TarjetaClaseAsistencia
+                                        key={clase.id}
+                                        {...propsTarjeta(clase)}
+                                        abierta={estaAbierta(clase.id)}
+                                        destacada={Boolean(cercana && cercana.id === clase.id)}
+                                        priorizarPendientes={filtroContador === CONTADOR_SIN_MARCAR}
+                                    />
                                 ))}
 
                                 {/* Terminadas: al final, plegadas y cerradas por defecto. */}
@@ -267,6 +280,7 @@ const AdminAsistencia = () => {
                                                         key={clase.id}
                                                         {...propsTarjeta(clase)}
                                                         abierta={estaAbierta(clase.id)}
+                                                        priorizarPendientes={filtroContador === CONTADOR_SIN_MARCAR}
                                                     />
                                                 ))}
                                             </div>

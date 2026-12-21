@@ -6,10 +6,12 @@
 // cada alumno (QR no editable, marca manual con deshacer, sin marcar, reservó).
 import { readFileSync } from 'node:fs';
 import {
-    TODAS, barraReservas, claseMasCercana, clasesActivas, clasesTerminadas, contadoresDeClases,
-    cupoDe, disciplinasDeClases, esClaseTerminada, estadoFila, etiquetaMarcaManual,
-    filtrarPorDisciplina, horaDeMarca, insigniaCercana, ordenarClasesDia, proximasClases,
-    puedeDeshacer, resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar, tituloFecha,
+    CONTADOR_ASISTIERON, CONTADOR_RESERVARON, CONTADOR_SIN_MARCAR, MENSAJE_SIN_RESERVAS, TODAS,
+    alternarFiltroContador, barraReservas, claseMasCercana, clasesActivas, clasesConReservas,
+    clasesTerminadas, contadoresDeClases, cupoDe, disciplinasDeClases, esClaseTerminada,
+    estadoFila, etiquetaMarcaManual, filtrarPorContador, filtrarPorDisciplina, horaDeMarca,
+    insigniaCercana, ordenarClasesDia, pendientesPrimero, proximasClases, puedeDeshacer,
+    resumenClase, sePuedeMarcar, sinCoach, textoSinMarcar, tieneReservas, tituloFecha,
 } from '../src/utils/asistenciaDia.js';
 
 let fallos = 0;
@@ -167,6 +169,86 @@ eq(JSON.stringify(barraReservas(null)),
     JSON.stringify({ reservas: 0, cupo: 0, pct: 0, hayCupo: false, texto: '0 reservas' }),
     'clase nula no rompe');
 
+console.log('\n8b. Clases con reservas, filtros por contador y combinación con disciplina');
+const VACIA = clase({ id: 30, disciplina_id: 30, disciplina_nombre: 'Open Box', reservas_count: 0, marcados_count: 0, pendientes_count: 0 });
+const SOLO_RESERVAS = clase({ id: 31, disciplina_id: 10, disciplina_nombre: 'CrossFit', estado: 'proxima', reservas_count: 5, marcados_count: 0, pendientes_count: 0 });
+const CON_ASISTENCIA = clase({ id: 32, disciplina_id: 10, disciplina_nombre: 'CrossFit', estado: 'realizada', reservas_count: 10, marcados_count: 8, pendientes_count: 2 });
+const CON_PENDIENTES = clase({ id: 33, disciplina_id: 20, disciplina_nombre: 'Levantamiento', estado: 'en_curso', reservas_count: 6, marcados_count: 1, pendientes_count: 5 });
+const TODOS_PRESENTES = clase({ id: 34, disciplina_id: 10, disciplina_nombre: 'CrossFit', estado: 'realizada', reservas_count: 4, marcados_count: 4, pendientes_count: 0 });
+const DIA = [VACIA, SOLO_RESERVAS, CON_ASISTENCIA, CON_PENDIENTES];
+
+eq(tieneReservas(VACIA), false, 'clase de 0 reservas -> no se lista');
+eq(tieneReservas(SOLO_RESERVAS), true, 'clase con reservas -> se lista');
+eq(clasesConReservas(DIA).map((c) => c.id).join(','), '31,32,33',
+    'las clases de 0 reservas (Gap/Musculación/Open Box) quedan ocultas');
+eq(clasesConReservas(null).length, 0, 'lista nula no rompe');
+
+eq(filtrarPorContador(DIA).map((c) => c.id).join(','), '31,32,33',
+    'Reservaron (estado por defecto) = clases con reservas');
+eq(filtrarPorContador(DIA, CONTADOR_RESERVARON).map((c) => c.id).join(','), '31,32,33',
+    'filtro Reservaron explícito');
+eq(filtrarPorContador(DIA, CONTADOR_ASISTIERON).map((c) => c.id).join(','), '32,33',
+    'Asistieron = sólo clases donde ya asistió al menos un alumno');
+eq(filtrarPorContador([...DIA, TODOS_PRESENTES], CONTADOR_ASISTIERON).map((c) => c.id).join(','), '32,33,34',
+    'Asistieron incluye clases con todos presentes');
+eq(filtrarPorContador([...DIA, TODOS_PRESENTES], CONTADOR_SIN_MARCAR).map((c) => c.id).join(','), '32,33',
+    'Sin marcar = sólo clases con alumnos pendientes');
+eq(filtrarPorContador([...DIA, TODOS_PRESENTES], CONTADOR_ASISTIERON)
+    .filter((c) => c.reservas_count === 0).length, 0,
+    'ningún filtro deja entrar clases de 0 reservas');
+eq(filtrarPorContador(DIA, 'raro').map((c) => c.id).join(','), '31,32,33',
+    'filtro desconocido cae al estado por defecto');
+
+// Combinación con disciplina: primero disciplina, después contador (mismos números de
+// los contadores, que salen de `contadoresDeClases` sobre el filtro de disciplina).
+const solo20 = filtrarPorDisciplina(clasesConReservas(DIA), 20);
+eq(contadoresDeClases(solo20).reservaron, 6, 'los números del contador salen del filtro de disciplina');
+eq(filtrarPorContador(solo20, CONTADOR_SIN_MARCAR).map((c) => c.id).join(','), '33',
+    'contador Sin marcar combinado con disciplina Levantamiento');
+eq(filtrarPorContador(solo20, CONTADOR_ASISTIERON).map((c) => c.id).join(','), '33',
+    'contador Asistieron combinado con disciplina Levantamiento');
+eq(filtrarPorContador(solo20, CONTADOR_RESERVARON).map((c) => c.id).join(','), '33',
+    'contador Reservaron combinado con disciplina Levantamiento');
+const soloDisciplina10 = filtrarPorDisciplina(clasesConReservas(DIA), 10);
+eq(filtrarPorContador(soloDisciplina10, CONTADOR_SIN_MARCAR).map((c) => c.id).join(','), '32',
+    'contador Sin marcar combinado con disciplina CrossFit');
+
+// Chips de disciplina: sólo las que tienen al menos una clase con reservas ese día.
+eq(disciplinasDeClases(clasesConReservas([VACIA, ...DIA])).map((d) => d.id).join(','), '10,20',
+    'chips de disciplina solo con clases que tienen reservas (Open Box de 0 no aparece)');
+
+// Día sin ninguna reserva: mensaje propio.
+const DIA_SIN_RESERVAS = [
+    VACIA,
+    clase({ id: 35, disciplina_id: 40, disciplina_nombre: 'Gap', reservas_count: 0, marcados_count: 0, pendientes_count: 0 }),
+];
+eq(clasesConReservas(DIA_SIN_RESERVAS).length, 0, 'día sin reservas: no hay clases listables');
+eq(MENSAJE_SIN_RESERVAS, 'Aún no hay reservas para hoy.', 'mensaje del día sin reservas');
+
+// Tocar el contador activo vuelve al filtro por defecto.
+eq(alternarFiltroContador(CONTADOR_RESERVARON, CONTADOR_ASISTIERON), CONTADOR_ASISTIERON,
+    'tocar Asistieron con Reservaron activo -> filtra Asistieron');
+eq(alternarFiltroContador(CONTADOR_ASISTIERON, CONTADOR_ASISTIERON), CONTADOR_RESERVARON,
+    'tocar Asistieron activo -> vuelve a Reservaron (default)');
+eq(alternarFiltroContador(CONTADOR_SIN_MARCAR, CONTADOR_SIN_MARCAR), CONTADOR_RESERVARON,
+    'tocar Sin marcar activo -> vuelve a Reservaron (default)');
+eq(alternarFiltroContador(CONTADOR_ASISTIERON, CONTADOR_SIN_MARCAR), CONTADOR_SIN_MARCAR,
+    'de Asistieron a Sin marcar');
+eq(alternarFiltroContador(CONTADOR_RESERVARON, CONTADOR_RESERVARON), CONTADOR_RESERVARON,
+    'Reservaron es el estado por defecto');
+
+// Con "Sin marcar", dentro de la clase los pendientes van primero (sin mutar la lista).
+const reservasClase = [
+    { reserva_id: 1, asistio: true },
+    { reserva_id: 2, asistio: false },
+    { reserva_id: 3, asistio: true },
+    { reserva_id: 4, asistio: false },
+];
+eq(pendientesPrimero(reservasClase).map((r) => r.reserva_id).join(','), '2,4,1,3',
+    'pendientes primero y luego los presentes (orden estable)');
+eq(reservasClase.map((r) => r.reserva_id).join(','), '1,2,3,4', 'no muta la lista original');
+eq(pendientesPrimero(null).length, 0, 'lista nula no rompe');
+
 console.log('\n9. Fuente: pantalla rediseñada y tarjeta del Dashboard');
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const PANTALLA = leer('../src/pages/admin/Asistencia.jsx');
@@ -183,10 +265,26 @@ ok(PANTALLA.includes('data-testid="toggle-terminadas"')
     'el bloque de terminadas es un botón plegable accesible');
 ok(PANTALLA.includes('destacada={Boolean(cercana && cercana.id === clase.id)}'),
     'la clase más cercana se marca como destacada');
-ok(PANTALLA.includes('onIrACercana={cercana ? irACercana : null}'),
-    'el contador "Reservaron" recibe la acción de ir a la clase cercana');
-ok(PANTALLA.includes("scrollIntoView({ behavior: 'smooth', block: 'center' })"),
-    '"Reservaron" hace scroll hasta la clase más cercana');
+ok(PANTALLA.includes('clasesConReservas(clases)')
+    && PANTALLA.includes('filtrarPorContador(porDisciplina, filtroContador)'),
+    'la pantalla oculta las clases sin reservas y filtra la lista por contador');
+ok(PANTALLA.includes('disciplinasDeClases(conReservas)'),
+    'los chips de disciplina salen sólo de las clases con reservas');
+ok(PANTALLA.includes('contadoresDeClases(porDisciplina)'),
+    'los números de los contadores se calculan sobre el filtro de disciplina');
+ok(PANTALLA.includes('filtro={filtroContador}')
+    && PANTALLA.includes('onFiltrar={alternarFiltroDeContador}'),
+    'los contadores reciben el filtro activo y el handler de filtro');
+ok(PANTALLA.includes('MENSAJE_SIN_RESERVAS') && PANTALLA.includes('data-testid="asistencia-sin-reservas"'),
+    'el día sin reservas muestra "Aún no hay reservas para hoy."');
+ok(PANTALLA.includes('priorizarPendientes={filtroContador === CONTADOR_SIN_MARCAR}'),
+    'con el filtro Sin marcar, la tarjeta prioriza los pendientes');
+ok(!PANTALLA.includes('scrollIntoView') && !PANTALLA.includes('onIrACercana'),
+    '"Reservaron" ya no hace scroll: los tres contadores son filtros (decisión C.4)');
+ok(PANTALLA.includes('const clases = useMemo(() => clasesQ.data || [], [clasesQ.data])')
+    && PANTALLA.includes('{clases.map((clase) => (')
+    && PANTALLA.includes('disabled={clases.length === 0}'),
+    'el selector de "Agregar alumno sin reserva" sigue usando TODAS las clases del día');
 ok(PANTALLA.includes('Object.prototype.hasOwnProperty.call(abiertas, claseId)')
     && PANTALLA.includes('Boolean(cercana && cercana.id === claseId)'),
     'la clase más cercana nace abierta y el toggle del usuario se respeta');
@@ -195,11 +293,20 @@ ok(TARJETA.includes('border-2 border-orange-500')
     'la tarjeta destacada usa borde naranja, insignia y barra de reservas');
 ok(TARJETA.includes('!terminada &&') && TARJETA.includes('data-destacada={destacada}'),
     'la barra se muestra sólo en clases no terminadas');
+ok(TARJETA.includes('pendientesPrimero(reservas)') && TARJETA.includes('priorizarPendientes')
+    && TARJETA.includes('reservasVisibles.map('),
+    'con Sin marcar la lista de la clase pinta primero los pendientes');
 ok(CONTADORES.includes('text-[13px]') && CONTADORES.includes('text-[30px]'),
     'contadores: etiqueta >= 13 px y número >= 28 px');
-ok(CONTADORES.includes('<button') && CONTADORES.includes('data-testid="contador-reservaron"')
+ok(CONTADORES.includes('<button') && CONTADORES.includes('data-testid={tarjeta.testid}')
+    && CONTADORES.includes("testid: 'contador-reservaron'")
+    && CONTADORES.includes("testid: 'contador-asistieron'")
+    && CONTADORES.includes("testid: 'contador-sin-marcar'")
     && CONTADORES.includes('min-h-11'),
-    '"Reservaron" es pinchable y todos los contadores miden al menos 44 px');
+    'los tres contadores son botones con su data-testid y miden al menos 44 px');
+ok(CONTADORES.includes('aria-pressed={activa}')
+    && CONTADORES.includes("'border-orange-500 bg-orange-500/10'"),
+    'cada contador declara aria-pressed y la tarjeta activa se resalta con borde naranja');
 ok(BARRA.includes('barraReservas(clase)') && BARRA.includes('bg-orange-500')
     && BARRA.includes('bg-zinc-800'),
     'la barra usa la regla pura y relleno naranja sobre fondo neutro');

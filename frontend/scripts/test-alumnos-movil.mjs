@@ -15,11 +15,21 @@
 //      explica la pantalla es texto visible), no usa breakpoints `md:` ni llama a la API, y
 //      la pantalla que lo monta conserva la tabla de escritorio EXACTAMENTE como estaba.
 import { readFileSync } from 'node:fs';
-import { badgeEstado } from '../src/utils/alumnos.js';
+import { badgeEstadoTabla, fechaVenceTexto } from '../src/utils/alumnos.js';
 import {
     CREDITOS_ILIMITADOS, SIN_DATO, SIN_PLAN, alternarTarjeta, creditosResumen,
-    detalleTarjeta, estaAbierta, fechaRegistroTexto, resumenTarjeta,
+    detalleTarjeta, estaAbierta, fechaRegistroTexto, resumenTarjeta, vencimientoDe,
 } from '../src/utils/alumnosMovil.js';
+import { hoyChileStr } from '../src/utils/fecha.js';
+
+// Días de calendario relativos a HOY en Chile, como fecha sola ('YYYY-MM-DD'): las
+// fechas solas se anclan a mediodía UTC (misma regla que fechaVenceTexto), así el
+// resultado no depende de la hora ni de la zona del equipo que corre el test.
+const HOY = hoyChileStr();
+const sumarDias = (dias) => {
+    const [anio, mes, dia] = HOY.split('-').map(Number);
+    return new Date(Date.UTC(anio, mes - 1, dia + dias)).toISOString().slice(0, 10);
+};
 
 let fallos = 0;
 const eq = (obtenido, esperado, msg) => {
@@ -76,11 +86,18 @@ const SIN_ESTADO = { id: 9, nombre: 'Ema Lagos', activo: false };
 eq(resumen(ACTIVO).nombre, 'Ana Pérez', 'el nombre se muestra tal cual');
 eq(resumen({ id: 77 }).nombre, 'Alumno #77', 'sin nombre cae al id (igual que la tabla)');
 
-// El badge es LITERALMENTE el de `utils/alumnos`: una sola píldora para las dos vistas.
-eq(resumen(ACTIVO).estado, { key: 'activo', ...badgeEstado(ACTIVO) }, 'la píldora es la misma de la tabla');
+// El badge es LITERALMENTE el de la tabla (`badgeEstadoTabla`): una sola píldora para las
+// dos vistas, incluido "plan vencido" en ámbar cuando la cuenta está activa pero el plan venció.
+eq(resumen(ACTIVO).estado, { key: 'activo', ...badgeEstadoTabla(ACTIVO) }, 'la píldora es la misma de la tabla');
 eq(resumen(SIN_SUS).estado.key, 'pendiente_activacion', 'la clave del estado sale de estadoDe');
 eq(resumen(SIN_SUS).estado.texto, 'pendiente', 'y su texto es el de la tabla');
 eq(resumen(SIN_ESTADO).estado.key, 'baja', 'sin `estado`, el flag `activo` decide (como la tabla)');
+eq(resumen({ ...ACTIVO, plan_vencido: true }).estado, {
+    key: 'activo', texto: 'plan vencido', clase: 'bg-amber-100 text-amber-800',
+}, 'activo con plan vencido -> "plan vencido" en ámbar (igual que la tabla)');
+eq(resumen({ ...ACTIVO, plan_vencido: true, baja_programada_en: '2026-12-31T23:59:59-03:00' }).estado,
+    { key: 'activo', texto: 'baja programada', clase: 'bg-amber-100 text-amber-800' },
+    'la baja programada conserva su prioridad sobre "plan vencido"');
 
 eq(resumen(ACTIVO).plan.texto, 'Plan Mensual Libre', 'el plan es el nombre del catálogo (nombrePlan)');
 eq(resumen(SIN_SUS).plan, { hay: false, texto: SIN_PLAN }, 'sin suscripción -> "Sin plan"');
@@ -107,6 +124,49 @@ ok(fechaRegistroTexto('2026-01-16T01:00:00Z').startsWith('15-01'),
     'y usa el día CHILENO (a las 01:00 UTC en Chile todavía es el 15)');
 eq(fechaRegistroTexto('no-es-una-fecha'), SIN_DATO, 'una fecha inválida no rompe la tarjeta');
 eq(fechaRegistroTexto(null), SIN_DATO, 'sin fecha -> "—"');
+
+// ── C2. Vencimiento en la tarjeta cerrada (misma regla que la columna "Vence") ──
+console.log('C2. Vencimiento: vigente, vence hoy, en 2 días, vencido y sin suscripción');
+const alumnoCon = (id, extra = {}) => ({ id, nombre: `Alumno ${id}`, estado: 'activo', ...extra });
+const tarjetaCon = (suscripcion, alumnoExtra = {}) => resumenTarjeta({
+    alumno: alumnoCon(1, alumnoExtra),
+    suscripciones: suscripcion ? [{ id: 900, usuario_id: 1, plan_id: 3, creditos_disponibles: 4, ...suscripcion }] : [],
+    planes: PLANES,
+});
+const VIGENTE = tarjetaCon({ fecha_expiracion: sumarDias(7) });
+eq(VIGENTE.vence, {
+    hay: true, texto: `Vence ${fechaVenceTexto(sumarDias(7))}`, tono: 'normal',
+}, 'plan vigente: "Vence DD-MM-AAAA" en tono normal');
+eq(vencimientoDe({ fecha_expiracion: sumarDias(7) }).texto,
+    `Vence ${fechaVenceTexto(sumarDias(7))}`, 'el texto sale de fechaVenceTexto (día chileno)');
+
+eq(tarjetaCon({ fecha_expiracion: sumarDias(0) }).vence,
+    { hay: true, texto: 'Vence hoy', tono: 'aviso' },
+    'vence HOY: sigue vigente (el día vale completo) y se avisa en ámbar');
+eq(tarjetaCon({ fecha_expiracion: sumarDias(2) }).vence,
+    { hay: true, texto: 'Vence en 2 días', tono: 'aviso' },
+    'vence en 2 días -> aviso en ámbar');
+eq(tarjetaCon({ fecha_expiracion: sumarDias(1) }).vence.texto, 'Vence en 1 día',
+    'a 1 día usa singular');
+eq(tarjetaCon({ fecha_expiracion: sumarDias(3) }).vence.tono, 'aviso',
+    'a 3 días todavía es aviso');
+
+const VENCIDO = tarjetaCon({ fecha_expiracion: sumarDias(-1) }, { plan_vencido: true });
+eq(VENCIDO.vence, {
+    hay: true, texto: `Venció ${fechaVenceTexto(sumarDias(-1))}`, tono: 'aviso',
+}, 'vencido ayer: "Venció DD-MM-AAAA" en ámbar');
+eq(VENCIDO.estado,
+    { key: 'activo', texto: 'plan vencido', clase: 'bg-amber-100 text-amber-800' },
+    'vencido ayer: el badge dice "plan vencido" (misma regla del escritorio)');
+
+eq(tarjetaCon(null).vence, { hay: false, texto: null, tono: null },
+    'sin suscripción: no hay línea de vencimiento');
+eq(vencimientoDe({ fecha_expiracion: null }).hay, false, 'suscripción sin fecha: tampoco inventa línea');
+const BAJA_PROGRAMADA = tarjetaCon({ fecha_expiracion: sumarDias(-1) }, {
+    plan_vencido: true, baja_programada_en: '2026-12-31T23:59:59-03:00',
+});
+eq(BAJA_PROGRAMADA.estado.texto, 'baja programada',
+    'baja programada conserva su prioridad sobre "plan vencido"');
 
 // ── D. Guard de fuente: el componente y la pantalla que lo monta ─────────────
 console.log('D. Fuente: tarjeta con CSS propio, texto visible y escritorio intacto');
@@ -157,6 +217,11 @@ ok(css.includes("[data-abierta='true']"), 'la tarjeta abierta se distingue (bord
 ok(/min-height: 44px/.test(css), 'los botones son tocables (alto de dedo)');
 ok(!/^\s*\.ub-admin\b/m.test(css),
     'NO usa selectores .ub-admin (traía `button {background:none}` que apagaría los botones)');
+ok(jsx.includes('data-testid={`vence-alumno-movil-${alumno.id}`}'),
+    'la línea de vencimiento tiene su data-testid vence-alumno-movil-{id}');
+ok(jsx.includes('resumen.vence.hay &&'), 'la línea se pinta sólo cuando hay vencimiento (sin suscripción no aparece)');
+ok(/\.ub-alu-vence\.aviso\s*\{[^}]*color:\s*#f5a524/.test(css),
+    'el aviso de vencimiento cercano/vencido usa ámbar scopeado en la tarjeta móvil');
 
 // La pantalla: el móvil reemplaza SÓLO a la tabla; el escritorio queda igual y los
 // manejadores siguen viviendo en un solo lugar.
@@ -180,10 +245,11 @@ for (const testid of ['rango-alumnos', 'por-pagina', 'pagina-anterior', 'pagina-
 // teléfono; acá se detecta sin navegador.
 const clavesResumen = Object.keys(resumen(ACTIVO));
 const clavesDetalle = Object.keys(detalleTarjeta(ACTIVO));
-eq(clavesResumen.sort(), ['creditos', 'estado', 'nombre', 'plan'], 'la fila cerrada expone lo que el JSX lee');
+eq(clavesResumen.sort(), ['creditos', 'estado', 'nombre', 'plan', 'vence'], 'la fila cerrada expone lo que el JSX lee');
 eq(Object.keys(resumen(ACTIVO).estado).sort(), ['clase', 'key', 'texto'], 'el estado trae clave, texto y clase');
 eq(Object.keys(resumen(ACTIVO).plan).sort(), ['hay', 'texto'], 'el plan trae su texto');
 eq(Object.keys(resumen(ACTIVO).creditos).sort(), ['hay', 'ilimitado', 'texto'], 'los créditos traen su texto');
+eq(Object.keys(resumen(ACTIVO).vence).sort(), ['hay', 'texto', 'tono'], 'el vencimiento trae hay, texto y tono');
 eq(clavesDetalle.sort(), ['correo', 'registro', 'telefono'], 'el detalle expone lo que pinta el panel');
 for (const clave of new Set([...jsx.matchAll(/resumen\.(\w+)/g)].map((m) => m[1]))) {
     ok(clavesResumen.includes(clave), `el JSX lee resumen.${clave} y la regla lo devuelve`);
