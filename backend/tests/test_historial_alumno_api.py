@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
@@ -243,3 +244,144 @@ def test_d2_sin_plan_de_prueba_los_rms_se_ven(cliente, tokens, monkeypatch):
 
     r = cliente.get(f"{BASE}/me/historial?seccion=rms", headers=tokens["alumno"])
     assert r.status_code == 200, r.text
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# E. Nota y medio de pago del cobro manual: los ve el STAFF, el alumno NO
+# ══════════════════════════════════════════════════════════════════════════════
+# Integración contra la base de TEST: el cobro manual de la ficha guarda la nota en
+# `pagos.detalle_json->>'nota'` y el medio en `pagos.metodo_pago`. La sección Pagos del
+# historial los manda SOLO al staff (`incluir_privado`), así que se comprueba de punta a
+# punta por las DOS puertas: /alumnos/{id}/historial (admin) y /alumnos/me/historial (alumno).
+NOTA_API = "Cobro manual de prueba: pagó la mitad en efectivo."
+MEDIO_API = "efectivo"
+
+
+@pytest.fixture
+def cobro_manual(db):
+    """Alumno temporal con una membresía cobrada A MANO (con nota y medio) y su token.
+
+    Escribe en TEST y BORRA todo al salir. Devuelve también los headers del alumno dueño de
+    esos datos (`create_access_token`, el mismo camino que el login) para pegarle a la puerta
+    `/me/historial`, que es la que usa el propio alumno.
+    """
+    import json
+    import uuid
+    from datetime import datetime, time, timedelta
+
+    from app.utils.santiago import SANTIAGO, hoy_santiago
+
+    hoy = hoy_santiago()
+    sufijo = f"{datetime.now():%Y%m%d%H%M%S}"
+    alumno_id, plan_id, suscripcion_id, pago_id = None, None, None, None
+    try:
+        alumno_id = db.execute(text("""
+            INSERT INTO usuarios (tenant_id, rut, nombre, correo, password_hash, rol, activo,
+                                  estado, created_at)
+            VALUES (:t, :r, 'Alumno API Cobro TEST', :c, 'x', 'alumno', true, 'activo', :alta)
+            RETURNING id"""),
+            {"t": TENANT_ID, "r": f"95{sufijo[-8:]}-5",
+             "c": f"apicobro.{sufijo}@test.local",
+             "alta": datetime.combine(hoy, time(12, 0), tzinfo=SANTIAGO)}).scalar()
+
+        plan_id = db.execute(text("""
+            INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
+                                duracion_dias, activo)
+            VALUES (:t, :n, 12, false, 20000, 30, true) RETURNING id"""),
+            {"t": TENANT_ID, "n": f"Plan API Cobro TEST {sufijo}"}).scalar()
+
+        inicio = datetime.combine(hoy - timedelta(days=5), time(12, 0), tzinfo=SANTIAGO)
+        suscripcion_id = db.execute(text("""
+            INSERT INTO suscripciones (tenant_id, usuario_id, plan_id, estado,
+                                       creditos_totales, creditos_disponibles,
+                                       fecha_inicio, fecha_expiracion)
+            VALUES (:t, :u, :p, CAST('vencido' AS estado_suscripcion), 12, 3, :i, :f)
+            RETURNING id"""),
+            {"t": TENANT_ID, "u": alumno_id, "p": plan_id, "i": inicio,
+             "f": inicio + timedelta(days=30)}).scalar()
+
+        pago_id = db.execute(text("""
+            INSERT INTO pagos (tenant_id, usuario_id, concepto, referencia_tipo,
+                               referencia_id, monto_clp, moneda, estado, proveedor, origen,
+                               metodo_pago, tipo_pago, estado_detalle, external_reference,
+                               pagado_en, detalle_json)
+            VALUES (:t, :u, 'membresia', 'suscripcion', :r, 10000, 'CLP', 'aprobado',
+                    'manual_admin', 'manual_admin', :mp, :mp, 'cobro_manual_admin', :er,
+                    :pe, CAST(:dj AS jsonb))
+            RETURNING id"""),
+            {"t": TENANT_ID, "u": alumno_id, "r": suscripcion_id, "mp": MEDIO_API,
+             "er": f"manual:{sufijo}-{uuid.uuid4().hex[:12]}",
+             "pe": inicio, "dj": json.dumps({"origen": "manual_admin", "nota": NOTA_API})}
+        ).scalar()
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    try:
+        yield {
+            "alumno_id": alumno_id,
+            "headers": {"Authorization": "Bearer " + create_access_token({
+                "usuario_id": alumno_id, "tenant_id": TENANT_ID, "rol": "alumno",
+                "correo": f"apicobro.{sufijo}@test.local"})},
+        }
+    finally:
+        db.rollback()
+        try:
+            if alumno_id:
+                db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :a"),
+                           {"a": alumno_id})
+            if pago_id:
+                db.execute(text("DELETE FROM pagos WHERE id = :p"), {"p": pago_id})
+            if alumno_id:
+                db.execute(text("DELETE FROM usuarios WHERE id = :a"), {"a": alumno_id})
+            if plan_id:
+                db.execute(text("DELETE FROM planes WHERE id = :p"), {"p": plan_id})
+            db.commit()
+        except Exception as e:      # el borrado no debe tapar el fallo real del test
+            db.rollback()
+            print(f"\n[WARN] no se pudo limpiar el escenario de cobro manual de la API: {e}")
+
+
+def test_e1_el_admin_ve_la_nota_y_el_medio_en_la_seccion_pagos(cliente, tokens, cobro_manual):
+    """Por la puerta del staff, la membresía trae la nota y el medio del cobro manual."""
+    r = cliente.get(f"{BASE}/{cobro_manual['alumno_id']}/historial?seccion=pagos",
+                    headers=tokens["admin"])
+
+    assert r.status_code == 200, r.text
+    cuerpo = r.json()
+    assert cuerpo["incluye_privado"] is True
+    item = next(i for i in cuerpo["datos"]["items"] if i["tipo"] == "membresia")
+    assert item["nota"] == NOTA_API
+    assert item["medio_pago"] == MEDIO_API
+
+
+def test_e2_el_alumno_no_ve_la_nota_ni_el_medio_en_su_historial(cliente, cobro_manual):
+    """El propio alumno (por /me/historial) NO recibe `nota` ni `medio_pago`, ni su texto."""
+    r = cliente.get(f"{BASE}/me/historial?seccion=pagos", headers=cobro_manual["headers"])
+
+    assert r.status_code == 200, r.text
+    cuerpo = r.json()
+    assert cuerpo["incluye_privado"] is False
+    assert cuerpo["alumno"]["id"] == cobro_manual["alumno_id"]
+    items = cuerpo["datos"]["items"]
+    assert items, "la lista viene con sus pagos (no se vació)"
+    for item in items:
+        assert "nota" not in item, f"el alumno no recibe la nota: {item}"
+        assert "medio_pago" not in item, f"el alumno no recibe el medio de pago: {item}"
+    assert NOTA_API not in r.text
+    assert MEDIO_API not in r.text
+
+
+def test_e3_el_alumno_tampoco_la_ve_por_la_puerta_de_su_propia_ficha(cliente, cobro_manual):
+    """El alumno puede entrar a SU `/alumnos/{id}/historial`, pero sin datos privados."""
+    r = cliente.get(f"{BASE}/{cobro_manual['alumno_id']}/historial?seccion=pagos",
+                    headers=cobro_manual["headers"])
+
+    assert r.status_code == 200, r.text
+    cuerpo = r.json()
+    assert cuerpo["incluye_privado"] is False
+    for item in cuerpo["datos"]["items"]:
+        assert "nota" not in item and "medio_pago" not in item
+    assert NOTA_API not in r.text

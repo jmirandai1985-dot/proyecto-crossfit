@@ -27,7 +27,9 @@ y `None` si el alumno no existe en el tenant (el router lo traduce a 404).
 
 `incluir_privado=False` (el PROPIO alumno mirándose) omite los campos derivados del ML
 (`arquetipo`, `riesgo_nivel`, `riesgo_probabilidad`, `estado_gestion`, `dias_sin_asistir`):
-son insumo de gestión del box, no información del alumno.
+son insumo de gestión del box, no información del alumno. También omite la nota y el medio
+de pago de los cobros manuales (`nota` / `medio_pago` de la sección Pagos): son anotaciones
+internas del box y esas claves NO viajan cuando el historial es del propio alumno.
 
 Reglas de negocio (UNA definición por número, todas acá)
 --------------------------------------------------------
@@ -84,6 +86,7 @@ from app.models.clase import Clase
 from app.models.disciplina import Disciplina
 from app.models.historial_rm import HistorialRM
 from app.models.hito_alumno import HitoAlumno
+from app.models.pago import Pago
 from app.models.pedido import Pedido
 from app.models.plan import Plan
 from app.models.predictions_churn import PredictionsChurn
@@ -664,6 +667,11 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina, **_kw) -> dic
 # La referencia con la que se ata una transacción financiera a una suscripción (mismo valor que
 # escriben `suscripciones.py` y `solicitudes_planes.py` al cobrar).
 REFERENCIA_SUSCRIPCION: Final[str] = "suscripcion"
+# Único estado de `pagos` que es plata cobrada (los demás son intentos).
+ESTADO_PAGO_APROBADO: Final[str] = "aprobado"
+# La nota de un cobro manual (carga con cobro) vive en `pagos.detalle_json->>'nota'`; al leerla
+# se vuelve a acotar, por si la fila la escribió otra vía.
+NOTA_PAGO_MAX: Final[int] = 200
 
 
 def signo_transaccion(tipo) -> int:
@@ -706,6 +714,64 @@ def _transacciones_por_suscripcion(db: Session, tenant_id: int, ids) -> dict:
     return por_suscripcion
 
 
+def _pagos_aprobados_por_suscripcion(db: Session, tenant_id: int, ids) -> dict:
+    """`{suscripcion_id: Pago}` con el ÚLTIMO pago APROBADO de cada membresía.
+
+    UNA sola consulta para todas las membresías (nada de N+1 por fila). Si una membresía
+    tiene más de un pago se queda el último por `id`: es el cobro vigente (un reintento de la
+    pasarela o un cobro manual posterior). Los `rechazado`/`pendiente`/etc. no son plata
+    cobrada y quedan fuera.
+    """
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    filas = (
+        db.query(Pago)
+        .filter(Pago.tenant_id == tenant_id,
+                Pago.referencia_tipo == REFERENCIA_SUSCRIPCION,
+                Pago.referencia_id.in_(ids),
+                Pago.estado == ESTADO_PAGO_APROBADO)
+        .order_by(Pago.id)
+        .all()
+    )
+    por_suscripcion = {}
+    for pago in filas:
+        por_suscripcion[pago.referencia_id] = pago      # el último por id gana
+    return por_suscripcion
+
+
+def _nota_de_pago(pago):
+    """La nota de un cobro como TEXTO PLANO y acotada, o None (nunca HTML: viaja en el JSON).
+
+    La escribe la carga con cobro en `pagos.detalle_json['nota']`. Un `detalle_json` que no
+    sea un objeto (o una nota que no sea texto) devuelve None: no se adivina.
+    """
+    detalle = getattr(pago, "detalle_json", None)
+    if not isinstance(detalle, dict):
+        return None
+    valor = detalle.get("nota")
+    if not isinstance(valor, str):
+        return None
+    texto = valor.strip()
+    return texto[:NOTA_PAGO_MAX] if texto else None
+
+
+def _privado_de_pago(pago) -> dict:
+    """`nota` y `medio_pago` de un cobro: datos que SOLO ve el staff (`incluir_privado`).
+
+    Sin pago (una carga sin cobro / cortesía) las dos claves vienen en None: la membresía
+    sigue en la lista, pero no hay cobro que detallar. El `medio_pago` viaja tal como se
+    guardó en `pagos.metodo_pago` (`transferencia` / `efectivo` / `otro` en la carga manual,
+    el medio de la pasarela en los cobros de Mercado Pago); la etiqueta legible la pone el
+    frontend.
+    """
+    if pago is None:
+        return {"nota": None, "medio_pago": None}
+    medio = getattr(pago, "metodo_pago", None)
+    medio = medio.strip() if isinstance(medio, str) and medio.strip() else None
+    return {"nota": _nota_de_pago(pago), "medio_pago": medio}
+
+
 def _orden_pagos(items: list) -> list:
     """Los pagos del más nuevo al más viejo, con las filas SIN fecha al final. PURA (sin BD).
 
@@ -719,7 +785,8 @@ def _orden_pagos(items: list) -> list:
                   reverse=True)
 
 
-def _items_pagos(db: Session, alumno_id: int, tenant_id: int) -> list:
+def _items_pagos(db: Session, alumno_id: int, tenant_id: int,
+                 incluir_privado: bool = False) -> list:
     """Membresías (por lo COBRADO, regla 4) + Bazar, del más nuevo al más viejo.
 
     `fecha` es SIEMPRE `date`: mezclar `datetime` y `date` en el mismo `sort` es un TypeError
@@ -727,6 +794,10 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int) -> list:
     membresía es el INICIO de la membresía (el monto, en cambio, es el de sus transacciones);
     si esa `fecha_inicio` es NULL (altas de prueba antiguas) manda el `created_at` de la fila
     (`_fecha_inicio_suscripcion`), que es el mismo instante.
+
+    `incluir_privado=True` (staff) suma a cada membresía la `nota` y el `medio_pago` de su
+    último pago aprobado (`pagos`, una sola consulta para todas). Con `incluir_privado=False`
+    (el propio alumno) esas claves NO EXISTEN en el item: no es que vengan en None.
     """
     items = []
 
@@ -741,13 +812,16 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int) -> list:
                 if s.estado not in ESTADOS_SUSCRIPCION_NUNCA_VIGENTES]
     transacciones = _transacciones_por_suscripcion(
         db, tenant_id, [s.id for s, _ in contaron])
+    # Nota y medio de pago del cobro: SÓLO para el staff. Si no se piden, ni se consultan.
+    pagos = (_pagos_aprobados_por_suscripcion(db, tenant_id, [s.id for s, _ in contaron])
+             if incluir_privado else {})
 
     for suscripcion, plan in contaron:
         # Nunca contó (pendiente/rechazado) => no es un pago ni un mes con plan.
         txs = transacciones.get(suscripcion.id, [])
         cobrado = monto_cobrado(txs)
         lista = round(plan.precio_clp or 0)
-        items.append({
+        item = {
             "tipo": "membresia",
             "referencia_id": suscripcion.id,
             "fecha": _como_fecha(_fecha_inicio_suscripcion(suscripcion)),
@@ -758,7 +832,10 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int) -> list:
             "descuento_clp": max(0, lista - cobrado),
             "transacciones": len(txs),
             "estado": _valor(suscripcion.estado),
-        })
+        }
+        if incluir_privado:
+            item.update(_privado_de_pago(pagos.get(suscripcion.id)))
+        items.append(item)
 
     pedidos = (
         db.query(Pedido, Producto.nombre)
@@ -787,8 +864,15 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int) -> list:
     return _orden_pagos(items)
 
 
-def _seccion_pagos(db, alumno, tenant_id, pagina, por_pagina, **_kw) -> dict:
-    items = _items_pagos(db, alumno.id, tenant_id)
+def _seccion_pagos(db, alumno, tenant_id, pagina, por_pagina,
+                   incluir_privado: bool = False, **_kw) -> dict:
+    """Pagos del alumno: totales, por año y el detalle paginado.
+
+    `incluir_privado` llega desde `panel` (el router lo pone en True sólo para el staff):
+    agrega la `nota` y el `medio_pago` de los cobros manuales a cada membresía. Los totales,
+    `por_anio`, el orden y la paginación NO dependen de esto.
+    """
+    items = _items_pagos(db, alumno.id, tenant_id, incluir_privado=incluir_privado)
 
     membresias = sum(i["monto_clp"] for i in items if i["tipo"] == "membresia")
     bazar = sum(i["monto_clp"] for i in items if i["tipo"] == "bazar")
@@ -1263,7 +1347,8 @@ def panel(db: Session, alumno_id: int, tenant_id: int,
 
     SIEMPRE devuelve la misma envoltura, así el frontend tiene UN solo cliente para las 6
     secciones. `incluir_privado=False` omite los datos de gestión del box (ver
-    `_datos_gestion`).
+    `_datos_gestion`) y la nota y el medio de pago de los cobros manuales (ver
+    `_seccion_pagos`).
     """
     seccion = normalizar_seccion(seccion)
     try:

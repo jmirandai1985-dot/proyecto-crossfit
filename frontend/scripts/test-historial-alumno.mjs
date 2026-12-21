@@ -9,8 +9,16 @@
 //    127 días desde el 19-07. Acá se fija que los dos hablen del MISMO día.
 // 2. "% de asistencia": las DOS pantallas (Mi historial y Mis Reservas) usan la MISMA
 //    función/base, así con 4 asistencias de 12 que cuentan las dos dicen 33 %.
+// 3. NOTA y MEDIO DE PAGO de los cobros manuales en la tabla "Detalle de pagos": se pintan
+//    debajo del nombre del plan cuando el backend los manda (vista del staff) y no se pinta
+//    nada cuando no vienen (carga sin cobro, o el propio alumno, que no recibe las claves).
+import { readFileSync } from 'node:fs';
 import { fmtFechaChile, fmtFechaCortaChile } from '../src/utils/fecha.js';
+import { etiquetaMedioPago, notaPago } from '../src/utils/historialPagos.js';
 import { porcentajeAsistencia, porcentajeDesdeResumen } from '../src/utils/porcentajeAsistencia.js';
+
+const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const PANEL = leer('../src/components/historial/PanelHistorial.jsx');
 
 let fallos = 0;
 const eq = (obtenido, esperado, msg) => {
@@ -62,6 +70,56 @@ eq(porcentajeAsistencia(conCancelaciones), 33,
 eq(porcentajeDesdeResumen({
     asistio: 4, falto: 7, cancelada_tarde: 1, cancelada: 2, reservada: 3,
 }), 33, 'Mi historial: misma base -> 33 % (cancelación a tiempo fuera)');
+
+// ── 3. Nota y medio de pago del cobro manual (tabla "Detalle de pagos") ───────
+// El backend manda `medio_pago` y `nota` en cada membresía SÓLO al staff.
+eq(etiquetaMedioPago('transferencia'), 'Transferencia', 'medio_pago transferencia -> Transferencia');
+eq(etiquetaMedioPago('efectivo'), 'Efectivo', 'medio_pago efectivo -> Efectivo');
+eq(etiquetaMedioPago('otro'), 'Otro', 'medio_pago otro -> Otro');
+eq(etiquetaMedioPago('TRANSFERENCIA'), 'Transferencia',
+    'el medio guardado en mayúsculas también se traduce');
+eq(etiquetaMedioPago('visa'), 'visa', 'cualquier otro medio (pasarela) se muestra tal cual');
+eq(etiquetaMedioPago(null), null, 'sin medio_pago no hay línea que pintar');
+eq(etiquetaMedioPago(undefined), null, 'si la clave no viene (vista del alumno) tampoco');
+eq(etiquetaMedioPago('   '), null, 'un medio en blanco no pinta "Medio: "');
+
+eq(notaPago({ nota: 'Pagó en efectivo en recepción' }), 'Pagó en efectivo en recepción',
+    'la nota se muestra tal cual');
+eq(notaPago({ nota: '  con espacios  ' }), 'con espacios', 'y se le quita el espacio sobrante');
+eq(notaPago({}), '', 'sin la clave `nota` no se pinta la línea');
+eq(notaPago({ nota: null }), '', 'nota null tampoco');
+eq(notaPago({ nota: '   ' }), '', 'una nota vacía no deja una línea en blanco');
+eq(notaPago({ nota: '<b>no es html</b>' }), '<b>no es html</b>',
+    'el texto llega literal: se renderiza como texto de React, no como HTML');
+eq(notaPago({ nota: 123 }), '', 'una nota que no es texto se descarta (no se inventa)');
+eq(notaPago(null), '', 'un item nulo no rompe la celda');
+
+// Guardas de fuente: la celda "Detalle" pinta las dos líneas SÓLO cuando vienen, en texto
+// chico y gris, debajo del nombre del plan, y nunca como HTML.
+const iMedio = PANEL.indexOf('{medio && (');
+const iTestMedio = PANEL.indexOf('data-testid="historial-pago-medio"');
+const iNota = PANEL.indexOf('{nota && (');
+const iTestNota = PANEL.indexOf('data-testid="historial-pago-nota"');
+eq(iMedio > -1 && iMedio < iTestMedio, true,
+    'la línea "Medio:" se pinta sólo si el item trae medio_pago (condicional)');
+eq(iNota > -1 && iNota < iTestNota, true,
+    'la nota se pinta sólo si el item la trae (condicional)');
+eq(PANEL.includes('const medio = etiquetaMedioPago(i.medio_pago);')
+    && PANEL.includes('const nota = notaPago(i);'), true,
+    'las dos líneas salen de las reglas puras de utils/historialPagos');
+eq(PANEL.includes("from '../../utils/historialPagos'"), true,
+    'el panel importa el util compartido');
+eq(PANEL.includes('Medio: {medio}'), true, 'el texto dice "Medio: <...>"');
+eq(/data-testid="historial-pago-medio">[\s\S]{0,60}Medio: \{medio\}/.test(PANEL), true,
+    'el medio va dentro de su propia línea');
+eq(/data-testid="historial-pago-nota">\s*\{nota\}\s*<\/span>/.test(PANEL), true,
+    'la nota se renderiza como texto de React ({nota}), en una línea propia');
+eq(PANEL.includes('text-xs text-zinc-400'), true, 'las dos líneas van en texto chico y gris (zinc)');
+eq(PANEL.includes('dangerouslySetInnerHTML'), false, 'nunca se inyecta HTML para la nota');
+eq(PANEL.includes("columnas={['Fecha', 'Tipo', 'Detalle', 'Monto']}"), true,
+    'la tabla "Detalle de pagos" conserva sus columnas');
+eq(PANEL.indexOf('{i.detalle}') < iMedio && iMedio < iNota, true,
+    'las dos líneas van debajo del nombre del plan (en la celda Detalle)');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);

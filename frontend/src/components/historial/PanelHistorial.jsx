@@ -8,6 +8,9 @@ import { fmtFechaChile, fmtFechaCortaChile } from '../../utils/fecha';
 // Las dos pantallas comparten base (asistió + faltó + canceló tarde), así no pueden
 // mostrar números distintos con los mismos datos.
 import { porcentajeDesdeResumen } from '../../utils/porcentajeAsistencia';
+// Nota y medio de pago de los cobros manuales (carga con cobro desde la ficha): el backend
+// manda esas claves SÓLO al staff (`incluir_privado`), así que al alumno no le llegan nunca.
+import { etiquetaMedioPago, notaPago } from '../../utils/historialPagos';
 
 /**
  * Panel del Historial del alumno: la MISMA pantalla para el box y para el alumno.
@@ -501,6 +504,10 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
                     {items.map((i) => {
                         const tipo = TIPOS_PAGO[i.tipo]
                             || { label: i.tipo, clase: 'bg-zinc-700 text-zinc-200' };
+                        // Sólo llegan cuando el backend los manda (vista del staff): la carga
+                        // sin cobro no tiene pago y el alumno no recibe estas claves.
+                        const medio = etiquetaMedioPago(i.medio_pago);
+                        const nota = notaPago(i);
                         return (
                             <tr key={`${i.tipo}-${i.referencia_id}`} data-testid="historial-pago">
                                 <td className="py-2 px-3 border border-zinc-500 text-zinc-200">{fechaCorta(i.fecha)}</td>
@@ -509,7 +516,21 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
                                         {tipo.label}
                                     </span>
                                 </td>
-                                <td className="py-2 px-3 border border-zinc-500 text-zinc-300">{i.detalle}</td>
+                                <td className="py-2 px-3 border border-zinc-500 text-zinc-300 align-top">
+                                    {i.detalle}
+                                    {medio && (
+                                        <span className="block text-xs text-zinc-400"
+                                            data-testid="historial-pago-medio">
+                                            Medio: {medio}
+                                        </span>
+                                    )}
+                                    {nota && (
+                                        <span className="block text-xs text-zinc-400"
+                                            data-testid="historial-pago-nota">
+                                            {nota}
+                                        </span>
+                                    )}
+                                </td>
                                 <td className="py-2 px-3 border border-zinc-500 font-semibold text-zinc-100">
                                     {clp(i.monto_clp)}
                                     {i.descuento_clp > 0 && (

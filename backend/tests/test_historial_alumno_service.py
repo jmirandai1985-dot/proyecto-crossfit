@@ -32,8 +32,10 @@ está apuntando a TEST (o sea, si no definiste `ENVIRONMENT=test`), no corre nad
 Correr:
     ENVIRONMENT=test py -3.12 -m pytest tests/test_historial_alumno_service.py -q
 """
+import json
 import re
 import sys
+import uuid
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -834,3 +836,235 @@ def test_d4_el_pago_de_la_membresia_sin_fecha_usa_el_created_at(db, escenario_si
     fechas = [i["fecha"] for i in datos["items"]]
     assert fechas == sorted(fechas, reverse=True), fechas
     assert datos["totales"]["ultimo_pago"] == fechas[0]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# E. Nota y medio de pago del cobro manual (SOLO para el staff)
+# ══════════════════════════════════════════════════════════════════════════════
+# La carga con cobro de la ficha guarda la nota en `pagos.detalle_json->>'nota'` y el medio
+# en `pagos.metodo_pago`. El historial los muestra en la sección Pagos, pero SOLO al staff
+# (`incluir_privado=True`): al propio alumno esas claves no le llegan.
+NOTA_MANUAL = "Pagó en efectivo en recepción; queda debiendo el resto."
+MEDIO_MANUAL = "efectivo"
+MEDIO_PASARELA = "visa"
+
+
+def _contar_consultas(db, funcion):
+    """Ejecuta `funcion()` y devuelve (resultado, lista de SQL ejecutado)."""
+    from sqlalchemy import event
+
+    engine = db.get_bind()
+    consultas = []
+
+    def antes(conn, cursor, statement, parameters, context, executemany):
+        consultas.append(statement)
+
+    # Deja la conexión lista (y la transacción abierta) ANTES de contar, para que el
+    # pre-ping del pool no se cuele en la medición.
+    db.execute(text("SELECT 1"))
+    event.listen(engine, "before_cursor_execute", antes)
+    try:
+        resultado = funcion()
+    finally:
+        event.remove(engine, "before_cursor_execute", antes)
+    return resultado, consultas
+
+
+@pytest.fixture
+def escenario_cobro_manual(db):
+    """Alumno temporal con TRES membresías que cuentan, cada una con su cobro distinto:
+
+      * S1 — cobro manual (`origen='manual_admin'`): dos pagos APROBADOS (gana el último por
+        id) y además un pago `rechazado` MÁS NUEVO que no puede pisar al aprobado;
+      * S2 — carga sin cobro (cortesía): sin `Pago` ni transacción;
+      * S3 — cobro de la pasarela: `metodo_pago='visa'` y `detalle_json` sin nota.
+
+    Son 3 membresías a propósito: la consulta de `pagos` tiene que ser UNA, no una por fila.
+    Escribe en TEST y BORRA todo al salir.
+    """
+    from app.utils.santiago import hoy_santiago
+
+    hoy = hoy_santiago()
+    alumno_id, plan_id = None, None
+    pagos_ids = []
+    sufijo = f"{datetime.now():%Y%m%d%H%M%S}"
+
+    def _pago(referencia_id, *, monto, estado, medio=None, detalle=None,
+              origen="manual_admin"):
+        pago_id = db.execute(text("""
+            INSERT INTO pagos (tenant_id, usuario_id, concepto, referencia_tipo,
+                               referencia_id, monto_clp, moneda, estado, proveedor, origen,
+                               metodo_pago, tipo_pago, estado_detalle, external_reference,
+                               pagado_en, detalle_json)
+            VALUES (:t, :u, 'membresia', 'suscripcion', :r, :m, 'CLP', :e, :prov, :o,
+                    :mp, :mp, :ed, :er, :pe, CAST(:dj AS jsonb))
+            RETURNING id"""),
+            {"t": TENANT_ID, "u": alumno_id, "r": referencia_id, "m": monto, "e": estado,
+             "prov": origen, "o": origen, "mp": medio, "ed": origen,
+             "er": f"manual:{sufijo}-{uuid.uuid4().hex[:12]}",
+             "pe": datetime.combine(hoy, time(12, 0), tzinfo=SANTIAGO),
+             "dj": json.dumps(detalle or {})}).scalar()
+        pagos_ids.append(pago_id)
+        return pago_id
+
+    try:
+        alumno_id = db.execute(text("""
+            INSERT INTO usuarios (tenant_id, rut, nombre, correo, password_hash, rol, activo,
+                                  estado, created_at)
+            VALUES (:t, :r, 'Alumno Cobro Manual TEST', :c, 'x', 'alumno', true, 'activo', :alta)
+            RETURNING id"""),
+            {"t": TENANT_ID, "r": f"96{sufijo[-8:]}-6", "c": f"cobromanual.{sufijo}@test.local",
+             "alta": datetime.combine(hoy, time(12, 0), tzinfo=SANTIAGO)}).scalar()
+
+        plan_id = db.execute(text("""
+            INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
+                                duracion_dias, activo)
+            VALUES (:t, :n, 12, false, :p, 30, true) RETURNING id"""),
+            {"t": TENANT_ID, "n": f"Plan Cobro Manual TEST {sufijo}", "p": PRECIO_PLAN}).scalar()
+
+        def _suscripcion(dias_atras):
+            inicio = datetime.combine(hoy - timedelta(days=dias_atras), time(12, 0),
+                                      tzinfo=SANTIAGO)
+            return db.execute(text("""
+                INSERT INTO suscripciones (tenant_id, usuario_id, plan_id, estado,
+                                           creditos_totales, creditos_disponibles,
+                                           fecha_inicio, fecha_expiracion)
+                VALUES (:t, :u, :p, CAST('vencido' AS estado_suscripcion), 12, 3, :i, :f)
+                RETURNING id"""),
+                {"t": TENANT_ID, "u": alumno_id, "p": plan_id, "i": inicio,
+                 "f": inicio + timedelta(days=30)}).scalar()
+
+        s1, s2, s3 = _suscripcion(90), _suscripcion(60), _suscripcion(30)
+
+        # S1: dos cobros manuales aprobados (el ÚLTIMO por id es el que manda) y, después, un
+        # intento rechazado que no es plata cobrada y no puede ganar.
+        _pago(s1, monto=PRECIO_PLAN, estado="aprobado", medio="transferencia",
+              detalle={"nota": "Primer intento (reemplazado)"})
+        _pago(s1, monto=PRECIO_PLAN, estado="aprobado", medio=MEDIO_MANUAL,
+              detalle={"nota": NOTA_MANUAL})
+        _pago(s1, monto=PRECIO_PLAN, estado="rechazado", medio="otro",
+              detalle={"nota": "No usar: pago rechazado"})
+        # S2 (cortesía): sin `Pago` (no hay cobro que detallar).
+        # S3: cobro de la pasarela, con medio y SIN nota.
+        _pago(s3, monto=PRECIO_PLAN, estado="aprobado", medio=MEDIO_PASARELA,
+              detalle={"origen": "mercadopago"}, origen="mercadopago")
+
+        db.commit()
+        yield {"alumno_id": alumno_id, "s1": s1, "s2": s2, "s3": s3, "pagos": pagos_ids}
+    finally:
+        db.rollback()
+        try:
+            if alumno_id:
+                db.execute(text("DELETE FROM suscripciones WHERE usuario_id = :a"),
+                           {"a": alumno_id})
+            if pagos_ids:
+                db.execute(text("DELETE FROM pagos WHERE id = ANY(:ids)"), {"ids": pagos_ids})
+            if alumno_id:
+                db.execute(text("DELETE FROM usuarios WHERE id = :a"), {"a": alumno_id})
+            if plan_id:
+                db.execute(text("DELETE FROM planes WHERE id = :p"), {"p": plan_id})
+            db.commit()
+        except Exception as e:      # el borrado no debe tapar el fallo real del test
+            db.rollback()
+            print(f"\n[WARN] no se pudo limpiar el escenario de cobro manual: {e}")
+
+
+def test_e1_el_staff_ve_la_nota_y_el_medio_del_cobro_manual(db, escenario_cobro_manual):
+    """El admin ve, en la membresía cobrada a mano, la nota y el medio del ÚLTIMO pago aprobado."""
+    alumno = escenario_cobro_manual["alumno_id"]
+    de_staff = svc.panel(db, alumno, TENANT_ID, seccion="pagos",
+                         incluir_privado=True)["datos"]
+    por_suscripcion = {i["referencia_id"]: i for i in de_staff["items"]
+                       if i["tipo"] == "membresia"}
+
+    cobro = por_suscripcion[escenario_cobro_manual["s1"]]
+    assert cobro["nota"] == NOTA_MANUAL, "gana el último APROBADO (el rechazado no cuenta)"
+    assert cobro["medio_pago"] == MEDIO_MANUAL, "el medio del cobro manual viaja tal cual"
+
+    pasarela = por_suscripcion[escenario_cobro_manual["s3"]]
+    assert pasarela["nota"] is None, "un pago de la pasarela no tiene nota"
+    assert pasarela["medio_pago"] == MEDIO_PASARELA, "el medio de la pasarela viaja tal cual"
+
+    # Nada de lo demás cambia con `incluir_privado`: totales, por_anio, orden y paginación.
+    del_alumno = svc.panel(db, alumno, TENANT_ID, seccion="pagos",
+                           incluir_privado=False)["datos"]
+    assert de_staff["totales"] == del_alumno["totales"]
+    assert de_staff["por_anio"] == del_alumno["por_anio"]
+    assert de_staff["paginado"] == del_alumno["paginado"]
+    assert ([i["referencia_id"] for i in de_staff["items"]]
+            == [i["referencia_id"] for i in del_alumno["items"]])
+
+
+def test_e2_el_alumno_no_recibe_la_nota_ni_el_medio(db, escenario_cobro_manual):
+    """`incluir_privado=False` (el alumno): las claves NO EXISTEN, no es que vengan en None."""
+    alumno = escenario_cobro_manual["alumno_id"]
+    datos = svc.panel(db, alumno, TENANT_ID, seccion="pagos", incluir_privado=False)["datos"]
+
+    assert len(datos["items"]) == 3, "la privacidad no vacía la lista: están las 3 membresías"
+    assert [i for i in datos["items"] if i["tipo"] == "membresia"], "hay membresías que mirar"
+    for item in datos["items"]:
+        assert "nota" not in item, f"el alumno no recibe la nota: {item}"
+        assert "medio_pago" not in item, f"el alumno no recibe el medio de pago: {item}"
+
+    # Tampoco por la función interna (el panel es el único camino, pero se vigila igual).
+    for item in svc._items_pagos(db, alumno, TENANT_ID):
+        assert "nota" not in item and "medio_pago" not in item
+
+    # Y el TEXTO de la nota no aparece en ninguna parte del payload del alumno.
+    cuerpo = json.dumps(datos, default=str)
+    assert NOTA_MANUAL not in cuerpo
+    assert "Pagó en efectivo" not in cuerpo
+
+
+def test_e3_la_membresia_sin_pago_no_trae_nota(db, escenario_cobro_manual):
+    """Carga sin cobro (cortesía): no hay `Pago`, así que no hay nota ni medio que mostrar."""
+    alumno = escenario_cobro_manual["alumno_id"]
+    datos = svc.panel(db, alumno, TENANT_ID, seccion="pagos",
+                      incluir_privado=True)["datos"]
+    cortesia = next(i for i in datos["items"]
+                    if i["referencia_id"] == escenario_cobro_manual["s2"])
+
+    assert cortesia["monto_clp"] == 0, "la cortesía no tiene transacciones"
+    assert cortesia["nota"] is None
+    assert cortesia["medio_pago"] is None
+    # Para el staff la clave viene (vacía); para el alumno no viene nunca.
+    assert "nota" in cortesia and "medio_pago" in cortesia
+    publico = next(i for i in svc._items_pagos(db, alumno, TENANT_ID)
+                   if i["referencia_id"] == escenario_cobro_manual["s2"])
+    assert "nota" not in publico and "medio_pago" not in publico
+
+
+def test_e4_una_sola_consulta_extra_para_tres_membresias(db, escenario_cobro_manual):
+    """La nota y el medio salen de UNA consulta a `pagos` (no una por membresía)."""
+    alumno = escenario_cobro_manual["alumno_id"]
+
+    publicos, consultas_publicas = _contar_consultas(
+        db, lambda: svc._items_pagos(db, alumno, TENANT_ID, incluir_privado=False))
+    privados, consultas_privadas = _contar_consultas(
+        db, lambda: svc._items_pagos(db, alumno, TENANT_ID, incluir_privado=True))
+
+    assert len([i for i in privados if i["tipo"] == "membresia"]) == 3
+    assert len([i for i in publicos if i["tipo"] == "membresia"]) == 3
+    extra = len(consultas_privadas) - len(consultas_publicas)
+    assert extra == 1, f"una sola consulta extra para 3 membresías, no {extra}"
+    assert sum("FROM pagos" in c for c in consultas_privadas) == 1
+    assert sum("FROM pagos" in c for c in consultas_publicas) == 0, \
+        "al alumno no se le consultan los pagos"
+
+
+def test_e5_la_nota_se_lee_como_texto_plano_y_acotado():
+    """Reglas puras de lectura (sin BD): tipo, largo, ausencias y pago inexistente."""
+    def pago(detalle, medio="transferencia"):
+        return SimpleNamespace(detalle_json=detalle, metodo_pago=medio)
+
+    assert svc._privado_de_pago(pago({"nota": "  Hola  "})) == {
+        "nota": "Hola", "medio_pago": "transferencia"}
+    assert svc.NOTA_PAGO_MAX == 200
+    assert svc._privado_de_pago(pago({"nota": "x" * 500}))["nota"] == "x" * svc.NOTA_PAGO_MAX
+    assert svc._privado_de_pago(pago(None)) == {"nota": None, "medio_pago": "transferencia"}
+    assert svc._privado_de_pago(pago("no-es-un-objeto"))["nota"] is None
+    assert svc._privado_de_pago(pago({"nota": 123}))["nota"] is None
+    assert svc._privado_de_pago(pago({"nota": "   "}))["nota"] is None
+    assert svc._privado_de_pago(pago({}, medio=None)) == {"nota": None, "medio_pago": None}
+    assert svc._privado_de_pago(pago({}, medio="  ")) == {"nota": None, "medio_pago": None}
+    assert svc._privado_de_pago(None) == {"nota": None, "medio_pago": None}
