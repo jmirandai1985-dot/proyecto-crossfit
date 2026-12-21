@@ -32,6 +32,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.core.security import create_access_token                    # noqa: E402
+from app.utils.planes import calcular_carga_manual_extendida        # noqa: E402
 from app.utils.santiago import (SANTIAGO, fecha_chile, fin_del_dia_chile,  # noqa: E402
                                 hoy_santiago)
 
@@ -175,6 +176,27 @@ def _fila(escenario, suscripcion_id):
     return escenario["db"].execute(text(
         "SELECT plan_id, creditos_totales, creditos_disponibles, fecha_expiracion "
         "FROM suscripciones WHERE id = :i"), {"i": suscripcion_id}).first()
+
+
+def _fila_recargas(escenario, suscripcion_id):
+    """Plan, vencimiento y recargas de la suscripción (tal como quedaron en la BD)."""
+    return escenario["db"].execute(text(
+        "SELECT plan_id, fecha_expiracion, proxima_recarga, recargas_pendientes "
+        "FROM suscripciones WHERE id = :i"), {"i": suscripcion_id}).first()
+
+
+def _insertar_plan_extendido(db, tenant_id, nombre, *, base_id, periodo,
+                             creditos=16, ilimitado=False):
+    """Plan EXTENDIDO (trimestral/semestral/anual) colgado de un plan base."""
+    return db.execute(text("""
+        INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
+                            duracion_dias, activo, es_comercial, periodo_meses,
+                            plan_referencia_id)
+        VALUES (:t, :n, :c, :i, :precio, :dur, true, true, :per, :base)
+        RETURNING id"""),
+        {"t": tenant_id, "n": nombre, "c": creditos, "i": ilimitado,
+         "precio": 40000 * int(periodo), "dur": 30 * int(periodo),
+         "per": int(periodo), "base": base_id}).scalar()
 
 
 # ── Edición exitosa ──────────────────────────────────────────────────────────
@@ -357,6 +379,266 @@ def test_requiere_admin(escenario, cliente):
                        headers=token_alumno)
     assert resp.status_code == 403
     assert _fila(escenario, sid).creditos_disponibles == 20
+
+
+# ── Planes EXTENDIDOS: recálculo de las recargas de ciclos ──────────────────
+# Un trimestral / semestral / anual recarga cada 30 días y los ciclos se cuentan
+# HACIA ATRÁS desde la fecha de vencimiento (misma regla que la carga manual,
+# `calcular_carga_manual_extendida`). Editar el plan o el vencimiento de una
+# suscripción extendida tiene que dejar `proxima_recarga` y `recargas_pendientes`
+# coherentes con la fecha nueva; un plan normal queda sin recargas.
+@pytest.fixture
+def extendidos(escenario):
+    """Planes EXTENDIDOS del box del test: semestral con cupo y Full semestral.
+
+    Se crean por test (el `escenario` es de alcance función) y la limpieza de
+    `escenario` los borra con el resto de los planes del tenant.
+    """
+    db = escenario["db"]
+    ids = escenario["ids"]
+    sufijo = f"{datetime.now():%Y%m%d%H%M%S%f}"
+    try:
+        ids["plan_semestral"] = _insertar_plan_extendido(
+            db, ids["tenant"], f"Plan Semestral {sufijo}",
+            base_id=ids["plan"], periodo=6, creditos=20)
+        ids["plan_full_semestral"] = _insertar_plan_extendido(
+            db, ids["tenant"], f"Full Semestral {sufijo}",
+            base_id=ids["plan_ilimitado"], periodo=6, creditos=None,
+            ilimitado=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return ids
+
+
+def test_mensual_a_semestral_recalcula_proxima_recarga_y_pendientes(
+        escenario, extendidos, cliente):
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    fin = hoy_santiago() + timedelta(days=150)      # dentro de 6 * 30 = 180 días
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(fin),
+                             "creditos_totales": 20,
+                             "creditos_disponibles": 20},
+                       headers=escenario["headers"])
+    assert resp.status_code == 200, resp.text
+    esperado = calcular_carga_manual_extendida(6, fin, hoy_santiago())
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan_semestral"]
+    assert fila.proxima_recarga is not None
+    # Ciclos: inicio = fin - 180 días; el primer límite futuro es hoy + 30 días.
+    assert fecha_chile(fila.proxima_recarga) == hoy_santiago() + timedelta(days=30)
+    assert fila.recargas_pendientes == 4
+    assert fila.recargas_pendientes == esperado["recargas_pendientes"]
+    assert fecha_chile(fila.proxima_recarga) == fecha_chile(esperado["proxima_recarga"])
+    # La respuesta del PUT también trae los campos recalculados.
+    assert resp.json()["recargas_pendientes"] == 4
+    assert resp.json()["proxima_recarga"] is not None
+
+
+def test_semestral_a_mensual_deja_proxima_recarga_y_pendientes_en_none(
+        escenario, extendidos, cliente):
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    fin = hoy_santiago() + timedelta(days=150)
+    a_semestral = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                              json={"plan_id": ids["plan_semestral"],
+                                    "fecha_expiracion": str(fin),
+                                    "creditos_totales": 20,
+                                    "creditos_disponibles": 20},
+                              headers=escenario["headers"])
+    assert a_semestral.status_code == 200, a_semestral.text
+    assert _fila_recargas(escenario, sid).proxima_recarga is not None
+
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan"]},
+                       headers=escenario["headers"])
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["proxima_recarga"] is None
+    assert resp.json()["recargas_pendientes"] is None
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan"]
+    assert fila.proxima_recarga is None
+    assert fila.recargas_pendientes is None
+
+
+def test_plan_base_ilimitado_extendido_no_programa_recargas(
+        escenario, extendidos, cliente):
+    """Full (base ilimitado) semestral: mismas fechas, SIN recargas programadas."""
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    fin = hoy_santiago() + timedelta(days=150)
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_full_semestral"],
+                             "fecha_expiracion": str(fin),
+                             "creditos_totales": None,
+                             "creditos_disponibles": None},
+                       headers=escenario["headers"])
+    assert resp.status_code == 200, resp.text
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan_full_semestral"]
+    assert fecha_chile(fila.fecha_expiracion) == fin
+    assert fila.proxima_recarga is None
+    assert fila.recargas_pendientes is None
+    fila_creditos = _fila(escenario, sid)
+    assert fila_creditos.creditos_totales is None
+    assert fila_creditos.creditos_disponibles is None
+
+
+def test_400_si_la_fecha_del_extendido_es_anterior_a_hoy(
+        escenario, extendidos, cliente):
+    """Un extendido no puede vencer antes de hoy: el ciclo no existiría."""
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    ayer = hoy_santiago() - timedelta(days=1)
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(ayer)},
+                       headers=escenario["headers"])
+    assert resp.status_code == 400, resp.text
+    assert "anterior a hoy" in resp.json()["detail"]
+    # Nada se aplicó: la suscripción sigue en su plan mensual y sin recargas.
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan"]
+    assert fila.proxima_recarga is None
+    assert fila.recargas_pendientes is None
+
+
+def test_400_si_la_fecha_del_extendido_supera_el_periodo(
+        escenario, extendidos, cliente):
+    """Semestral = 6 * 30 = 180 días de plazo máximo desde hoy."""
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    lejos = hoy_santiago() + timedelta(days=6 * 30 + 1)
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(lejos)},
+                       headers=escenario["headers"])
+    assert resp.status_code == 400, resp.text
+    assert "180" in resp.json()["detail"]
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan"]
+    assert fila.proxima_recarga is None
+
+
+def test_409_en_extendido_si_la_suscripcion_tiene_cobro_automatico(
+        escenario, extendidos, cliente):
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(
+        escenario, mp_preapproval_id=f"preapproval-{uuid.uuid4().hex[:12]}")
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(hoy_santiago() + timedelta(days=150))},
+                       headers=escenario["headers"])
+    assert resp.status_code == 409, resp.text
+    assert "Mercado Pago" in resp.json()["detail"]
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan"]
+    assert fila.proxima_recarga is None
+
+
+def test_403_en_extendido_si_el_rol_es_coach(escenario, extendidos, cliente):
+    """Un coach del box NO edita suscripciones (el rol sale de la fila en BD)."""
+    db = escenario["db"]
+    ids = escenario["ids"]
+    coach_id = _insertar_usuario(
+        db, ids["tenant"], "coach",
+        f"susc.coach.{uuid.uuid4().hex[:10]}@test.local")
+    db.commit()
+    sid = _nueva_suscripcion(escenario)
+    token_coach = {"Authorization": "Bearer " + create_access_token({
+        "usuario_id": coach_id, "tenant_id": ids["tenant"],
+        "rol": "coach", "correo": "coach.susc@test.local"})}
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(hoy_santiago() + timedelta(days=150))},
+                       headers=token_coach)
+    assert resp.status_code == 403, resp.text
+    fila = _fila_recargas(escenario, sid)
+    assert fila.plan_id == ids["plan"]
+    assert fila.proxima_recarga is None
+
+
+def test_404_en_extendido_si_la_suscripcion_es_de_otro_box(
+        escenario, extendidos, cliente):
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario, otro_box=True)
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(hoy_santiago() + timedelta(days=150))},
+                       headers=escenario["headers"])
+    assert resp.status_code == 404
+    assert _fila_recargas(escenario, sid).recargas_pendientes is None
+
+
+def test_auditoria_guarda_antes_y_despues_de_plan_fecha_y_recargas(
+        escenario, extendidos, cliente):
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+    fin = hoy_santiago() + timedelta(days=150)
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(fin),
+                             "creditos_totales": 20,
+                             "creditos_disponibles": 20},
+                       headers=escenario["headers"])
+    assert resp.status_code == 200, resp.text
+
+    fila = escenario["db"].execute(text(
+        "SELECT accion, entidad_id, usuario_id, detalle FROM auditoria "
+        "WHERE entidad = 'suscripcion' AND entidad_id = :i ORDER BY id DESC LIMIT 1"),
+        {"i": sid}).first()
+    assert fila is not None, "la edición tiene que quedar auditada"
+    assert fila.accion == "UPDATE"
+    assert fila.entidad_id == sid
+    assert fila.usuario_id == ids["admin"]
+    cambios = fila.detalle["cambios"]
+    assert cambios["plan_id"] == {"antes": ids["plan"],
+                                  "despues": ids["plan_semestral"]}
+    assert "fecha_expiracion" in cambios
+    assert cambios["fecha_expiracion"]["antes"] != cambios["fecha_expiracion"]["despues"]
+    # Las recargas recalculadas también quedan en el antes/después.
+    assert cambios["recargas_pendientes"] == {"antes": None, "despues": 4}
+    assert cambios["proxima_recarga"]["antes"] is None
+    assert cambios["proxima_recarga"]["despues"] is not None
+
+
+def test_editar_una_suscripcion_no_crea_pagos_ni_transacciones(
+        escenario, extendidos, cliente):
+    """Es una CORRECCIÓN de datos: no toca `pagos` ni `transacciones_financieras`."""
+    db = escenario["db"]
+    ids = escenario["ids"]
+    sid = _nueva_suscripcion(escenario)
+
+    def _contar():
+        db.rollback()
+        pagos = db.execute(text(
+            "SELECT count(*) FROM pagos WHERE tenant_id = :t"),
+            {"t": ids["tenant"]}).scalar()
+        transacciones = db.execute(text(
+            "SELECT count(*) FROM transacciones_financieras WHERE tenant_id = :t"),
+            {"t": ids["tenant"]}).scalar()
+        return pagos, transacciones
+
+    antes = _contar()
+    resp = cliente.put(f"{BASE_SUSCRIPCIONES}/{sid}",
+                       json={"plan_id": ids["plan_semestral"],
+                             "fecha_expiracion": str(hoy_santiago() + timedelta(days=150)),
+                             "creditos_totales": 20,
+                             "creditos_disponibles": 20},
+                       headers=escenario["headers"])
+    assert resp.status_code == 200, resp.text
+    assert _contar() == antes
+    pago_id = db.execute(text(
+        "SELECT pago_id FROM suscripciones WHERE id = :i"), {"i": sid}).scalar()
+    assert pago_id is None
+    # El precio del cobro de la suscripción tampoco se toca al corregir el plan.
+    precio = db.execute(text(
+        "SELECT precio_pagado_clp FROM suscripciones WHERE id = :i"),
+        {"i": sid}).scalar()
+    assert precio is None
 
 
 

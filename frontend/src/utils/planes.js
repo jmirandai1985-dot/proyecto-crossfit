@@ -652,3 +652,81 @@ export const textoSubtituloPlan = (plan, { disciplinas = [] } = {}) => {
     const clases = clasesPorMesDelPlan(plan);
     return `${clases} ${clases === 1 ? 'clase' : 'clases'} al mes`;
 };
+
+// ── Selector de planes por TIPO de periodo (modal "Editar suscripción") ───────
+// La ficha del alumno edita una suscripción ya cargada (corrección de datos, no
+// una compra). El selector ofrece TODOS los planes visibles del box agrupados
+// por su tipo: mensual (sin `periodo_meses`), trimestral (3), semestral (6) y
+// anual (12). El texto y el orden de las opciones son los MISMOS del resto de
+// los selectores (`agruparPlanesSelect`): no se inventa ningún texto acá.
+export const TIPOS_PLAN_EDITAR = [
+    { id: 'mensual', etiqueta: 'Mensual' },
+    { id: 'trimestral', etiqueta: 'Trimestral' },
+    { id: 'semestral', etiqueta: 'Semestral' },
+    { id: 'anual', etiqueta: 'Anual' },
+];
+
+/** Periodo de 30 días por ciclo: 3 (trimestral), 6 (semestral) o 12 (anual). */
+export const esPeriodoExtendido = (plan) => PERIODOS_EXTENDIDOS
+    .some((periodo) => periodo.meses === periodoMesesDelPlan(plan));
+
+/**
+ * Tipo del plan en el selector de edición: 'mensual' | 'trimestral' |
+ * 'semestral' | 'anual' y `null` si trae un `periodo_meses` desconocido (esos
+ * caen al grupo "Otros" para no perder ninguno: el selector lista TODO el box).
+ */
+export const tipoPlanEditar = (plan) => {
+    const meses = periodoMesesDelPlan(plan);
+    if (meses === null) return 'mensual';
+    if (meses === 3) return 'trimestral';
+    if (meses === 6) return 'semestral';
+    if (meses === 12) return 'anual';
+    return null;
+};
+
+/**
+ * Grupos del `<select>` de planes del modal "Editar suscripción":
+ * `[{ id, etiqueta, opciones: [{ planId, plan, texto }] }]`, en el orden
+ * Mensual → Trimestral → Semestral → Anual (y "Otros periodos" al final SÓLO si
+ * hay algún plan con un periodo fuera de 3/6/12). Los grupos sin planes se
+ * omiten. `conPrecio` agrega el precio de lista, igual que `agruparPlanesSelect`.
+ */
+export const agruparPlanesPorTipo = (planes = [], { conPrecio = false } = {}) => {
+    const opciones = agruparPlanesSelect(planes, { conPrecio })
+        .flatMap((grupo) => grupo.opciones);
+    const porTipo = { mensual: [], trimestral: [], semestral: [], anual: [], otros: [] };
+    for (const opcion of opciones) {
+        const tipo = tipoPlanEditar(opcion.plan) || 'otros';
+        porTipo[tipo].push({
+            planId: opcion.planId,
+            plan: opcion.plan,
+            texto: opcion.texto,
+        });
+    }
+    return [
+        ...TIPOS_PLAN_EDITAR.map((tipo) => ({ ...tipo, opciones: porTipo[tipo.id] })),
+        { id: 'otros', etiqueta: 'Otros periodos', opciones: porTipo.otros },
+    ].filter((grupo) => grupo.opciones.length > 0);
+};
+
+/**
+ * Lo que precarga el modal "Editar suscripción" al ELEGIR un plan:
+ *  - `esIlimitado`: plan sin cupo (`es_ilimitado` o `creditos` NULL) → se
+ *    ocultan los campos de clases;
+ *  - `creditosTotales` / `creditosDisponibles`: `plan.creditos` como texto para
+ *    los inputs ('' cuando es ilimitado);
+ *  - `avisoRecargas`: trimestral / semestral / anual → se recalculan los ciclos
+ *    de 30 días desde la fecha de vencimiento.
+ */
+export const precargaEdicionPlan = (plan) => {
+    const esIlimitado = planEsIlimitado(plan);
+    const clases = esIlimitado || plan?.creditos === null || plan?.creditos === undefined
+        ? ''
+        : String(plan.creditos);
+    return {
+        esIlimitado,
+        creditosTotales: clases,
+        creditosDisponibles: clases,
+        avisoRecargas: esPeriodoExtendido(plan),
+    };
+};

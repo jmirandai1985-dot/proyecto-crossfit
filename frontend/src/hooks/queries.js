@@ -2947,6 +2947,29 @@ export function useCancelarPagoRecurrente() {
     });
 }
 
+// EDITAR una suscripción ya cargada (`PUT /suscripciones/{id}`): corrección de
+// datos del admin (plan, vencimiento y clases), NO una compra. El backend NO
+// crea pagos ni toca `transacciones_financieras`:
+// por eso no se invalida nada de caja, pero SÍ lo que lee la membresía del
+// alumno (ficha, padrón, historial y los tableros que la resumen), porque el
+// plan y el vencimiento corregidos mueven esas cifras.
+export function useEditarSuscripcion() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ suscripcionId, payload }) => api.put(
+            `/api/v1/suscripciones/${suscripcionId}`, payload,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: ['reportes'] });
+            qc.invalidateQueries({ queryKey: ['historial-alumno'] });
+            qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+        },
+    });
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // BLOQUE 2 (MARKETING) — los avisos del carrusel "Novedades del box"
 // ══════════════════════════════════════════════════════════════════════════════

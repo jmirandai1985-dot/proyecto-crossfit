@@ -20,9 +20,11 @@ from app.services import mercadopago_cliente as mp
 from app.services import planes_extendidos_service as planes_ext_service
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
-from app.utils.planes import (calcular_carga_manual_extendida,
-                              creditos_de_plan, datos_suscripcion_plan)
-from app.utils.santiago import (hoy_santiago, fin_de_plan_chile,
+from app.utils.planes import (PERIODOS_EXTENDIDOS,
+                              calcular_carga_manual_extendida,
+                              creditos_de_plan, datos_suscripcion_plan,
+                              plan_es_ilimitado)
+from app.utils.santiago import (hoy_santiago, fecha_chile, fin_de_plan_chile,
                                 fin_del_dia_chile, inicio_del_dia_chile)   # HOY en Chile (la TZ del proceso es UTC)
 
 router = APIRouter()
@@ -111,6 +113,37 @@ class SuscripcionUpdate(BaseModel):
     fecha_expiracion: Optional[str] = None
     creditos_totales: Optional[int] = None
     creditos_disponibles: Optional[int] = None
+
+
+def _periodo_extendido(plan) -> Optional[int]:
+    """Meses del periodo si el plan es EXTENDIDO (3, 6 o 12); `None` si no.
+
+    Sólo esos tres periodos recargan ciclos: un plan mensual (`periodo_meses`
+    NULL) no programa recargas. Un valor raro se trata como plan normal.
+    """
+    periodo = getattr(plan, "periodo_meses", None)
+    if periodo is None:
+        return None
+    try:
+        periodo = int(periodo)
+    except (TypeError, ValueError):
+        return None
+    return periodo if periodo in PERIODOS_EXTENDIDOS else None
+
+
+def _plan_base_ilimitado(db: Session, plan) -> bool:
+    """¿El plan base de este extendido es ILIMITADO? (sin recargas programadas).
+
+    Un extendido hereda la marca de su plan base (`plan_referencia_id`); un plan
+    especial de migración (sin base) se mira a sí mismo. Ilimitado = `es_ilimitado`
+    o `creditos` NULL, la MISMA regla de `plan_es_ilimitado`: no hay cupo que
+    recargar cada 30 días.
+    """
+    base = plan
+    base_id = getattr(plan, "plan_referencia_id", None)
+    if base_id is not None:
+        base = db.query(Plan).filter(Plan.id == base_id).first() or plan
+    return plan_es_ilimitado(base)
 
 
 @router.post("/suscripciones", status_code=201)
@@ -960,7 +993,13 @@ def editar_suscripcion(
         el webhook de MP volvería a escribir esos campos y la desincronizaría;
       * si viene `plan_id`, el plan tiene que existir en el MISMO box (404 si no);
       * el estado final de créditos tiene que ser coherente:
-        `creditos_disponibles <= creditos_totales` (salvo plan ilimitado).
+        `creditos_disponibles <= creditos_totales` (salvo plan ilimitado);
+      * si el plan resultante es EXTENDIDO (trimestral / semestral / anual) y
+        cambió el plan o el vencimiento, se recalculan `proxima_recarga` y
+        `recargas_pendientes` con `calcular_carga_manual_extendida` (la misma
+        regla de la carga manual: la fecha no puede ser anterior a hoy ni
+        superar `periodo_meses * 30` días → 400). Un plan normal queda sin
+        recargas programadas (`None`).
 
     Queda registrado en `auditoria` con los campos que REALMENTE cambiaron
     (antes/después). Mismo shape de respuesta que `listar_suscripciones`.
@@ -1028,6 +1067,34 @@ def editar_suscripcion(
             detail=("Los créditos disponibles no pueden superar los créditos "
                     f"totales ({disponibles} > {totales})."),
         )
+
+    # ── Recarga de ciclos: manda el plan resultante y su vencimiento ──
+    # Un plan EXTENDIDO (trimestral / semestral / anual) recarga cada 30 días y
+    # los ciclos se cuentan HACIA ATRÁS desde el día chileno de vencimiento, con
+    # la MISMA función de la carga manual (`calcular_carga_manual_extendida`):
+    # ahí también se valida el rango de la fecha (ni anterior a hoy ni más allá
+    # de `periodo_meses * 30` días → 400). Sólo se recalcula cuando cambió el
+    # plan o la fecha; un resultado que NO es extendido queda sin recargas.
+    plan_resultante = cambios.get("plan_id", suscripcion.plan_id)
+    fecha_resultante = cambios.get("fecha_expiracion", suscripcion.fecha_expiracion)
+    if (plan_resultante != suscripcion.plan_id
+            or fecha_resultante != suscripcion.fecha_expiracion):
+        periodo = _periodo_extendido(plan)
+        if periodo is None:
+            cambios["proxima_recarga"] = None
+            cambios["recargas_pendientes"] = None
+        else:
+            try:
+                calculo = calcular_carga_manual_extendida(
+                    periodo,
+                    fecha_chile(fecha_resultante),
+                    hoy_santiago(),
+                    sin_recargas=_plan_base_ilimitado(db, plan),
+                )
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error))
+            cambios["proxima_recarga"] = calculo["proxima_recarga"]
+            cambios["recargas_pendientes"] = calculo["recargas_pendientes"]
 
     # ── Aplicar SÓLO lo que cambia + auditoría antes/después ──
     cambios_reales = {}

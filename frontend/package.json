@@ -80,6 +80,7 @@
     "test:nivel": "node scripts/test-progreso-nivel.mjs",
     "test:evolucion-mesames": "node scripts/test-evolucion-mesames.mjs",
     "test:ficha-alumno": "node scripts/test-ficha-alumno.mjs",
+    "test:editar-suscripcion": "node scripts/test-editar-suscripcion.mjs",
     "test:rut": "node scripts/test-rut.mjs",
     "test:suspensiones": "node scripts/test-suspensiones-nueva.mjs",
     "test:planes": "node scripts/test-planes-larga-duracion.mjs",

@@ -9,7 +9,13 @@ import {
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
 import { planEsIlimitado } from '../utils/alumnos';
+import { useAuth } from '../context/AuthContext';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
+// Editar una suscripción ya cargada (corrección de datos del admin, no una
+// compra). El modal vive aparte para no inflar esta ficha.
+import EditarSuscripcionModal, {
+    TEXTO_COBRO_AUTOMATICO,
+} from './EditarSuscripcionModal';
 import {
     useActualizarDescuentoConvenio, useCargarPlanConCobro,
     useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial,
@@ -1220,6 +1226,13 @@ const FichaAlumnoTabs = ({
     const [mensajeCarga, setMensajeCarga] = useState(null);
     const [loading, setLoading] = useState(true);
     const [errores, setErrores] = useState({});
+    // Suscripción que se está corrigiendo en el modal "Editar" (pestaña Planes).
+    const [suscripcionAEditar, setSuscripcionAEditar] = useState(null);
+    // El botón "Editar" es SOLO del admin/administrador del box: el coach y el
+    // alumno pueden ver la ficha, pero no corregir una suscripción a mano (el
+    // backend responde 403 igual: esto es la mitad visible de la regla).
+    const { rol } = useAuth();
+    const esAdmin = rol === 'administrador' || rol === 'admin';
 
     // Pestañas de historial (membresías/asistencia/pagos/bazar/rms/beneficios + el bloque
     // de gestión del Resumen): la MISMA fuente que ve el alumno en `/mi-historial`. Sólo se
@@ -1340,6 +1353,20 @@ const FichaAlumnoTabs = ({
             ? 'Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.'
             : 'Plan cargado. El alumno ya puede reservar.');
         setTab('resumen');
+    };
+
+    // Corrección de una suscripción ya cargada (modal "Editar"): la fila que
+    // devuelve el PUT reemplaza la de la lista local (la pestaña Planes y el
+    // Resumen leen de acá) y se deja un aviso corto. El modal ya invalidó las
+    // consultas de React Query del resto de los paneles.
+    const onSuscripcionEditada = (actualizada) => {
+        if (!actualizada || actualizada.id === null || actualizada.id === undefined) return;
+        const fusionar = (s) => (s.id === actualizada.id ? { ...s, ...actualizada } : s);
+        setSuscripciones((prev) => prev.map(fusionar));
+        setSuscripcionesActivas((prev) => prev.map(fusionar));
+        setSuscripcion((prev) => (prev && prev.id === actualizada.id
+            ? { ...prev, ...actualizada } : prev));
+        setMensajeCarga('Suscripción actualizada.');
     };
 
     const etiquetaEstado = (d) => {
@@ -1610,15 +1637,38 @@ const FichaAlumnoTabs = ({
                         ) : (
                             suscripcionesOrdenadas.map((s) => {
                                 const vigente = esSuscripcionVigente(s);
+                                // Alta automática de Mercado Pago: el webhook de MP
+                                // volvería a escribir esos campos, así que el backend
+                                // responde 409 y acá el botón queda deshabilitado.
+                                const cobroAutomatico = Boolean(s.mp_preapproval_id);
                                 return (
                                     <div key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-800/40 px-3 py-2.5">
                                         <div className="min-w-0">
                                             <p className="text-zinc-200 font-medium truncate">{planes.find((p) => p.id === s.plan_id)?.nombre || `Plan ID ${s.plan_id}`}</p>
                                             <p className="text-xs text-zinc-500">{fmtFecha(s.fecha_inicio)} → {fmtFecha(s.fecha_expiracion)}</p>
                                         </div>
-                                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${vigente ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-700 text-zinc-300'}`}>
-                                            {vigente ? 'Vigente' : 'Finalizado'}
-                                        </span>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                            {esAdmin && (
+                                                <span
+                                                    title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
+                                                    className={cobroAutomatico ? 'cursor-not-allowed' : undefined}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSuscripcionAEditar(s)}
+                                                        disabled={cobroAutomatico}
+                                                        title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
+                                                        data-testid={`btn-editar-suscripcion-${s.id}`}
+                                                        className="px-3 py-1 rounded-lg border border-zinc-600 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                                                    >
+                                                        Editar
+                                                    </button>
+                                                </span>
+                                            )}
+                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${vigente ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-700 text-zinc-300'}`}>
+                                                {vigente ? 'Vigente' : 'Finalizado'}
+                                            </span>
+                                        </div>
                                     </div>
                                 );
                             })
@@ -1766,6 +1816,17 @@ const FichaAlumnoTabs = ({
                     </div>
                 )}
             </div>
+
+            {/* Modal "Editar suscripción" (pestaña Planes): corrección de datos
+                de una suscripción ya cargada. Se monta sólo mientras está abierto. */}
+            {suscripcionAEditar && (
+                <EditarSuscripcionModal
+                    suscripcion={suscripcionAEditar}
+                    planes={planes}
+                    onCerrar={() => setSuscripcionAEditar(null)}
+                    onGuardado={onSuscripcionEditada}
+                />
+            )}
         </div>
     );
 };
