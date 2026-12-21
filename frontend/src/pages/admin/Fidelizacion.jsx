@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 // El churn y la segmentación viven en la caché de React Query: volver a esta pantalla
@@ -19,12 +20,14 @@ import DarBeneficiosPanel from '../../components/DarBeneficiosPanel';
 import { TabBar } from '../../components/kpis/TabBar';
 import FidelizacionMovil from './FidelizacionMovil';
 import api from '../../services/api';
-import { horaChileStr, hoyChileStr, toChileFechaStr } from '../../utils/fecha';
-import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail } from 'lucide-react';
+import { fmtFechaChile, hoyChileStr } from '../../utils/fecha';
+import { formatPorcentaje } from '../../utils/formato';
+import {
+    URL_GENERAR_SEGMENTACION,
+    ejecutarGenerarSegmentacion,
+} from '../../utils/fidelizacionSegmentacion';
+import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail, X } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
-
-/** ISO local (YYYY-MM-DD) para comparar contra fecha_proxima_renovacion. */
-const toISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /**
  * Días sin asistir de una fila del churn.
@@ -41,17 +44,6 @@ const diasSinActividad = (p) => {
     }
     const match = /^(\d+)\s+d[ií]as?\s+sin\s+asistir/i.exec(String(p?.motivo || ''));
     return match ? Number(match[1]) : null;
-};
-
-// "14 sep 23:27" en hora de CHILE (America/Santiago) para la fecha del modelo.
-const MESES_HORA = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
-    'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-const fmtFechaHora = (iso) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-    const partes = toChileFechaStr(d).split('-');
-    if (partes.length !== 3) return String(iso).slice(0, 10);
-    return `${Number(partes[2])} ${MESES_HORA[Number(partes[1]) - 1]} ${horaChileStr(d)}`;
 };
 
 // ── Filtros de la tabla ────────────────────────────────────────────────
@@ -118,7 +110,9 @@ const TABS = [
 ];
 
 const Fidelizacion = () => {
-    const { tenant_id } = useAuth();
+    const { tenant_id, rol } = useAuth();
+    const esAdmin = rol === 'administrador';
+    const queryClient = useQueryClient();
     // Filtros que llegan desde la pestaña BI (?filtro=... y/o ?arquetipo=...).
     const [searchParams, setSearchParams] = useSearchParams();
     // Pestaña activa: Gestión (la tabla de siempre) o Historial de beneficios
@@ -128,7 +122,7 @@ const Fidelizacion = () => {
     // `useChurn` ya reacciona a `buscar` (el término va en su queryKey) y conserva la
     // tabla anterior mientras llega la nueva (`keepPreviousData`): el buscador no
     // parpadea ni dispara una request por tecla.
-    // ⚠️ ORDEN: `buscar` se declara ANTES de usarlo. `useChurn` lo recibe como argumento y
+    // ORDEN: `buscar` se declara ANTES de usarlo. `useChurn` lo recibe como argumento y
     // un `const` leído antes de su declaración tira "Cannot access 'buscar' before
     // initialization" (TDZ) al renderizar: la pantalla quedaba en el ErrorBoundary
     // ("La app no pudo abrir esta pantalla"). El bug se veía SOLO en el build de
@@ -164,8 +158,11 @@ const Fidelizacion = () => {
     // "Falló el fetch" se sigue distinguiendo de "respondió pero todavía no hay nada
     // generado" (total 0): son dos avisos distintos en pantalla.
     const segError = segQ.isError;
+    const haySegmentacion = Number(segmentacion?.total || 0) > 0;
     const loading = churnQ.isLoading || segQ.isLoading;
     const marcarGestion = useMarcarGestionChurn();
+    const [confirmarSegmentacion, setConfirmarSegmentacion] = useState(false);
+    const [generandoSegmentacion, setGenerandoSegmentacion] = useState(false);
     // Alumno al que se le va a mandar un correo: abre el modal de envío (F1).
     const [alumnoCorreo, setAlumnoCorreo] = useState(null);
     // Alumno al que se le va a DAR un beneficio: abre el modal de la F2.
@@ -198,6 +195,22 @@ const Fidelizacion = () => {
         segQ.refetch();
     };
 
+    const generarSegmentacionAhora = async () => {
+        if (generandoSegmentacion) return;
+        setGenerandoSegmentacion(true);
+        setConfirmarSegmentacion(false);
+        setMsg('');
+        const resultado = await ejecutarGenerarSegmentacion({
+            post: () => api.post(URL_GENERAR_SEGMENTACION),
+            invalidar: () => queryClient.invalidateQueries({
+                queryKey: ['segmentacion', tenant_id],
+            }),
+        });
+        setMsg(resultado.mensaje);
+        setGenerandoSegmentacion(false);
+        if (resultado.ok) setTimeout(() => setMsg(''), 8000);
+    };
+
     // Debounce del input (350ms): no dispara una request por tecla.
     useEffect(() => {
         const t = setTimeout(() => setBuscar(searchTerm.trim()), 350);
@@ -228,19 +241,20 @@ const Fidelizacion = () => {
     // El error de la carga del churn se suma al cartel de siempre (antes lo escribía
     // `cargarChurn` con `setMsg`; ahora el error vive en la consulta).
     const msgMostrar = msg || (churnQ.isError
-        ? `❌ ${mensajeError(churnQ.error, 'No se pudo cargar el panel')}` : '');
+        ? mensajeError(churnQ.error, 'No se pudo cargar el panel') : '');
+    const msgEsExito = /^(Beneficio dado|Correo enviado|Segmentación generada)/.test(msgMostrar);
     // El beneficio quedó dado: se avisa en el cartel de la pantalla (la pestaña Historial lo
     // muestra al recargar) y se dice CÓMO se avisó al alumno.
     const beneficioDado = (resultado) => {
         const b = resultado?.beneficio || {};
-        const entrega = b.unidad === 'pct' ? `−${b.valor} %` : `${b.valor} clases`;
+        const entrega = b.unidad === 'pct' ? `−${formatPorcentaje(b.valor)}` : `${b.valor} clases`;
         let correo = 'sin avisar por correo';
         if (resultado?.correo) {
             correo = resultado.correo.estado === 'fallido'
                 ? 'el correo no salió'
                 : `correo ${resultado.correo.estado}`;
         }
-        setMsg(`🎁 Beneficio dado a ${b.alumno_nombre || 'el alumno'}: ${entrega} · ${correo}`);
+        setMsg(`Beneficio dado a ${b.alumno_nombre || 'el alumno'}: ${entrega} · ${correo}`);
         setTimeout(() => setMsg(''), 10000);
     };
 
@@ -250,16 +264,16 @@ const Fidelizacion = () => {
     const correoEnviado = async () => {
         const alumno = alumnoCorreo?.fila;
         if (!alumno) return;
-        setMsg(`✅ Correo enviado a ${alumno.alumno_nombre}`);
+        setMsg(`Correo enviado a ${alumno.alumno_nombre}`);
         try {
             const data = await marcarGestion.mutateAsync({
                 usuarioId: alumno.usuario_id, estado: 'CONTACTADO',
             });
             // La fila se actualiza sola: la mutación invalida `['kpis','churn']` y React
             // Query vuelve a traer la tabla (ya no se parchea el estado a mano).
-            setMsg(`✅ Correo enviado a ${alumno.alumno_nombre} · gestión marcada como CONTACTADO (antes ${data?.estado_anterior || 'PENDIENTE'})`);
+            setMsg(`Correo enviado a ${alumno.alumno_nombre} · gestión marcada como CONTACTADO (antes ${data?.estado_anterior || 'PENDIENTE'})`);
         } catch (errPut) {
-            setMsg(`✅ Correo enviado a ${alumno.alumno_nombre}. ⚠️ No se pudo marcar la gestión como CONTACTADO: ${errPut.response?.data?.detail || errPut.message}`);
+            setMsg(`Correo enviado a ${alumno.alumno_nombre}. No se pudo marcar la gestión como CONTACTADO: ${errPut.response?.data?.detail || errPut.message}`);
         }
         setTimeout(() => setMsg(''), 8000);
     };
@@ -283,6 +297,7 @@ const Fidelizacion = () => {
     // ── Filtro activo (query params) ─────────────────────────────────────
     const claveFiltro = searchParams.get('filtro') || null;
     const filtroArquetipo = searchParams.get('arquetipo') || null;
+    const filtroArquetipoActivo = haySegmentacion ? filtroArquetipo : null;
 
     // ?alumno_id=<id>: deep-link desde Notificaciones -> abre la ficha de ESE
     // alumno. AlumnoFichaModal se auto-carga por API, asi que no depende de que
@@ -296,7 +311,8 @@ const Fidelizacion = () => {
     const filtroDef = claveFiltro ? FILTROS[claveFiltro] : null;
     const prediccionesFiltradas = predicciones.filter((p) => {
         const okRiesgo = filtroDef ? filtroDef.test(p) : true;
-        const okArquetipo = filtroArquetipo ? arquetipoDe(p) === filtroArquetipo : true;
+        const okArquetipo = filtroArquetipoActivo
+            ? arquetipoDe(p) === filtroArquetipoActivo : true;
         return okRiesgo && okArquetipo;
     });
     const quitarFiltros = () => setSearchParams({});
@@ -307,8 +323,8 @@ const Fidelizacion = () => {
     const filtrosActivos = [
         claveFiltro && { clave: 'filtro', valor: claveFiltro,
                          etiqueta: `Riesgo: ${filtroDef?.etiqueta || claveFiltro}` },
-        filtroArquetipo && { clave: 'arquetipo', valor: filtroArquetipo,
-                             etiqueta: `Arquetipo: ${estiloArquetipo(filtroArquetipo).label}` },
+        filtroArquetipoActivo && { clave: 'arquetipo', valor: filtroArquetipoActivo,
+                                   etiqueta: `Arquetipo: ${estiloArquetipo(filtroArquetipoActivo).label}` },
     ].filter(Boolean);
     const hayFiltros = filtrosActivos.length > 0;
 
@@ -354,18 +370,18 @@ const Fidelizacion = () => {
             <div className="space-y-6">
                 <div className="flex items-center justify-between">
                     <div>
-                        <h1 className="text-3xl font-bold text-zinc-100">🎯 Fidelización</h1>
+                        <h1 className="text-3xl font-bold text-zinc-100">Fidelización</h1>
                         <p className="text-zinc-400">Alumnos en riesgo de abandono y vencimientos próximos</p>
                     </div>
                     <button onClick={cargarFidelizacion} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-bold">
-                        🔄 Recargar
+                        Recargar
                     </button>
                 </div>
 
                 <TabBar tabs={TABS} />
 
                 {msgMostrar && (
-                    <div className={`p-4 rounded-lg font-bold shadow-lg transition-all ${msgMostrar.includes('✅') ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                    <div className={`p-4 rounded-lg font-bold shadow-lg transition-all ${msgEsExito ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
                         {msgMostrar}
                     </div>
                 )}
@@ -404,7 +420,7 @@ const Fidelizacion = () => {
                                 // aclara cuántos de ese grupo quedan EN LA TABLA (el arquetipo y el
                                 // riesgo se suman): así el número grande no contradice al de abajo.
                                 const conFiltro = predicciones.filter((p) => test(p)
-                                    && (!filtroArquetipo || arquetipoDe(p) === filtroArquetipo)).length;
+                                    && (!filtroArquetipoActivo || arquetipoDe(p) === filtroArquetipoActivo)).length;
                                 return (
                                     <button
                                         key={clave}
@@ -447,7 +463,7 @@ const Fidelizacion = () => {
                                     <p className="text-3xl font-bold text-white mt-2">{totalVencimientos7d}</p>
                                     <p className="text-sm mt-2 text-zinc-500">
                                         Próximos 7 días · planes que vencen en ≤ 7 días
-                                        {hayFiltros && ` · ${porVencer.filter((p) => !filtroArquetipo || arquetipoDe(p) === filtroArquetipo).length} con el filtro activo`}
+                                        {hayFiltros && ` · ${porVencer.filter((p) => !filtroArquetipoActivo || arquetipoDe(p) === filtroArquetipoActivo).length} con el filtro activo`}
                                     </p>
                                 </div>
                             </button>
@@ -467,7 +483,7 @@ const Fidelizacion = () => {
                                                 <span className="text-zinc-100">{a.nombre}</span>
                                                 <span className="text-zinc-400">{a.plan_nombre}</span>
                                                 <span className="text-zinc-300">
-                                                    vence {a.fecha_expiracion}
+                                                    vence el {fmtFechaChile(a.fecha_expiracion)}
                                                     {' '}({a.dias_restantes} día{a.dias_restantes === 1 ? '' : 's'})
                                                 </span>
                                             </li>
@@ -498,15 +514,58 @@ const Fidelizacion = () => {
                         )}
 
                         {!segError && segmentacion && segmentacion.total === 0 && (
-                            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4">
+                            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4"
+                                data-testid="fidelizacion-segmentacion-mensaje">
                                 <p className="text-sm text-zinc-300">
-                                    Todavía no hay segmentación generada para este box.
+                                    La segmentación de alumnos aún no está disponible.
                                 </p>
                                 <p className="text-xs text-zinc-500 mt-1">
-                                    Se genera al correr el reentrenamiento del modelo
-                                    (POST /api/v1/segmentacion/reentrenar); recargar esta
-                                    página no la crea.
+                                    Se calcula con el historial de asistencia de tus alumnos.
+                                    Puedes generarla ahora con el botón de abajo.
                                 </p>
+                                {esAdmin && (
+                                    <div className="mt-3">
+                                        {!confirmarSegmentacion ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => setConfirmarSegmentacion(true)}
+                                                disabled={generandoSegmentacion}
+                                                data-testid="fidelizacion-generar-segmentacion"
+                                                className="inline-flex items-center justify-center rounded-lg bg-orange-600 px-4 py-2 text-sm font-bold text-white hover:bg-orange-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                                            >
+                                                {generandoSegmentacion
+                                                    ? 'Generando…'
+                                                    : 'Generar segmentación ahora'}
+                                            </button>
+                                        ) : (
+                                            <div className="rounded-lg border border-zinc-700 bg-zinc-950/40 p-3"
+                                                data-testid="fidelizacion-confirmar-segmentacion">
+                                                <p className="text-sm text-zinc-200">
+                                                    Se calculará la segmentación con los datos actuales. ¿Continuar?
+                                                </p>
+                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setConfirmarSegmentacion(false)}
+                                                        disabled={generandoSegmentacion}
+                                                        className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:bg-zinc-800/50 disabled:opacity-50"
+                                                    >
+                                                        Cancelar
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={generarSegmentacionAhora}
+                                                        disabled={generandoSegmentacion}
+                                                        data-testid="fidelizacion-confirmar-generar"
+                                                        className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-orange-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                                                    >
+                                                        {generandoSegmentacion ? 'Generando…' : 'Generar'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         )}
 
@@ -520,14 +579,14 @@ const Fidelizacion = () => {
                                     <p className="text-xs text-zinc-500">
                                         {segmentacion.total} alumnos segmentados
                                         {segmentacion.modelo_fecha
-                                            ? ` · modelo del ${fmtFechaHora(segmentacion.modelo_fecha)}`
+                                            ? ` · modelo del ${fmtFechaChile(segmentacion.modelo_fecha)}`
                                             : ''}
                                     </p>
                                 </div>
                                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
                                     {arquetiposSegmentacion.map(({ codigo, n, pct, descripcion }) => {
                                         const estilo = estiloArquetipo(codigo);
-                                        const activo = filtroArquetipo === codigo;
+                                        const activo = filtroArquetipoActivo === codigo;
                                         return (
                                             <button
                                                 key={codigo}
@@ -546,7 +605,7 @@ const Fidelizacion = () => {
                                                     {estilo.label}
                                                 </p>
                                                 <p className="mt-1 text-2xl font-bold text-white">{n}</p>
-                                                <p className="text-[11px] text-zinc-500">{pct}% del total</p>
+                                                <p className="text-[11px] text-zinc-500">{formatPorcentaje(pct)} del total</p>
                                             </button>
                                         );
                                     })}
@@ -564,7 +623,7 @@ const Fidelizacion = () => {
                                     type="text"
                                     value={searchTerm}
                                     onChange={(e) => setSearchTerm(e.target.value)}
-                                    placeholder="Buscar por nombre o correo…"
+                                    placeholder="Buscar alumno"
                                     aria-label="Buscar alumno por nombre o correo"
                                     data-testid="buscar-fidelizacion"
                                     className="bg-zinc-800 border border-zinc-600 rounded px-3 py-1 pr-8 text-xs text-white w-56 focus:outline-none focus:border-orange-500"
@@ -577,27 +636,29 @@ const Fidelizacion = () => {
                                         title="Limpiar búsqueda"
                                         data-testid="limpiar-busqueda"
                                         className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
-                                    >✕</button>
+                                    ><X className="h-3 w-3" /></button>
                                 )}
                             </div>
-                            <label className="flex items-center gap-2 text-xs text-zinc-400">
-                                Arquetipo
-                                <select
-                                    value={filtroArquetipo || ''}
-                                    onChange={(e) => ponerArquetipo(e.target.value || null)}
-                                    aria-label="Filtrar la tabla por arquetipo de segmentación"
-                                    className="bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-orange-500"
-                                >
-                                    <option value="">Todos</option>
-                                    {ARQUETIPOS_UI.map((codigo) => (
-                                        <option key={codigo} value={codigo}>
-                                            {estiloArquetipo(codigo).label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
+                            {haySegmentacion && (
+                                <label className="flex items-center gap-2 text-xs text-zinc-400">
+                                    Arquetipo
+                                    <select
+                                        value={filtroArquetipoActivo || ''}
+                                        onChange={(e) => ponerArquetipo(e.target.value || null)}
+                                        aria-label="Filtrar la tabla por arquetipo de segmentación"
+                                        className="bg-zinc-800 border border-zinc-600 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-orange-500"
+                                    >
+                                        <option value="">Todos</option>
+                                        {ARQUETIPOS_UI.map((codigo) => (
+                                            <option key={codigo} value={codigo}>
+                                                {estiloArquetipo(codigo).label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
                             {/* TODOS los filtros activos como chips: el riesgo y el arquetipo se SUMAN,
-                                y cada uno se quita solo con su ✕ (antes se mostraba uno solo y el otro
+                                y cada uno se quita solo con su botón (antes se mostraba uno solo y el otro
                                 quedaba oculto mintiendo sobre el número de filas). */}
                             {filtrosActivos.map((f) => (
                                 <span key={f.clave}
@@ -606,7 +667,7 @@ const Fidelizacion = () => {
                                     {f.etiqueta}
                                     <button type="button" onClick={() => quitarFiltro(f.clave)}
                                         aria-label={`Quitar el filtro ${f.etiqueta}`}
-                                        className="text-zinc-400 hover:text-white">✕</button>
+                                        className="text-zinc-400 hover:text-white"><X className="h-3 w-3" /></button>
                                 </span>
                             ))}
                             <span className="text-xs text-zinc-500" data-testid="resultados-fidelizacion">
@@ -636,7 +697,7 @@ const Fidelizacion = () => {
                             className="md:hidden rounded-lg bg-zinc-900 shadow overflow-hidden">
                             <div className="border-b border-zinc-800 px-4 py-3">
                                 <h2 className="text-base font-bold text-zinc-100">
-                                    🎯 Panel de Acción y Fidelización ({prediccionesFiltradas.length} alumnos)
+                                    Panel de Acción y Fidelización ({prediccionesFiltradas.length} alumnos)
                                 </h2>
                                 <p className="mt-0.5 text-[11px] text-zinc-500">
                                     Toca un alumno para ver el arquetipo, el motivo completo, la
@@ -646,6 +707,7 @@ const Fidelizacion = () => {
                             <FidelizacionMovil
                                 alumnos={prediccionesFiltradas}
                                 sugerencias={sugerencias}
+                                haySegmentacion={haySegmentacion}
                                 onVerFicha={verDetalleAlumno}
                                 onVerRecomendacion={setDetalleReco}
                                 onEnviarCorreo={enviarCorreoManual}
@@ -659,7 +721,7 @@ const Fidelizacion = () => {
                             className="hidden md:block bg-zinc-900 rounded-lg shadow overflow-hidden">
                             <div className="px-6 py-4 border-b border-zinc-800">
                                 <h2 className="text-lg font-bold text-zinc-100">
-                                    🎯 Panel de Acción y Fidelización ({prediccionesFiltradas.length} alumnos)
+                                    Panel de Acción y Fidelización ({prediccionesFiltradas.length} alumnos)
                                 </h2>
                             </div>
 
@@ -703,20 +765,22 @@ const Fidelizacion = () => {
                                                 </td>
                                                 <td className="px-6 py-4">
                                                     <RiskBadge nivel={p.riesgo_nivel} />
-                                                    <p className="text-xs text-zinc-500 mt-1">{Number(p.probabilidad_churn || 0).toFixed(1)}%</p>
+                                                    <p className="text-xs text-zinc-500 mt-1">{formatPorcentaje(p.probabilidad_churn || 0)}</p>
                                                     {p.riesgo_calculado_en && (
                                                         <p className="text-[10px] text-zinc-600 mt-0.5"
                                                             title="Cuándo se calculó el modelo (no es la situación de hoy, que es en vivo)">
-                                                            calculado el {fmtFechaHora(p.riesgo_calculado_en)}
+                                                            Calculado el {fmtFechaChile(p.riesgo_calculado_en)}
                                                         </p>
                                                     )}
                                                 </td>
                                                 <td className="px-6 py-4">
-                                                    <ArquetipoBadge arquetipo={p.arquetipo} />
+                                                    {haySegmentacion
+                                                        ? <ArquetipoBadge arquetipo={p.arquetipo} />
+                                                        : <span className="text-zinc-500">—</span>}
                                                     {p.arquetipo_calculado_en && (
                                                         <p className="text-[10px] text-zinc-600 mt-0.5"
                                                             title="Cuándo se entrenó el modelo de segmentación">
-                                                            calculado el {fmtFechaHora(p.arquetipo_calculado_en)}
+                                                            Calculado el {fmtFechaChile(p.arquetipo_calculado_en)}
                                                         </p>
                                                     )}
                                                 </td>
@@ -797,10 +861,10 @@ const Fidelizacion = () => {
                         </div>
                         {/* Gráfico de barras: desglose de alertas (al final, para que arriba de la tabla queden las tarjetas de conteo y los filtros) */}
                         <div className="bg-zinc-900 rounded-lg shadow p-5">
-                            <h2 className="text-lg font-bold text-zinc-100 mb-2">📊 Desglose de alertas</h2>
+                            <h2 className="text-lg font-bold text-zinc-100 mb-2">Desglose de alertas</h2>
                             <p className="text-xs text-zinc-400 mb-4">Riesgo alto/crítico del modelo vs planes que vencen en ≤7 días</p>
                             {predicciones.length === 0 ? (
-                                <div className="py-8 text-center text-zinc-500 text-sm">Sin alertas activas 🎉</div>
+                                <div className="py-8 text-center text-zinc-500 text-sm">Sin alertas activas</div>
                             ) : (
                                 <ResponsiveContainer width="100%" height={220}>
                                     <BarChart data={chartData} barSize={70}>

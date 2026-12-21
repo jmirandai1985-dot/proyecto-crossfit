@@ -87,7 +87,7 @@ eq(detalle.gestion, 'PENDIENTE', 'la gestión también');
 eq(detalle.recomendacion.encabezado, SUGERENCIA.plantilla, 'y la recomendación de hoy');
 eq(cerrado.nombre, 'Javiera Soto Contreras', 'la fila cerrada ya dice quién es');
 eq(cerrado.riesgo_nivel, 'ALTO', 'y su riesgo');
-eq(cerrado.probabilidad, '50.3%', 'y su probabilidad (% con 1 decimal)');
+eq(cerrado.probabilidad, '50,33%', 'y su probabilidad con coma chilena');
 
 // Cerrar (toggle) y volver a abrir devuelve EXACTAMENTE lo mismo: colapsar no borra nada.
 abierta = alternarTarjeta(null, 131);              // abrir
@@ -109,8 +109,8 @@ eq(motivoCorto(null), SIN_MOTIVO, 'null tampoco rompe');
 
 // ── D. Misma verdad que la tabla de escritorio ───────────────────────────────
 console.log('D. Formato compartido con la tabla (no dicen cosas distintas)');
-eq(probabilidadTexto(50.333), '50.3%', 'el % es el mismo toFixed(1) de la columna Riesgo');
-eq(probabilidadTexto(null), '0.0%', 'sin dato -> 0.0% (igual que la tabla)');
+eq(probabilidadTexto(50.333), '50,33%', 'el % usa coma como la columna Riesgo');
+eq(probabilidadTexto(null), '0%', 'sin dato -> 0% (igual que la tabla)');
 eq(textoRecomendacion(SUGERENCIA).principal, SUGERENCIA.label, 'con plantilla manda la etiqueta');
 eq(textoRecomendacion(SUGERENCIA).motivo, SUGERENCIA.motivo, 'y el motivo va como respaldo');
 eq(textoRecomendacion(null).encabezado, 'Sin correo que mandar', 'sin correo lo dice');

@@ -19,6 +19,8 @@
  * (regla de oro del rediseño móvil).
  */
 
+import { formatPorcentaje } from './formato.js';
+
 /** Caracteres del motivo que entran en la fila cerrada (una línea a 360px). */
 export const MAX_MOTIVO_CERRADO = 68;
 
@@ -66,8 +68,8 @@ export const motivoCorto = (motivo, max = MAX_MOTIVO_CERRADO) => {
     return `${corte.trimEnd()}…`;
 };
 
-/** "50.3%" — el mismo formato que la columna Riesgo de la tabla de escritorio. */
-export const probabilidadTexto = (valor) => `${Number(valor || 0).toFixed(1)}%`;
+/** Porcentaje con coma chilena, mismo formato que la columna Riesgo del escritorio. */
+export const probabilidadTexto = (valor) => formatPorcentaje(valor ?? 0);
 
 /** Lo que muestra la fila CERRADA (nombre, riesgo y 1 línea de motivo). */
 export const resumenCerrado = (alumno, max = MAX_MOTIVO_CERRADO) => ({

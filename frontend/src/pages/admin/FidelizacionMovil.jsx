@@ -37,7 +37,8 @@ import './fidelizacionMovil.css';
 const nivelClase = (nivel) => String(nivel || '').toLowerCase().replace(/[^a-z]/g, '') || 'sin-dato';
 
 const FidelizacionMovil = ({
-    alumnos, sugerencias, onVerFicha, onVerRecomendacion, onEnviarCorreo, onDarBeneficio,
+    alumnos, sugerencias, haySegmentacion = true,
+    onVerFicha, onVerRecomendacion, onEnviarCorreo, onDarBeneficio,
 }) => {
     const [abierta, setAbierta] = useState(null);
 
@@ -101,7 +102,9 @@ const FidelizacionMovil = ({
                                 className="ub-fid-panel"
                             >
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <ArquetipoBadge arquetipo={detalle.arquetipo} />
+                                    {haySegmentacion
+                                        ? <ArquetipoBadge arquetipo={detalle.arquetipo} />
+                                        : <span className="text-xs text-zinc-500">—</span>}
                                     <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
                                         {detalle.gestion}
                                     </span>
