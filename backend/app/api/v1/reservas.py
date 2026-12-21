@@ -34,6 +34,11 @@ from app.services import beneficios_service
 # Devolución del crédito de una reserva cancelada: la MISMA función para la
 # cancelación manual y para la cancelación por suspensión (ver services/reservas_service.py).
 from app.services.reservas_service import reembolsar_credito_reserva, ReembolsoTransitorio
+# Cuántos minutos antes de la clase se devuelve el crédito: 30 desde el 2026-12-22
+# (hora de Chile) y 6 horas para lo cancelado antes de esa fecha. Una sola
+# definición en `shared.reglas_cancelacion` (la misma que usan el historial del
+# alumno y el mantenimiento).
+from shared.reglas_cancelacion import (MINUTOS_LIMITE_NUEVO, minutos_limite)
 # Restricción por disciplina del plan (migración 103): la reserva usa el plan
 # cuya disciplina coincide con la clase; los planes sin disciplina siguen como hoy.
 from app.services.plan_disciplina import (
@@ -982,6 +987,20 @@ def actualizar_reserva(
     return reserva
 
 
+def _mensaje_sin_devolucion(limite_minutos: int) -> str:
+    """Mensaje del DELETE cuando la reserva se cancela SIN devolver la clase.
+
+    La causa es el margen: con la regla nueva se nombra el límite real (30
+    minutos); si todavía rige la anterior se conserva el texto de las 6 horas,
+    porque lo cancelado antes de la vigencia no se reinterpreta.
+    """
+    if limite_minutos == MINUTOS_LIMITE_NUEVO:
+        return ("Faltaban menos de 30 minutos para la clase: la reserva se "
+                "canceló y se descuenta la clase.")
+    return ("Reserva cancelada. Faltaban menos de 6 horas para la clase, "
+            "así que el crédito NO se devuelve.")
+
+
 def _cancelar_reserva(
     reserva: Reserva,
     *,
@@ -1000,7 +1019,9 @@ def _cancelar_reserva(
     Qué hace, en orden (los porqués están comentados en cada bloque):
       1. transición de estado con UPDATE condicional -> idempotencia (409 si ya estaba);
       2. aforo con UPDATE atómico (`- 1`, nunca por debajo de 0);
-      3. ventana de 6h en hora de Chile (dentro de la ventana no se devuelve el crédito);
+      3. margen mínimo en hora de Chile (`shared.reglas_cancelacion`: 30 minutos
+         desde el 2026-12-22, 6 horas antes de esa fecha) — con menos margen no
+         se devuelve el crédito;
       4. reembolso del crédito a la membresía que lo pagó (`reserva.suscripcion_id`,
          migración 059) con fallback auditado y guard `tokens_gastados > 0`;
       5. auditoría de la redirección (después del commit) y recálculo del churn.
@@ -1076,6 +1097,11 @@ def _cancelar_reserva(
         hora_inicio.hour, hora_inicio.minute, tzinfo=SANTIAGO,
     )
     horas_restantes = (inicio_clase - ahora).total_seconds() / 3600
+    # Anticipación mínima para que la clase vuelva al plan: 30 minutos desde el
+    # 2026-12-22 00:00 hora de Chile y 6 horas para lo cancelado antes de esa
+    # fecha (`shared.reglas_cancelacion`). Con menos margen la reserva se cancela
+    # igual (se libera el cupo) pero la clase NO se devuelve.
+    limite_minutos = minutos_limite(ahora)
 
     # ── De QUÉ membresía vuelve el crédito (migración 059) ───────────────────
     # Antes se ADIVINABA: "la membresía vigente del alumno" con `ORDER BY
@@ -1109,6 +1135,7 @@ def _cancelar_reserva(
         reembolsado, redireccion = reembolsar_credito_reserva(
             db, tenant_id=tenant_id, reserva=reserva,
             horas_restantes=horas_restantes,
+            minutos_limite=limite_minutos,
         )
     except ReembolsoTransitorio as e:
         # El rollback de la devolución deja la reserva como estaba (el estado también
@@ -1150,9 +1177,8 @@ def _cancelar_reserva(
     # cancelada exitosamente", incluso cuando el crédito NO volvía.
     if reembolsado:
         mensaje = "Reserva cancelada y crédito devuelto."
-    elif horas_restantes < 6:
-        mensaje = ("Reserva cancelada. Faltaban menos de 6 horas para la clase, "
-                   "así que el crédito NO se devuelve.")
+    elif horas_restantes * 60 < limite_minutos:
+        mensaje = _mensaje_sin_devolucion(limite_minutos)
     elif (reserva.tokens_gastados or 0) <= 0:
         # Bug B: la reserva no gastó crédito (presencia sin cargo). Antes caía en
         # el mensaje del plan ilimitado y el alumno leía algo que no era cierto.
@@ -1182,9 +1208,11 @@ def eliminar_reserva(
     """
     Cancela una reserva (soft delete) y DECREMENTA asistentes_confirmados.
 
-    Política de cancelación:
-    - Si faltan >= 6 horas para la clase: cancela y DEVUELVE el crédito.
-    - Si faltan < 6 horas: cancela pero NO devuelve el crédito (penalización).
+    Política de cancelación (ver `shared/reglas_cancelacion`):
+    - Si faltan al menos el margen mínimo (30 minutos desde el 2026-12-22 00:00
+      hora de Chile; 6 horas para lo cancelado antes de esa fecha): cancela y
+      DEVUELVE el crédito.
+    - Con menos margen: cancela pero NO devuelve el crédito (se libera el cupo).
 
     Solo el dueño de la reserva, coaches o admins pueden cancelarla.
 

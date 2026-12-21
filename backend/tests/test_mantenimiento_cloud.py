@@ -873,14 +873,21 @@ def test_ag_a3_descuadre_positivo_lo_tapa_la_tolerancia(tolerancia, esperado, mo
         assert "gastó MÁS créditos de los que justifican sus reservas" in mails[0][1]
 
 
-def test_ah_a3_la_consulta_usa_updated_at_y_la_regla_de_6_horas():
+def test_ah_a3_la_consulta_usa_updated_at_y_la_regla_de_cancelacion():
     """La reconstrucción del consumo se apoya en `reservas.updated_at` (el momento de la
-    cancelación), en la MISMA regla de devolución que `reservas.py` (>= 6 h) y en la guardia de
+    cancelación), en la MISMA regla de devolución que `reservas.py` (30 minutos desde el
+    2026-12-22 00:00 de Chile; 6 horas para lo cancelado antes de esa fecha) y en la guardia de
     imputación. `tokens_gastados` NO se usa como consumo (sigue saliendo de los créditos): sólo
     filtra las reservas walk-in (`> 0`), que no gastaron crédito."""
     sql = men.sql_descuadre_creditos({"tenant_id": 1})
 
-    assert "r.updated_at >" in sql and "interval '6 hours'" in sql
+    assert "r.updated_at >" in sql
+    # Las dos reglas en UN CASE por `r.updated_at`: lo viejo no se reinterpreta.
+    assert "CASE WHEN r.updated_at >= " in sql
+    assert "2026-12-22 00:00:00" in sql
+    assert "interval '30 minutes'" in sql
+    assert "interval '360 minutes'" in sql
+    assert "interval '6 hours'" not in sql
     assert "AT TIME ZONE 'America/Santiago'" in sql
     assert "JOIN LATERAL" in sql and sql.count("JOIN LATERAL") == 2
     assert sql.count("tokens_gastados") == 2             # sólo el filtro walk-in de cada LATERAL
@@ -1270,7 +1277,8 @@ def test_bi_cancelada_con_anticipacion_no_la_toca_el_cierre_ni_la_cuenta_el_d8(m
     assert men.sql_viva() in cierre                        # el cierre no la toca
     sql_a3 = men.sql_descuadre_creditos({"tenant_id": 1})
     assert men.sql_cancelada() in sql_a3                   # sólo las canceladas pueden ser tardías
-    assert "r.updated_at >" in sql_a3 and "interval '6 hours'" in sql_a3
+    assert "r.updated_at >" in sql_a3
+    assert "interval '30 minutes'" in sql_a3 and "interval '360 minutes'" in sql_a3
 
     # después del cierre (REAL) el run queda verde: 5 vivas + 0 tardías contra 5 gastados
     monkeypatch.setenv("DRY_RUN", "0")

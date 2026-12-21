@@ -243,6 +243,30 @@
     line-height: 1.25;
 }
 
+/* "Cancelar reserva" en el hero: sólo con la reserva confirmada. Discreto y del
+   mismo tamaño que el hint, pero como botón tocable (abre el modal). */
+.ub-inicio .hero .btn-cancelar-reserva {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: var(--ub-r-md);
+    background: rgba(0, 0, 0, .16);
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    font-size: 14px;
+    line-height: 1.25;
+    cursor: pointer;
+}
+
+.ub-inicio .hero .btn-cancelar-reserva:active {
+    background: rgba(0, 0, 0, .28);
+}
+
 /* ── Acciones rápidas de la reserva (dos botones) ── */
 .ub-inicio .links {
     display: grid;

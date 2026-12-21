@@ -8,8 +8,11 @@ import { horaCorta } from '../../utils/grillaReserva';
 // "Buenos días / Buenas tardes / Buenas noches": el copy de la tarjeta "Tu clase
 // de hoy" según el momento del día en Chile (no el del teléfono).
 import { copyClaseHoy, momentoDelDia, saludoDelMomento } from '../../utils/momentoDia';
-import { useMiResumenAsistencia, useProductos, usePublicIdBox, useReservasAlumno } from '../../hooks/queries';
+import { useCancelarReserva, useMiResumenAsistencia, useProductos, usePublicIdBox, useReservasAlumno } from '../../hooks/queries';
 import ImagenProducto from '../../components/ImagenProducto';
+// Confirmación de cancelar la reserva de hoy: el MISMO modal de "Mis Reservas"
+// (y la misma regla de aviso: `utils/reglaCancelacion.js`).
+import ModalCancelarReserva from '../../components/ModalCancelarReserva';
 import { MENU_BY_ROL } from '../../config/menu';
 import { MENU_ICONS } from '../../config/menuIcons';
 import EscanerQR from '../../components/EscanerQR';
@@ -184,6 +187,12 @@ const InicioMobile = ({
     const { data: boxPublicId = null } = usePublicIdBox();
     // Overlay del lector QR (abre la cámara de inmediato al tocar "Marcar").
     const [escanerAbierto, setEscanerAbierto] = useState(false);
+    // Cancelar la reserva de hoy: la reserva elegida (null = modal cerrado), el
+    // error del backend y el aviso de éxito que queda en el hero.
+    const [reservaACancelar, setReservaACancelar] = useState(null);
+    const [errorCancelar, setErrorCancelar] = useState('');
+    const [mensajeCancelar, setMensajeCancelar] = useState('');
+    const cancelarReserva = useCancelarReserva();
     // Tarjeta "WOD del día": colapsada por defecto para no ocupar espacio de
     // entrada; se despliega al tocar la fila.
     const [wodAbierto, setWodAbierto] = useState(false);
@@ -343,6 +352,27 @@ const InicioMobile = ({
     // FAB: escanea el QR del box (public_id); si no está, va a Mis Reservas.
     const irAAsistencia = () => setEscanerAbierto(true);
 
+    // ── Cancelar la reserva de hoy (hero) ─────────────────────────────────
+    // Abre el modal compartido; recién al confirmar se llama al backend. El
+    // modal avisa si la clase vuelve al plan o se descuenta.
+    const pedirCancelarHoy = () => {
+        setErrorCancelar('');
+        setMensajeCancelar('');
+        setReservaACancelar(reservaHoy);
+    };
+
+    const confirmarCancelarHoy = async () => {
+        if (!reservaACancelar) return;
+        setErrorCancelar('');
+        try {
+            const d = (await cancelarReserva.mutateAsync(reservaACancelar.id)) || {};
+            setMensajeCancelar(d.mensaje || 'Reserva cancelada.');
+            setReservaACancelar(null);
+        } catch (err) {
+            setErrorCancelar(err.response?.data?.detail || 'No se pudo cancelar la reserva.');
+        }
+    };
+
     // "Reservar otra clase": baja al bloque "Clases disponibles" (la rejilla del
     // dashboard reutilizada). Si ese bloque aún no existe, abre "Agendar Reserva"
     // (la pestaña para TOMAR una clase; antes este respaldo caía en el historial).
@@ -392,6 +422,23 @@ const InicioMobile = ({
                             <div className="what">{reservaHoy.disciplina_nombre || 'Clase'}</div>
                             {estadoHoy === 'reservada' && (
                                 <div className="hint pend"><Icono nombre="scan" />{copyClaseHoy('reservada', momento)}</div>
+                            )}
+                            {/* Cancelar la reserva de hoy: abre el MISMO modal de
+                                "Mis Reservas". Sólo con la reserva confirmada. */}
+                            {estadoHoy === 'reservada' && reservaHoy && (
+                                <button
+                                    type="button"
+                                    onClick={pedirCancelarHoy}
+                                    data-testid="btn-cancelar-reserva-hoy"
+                                    className="btn-cancelar-reserva"
+                                >
+                                    Cancelar reserva
+                                </button>
+                            )}
+                            {mensajeCancelar && (
+                                <div className="hint" data-testid="cancelar-reserva-hoy-mensaje">
+                                    {mensajeCancelar}
+                                </div>
                             )}
                             {estadoHoy === 'asistio' && (
                                 <div className="hint done"><Icono nombre="check" />{copyClaseHoy('asistio', momento)}</div>
@@ -755,6 +802,18 @@ const InicioMobile = ({
                     </button>
                 )}
             </nav>
+
+            {/* Confirmación de cancelar la reserva de hoy (mismo modal que "Mis Reservas"). */}
+            {reservaACancelar && (
+                <ModalCancelarReserva
+                    reserva={reservaACancelar}
+                    esIlimitado={ilimitado}
+                    enviando={cancelarReserva.isPending}
+                    error={errorCancelar}
+                    onConfirmar={confirmarCancelarHoy}
+                    onCancelar={() => { setReservaACancelar(null); setErrorCancelar(''); }}
+                />
+            )}
 
             {/* Lector QR: overlay con la cámara (abre al tocar el FAB "Marcar"). */}
             {escanerAbierto && (

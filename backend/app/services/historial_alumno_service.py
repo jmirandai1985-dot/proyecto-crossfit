@@ -105,10 +105,14 @@ from app.services.beneficios_service import vivos as beneficios_vivos
 from app.services.rms_service import mejor_rm_por_movimiento
 from app.utils.santiago import SANTIAGO, ahora_santiago, fecha_chile, hoy_santiago
 from shared.estados import ESTADOS_PAGO_BAZAR, ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
+from shared.reglas_cancelacion import minutos_limite
 
 # ── Umbrales / criterios ──────────────────────────────────────────────────────
-# Mismo valor que la LATERAL de A.3 del mantenimiento (`interval '6 hours'`).
-HORAS_CANCELACION_TARDIA: Final[int] = 6
+# El margen de la cancelación tardía NO se define acá: es `minutos_limite(...)`
+# de `shared.reglas_cancelacion` (30 minutos desde el 2026-12-22 00:00 hora de
+# Chile; 6 horas para lo cancelado ANTES de esa fecha). Es la MISMA regla del
+# DELETE /reservas y de la LATERAL de A.3 del mantenimiento, así que lo viejo no
+# se reinterpreta.
 # Un pedido del Bazar cuenta como plata cobrada sólo en estos estados. La lista NO se define
 # acá: vive en `shared.estados.ESTADOS_PAGO_BAZAR` (importada arriba), porque es la MISMA que
 # usan el BI (`daily_kpis.ingresos_bazar`) y el Excel de Reportes
@@ -185,9 +189,10 @@ def _rango_mes(anio: int, mes: int) -> tuple:
 def estado_asistencia(reserva, clase, ahora: datetime = None) -> str:
     """Los 5 estados del historial para UNA reserva.
 
-    * cancelada por el alumno → `cancelada` (a tiempo) o `cancelada_tarde` (a menos de 6 h del
-      inicio; usa `reserva.updated_at`, que es el momento de la cancelación y el mismo dato con
-      el que A.3 reconstruye la devolución del crédito);
+    * cancelada por el alumno → `cancelada` (a tiempo) o `cancelada_tarde` (dentro del margen
+      mínimo: 30 minutos desde el 2026-12-22 y 6 horas para lo cancelado antes de esa fecha,
+      `minutos_limite(reserva.updated_at)`; usa `reserva.updated_at`, que es el momento de la
+      cancelación y el mismo dato con el que A.3 reconstruye la devolución del crédito);
     * `asistio = true` → `asistio`;
     * clase ya empezada → `falto`;
     * clase futura → `reservada`.
@@ -197,8 +202,10 @@ def estado_asistencia(reserva, clase, ahora: datetime = None) -> str:
         if reserva.updated_at is None:
             # Sin timestamp de cancelación no se puede saber si fue tarde: no se inventa.
             return ESTADO_CANCELADA
-        limite = inicio_clase(clase) - timedelta(hours=HORAS_CANCELACION_TARDIA)
-        return (ESTADO_CANCELADA_TARDIA if _tz(reserva.updated_at) > limite
+        cancelada_en = _tz(reserva.updated_at)
+        limite = inicio_clase(clase) - timedelta(
+            minutes=minutos_limite(cancelada_en))
+        return (ESTADO_CANCELADA_TARDIA if cancelada_en > limite
                 else ESTADO_CANCELADA)
     if reserva.asistio:
         return ESTADO_ASISTIO

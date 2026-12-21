@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.estados import da_acceso_hoy
 from app.models.suscripcion import Suscripcion
+from shared.reglas_cancelacion import MINUTOS_LIMITE_ANTERIOR
 
 
 class ReembolsoTransitorio(Exception):
@@ -24,7 +25,9 @@ class ReembolsoTransitorio(Exception):
 
 
 def reembolsar_credito_reserva(db: Session, *, tenant_id: int, reserva,
-                               horas_restantes: float) -> tuple[bool, dict | None]:
+                               horas_restantes: float,
+                               minutos_limite: int = MINUTOS_LIMITE_ANTERIOR,
+                               ) -> tuple[bool, dict | None]:
     """Devuelve el crédito de una reserva cancelada a la membresía que lo pagó.
 
     Misma lógica que `DELETE /reservas/{id}` (antes inline, ahora acá):
@@ -42,16 +45,19 @@ def reembolsar_credito_reserva(db: Session, *, tenant_id: int, reserva,
     NO hace `commit()`: es parte de la transacción del llamador (la cancelación
     manual la commitea al final; la suspensión, en su propio commit atómico).
 
-    La ventana de 6h entra como `horas_restantes` (la calcula cada llamador con la
-    misma regla P0-3 de Chile): dentro de la ventana el crédito NO se devuelve,
-    igual que en la cancelación manual.
+    `horas_restantes` lo calcula cada llamador con la misma regla P0-3 de Chile.
+    `minutos_limite` es la anticipación mínima para devolver la clase: la
+    cancelación manual pasa `minutos_limite(ahora)` de
+    `shared.reglas_cancelacion` (30 min desde el 2026-12-22, 6 h antes de esa
+    fecha); la cancelación por SUSPENSIÓN no lo pasa y conserva las 6 horas.
 
     Devuelve `(reembolsado, redireccion)`; `redireccion` es el dict para auditar
     (None si el crédito volvió a su membresía original o no se devolvió).
     """
     reembolsado = False
     redireccion = None
-    if horas_restantes >= 6 and (reserva.tokens_gastados or 0) > 0:
+    minutos_restantes = horas_restantes * 60
+    if minutos_restantes >= minutos_limite and (reserva.tokens_gastados or 0) > 0:
         membresia = None
         if reserva.suscripcion_id is not None:
             membresia = db.query(Suscripcion).filter(

@@ -174,6 +174,12 @@ from maintenance.backup_cloud import (  # helpers existentes: no se duplican
 from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql, sql_fecha_en_chile,
                             sql_plan_comercial,
                             sql_suscripcion_vigente)
+# Margen de la cancelación (A.3): la MISMA regla que la app (`DELETE /reservas` y el
+# historial). 30 minutos desde el 2026-12-22 00:00 hora de Chile; 6 horas antes de esa
+# fecha, para no reinterpretar lo ya cancelado.
+from shared.reglas_cancelacion import (MINUTOS_LIMITE_ANTERIOR,
+                                       MINUTOS_LIMITE_NUEVO,
+                                       VIGENCIA_REGLA_NUEVA)
 
 # ── Códigos de salida (Render marca fallido el run si != 0) ──
 EXIT_OK = 0
@@ -259,9 +265,9 @@ NEON_API_BASE_DEFECTO = "https://console.neon.tech/api/v2"   # igual que restore
 # otro valor es un hallazgo (A.1b): la columna es un `String(20)`, no un enum, así que la base
 # no lo impide.
 ESTADOS_USUARIO = ("activo", "pendiente_activacion", "rechazado", "baja")
-# Regla ESPEJO de `app/api/v1/reservas.py` (DELETE /reservas/{id}): el crédito se devuelve
-# sólo si faltan >= 6 h para la clase. Se repite acá porque el job no importa `app.*`.
-HORAS_DEVOLUCION = 6
+# Regla ESPEJO de `app/api/v1/reservas.py` (DELETE /reservas/{id}): la clase se devuelve
+# sólo si falta el margen mínimo, que NO se repite acá: sale de `shared.reglas_cancelacion`
+# (30 min desde el 2026-12-22 00:00 hora de Chile; 6 h para lo cancelado antes de esa fecha).
 # ── Detecciones A: conteo REAL y nota de contexto de A.5(a) (2026-09-27) ──────
 # Tope de filas de cada `modo="lista"`. El tope NO es el conteo: `detecciones()` lee el total real
 # con `count(*) OVER ()` (la ventana se calcula después del WHERE y ANTES del LIMIT), así que el
@@ -1023,12 +1029,16 @@ def sql_descuadre_creditos(cfg: dict) -> str:
     `updated_at` es el momento de la cancelación:
 
         consumo_esperado = reservas vivas de la ventana
-                         + cancelaciones TARDÍAS (< {h} h antes de la clase: no hubo devolución)
+                         + cancelaciones TARDÍAS (dentro del margen mínimo: no hubo devolución)
 
-    Las cancelaciones con >= {h} h se devolvieron (no consumen), así que restar las tardías evita
-    el falso positivo que daba contar sólo reservas vivas. Se exige UNA sola suscripción vigente
-    por alumno: con dos, el crédito pudo salir de la otra y la comparación no tendría sentido.
-    Los dos conteos usan `sql_viva()`/`sql_cancelada()` (cualquier variante de "cancelada").
+    El margen mínimo es el de `shared.reglas_cancelacion`, por tramos según `r.updated_at`
+    (el momento de la cancelación): 30 minutos para lo cancelado desde el 2026-12-22 00:00
+    hora de Chile y 6 horas para lo cancelado antes de esa fecha, que conserva la regla vieja.
+    Las cancelaciones con más margen que ese se devolvieron (no consumen), así que restar las
+    tardías evita el falso positivo que daba contar sólo reservas vivas. Se exige UNA sola
+    suscripción vigente por alumno: con dos, el crédito pudo salir de la otra y la comparación
+    no tendría sentido. Los dos conteos usan `sql_viva()`/`sql_cancelada()` (cualquier
+    variante de "cancelada").
 
     **Limitación conocida (README §A.3)**: `updated_at` es a la vez el momento de la cancelación y
     el de cualquier otra edición de esa fila. Si alguien edita a mano una reserva ya cancelada, la
@@ -1049,7 +1059,9 @@ def sql_descuadre_creditos(cfg: dict) -> str:
     `r.tokens_gastados > 0` es hardening: una reserva walk-in (sin crédito) no cuenta para el
     cuadre; hoy la app y el seed escriben 1 en todas las reservas con plan.
     """
-    h = int(HORAS_DEVOLUCION)
+    minutos_nuevos = int(MINUTOS_LIMITE_NUEVO)        # 30 minutos (regla nueva)
+    minutos_anteriores = int(MINUTOS_LIMITE_ANTERIOR)  # 6 horas (regla anterior)
+    vigencia = VIGENCIA_REGLA_NUEVA.strftime("%Y-%m-%d %H:%M:%S")
     return (
         "SELECT s.id::text, COALESCE(u.correo, ''), s.creditos_totales::text, "
         "s.creditos_disponibles::text, (s.creditos_totales - s.creditos_disponibles)::text, "
@@ -1066,7 +1078,9 @@ def sql_descuadre_creditos(cfg: dict) -> str:
         f"    AND {sql_reserva_imputable()} "
         "    AND r.tokens_gastados > 0 "
         f"    AND r.updated_at > ((c.fecha + c.hora_inicio) AT TIME ZONE '{TZ_CLT}' "
-        f"                        - interval '{h} hours')) tardias ON true "
+        f"        - CASE WHEN r.updated_at >= (TIMESTAMP '{vigencia}' AT TIME ZONE '{TZ_CLT}') "
+        f"               THEN interval '{minutos_nuevos} minutes' "
+        f"               ELSE interval '{minutos_anteriores} minutes' END)) tardias ON true "
         f"WHERE s.tenant_id = {int(cfg['tenant_id'])} AND s.estado = 'activo' "
         "  AND s.creditos_totales IS NOT NULL AND s.creditos_disponibles IS NOT NULL "
         "  AND s.fecha_inicio::date <= current_date AND s.fecha_expiracion::date >= current_date "

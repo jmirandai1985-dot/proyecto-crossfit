@@ -6,7 +6,8 @@ El panel del Historial es el ÚNICO lugar donde el alumno y el box ven sus núme
 (asistencia, plata, membresías, RMs). Este test fija esas reglas y, sobre todo, el dinero de
 las cancelaciones:
 
-  A. PURAS (sin BD): los 5 estados de una reserva, el corte de las 6 h, "mes con plan", el
+  A. PURAS (sin BD): los 5 estados de una reserva, el margen de cancelación (30 min desde
+     el 2026-12-22; 6 h antes de esa fecha), "mes con plan", el
      dinero de las transacciones (lo cobrado vs. el precio de lista), la paginación y el menú
      de secciones. Es lo que no puede cambiar sin un negocio distinto.
   B. SECCIONES contra TEST (in-process): la envoltura, el paginado, que `rms` devuelva LO MISMO
@@ -127,7 +128,11 @@ def test_a1_los_5_estados_de_una_reserva():
 
 
 def test_a2_el_limite_de_la_cancelacion_tardia_son_6_horas():
-    """A las 6 h exactas todavía es "a tiempo"; un minuto después, "tarde"."""
+    """Regla ANTERIOR (clase de marzo 2026, antes de la vigencia): el corte son las 6 h.
+
+    A las 6 h exactas todavía es "a tiempo"; un minuto después, "tarde". Desde el
+    2026-12-22 00:00 el corte son 30 minutos (ver `test_cancelacion_regla_minutos.py`).
+    """
     inicio = datetime(2026, 3, 10, 19, 0, tzinfo=SANTIAGO)
     clase = _clase(inicio.date(), inicio.time())
 
@@ -139,26 +144,34 @@ def test_a2_el_limite_de_la_cancelacion_tardia_son_6_horas():
     assert svc.estado_asistencia(un_minuto_tarde, clase) == "cancelada_tarde"
 
 
-def test_a3_el_umbral_de_6h_es_el_mismo_en_los_tres_lugares():
-    """Guard de divergencia: el corte de las 6 h vive en 4 lugares y tiene que seguir siendo 6.
+def test_a3_el_umbral_vive_en_un_solo_lugar():
+    """Guard de divergencia: el margen de cancelación NO se copia en cada pantalla.
 
-    1. `HORAS_CANCELACION_TARDIA` (este servicio: el estado que ve el alumno);
-    2. `HORAS_DEVOLUCION` del mantenimiento (A.3: el descuadre de créditos);
-    3. `DELETE /reservas/{id}` (`>= 6` / `< 6`: si el crédito vuelve o no) — inline, así que se
-       vigila el texto;
-    4. `HORAS_DEVOLUCION` del seed anual (los datos con los que A.3 se compara).
-    Cambiarlo en un solo lugar deja al panel mintiendo: este test obliga a cambiarlo en los
-    cuatro a la vez.
+    1. `shared.reglas_cancelacion` (30 minutos desde el 2026-12-22 00:00 de Chile;
+       6 horas para lo cancelado antes de esa fecha);
+    2. el historial del alumno importa de ahí `minutos_limite`;
+    3. `maintenance/mantenimiento_cloud.py` (A.3) usa los MISMOS valores en su SQL;
+    4. `DELETE /reservas/{id}` pasa `minutos_limite(ahora)` al reembolso y
+       `reembolsar_credito_reserva` decide con ese límite;
+    5. el seed anual conserva las 6 h: son datos históricos y no se reinterpretan.
     """
     from maintenance import mantenimiento_cloud as men
+    from shared import reglas_cancelacion as reglas
 
     reservas = (_BACKEND / "app" / "api" / "v1" / "reservas.py").read_text(encoding="utf-8-sig")
+    servicio = (_BACKEND / "app" / "services" / "reservas_service.py").read_text(
+        encoding="utf-8-sig")
     seed = (_BACKEND / "scripts" / "seed_anual_prod.py").read_text(encoding="utf-8-sig")
 
-    assert svc.HORAS_CANCELACION_TARDIA == 6
-    assert men.HORAS_DEVOLUCION == svc.HORAS_CANCELACION_TARDIA, "A.3 cambió el umbral"
+    assert reglas.MINUTOS_LIMITE_NUEVO == 30
+    assert reglas.MINUTOS_LIMITE_ANTERIOR == 360
+    assert svc.minutos_limite is reglas.minutos_limite, "el historial copió el umbral"
+    assert men.MINUTOS_LIMITE_NUEVO == reglas.MINUTOS_LIMITE_NUEVO, "A.3 cambió el umbral nuevo"
+    assert men.MINUTOS_LIMITE_ANTERIOR == reglas.MINUTOS_LIMITE_ANTERIOR, "A.3 cambió el umbral viejo"
+    assert "minutos_limite(ahora)" in reservas, "el DELETE no usa la regla compartida"
+    assert "minutos_limite=limite_minutos" in reservas, "el DELETE no pasa el límite al reembolso"
+    assert "minutos_restantes >= minutos_limite" in servicio, "el reembolso no usa el límite"
     assert re.search(r"^HORAS_DEVOLUCION\s*=\s*6\b", seed, re.M), "el seed cambió su umbral"
-    assert ">= 6" in reservas and "< 6" in reservas, "cambió la devolución del crédito"
 
 
 def test_a4_mes_con_plan_lo_deciden_las_fechas_y_el_estado():

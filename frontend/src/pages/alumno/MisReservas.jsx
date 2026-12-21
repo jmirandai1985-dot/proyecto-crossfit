@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { QrCode } from 'lucide-react';
 import Layout from '../../components/Layout';
-import { useCancelarReserva, usePublicIdBox, useReservasAlumno } from '../../hooks/queries';
+import { useCancelarReserva, useMembresiaActiva, usePublicIdBox, useReservasAlumno } from '../../hooks/queries';
+// Confirmación de cancelar una reserva: el MISMO modal que usa el inicio del
+// alumno (hero "Tu clase de hoy"). Reemplaza al `window.confirm` y avisa si la
+// clase se devuelve o se descuenta (`utils/reglaCancelacion.js`).
+import ModalCancelarReserva from '../../components/ModalCancelarReserva';
 import { getEstadoColor, getEstadoDisplay, esActiva, filtrarPorEstado } from '../../utils/estadoReserva';
 // Filtro por estado del HISTORIAL (chips fijos, mismo estilo "claro" que el filtro
 // de disciplina). Sólo aplica al historial: las activas son pocas y no se tocan.
@@ -41,10 +45,16 @@ const MisReservas = () => {
     const [mensaje, setMensaje] = useState(null);
     // Overlay del lector QR (abre la cámara de inmediato al tocar "Escanear QR").
     const [escanerAbierto, setEscanerAbierto] = useState(false);
+    // Reserva que se está por cancelar (null = modal cerrado) y su error.
+    const [reservaACancelar, setReservaACancelar] = useState(null);
+    const [errorCancelar, setErrorCancelar] = useState('');
 
     // public_id del box para el botón "Escanear QR": queryKey compartida con el
     // Inicio móvil (endpoint accesible a cualquier usuario logueado).
     const { data: boxPublicId = null } = usePublicIdBox();
+    // Plan vigente: sólo para saber si es ILIMITADO (no hay clase que devolver).
+    const { data: membresia = null } = useMembresiaActiva();
+    const esIlimitado = Boolean(membresia?.es_ilimitado);
 
     // Reservas del alumno en la caché de React Query (Fase 2). La MISMA queryKey
     // que usa el Inicio móvil; al cancelar, la mutación invalida ['reservas'] y la
@@ -67,27 +77,20 @@ const MisReservas = () => {
     // El `public_id` del box ya no es requisito: el QR escaneado lo trae.
     const irAEscanearQr = () => setEscanerAbierto(true);
 
-    const handleCancelar = async (reservaId, reserva) => {
-        // Calcular horas restantes hasta la clase
-        let horasRestantes = 999;
-        if (reserva.clase_fecha && reserva.hora_inicio) {
-            const ahora = new Date();
-            const inicioClase = new Date(reserva.clase_fecha + 'T' + reserva.hora_inicio);
-            horasRestantes = (inicioClase - ahora) / (1000 * 60 * 60);
-        }
+    // Abre el modal de confirmación: el aviso (la clase vuelve o se descuenta)
+    // lo calcula `ModalCancelarReserva` con `utils/reglaCancelacion.js`.
+    const pedirCancelacion = (reserva) => {
+        setErrorCancelar('');
+        setReservaACancelar(reserva);
+    };
 
-        // Si faltan menos de 6 horas, mostrar advertencia de penalización
-        if (horasRestantes < 6) {
-            const msg = horasRestantes >= 0
-                ? `Faltan menos de 6 horas para esta clase (${Math.round(horasRestantes)}h). Si cancelas ahora, NO se te devolverá el crédito. ¿Confirmas la cancelación?`
-                : 'Esta clase ya pasó. Si cancelas, no se te devolverá el crédito. ¿Confirmas la cancelación?';
-            if (!window.confirm(msg)) return;
-        } else {
-            if (!window.confirm('¿Estás seguro de cancelar esta reserva?')) return;
-        }
-
+    // Confirmado en el modal recién acá se llama al backend.
+    const confirmarCancelacion = async () => {
+        if (!reservaACancelar) return;
+        const reservaId = reservaACancelar.id;
         setCancelando(reservaId);
         setMensaje(null);
+        setErrorCancelar('');
         try {
             // P0-3: el backend responde si hubo o no reembolso (antes devolvía
             // 204 sin body y el front siempre decía "cancelada exitosamente",
@@ -97,8 +100,9 @@ const MisReservas = () => {
                 tipo: 'exito',
                 texto: d.mensaje || 'Reserva cancelada.',
             });
+            setReservaACancelar(null);
         } catch (err) {
-            setMensaje({ tipo: 'error', texto: err.response?.data?.detail || 'Error al cancelar reserva' });
+            setErrorCancelar(err.response?.data?.detail || 'Error al cancelar reserva');
         } finally {
             setCancelando(null);
         }
@@ -326,7 +330,7 @@ const MisReservas = () => {
                                             </div>
 
                                             <button
-                                                onClick={() => handleCancelar(reserva.id, reserva)}
+                                                onClick={() => pedirCancelacion(reserva)}
                                                 disabled={cancelando === reserva.id}
                                                 className="ml-4 px-4 py-2 text-sm font-medium text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                                             >
@@ -400,6 +404,18 @@ const MisReservas = () => {
                     </div>
                 )}
             </div>
+
+            {/* Confirmación de cancelar la reserva (el MISMO modal del inicio). */}
+            {reservaACancelar && (
+                <ModalCancelarReserva
+                    reserva={reservaACancelar}
+                    esIlimitado={esIlimitado}
+                    enviando={cancelando === reservaACancelar.id}
+                    error={errorCancelar}
+                    onConfirmar={confirmarCancelacion}
+                    onCancelar={() => { setReservaACancelar(null); setErrorCancelar(''); }}
+                />
+            )}
 
             {/* Lector QR: overlay con la cámara (abre al tocar "Escanear QR"). */}
             {escanerAbierto && (
