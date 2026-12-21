@@ -11,11 +11,8 @@ export default defineConfig({
     // ⚠️ Sin runtime caching de /api/*: generateSW solo precachea el app shell
     // (HTML/JS/CSS/ícono). Si no hay internet, el navegador muestra su pantalla de
     // "sin conexión" normal — nada de datos desactualizados de pagos/clases.
-    // registerType: 'prompt' -> el SW nuevo queda ESPERANDO (no hace skipWaiting ni
-    // clientsClaim automático): la app avisa "Hay una versión nueva" y solo recarga
-    // cuando el usuario toca "Actualizar" (ver main.jsx y components/AvisoVersionNueva).
     VitePWA({
-      registerType: 'prompt',
+      registerType: 'autoUpdate',
       manifest: {
         name: 'Urban Training Box',
         short_name: 'Urban Box',

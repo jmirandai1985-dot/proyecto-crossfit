@@ -5,7 +5,6 @@ import ProtectedRoute from './components/ProtectedRoute';
 // Guard del panel del alumno: sin plan vigente sólo Planes / Pago / Ajustes.
 import GuardaPlanAlumno from './components/GuardaPlanAlumno';
 import SplashGate from './components/SplashGate';
-import AvisoVersionNueva from './components/AvisoVersionNueva';
 import { DASHBOARD_MAP, ROLES_ADMIN, ROLES_COACH, ROLES_ALUMNO } from './config/roles';
 
 // ─── Pages públicas (EAGER) ───────────────────────────────────────────────
@@ -140,9 +139,6 @@ function App() {
   return (
     <Router>
       <AuthProvider>
-        {/* Aviso "Hay una versión nueva de la app." (PWA en modo prompt): una sola vez
-            para todos los roles, encima de la navegación inferior del alumno. */}
-        <AvisoVersionNueva />
         {/* Suspense: hace de fallback mientras se descarga el chunk de la ruta lazy. */}
         <Suspense fallback={<LoadingScreen />}>
         <SplashGate>
