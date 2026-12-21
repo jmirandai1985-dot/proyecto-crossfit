@@ -10,8 +10,8 @@
 import { readFileSync } from 'node:fs';
 import {
     ETIQUETA_REQUIERE_CERTIFICADO, NOTA_OTROS_PLANES, TABS_SELECTOR_PLANES,
-    agruparPlanesSelect, agruparPlanesSelector, cuadroClasesPlan,
-    esPlanVisibleSelector, etiquetaPeriodoPlan, grupoPlanNormal,
+    agruparPlanesCargaConCobro, agruparPlanesSelect, agruparPlanesSelector,
+    cuadroClasesPlan, esPlanVisibleSelector, etiquetaPeriodoPlan, grupoPlanNormal,
     planVaAOtros, tabInicialSelectorPlanes, textoRecargaPlan, textoSubtituloPlan,
 } from '../src/utils/planes.js';
 import { esPlanDePrueba } from '../src/utils/descuentoConvenio.js';
@@ -292,6 +292,31 @@ const planesUtilSelectSrc = leer('../src/utils/planes.js');
 coincide(planesUtilSelectSrc, /export const agruparPlanesSelect = [\s\S]{0,120}?agruparPlanesSelector\(planes\)/,
     'agruparPlanesSelect reutiliza agruparPlanesSelector (sin duplicar clasificación)');
 
+const selEstTri = extendido(selEst, 6, { id: 707, precio_clp: 240000 });
+const selTipos = agruparPlanesCargaConCobro(
+    [selRegF, selRegM, selEst, selFull, selOtro, selTri, selEstTri],
+    { conPrecio: true });
+eq(selTipos.map((t) => t.id),
+    ['normales', 'estudiantiles', 'extendidos', 'otros'],
+    'clasifica los cuatro tipos del filtro de Con cobro');
+eq(selTipos.map((t) => t.etiqueta),
+    ['Normales', 'Estudiantiles', 'Extendidos', 'Otros'],
+    'etiquetas de los cuatro tipos');
+eq(selTipos[0].opciones.map((o) => o.planId), [702, 701, 704],
+    'Normales: planes de 1 mes regulares (sin extendidos ni estudiantes)');
+eq(selTipos[1].opciones.map((o) => o.planId), [703],
+    'Estudiantiles: solo planes de 1 mes del grupo estudiantes');
+eq(selTipos[2].opciones.map((o) => o.planId), [706, 707],
+    'Extendidos: planes con periodo_meses aunque su base sea regular o estudiante');
+eq(selTipos[2].opciones.map((o) => o.texto), [
+    'Regular F 3m — 36 clases — $120.000',
+    'Estudiante 6m — 60 clases — $240.000',
+], 'Extendidos conserva el texto actual con precio');
+eq(selTipos[3].opciones.map((o) => o.planId), [705],
+    'Otros: planes del grupo Otros planes (disciplina)');
+coincide(planesUtilSelectSrc, /export const agruparPlanesCargaConCobro = [\s\S]{0,200}?agruparPlanesSelect\(planes/,
+    'agruparPlanesCargaConCobro reutiliza agruparPlanesSelect (sin duplicar textos/orden)');
+
 console.log('\n== 8. Contrato de pantalla y componente ==');
 coincide(selectorSrc, /TABS_SELECTOR_PLANES\.map/, 'el selector pinta las tres pestañas');
 coincide(selectorSrc, /bg-\[#ff8c00\] text-\[#1a0f00\]/, 'pestaña/chip activo naranja #ff8c00 con texto oscuro #1a0f00');
@@ -389,8 +414,11 @@ coincide(bloqueCargarPlan, /maxClases = planElegido && !esIlimitado \? Number\(p
     'máximo de clases sin cobro = plan.creditos (consistente con el backend)');
 ok(!/clasesMaximasPlan/.test(fichaSrc),
     'sin la fórmula vieja creditos x periodo_meses en la ficha');
-coincide(bloqueConCobro, /agruparPlanesSelect\(planesCobrables, \{ conPrecio: true \}\)/,
+coincide(bloqueConCobro, /agruparPlanesCargaConCobro\(planesCobrables, \{ conPrecio: true \}\)/,
     '(b) Con cobro sigue recibiendo los planes cobrables (incluye extendidos) y muestra el precio');
+coincide(bloqueConCobro, /Tipo de plan/, '(b) Con cobro muestra el filtro Tipo de plan');
+coincide(bloqueConCobro, /tiposDisponibles\.map\(\(tipo\) =>/, '(b) botones de filtro por tipo');
+coincide(bloqueConCobro, /opcionesPlan\.map\(\(opcion\) =>/, '(b) select filtrado por tipo activo');
 ok(!/planesSinExtendidos/.test(bloqueConCobro),
     '(b) Con cobro NO filtra extendidos');
 ok(!/cargar-plan-nota-extendidos/.test(bloqueConCobro),

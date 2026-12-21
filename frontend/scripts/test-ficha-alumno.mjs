@@ -45,6 +45,25 @@ const capasSrc = leer('../src/utils/capas.js');
 const tablaCss = leer('../src/pages/admin/alumnosTabla.css');
 const ok = (cond, msg) => eq(Boolean(cond), true, msg);
 
+console.log('\n== Cargar plan: alumno con plan previo y cortesía ==');
+const inicioPanelCarga = fichaSrc.indexOf('const CargarPlanPanel');
+const finPanelCarga = fichaSrc.indexOf('// ── Descuento por convenio', inicioPanelCarga);
+const bloquePanelCarga = inicioPanelCarga >= 0 && finPanelCarga > inicioPanelCarga
+    ? fichaSrc.slice(inicioPanelCarga, finPanelCarga) : '';
+ok(/if \(tuvoPlanReal\) return <CargarPlanConCobroForm \{\.\.\.props\} \/>;/.test(bloquePanelCarga),
+    'alumno con plan previo ve solo Con cobro, sin pestañas internas');
+ok(!/modoReal/.test(fichaSrc) && !/hayPlanConDisciplina/.test(fichaSrc),
+    'sin estado ni rama de Cargar plan para alumno con plan previo');
+ok(fichaSrc.includes('cargar-cobro-tipo-normales')
+    && fichaSrc.includes('cargar-cobro-tipo-estudiantiles')
+    && fichaSrc.includes('cargar-cobro-tipo-extendidos')
+    && fichaSrc.includes('cargar-cobro-tipo-otros'),
+    'filtros de tipo de plan en Con cobro');
+ok(fichaSrc.includes('data-testid="cargar-cobro-cortesia"')
+    && fichaSrc.includes('Cortesía (no se cobra)')
+    && fichaSrc.includes('El plan se carga con valor $0 y no se registra ingreso.'),
+    'casilla Cortesía con texto y ayuda');
+
 console.log('\n== Tarjeta modal: cierre con X, Escape y clic en el fondo ==');
 ok(cardSrc.includes('<ModalBase') && cardSrc.includes('CLASES_CAPA.fichaAlumno'),
     'FichaAlumnoCard usa el modal base compartido en la capa de la ficha');

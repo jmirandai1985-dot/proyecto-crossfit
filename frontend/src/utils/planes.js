@@ -557,6 +557,7 @@ export const agruparPlanesSelect = (planes = [], { conPrecio = false } = {}) => 
         const precio = conPrecio ? ` — ${formatCLP(opcion.precioLista)}` : '';
         return {
             planId: opcion.planId,
+            plan: opcion.plan,
             texto: `${opcion.plan.nombre} — ${clases}${precio}`,
         };
     }));
@@ -567,6 +568,54 @@ export const agruparPlanesSelect = (planes = [], { conPrecio = false } = {}) => 
             opciones: opcionesDe(seccion.tarjetas),
         }))
         .filter((seccion) => seccion.opciones.length > 0);
+};
+
+/** Tipos del filtro "Tipo de plan" de "Cargar plan con cobro" (ficha admin). */
+export const TIPOS_PLAN_CARGA_CON_COBRO = [
+    { id: 'normales', etiqueta: 'Normales' },
+    { id: 'estudiantiles', etiqueta: 'Estudiantiles' },
+    { id: 'extendidos', etiqueta: 'Extendidos' },
+    { id: 'otros', etiqueta: 'Otros' },
+];
+
+/** Clasificación de un plan en los cuatro tipos del filtro de carga con cobro. */
+const _tipoPlanCargaConCobro = (plan) => {
+    if (periodoMesesDelPlan(plan) !== null) return 'extendidos';
+    const grupo = grupoPlanNormal(plan);
+    if (grupo === 'otros') return 'otros';
+    if (plan?.requiere_certificado_estudiante === true) return 'estudiantiles';
+    return 'normales';
+};
+
+/**
+ * Agrupa las opciones de planes para los botones de "Tipo de plan" de la
+ * carga con cobro. Reutiliza `agruparPlanesSelect` (mismo texto y orden que el
+ * `<select>` actual) y separa:
+ *  - normales: planes de 1 mes del grupo "Planes regulares";
+ *  - estudiantiles: grupo "Planes para estudiantes";
+ *  - extendidos: planes con `periodo_meses` (trimestral, semestral, anual);
+ *  - otros: grupo "Otros planes" (planes con disciplina).
+ * Devuelve los cuatro tipos aunque queden sin opciones; la UI oculta los vacíos.
+ */
+export const agruparPlanesCargaConCobro = (planes = [], { conPrecio = false } = {}) => {
+    const opciones = agruparPlanesSelect(planes, { conPrecio })
+        .flatMap((grupo) => grupo.opciones);
+    const porTipo = {
+        normales: [],
+        estudiantiles: [],
+        extendidos: [],
+        otros: [],
+    };
+    for (const opcion of opciones) {
+        const tipo = _tipoPlanCargaConCobro(opcion.plan);
+        if (porTipo[tipo]) {
+            porTipo[tipo].push({ planId: opcion.planId, texto: opcion.texto });
+        }
+    }
+    return TIPOS_PLAN_CARGA_CON_COBRO.map((tipo) => ({
+        ...tipo,
+        opciones: porTipo[tipo.id],
+    }));
 };
 
 /**

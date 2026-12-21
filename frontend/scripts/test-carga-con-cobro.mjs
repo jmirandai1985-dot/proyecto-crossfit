@@ -89,10 +89,24 @@ console.log('\n== 3. FichaAlumnoTabs: pestaña visible y formulario Con cobro ==
 coincide(fichaSrc, /const tabsVisibles = \[\.\.\.TABS, \{ key: 'cargar', label: 'Cargar plan' \}\];/,
     'la pestaña Cargar plan está siempre visible');
 coincide(fichaSrc, /modo-cargar-con-cobro/, 'tercera opción Con cobro');
-coincide(fichaSrc, /if \(tuvoPlanReal\) \{[\s\S]{0,120}CargarPlanConCobroForm/,
-    'si ya tuvo plan real solo se ve Con cobro');
 coincide(fichaSrc, /tuvoSuscripcionReal\(props\.suscripciones/,
     'las opciones sin cobro se ocultan si ya tuvo plan real');
+coincide(fichaSrc, /if \(tuvoPlanReal\) return <CargarPlanConCobroForm \{\.\.\.props\} \/>;/,
+    'alumno con plan previo ve solo Con cobro, sin pestañas internas');
+ok(!/modoReal/.test(fichaSrc), 'sin estado modoReal en la ficha');
+ok(!/hayPlanConDisciplina/.test(fichaSrc),
+    'sin rama de Cargar plan sin cobro para alumno con plan previo');
+eq((fichaSrc.match(/data-testid="modo-cargar-normal"/g) || []).length, 1,
+    'alumno sin plan previo mantiene la opción Cargar plan');
+eq((fichaSrc.match(/data-testid="modo-cargar-extendido"/g) || []).length, 1,
+    'alumno sin plan previo mantiene la opción Cargar plan extendido');
+eq((fichaSrc.match(/data-testid="modo-cargar-con-cobro"/g) || []).length, 1,
+    'alumno sin plan previo mantiene la opción Con cobro');
+const inicioPanel = fichaSrc.indexOf('const CargarPlanPanel');
+const finPanel = fichaSrc.indexOf('// ── Descuento por convenio', inicioPanel);
+const bloquePanel = fichaSrc.slice(inicioPanel, finPanel);
+coincide(bloquePanel, /modo === 'normal'[\s\S]{0,300}CargarPlanForm[\s\S]{0,300}modo === 'extendido'[\s\S]{0,300}CargarPlanExtendidoForm[\s\S]{0,300}CargarPlanConCobroForm/,
+    'alumno sin plan previo sigue viendo las tres opciones');
 coincide(fichaSrc, /data-testid="form-cargar-plan-con-cobro"/, 'formulario Con cobro');
 coincide(fichaSrc, /<select[\s\S]{0,250}?data-testid="cargar-cobro-plan"/,
     'selector de plan es un <select>');
@@ -114,6 +128,36 @@ coincide(fichaSrc, /idempotencia: clave/, 'envía idempotencia al backend');
 coincide(fichaSrc, /cargar-cobro-confirmar/, 'confirmación de resumen');
 coincide(fichaSrc, /cargar-cobro-resumen/, 'resumen con alumno, plan, cobrado, medio y fechas');
 coincide(fichaSrc, /useCargarPlanConCobro/, 'usa la mutación useCargarPlanConCobro');
+
+console.log('\n== 3b. Con cobro: tipos de plan y cortesía ==');
+coincide(fichaSrc, /const \[tipoPlan, setTipoPlan\] = useState\('normales'\)/,
+    'tipo activo por defecto: Normales');
+coincide(fichaSrc, /const tiposDisponibles = gruposPlan\.filter\(\(grupo\) => grupo\.opciones\.length > 0\)/,
+    'oculta los tipos sin planes');
+for (const tipo of ['normales', 'estudiantiles', 'extendidos', 'otros']) {
+    coincide(fichaSrc, new RegExp(`cargar-cobro-tipo-${tipo}`),
+        `testid del filtro de tipo ${tipo}`);
+}
+coincide(fichaSrc, /Tipo de plan/, 'label Tipo de plan');
+coincide(fichaSrc, /tiposDisponibles\.map\(\(tipo\) =>/,
+    'botones de filtro por tipo sobre el desplegable');
+coincide(fichaSrc, /opcionesPlan\.map\(\(opcion\) =>/,
+    'el select muestra solo las opciones del tipo activo');
+coincide(fichaSrc, /const cambiarTipoPlan = \(siguienteTipo\) => \{[\s\S]{0,450}?setPlanId\(''\)[\s\S]{0,180}?setValorCobrado\(''\)[\s\S]{0,180}?setCortesia\(false\)/,
+    'al cambiar de tipo limpia plan, valor y casilla de cortesía');
+coincide(fichaSrc, /data-testid="cargar-cobro-cortesia"/, 'casilla Cortesía');
+coincide(fichaSrc, /Cortesía \(no se cobra\)/, 'texto de la casilla de cortesía');
+coincide(fichaSrc, /El plan se carga con valor \$0 y no se registra ingreso\./,
+    'ayuda de la casilla de cortesía');
+coincide(fichaSrc, /const guardarVisible = descuentoVisible && !cortesia;/,
+    'cortesía oculta Guardar este descuento');
+coincide(fichaSrc, /disabled=\{confirmando \|\| cortesia\}/,
+    'cortesía deshabilita valor cobrado y medio de pago');
+coincide(fichaSrc, /setValorCobrado\('0'\);/, 'cortesía fija el valor cobrado en 0');
+coincide(fichaSrc, /cortesía, sin cobro/, 'resumen indica cortesía sin cobro');
+coincide(fichaSrc, /Cargar plan como cortesía/, 'botón principal de cortesía');
+coincide(fichaSrc, /const alternarCortesia = \(marcada\) => \{[\s\S]{0,320}?setValorCobrado\(planElegido[\s\S]{0,120}?precio_clp/,
+    'al desmarcar cortesía vuelve el precio de lista del plan elegido');
 
 console.log('\n== 4. Beneficios: sección Descuento por convenio ==');
 coincide(fichaSrc, /DescuentoConvenioSection/, 'componente DescuentoConvenioSection');
@@ -146,7 +190,7 @@ eq(calcularInicioPlan({
     futura: false, fechaFutura: null, vigenteHasta: '2026-12-20', fechaInicio: '2026-12-21',
 }, 'misma disciplina sí se encola al día siguiente');
 ok(!/<SelectorPlanes/.test(fichaSrc), 'la ficha ya no usa el selector de tarjetas');
-coincide(fichaSrc, /agruparPlanesSelect\(planesCobrables, \{ conPrecio: true \}\)/,
+coincide(fichaSrc, /agruparPlanesCargaConCobro\(planesCobrables, \{ conPrecio: true \}\)/,
     'Con cobro lista los planes cobrables (incluye extendidos) con precio en el <select>');
 coincide(fichaSrc, /planesParaCargaConCobro\(planes\)/,
     'Con cobro mantiene la regla planesParaCargaConCobro');

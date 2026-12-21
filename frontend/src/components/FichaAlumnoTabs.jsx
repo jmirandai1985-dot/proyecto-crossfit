@@ -20,7 +20,8 @@ import {
 } from '../utils/descuentoConvenio';
 import {
     OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
-    agruparPlanesSelect, calcularCargaManualExtendida, clasesEspecialesDeSeleccion,
+    agruparPlanesCargaConCobro, agruparPlanesSelect, calcularCargaManualExtendida,
+    clasesEspecialesDeSeleccion,
     clasesPorMesDelPlan, esSeleccionEspecial,
     etiquetaPeriodoPlan, nombrePlanEspecialMigracion,
     normalizarClasesEspeciales, periodoMesesDelPlan, planesBaseParaExtendidos,
@@ -623,11 +624,22 @@ const sumarDiasISO = (iso, dias) => {
     return fecha.toISOString().slice(0, 10);
 };
 
+// Tipos de plan del filtro de "Con cobro": Normales, Estudiantiles,
+// Extendidos y Otros. La clasificación vive en `utils/planes.js`.
+const TEST_ID_TIPO_PLAN = {
+    normales: 'cargar-cobro-tipo-normales',
+    estudiantiles: 'cargar-cobro-tipo-estudiantiles',
+    extendidos: 'cargar-cobro-tipo-extendidos',
+    otros: 'cargar-cobro-tipo-otros',
+};
+
 const CargarPlanConCobroForm = ({
     alumnoId, alumnoNombre, planes = [], suscripciones = [], onExito, onCancelar,
 }) => {
+    const [tipoPlan, setTipoPlan] = useState('normales');
     const [planId, setPlanId] = useState('');
     const [valorCobrado, setValorCobrado] = useState('');
+    const [cortesia, setCortesia] = useState(false);
     const [medioPago, setMedioPago] = useState('transferencia');
     const [nota, setNota] = useState('');
     const [guardarDescuento, setGuardarDescuento] = useState(true);
@@ -642,9 +654,15 @@ const CargarPlanConCobroForm = ({
         [planes],
     );
     const gruposPlan = useMemo(
-        () => agruparPlanesSelect(planesCobrables, { conPrecio: true }),
+        () => agruparPlanesCargaConCobro(planesCobrables, { conPrecio: true }),
         [planesCobrables],
     );
+    const tiposDisponibles = gruposPlan.filter((grupo) => grupo.opciones.length > 0);
+    const tipoActivo = tiposDisponibles.some((grupo) => grupo.id === tipoPlan)
+        ? tipoPlan
+        : (tiposDisponibles[0]?.id || 'normales');
+    const opcionesPlan = tiposDisponibles.find(
+        (grupo) => grupo.id === tipoActivo)?.opciones || [];
     const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
     const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
     const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
@@ -671,12 +689,39 @@ const CargarPlanConCobroForm = ({
     const elegirPlan = (valor) => {
         setIdempotencia(null);
         setPlanId(String(valor));
+        if (cortesia) {
+            setValorCobrado('0');
+            return;
+        }
         const plan = planesCobrables.find((p) => String(p.id) === String(valor));
         setValorCobrado(plan ? String(Number(plan.precio_clp) || 0) : '');
     };
 
+    const cambiarTipoPlan = (siguienteTipo) => {
+        if (siguienteTipo === tipoActivo) return;
+        setIdempotencia(null);
+        setTipoPlan(siguienteTipo);
+        setPlanId('');
+        setValorCobrado('');
+        setCortesia(false);
+        setGuardarDescuento(true);
+        setErrores({});
+    };
+
+    const alternarCortesia = (marcada) => {
+        setIdempotencia(null);
+        setCortesia(marcada);
+        if (marcada) {
+            setValorCobrado('0');
+        } else {
+            setValorCobrado(planElegido
+                ? String(Number(planElegido.precio_clp) || 0)
+                : '');
+        }
+    };
+
     const descuentoVisible = calc.ok && calc.descuentoClp > 0;
-    const guardarVisible = descuentoVisible;
+    const guardarVisible = descuentoVisible && !cortesia;
 
     const validar = () => {
         const e = {};
@@ -728,19 +773,45 @@ const CargarPlanConCobroForm = ({
             ? `Empieza el ${fechaCortaISO(inicioPlan.fechaInicio)}, al vencer su plan actual (${fechaCortaISO(inicioPlan.vigenteHasta)}).`
             : `Empieza hoy (${fechaCortaISO(inicioPlan.fechaInicio)}).`);
     const resumen = planElegido && calc.ok && !inicioPlan.futura
-        ? `${nombreCorto}: ${planElegido.nombre} · cobrado $${Number(valorCobrado).toLocaleString('es-CL')}`
-          + (descuentoVisible
-              ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
-              : '')
-          + ` · ${medioPago}`
-          + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
-          + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : '')
+        ? (cortesia
+            ? `${nombreCorto}: ${planElegido.nombre} · cortesía, sin cobro`
+            : `${nombreCorto}: ${planElegido.nombre} · cobrado $${Number(valorCobrado).toLocaleString('es-CL')}`
+              + (descuentoVisible
+                  ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
+                  : '')
+              + ` · ${medioPago}`
+              + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
+              + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : ''))
         : '';
     return (
         <div className="space-y-4" data-testid="form-cargar-plan-con-cobro">
             <p className="text-sm text-zinc-400">
                 Registra un plan con cobro real (transferencia, efectivo u otro) o una cortesía con valor 0.
             </p>
+
+            <div>
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Tipo de plan</label>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de plan">
+                    {tiposDisponibles.map((tipo) => {
+                        const activo = tipo.id === tipoActivo;
+                        return (
+                            <button
+                                key={tipo.id}
+                                type="button"
+                                disabled={confirmando}
+                                aria-pressed={activo}
+                                data-testid={TEST_ID_TIPO_PLAN[tipo.id] || `cargar-cobro-tipo-${tipo.id}`}
+                                onClick={() => cambiarTipoPlan(tipo.id)}
+                                className={`px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${activo
+                                    ? 'border-orange-500 bg-orange-500/10 text-orange-400'
+                                    : 'border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:border-zinc-500'}`}
+                            >
+                                {tipo.etiqueta}
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
@@ -752,14 +823,10 @@ const CargarPlanConCobroForm = ({
                     className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                     <option value="">-- Elige un plan --</option>
-                    {gruposPlan.map((grupo) => (
-                        <optgroup key={grupo.id} label={grupo.etiqueta}>
-                            {grupo.opciones.map((opcion) => (
-                                <option key={opcion.planId} value={opcion.planId}>
-                                    {opcion.texto}
-                                </option>
-                            ))}
-                        </optgroup>
+                    {opcionesPlan.map((opcion) => (
+                        <option key={opcion.planId} value={opcion.planId}>
+                            {opcion.texto}
+                        </option>
                     ))}
                 </select>
                 {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
@@ -787,10 +854,10 @@ const CargarPlanConCobroForm = ({
                     min="0"
                     step="1"
                     value={valorCobrado}
-                    disabled={confirmando}
+                    disabled={confirmando || cortesia}
                     onChange={cambiarCampo(setValorCobrado)}
                     data-testid="cargar-cobro-valor"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
                 {descuentoVisible && (
                     <p className="text-xs font-semibold text-emerald-400 mt-1" data-testid="cargar-cobro-descuento">
@@ -801,6 +868,22 @@ const CargarPlanConCobroForm = ({
                     <p className="text-xs text-red-400 mt-1">El valor cobrado no puede superar el precio de lista.</p>
                 )}
                 {errores.valor && <p className="text-xs text-red-400 mt-1">{errores.valor}</p>}
+                <label className="mt-3 flex items-start gap-2 cursor-pointer text-sm text-zinc-300">
+                    <input
+                        type="checkbox"
+                        checked={cortesia}
+                        disabled={confirmando}
+                        onChange={(e) => alternarCortesia(e.target.checked)}
+                        data-testid="cargar-cobro-cortesia"
+                        className="mt-0.5"
+                    />
+                    <span>
+                        Cortesía (no se cobra)
+                        <span className="block text-[11px] text-zinc-500">
+                            El plan se carga con valor $0 y no se registra ingreso.
+                        </span>
+                    </span>
+                </label>
             </div>
 
             {guardarVisible && (
@@ -818,35 +901,37 @@ const CargarPlanConCobroForm = ({
                     </span>
                 </label>
             )}
-            <div>
-                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Medio de pago</label>
-                <select
-                    value={medioPago}
-                    disabled={confirmando}
-                    onChange={cambiarCampo(setMedioPago)}
-                    data-testid="cargar-cobro-medio"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                    <option value="transferencia">Transferencia</option>
-                    <option value="efectivo">Efectivo</option>
-                    <option value="otro">Otro</option>
-                </select>
-            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Medio de pago</label>
+                    <select
+                        value={medioPago}
+                        disabled={confirmando || cortesia}
+                        onChange={cambiarCampo(setMedioPago)}
+                        data-testid="cargar-cobro-medio"
+                        className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                        <option value="transferencia">Transferencia</option>
+                        <option value="efectivo">Efectivo</option>
+                        <option value="otro">Otro</option>
+                    </select>
+                </div>
 
-            <div>
-                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">
-                    Nota (opcional)
-                </label>
-                <input
-                    type="text"
-                    maxLength={200}
-                    value={nota}
-                    disabled={confirmando}
-                    onChange={cambiarCampo(setNota)}
-                    data-testid="cargar-cobro-nota"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
-                />
-                {errores.nota && <p className="text-xs text-red-400 mt-1">{errores.nota}</p>}
+                <div>
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">
+                        Nota (opcional)
+                    </label>
+                    <input
+                        type="text"
+                        maxLength={200}
+                        value={nota}
+                        disabled={confirmando}
+                        onChange={cambiarCampo(setNota)}
+                        data-testid="cargar-cobro-nota"
+                        className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                    {errores.nota && <p className="text-xs text-red-400 mt-1">{errores.nota}</p>}
+                </div>
             </div>
 
             <div className="rounded-lg bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300"
@@ -893,7 +978,9 @@ const CargarPlanConCobroForm = ({
                             data-testid="cargar-cobro-confirmar-si"
                             className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                            {cargar.isPending ? 'Cargando...' : 'Confirmar carga y cobro'}
+                            {cargar.isPending
+                                ? 'Cargando...'
+                                : (cortesia ? 'Confirmar carga como cortesía' : 'Confirmar carga y cobro')}
                         </button>
                     </div>
                 </div>
@@ -913,7 +1000,7 @@ const CargarPlanConCobroForm = ({
                         data-testid="cargar-cobro-enviar"
                         className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                        Cargar plan y registrar cobro
+                        {cortesia ? 'Cargar plan como cortesía' : 'Cargar plan y registrar cobro'}
                     </button>
                 </div>
             )}
@@ -928,52 +1015,14 @@ const CargarPlanConCobroForm = ({
 // backend valida la misma regla.
 const CargarPlanPanel = (props) => {
     const [modo, setModo] = useState('normal');
-    const [modoReal, setModoReal] = useState('con_cobro');
     const baseBoton = 'flex-1 px-3 py-2 rounded-lg border text-sm font-medium transition-colors';
     const tuvoPlanReal = useMemo(
         () => tuvoSuscripcionReal(props.suscripciones || []),
         [props.suscripciones],
     );
-    if (tuvoPlanReal) {
-        const conCobro = <CargarPlanConCobroForm {...props} />;
-        // Si el alumno ya tuvo plan, "Cargar plan" sin cobro sigue oculto salvo
-        // que existan planes con disciplina (p. ej. Musculación/Open), que se
-        // pueden agregar a un alumno que ya tiene CrossFit.
-        const hayPlanConDisciplina = (props.planes || []).some(
-            (p) => p.activo !== false && p.disciplina_id != null);
-        if (!hayPlanConDisciplina) return conCobro;
-        return (
-            <div className="space-y-4">
-                <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de carga de plan">
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={modoReal === 'normal'}
-                        data-testid="modo-cargar-normal"
-                        onClick={() => setModoReal('normal')}
-                        className={`${baseBoton} ${modoReal === 'normal'
-                            ? 'border-orange-500 bg-orange-500/10 text-orange-400'
-                            : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
-                    >
-                        Cargar plan
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        aria-selected={modoReal === 'con_cobro'}
-                        data-testid="modo-cargar-con-cobro"
-                        onClick={() => setModoReal('con_cobro')}
-                        className={`${baseBoton} ${modoReal === 'con_cobro'
-                            ? 'border-orange-500 bg-orange-500/10 text-orange-400'
-                            : 'border-zinc-700 text-zinc-400 hover:text-zinc-200'}`}
-                    >
-                        Con cobro
-                    </button>
-                </div>
-                {modoReal === 'con_cobro' ? conCobro : <CargarPlanForm {...props} />}
-            </div>
-        );
-    }
+    // Si el alumno ya tuvo un plan real, solo se muestra "Con cobro" (sin
+    // pestañas internas ni opciones sin cobro).
+    if (tuvoPlanReal) return <CargarPlanConCobroForm {...props} />;
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de carga de plan">
