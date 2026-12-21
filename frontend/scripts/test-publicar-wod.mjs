@@ -193,5 +193,44 @@ ok(/\(resultado\?\.clases_vinculadas \?\? 0\) === 0[\s\S]{0,300}?return;/.test(M
     'el guard corta ANTES de avisar/cerrar (return dentro del try, no cierra)');
 
 
+console.log('== 9. "Descargar plantilla" en la pestana Cargar Excel ==');
+// El boton vive junto a "Como debe venir el archivo?" y baja el .xlsx con el helper
+// de descargas autenticadas del panel (axios responseType blob + Content-Disposition).
+ok(MODAL.includes('data-testid="btn-descargar-plantilla"'),
+    'el boton "Descargar plantilla" esta en la pestana Cargar Excel');
+ok(MODAL.includes("{descargandoPlantilla ? 'Descargando...' : 'Descargar plantilla'}"),
+    'el boton dice "Descargar plantilla" y "Descargando..." mientras baja');
+ok(MODAL.includes("url: '/api/v1/wods/plantilla-semana'"),
+    'llama al endpoint correcto: GET /api/v1/wods/plantilla-semana');
+ok(/import api from '\.\.\/services\/api'/.test(MODAL)
+    && MODAL.includes('descargarDocumentoAutenticado({')
+    && MODAL.includes('cliente: api'),
+    'usa el cliente api existente (helper de descarga autenticada del panel)');
+ok(MODAL.includes("nombreFallback: 'plantilla-wods-semana.xlsx'"),
+    'si no se puede leer el Content-Disposition usa plantilla-wods-semana.xlsx');
+ok(MODAL.includes('data-testid="error-plantilla"')
+    && MODAL.includes('No se pudo descargar la plantilla.'),
+    'muestra un mensaje de error claro si la descarga falla');
+ok(MODAL.includes('data-testid="ayuda-plantilla"')
+    && MODAL.includes('La plantilla trae las fechas de la semana siguiente.'),
+    'linea de ayuda: la plantilla trae las fechas de la semana siguiente');
+// El backend arma la plantilla en memoria y NO escribe nada (solo lectura).
+ok(WODS_API.includes('@router.get("/plantilla-semana")')
+    && WODS_API.includes('wod_semana.generar_plantilla(lunes)')
+    && WODS_API.includes('wod_semana.MEDIA_TYPE_XLSX'),
+    'el endpoint arma el .xlsx en memoria con wod_semana.generar_plantilla');
+const cuerpoPlantilla = WODS_API.slice(
+    WODS_API.indexOf('def descargar_plantilla_semana'),
+    WODS_API.indexOf('def obtener_wod_hoy'));
+ok(cuerpoPlantilla.length > 0
+    && !cuerpoPlantilla.includes('get_db')
+    && !cuerpoPlantilla.includes('commit'),
+    'la plantilla NO toca la base (sin get_db ni commit)');
+ok(SERVICIO.includes('def lunes_de_la_semana_siguiente(')
+    && SERVICIO.includes('def generar_plantilla(')
+    && SERVICIO.includes("formula1='\"' + \",\".join(TIPOS_VALIDOS)"),
+    'la plantilla sale del MISMO modulo del lector y con TIPOS_VALIDOS');
+
+
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

@@ -12,20 +12,29 @@ el ÚNICO lugar donde vive el formato:
   * la VALIDACIÓN de lo que es un archivo roto (celdas combinadas, filas vacías en el
     medio, fechas repetidas, más de 7 días y las columnas que no pueden venir vacías);
   * la NORMALIZACIÓN de `wod_tipo`: el vocabulario del mockup (For Time / AMRAP / EMOM) y
-    TODO lo demás cae en "Otro" — el coach no tiene que memorizar la lista.
+    TODO lo demás cae en "Otro" — el coach no tiene que memorizar la lista;
+  * la PLANTILLA que se descarga el coach (`generar_plantilla`): los mismos encabezados,
+    las fechas de lunes a sábado de la semana siguiente y la lista de `wod_tipo`, para
+    que la planilla que llena SIEMPRE cumpla el formato que `leer_archivo` acepta.
 
 Las funciones son PURAS (no tocan la BD ni FastAPI): `leer_archivo` devuelve `(dias,
 errores)` y `payloads_de_semana` arma los cuerpos que consume la API de WODs. Eso es lo que
 permite probar el formato completo sin base de datos (`tests/test_wod_semana.py`).
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.worksheet.datavalidation import DataValidation
 
 # Las columnas, en el orden EXACTO del mockup (el archivo no lleva nombres).
 COLUMNAS = ("fecha", "calentamiento", "musculacion", "wod_nombre", "wod_tipo",
             "wod_descripcion", "aviso")
+
+# Tipo MIME del .xlsx: el que usan la descarga de la plantilla y los tests.
+MEDIA_TYPE_XLSX = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # Tipos "bonitos" del selector; cualquier otra cosa (celda vacía, "amrap 20", "RFT")
 # entra como "Otro": el coach no puede romper el archivo por cómo escribe el tipo.
@@ -185,3 +194,130 @@ def payloads_de_semana(dias: list[dict]) -> list[dict]:
         "tipo_metcon": normalizar_tipo(dia.get("wod_tipo")),
         "estado": "publicado",
     } for dia in dias]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LA PLANTILLA que se descarga el coach (hoja "Semana" + hoja "Instrucciones")
+# ══════════════════════════════════════════════════════════════════════════════
+# La plantilla sale de ESTE módulo, igual que el lector: si el formato cambia, cambia
+# en un solo lugar y `tests/test_wod_semana.py` prueba la ida y vuelta (plantilla →
+# `leer_archivo`), así el coach no puede recibir una planilla que el lector rechace.
+NOMBRE_HOJA_SEMANA = "Semana"
+NOMBRE_HOJA_INSTRUCCIONES = "Instrucciones"
+# Reglas del lector escritas para el coach (una por fila en la hoja "Instrucciones").
+INSTRUCCIONES = (
+    "Orden de las columnas (la fila 1 es el encabezado; no la borres): "
+    "fecha, calentamiento, musculacion, wod_nombre, wod_tipo, wod_descripcion, aviso.",
+    "La fecha va como AAAA-MM-DD (por ejemplo 2026-10-13).",
+    "Escribe un dia por fila y borra la fila completa de los dias que no tengan WOD "
+    "(una fila con fecha pero sin nombre y descripcion da error).",
+    "No dejes filas vacias entre un dia y otro: una fila en blanco en el medio da error.",
+    "wod_tipo: For Time, AMRAP o EMOM; cualquier otro queda como Otro.",
+    "calentamiento, musculacion y aviso son opcionales.",
+    "Maximo 7 dias (una semana, de lunes a domingo).",
+    "No combines celdas: cada dia va en su propia fila.",
+)
+# Anchos de columna (en caracteres) del orden de COLUMNAS.
+_ANCHOS = (12, 32, 32, 22, 14, 46, 30)
+# Columnas (0-based) con texto largo: se ajusta el texto a la celda (wrap_text).
+_COLUMNAS_CON_WRAP = (1, 2, 5)          # calentamiento, musculacion, wod_descripcion
+
+
+def lunes_de_la_semana_siguiente(hoy: date) -> date:
+    """Lunes de la semana SIGUIENTE a `hoy`, el día que arranca la plantilla.
+
+    El coach publica la semana que viene: si `hoy` es lunes, el lunes de la semana
+    siguiente es `hoy + 7` (no el de hoy). El resto de la semana da el próximo lunes.
+    """
+    return hoy - timedelta(days=hoy.weekday()) + timedelta(days=7)
+
+
+def _hoja_semana(wb: Workbook, lunes: date):
+    """Hoja 1 (ACTIVA): encabezados, fechas de lunes a sábado y la lista de `wod_tipo`."""
+    hoja = wb.active
+    hoja.title = NOMBRE_HOJA_SEMANA
+
+    encabezado = Font(bold=True, color="3A2100")
+    fondo = PatternFill("solid", fgColor="FDE4CF")     # naranja suave del box
+    for columna, nombre in enumerate(COLUMNAS, start=1):
+        celda = hoja.cell(row=1, column=columna, value=nombre)
+        celda.font = encabezado
+        celda.fill = fondo
+        celda.alignment = Alignment(horizontal="center", vertical="center")
+    hoja.freeze_panes = "A2"
+
+    for columna, ancho in enumerate(_ANCHOS, start=1):
+        letra = hoja.cell(row=1, column=columna).column_letter
+        hoja.column_dimensions[letra].width = ancho
+
+    # Filas 2 a 7: lunes a sábado. El resto de las celdas queda VACÍO (el coach escribe
+    # su WOD y borra la fila completa de los días que no tenga).
+    ultima_fila = 1 + 6
+    for indice in range(6):
+        fila = indice + 2
+        celda = hoja.cell(row=fila, column=1, value=lunes + timedelta(days=indice))
+        celda.number_format = "YYYY-MM-DD"
+        for columna in _COLUMNAS_CON_WRAP:
+            hoja.cell(row=fila, column=columna + 1).alignment = Alignment(
+                wrap_text=True, vertical="top")
+
+    # Lista desplegable en `wod_tipo` con los tipos del mockup (los MISMOS de
+    # TIPOS_VALIDOS: no se repiten a mano).
+    validacion = DataValidation(
+        type="list",
+        formula1='"' + ",".join(TIPOS_VALIDOS) + '"',
+        allow_blank=True,
+        showErrorMessage=False,     # un tipo raro NO se rechaza: el lector lo deja en "Otro"
+    )
+    validacion.promptTitle = "Tipo de WOD"
+    validacion.prompt = "For Time, AMRAP o EMOM (cualquier otro queda como Otro)."
+    hoja.add_data_validation(validacion)
+    validacion.add(f"E2:E{ultima_fila}")
+    return hoja
+
+
+def _hoja_instrucciones(wb: Workbook, lunes: date):
+    """Hoja 2: las reglas del lector en lenguaje simple y un ejemplo de fila como TEXTO."""
+    hoja = wb.create_sheet(NOMBRE_HOJA_INSTRUCCIONES)
+    hoja.column_dimensions["A"].width = 110
+    titulo = hoja.cell(row=1, column=1, value="Cómo llenar la plantilla de la semana")
+    titulo.font = Font(bold=True)
+    fila = 2
+    for regla in INSTRUCCIONES:
+        celda = hoja.cell(row=fila, column=1, value=f"- {regla}")
+        celda.alignment = Alignment(wrap_text=True, vertical="top")
+        fila += 1
+    # El ejemplo va como TEXTO en ESTA hoja (nunca como fila de datos en "Semana": el
+    # lector la tomaría como un día más).
+    hoja.cell(row=fila + 1, column=1,
+              value="Ejemplo de una fila completa (copiala en la hoja Semana):"
+              ).font = Font(bold=True)
+    hoja.cell(
+        row=fila + 2, column=1,
+        value=(f"{lunes.isoformat()} | 400m trote + movilidad | 5x5 Back Squat | "
+               "Fran | For Time | 21-15-9 Thrusters y Pull-ups | Trae calcetas")
+    ).alignment = Alignment(wrap_text=True, vertical="top")
+    hoja.cell(
+        row=fila + 3, column=1,
+        value=("En la hoja Semana cada dato va en su propia celda (columnas A a G), "
+               "en ese orden: fecha, calentamiento, musculacion, wod_nombre, wod_tipo, "
+               "wod_descripcion, aviso.")).alignment = Alignment(wrap_text=True)
+    return hoja
+
+
+def generar_plantilla(lunes: date) -> bytes:
+    """El .xlsx de la semana que arranca el `lunes` dado, como bytes.
+
+    * Hoja "Semana" (ACTIVA): encabezados de COLUMNAS en la fila 1 (negrita, fondo
+      suave, fila congelada) y la fecha de lunes a sábado en las filas 2 a 7. Sin
+      celdas combinadas. `wod_tipo` con lista desplegable de TIPOS_VALIDOS.
+    * Hoja "Instrucciones": las reglas del lector y un ejemplo de fila como texto.
+
+    Puro: no toca la base ni el disco (el endpoint devuelve estos bytes tal cual).
+    """
+    wb = Workbook()
+    _hoja_semana(wb, lunes)
+    _hoja_instrucciones(wb, lunes)
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

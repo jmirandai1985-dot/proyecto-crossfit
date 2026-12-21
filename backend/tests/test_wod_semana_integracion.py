@@ -41,7 +41,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import text
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -736,6 +736,68 @@ def test_10_atomicidad_segunda_publicacion_invalida_no_borra_anteriores(
     assert r.status_code == 200, r.text
     assert len(r.json()) == 1
     assert r.json()[0]["id"] == clases_antes[hoy]
+
+
+def test_11_plantilla_semana_permisos_y_descarga(cliente, db, escenario):
+    """Plantilla .xlsx de la semana siguiente: la bajan el coach y el administrador.
+
+    * 200 con el Content-Type del .xlsx y `Content-Disposition: attachment` con la fecha
+      del lunes de la semana siguiente;
+    * el archivo se abre como Excel y trae las 6 fechas (lunes a sábado);
+    * el alumno recibe 403 (`get_current_coach`) y sin sesión es 401;
+    * NO escribe nada: los WODs del tenant siguen en cero.
+    """
+    from app.services.wod_semana import (NOMBRE_HOJA_SEMANA,
+                                         lunes_de_la_semana_siguiente)
+
+    lunes = lunes_de_la_semana_siguiente(hoy_santiago())
+    url = "/api/v1/wods/plantilla-semana"
+
+    r = cliente.get(url, headers=escenario["coach_headers"])
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == XLSX
+    assert r.headers["content-disposition"] == (
+        f'attachment; filename="plantilla-wods-semana-{lunes.isoformat()}.xlsx"')
+
+    wb = load_workbook(BytesIO(r.content))
+    assert wb.sheetnames == [NOMBRE_HOJA_SEMANA, "Instrucciones"]
+    hoja = wb.active
+    fechas = [hoja.cell(row=fila, column=1).value for fila in range(2, 8)]
+    assert [fecha.date() for fecha in fechas] == [
+        lunes + timedelta(days=i) for i in range(6)]
+
+    # IDA Y VUELTA con los bytes TAL CUAL se descargan: se llenan las 6 filas y el
+    # lector del endpoint de subida (`leer_archivo`) los acepta sin un solo error.
+    from app.services.wod_semana import leer_archivo
+    for fila in range(2, 8):
+        hoja.cell(row=fila, column=4, value=f"WOD {fila}")        # wod_nombre
+        hoja.cell(row=fila, column=5, value="For Time")            # wod_tipo
+        hoja.cell(row=fila, column=6, value="21-15-9 Thrusters y Pull-ups")
+    lleno = BytesIO()
+    wb.save(lleno)
+    dias, errores = leer_archivo(lleno.getvalue())
+    assert errores == []
+    assert [dia["fecha"] for dia in dias] == [
+        lunes + timedelta(days=i) for i in range(6)]
+
+    # Administrador: mismo permiso que el resto de la semana del coach.
+    correo_admin = f"admin.wodsem.{escenario['sufijo']}@test.local"
+    admin = _insertar_usuario(db, escenario["tenant"], "administrador",
+                              correo_admin, "Admin WOD Semana")
+    db.commit()
+    r_admin = cliente.get(url, headers=_auth(
+        admin, escenario["tenant"], "administrador", correo_admin))
+    assert r_admin.status_code == 200, r_admin.text
+    assert r_admin.headers["content-type"] == XLSX
+
+    # Alumno: 403. Sin sesión: 401.
+    r_alumno = cliente.get(url, headers=escenario["alumno_headers"])
+    assert r_alumno.status_code == 403, r_alumno.text
+    r_anon = cliente.get(url)
+    assert r_anon.status_code == 401, r_anon.text
+
+    # Es una descarga: no escribe ningún WOD.
+    assert _contar_wods(db, escenario["tenant"]) == 0
 
 
 

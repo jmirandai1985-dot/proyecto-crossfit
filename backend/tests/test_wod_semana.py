@@ -15,14 +15,17 @@ Contrato que se fija acá:
   * `payloads_de_semana` mapea a los campos de la tabla (musculacion → fuerza_habilidad,
     descripción → wod_principal) y sale `estado = publicado`.
 """
-from datetime import date
+from datetime import date, datetime, timedelta
 from io import BytesIO
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
-from app.services.wod_semana import (MAX_DIAS, ArchivoInvalido, leer_archivo,
-                                     normalizar_tipo, payloads_de_semana)
+from app.services.wod_semana import (COLUMNAS, MAX_DIAS, NOMBRE_HOJA_INSTRUCCIONES,
+                                     NOMBRE_HOJA_SEMANA, TIPOS_VALIDOS,
+                                     ArchivoInvalido, generar_plantilla, leer_archivo,
+                                     lunes_de_la_semana_siguiente, normalizar_tipo,
+                                     payloads_de_semana)
 
 FILA_OK = [
     date(2026, 10, 13), "400m trote", "5x5 Back Squat", "Fran", "For Time",
@@ -180,3 +183,123 @@ def test_payloads_mapean_a_los_campos_de_la_tabla():
     assert cuerpo["wod_principal"] == "21-15-9 Thrusters/Pull-ups"
     assert cuerpo["tipo_metcon"] == "For Time"
     assert cuerpo["estado"] == "publicado"
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LA PLANTILLA QUE SE DESCARGA EL COACH (los mismos encabezados que lee el lector)
+# ══════════════════════════════════════════════════════════════════════════════
+LUNES = date(2026, 12, 28)
+
+
+def _plantilla(lunes=LUNES) -> bytes:
+    return generar_plantilla(lunes)
+
+
+def _fecha_de(celda) -> date:
+    """La celda de fecha de la plantilla, como `date` (openpyxl la lee como datetime)."""
+    return celda.date() if isinstance(celda, datetime) else celda
+
+
+def test_lunes_de_la_semana_siguiente():
+    """(13) El lunes posterior a hoy: con hoy lunes, el de la semana que viene."""
+    assert date(2026, 12, 21).weekday() == 0        # lunes
+    assert lunes_de_la_semana_siguiente(date(2026, 12, 21)) == LUNES
+    assert lunes_de_la_semana_siguiente(date(2026, 12, 23)) == LUNES   # miércoles
+    assert date(2026, 12, 27).weekday() == 6        # domingo
+    assert lunes_de_la_semana_siguiente(date(2026, 12, 27)) == LUNES   # mañana lunes
+    assert lunes_de_la_semana_siguiente(date(2026, 12, 20)) == date(2026, 12, 21)
+
+
+def test_la_plantilla_trae_los_7_encabezados_y_las_6_fechas():
+    """(14) Hoja activa "Semana": COLUMNAS exactas y lunes a sábado consecutivos."""
+    wb = load_workbook(BytesIO(_plantilla()))
+    assert wb.sheetnames == [NOMBRE_HOJA_SEMANA, NOMBRE_HOJA_INSTRUCCIONES]
+    assert wb.sheetnames == ["Semana", "Instrucciones"]
+    hoja = wb.active
+    assert hoja.title == NOMBRE_HOJA_SEMANA
+
+    encabezados = tuple(hoja.cell(row=1, column=i + 1).value
+                        for i in range(len(COLUMNAS)))
+    assert encabezados == COLUMNAS
+    assert encabezados == ("fecha", "calentamiento", "musculacion", "wod_nombre",
+                           "wod_tipo", "wod_descripcion", "aviso")
+
+    fechas = [_fecha_de(hoja.cell(row=f, column=1).value) for f in range(2, 8)]
+    assert fechas == [LUNES + timedelta(days=i) for i in range(6)]
+    assert [f.weekday() for f in fechas] == [0, 1, 2, 3, 4, 5]   # lunes a sábado
+
+    # Estilo útil: encabezado en negrita, fila congelada, wrap en los textos largos y
+    # el resto de las celdas VACÍO (el coach las llena o borra la fila).
+    assert hoja.cell(row=1, column=1).font.bold is True
+    assert hoja.freeze_panes == "A2"
+    assert hoja.cell(row=2, column=6).alignment.wrap_text is True     # wod_descripcion
+    for fila in range(2, 8):
+        for columna in range(2, len(COLUMNAS) + 1):
+            assert hoja.cell(row=fila, column=columna).value is None
+
+
+def test_la_lista_desplegable_de_wod_tipo_es_la_de_tipos_validos():
+    """(15) La validación de `wod_tipo` lleva EXACTAMENTE TIPOS_VALIDOS (no se copia)."""
+    hoja = load_workbook(BytesIO(_plantilla())).active
+    validaciones = list(hoja.data_validations.dataValidation)
+    assert len(validaciones) == 1
+    validacion = validaciones[0]
+    assert validacion.type == "list"
+    valores = [t.strip() for t in validacion.formula1.strip('"').split(",")]
+    assert valores == list(TIPOS_VALIDOS) == ["For Time", "AMRAP", "EMOM"]
+    assert "E2" in str(validacion.sqref) and "E7" in str(validacion.sqref)
+
+
+def test_la_plantilla_no_tiene_celdas_combinadas_y_su_hoja_de_instrucciones():
+    """(16) Sin celdas combinadas (el lector las rechaza) y las reglas en texto simple."""
+    wb = load_workbook(BytesIO(_plantilla()))
+    for hoja in wb.worksheets:
+        assert not list(hoja.merged_cells.ranges), f"{hoja.title} tiene celdas combinadas"
+
+    instr = wb[NOMBRE_HOJA_INSTRUCCIONES]
+    textos = "\n".join(str(c.value) for c in instr["A"] if c.value)
+    assert "borra la fila completa" in textos
+    assert "filas vacias" in textos
+    assert "wod_tipo: For Time, AMRAP o EMOM" in textos and "Otro" in textos
+    assert "son opcionales" in textos
+    assert "Maximo 7 dias" in textos
+    assert "Orden de las columnas" in textos
+    # El ejemplo va como TEXTO en la hoja de instrucciones (nunca como fila de la semana).
+    assert LUNES.isoformat() in textos
+    assert "For Time" in textos and "|" in textos
+
+
+def test_ida_y_vuelta_la_plantilla_llena_la_acepta_el_lector():
+    """(17) Llenar las 6 filas (nombre y descripción) → 6 días y 0 errores.
+
+    Es la garantía de la descarga: la plantilla TAL CUAL se baja, con las filas que el
+    coach llena, pasa por `leer_archivo` sin un solo error. Y con una fila con fecha
+    pero sin descripción da el error que documenta la hoja de instrucciones.
+    """
+    wb = load_workbook(BytesIO(generar_plantilla(LUNES)))
+    hoja = wb.active
+    for fila in range(2, 8):
+        hoja.cell(row=fila, column=4, value=f"WOD del día {fila}")   # wod_nombre
+        hoja.cell(row=fila, column=5, value="AMRAP")                  # wod_tipo
+        hoja.cell(row=fila, column=6, value="21-15-9 Thrusters y Pull-ups")
+    buf = BytesIO()
+    wb.save(buf)
+
+    dias, errores = leer_archivo(buf.getvalue())
+    assert errores == []
+    assert len(dias) == 6
+    assert [d["fecha"] for d in dias] == [LUNES + timedelta(days=i) for i in range(6)]
+    assert all(d["wod_tipo"] == "AMRAP" for d in dias)
+    assert all(d["wod_nombre"] == f"WOD del día {fila}" for fila, d in enumerate(dias, 2))
+    # calentamiento, musculacion y aviso son opcionales: la plantilla los deja vacíos.
+    assert all(d["calentamiento"] is None and d["musculacion"] is None
+               and d["aviso"] is None for d in dias)
+
+    # Una fila con fecha pero SIN descripción: el error esperado y ningún día inventado.
+    wb2 = load_workbook(BytesIO(generar_plantilla(LUNES)))
+    wb2.active.cell(row=2, column=4, value="Fran")
+    buf2 = BytesIO()
+    wb2.save(buf2)
+    dias2, errores2 = leer_archivo(buf2.getvalue())
+    assert dias2 == []
+    assert any("descripción" in e for e in errores2)

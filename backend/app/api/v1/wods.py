@@ -2,7 +2,7 @@
 Router de endpoints para gestión de WODs (Workout of the Day)
 """
 import re
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session, joinedload
 from app.db.database import get_db
@@ -806,6 +806,38 @@ def listar_wods(
     wods = query.order_by(Wod.fecha.desc()).all()
     # Usar from_orm_with_names para incluir nombres de movimientos
     return [schemas.WodResponse.from_orm_with_names(w) for w in wods]
+
+
+# ──────────────────────────────────────────────
+# ENDPOINT: PLANTILLA DE LA SEMANA (la que se descarga el coach)
+# ──────────────────────────────────────────────
+# Va ANTES de `GET /{wod_id}`: es una ruta FIJA y, registrada después, FastAPI la
+# tomaría como un id de WOD ("plantilla-semana" no es un entero → 422).
+
+@router.get("/plantilla-semana")
+def descargar_plantilla_semana(current_user: dict = Depends(get_current_coach)):
+    """Plantilla .xlsx de la semana siguiente (lunes a sábado), lista para llenar.
+
+    NO escribe en la base ni toca ningún WOD: arma el archivo en memoria con
+    `wod_semana.generar_plantilla`, el MISMO módulo que lee el archivo que sube el
+    coach (así la plantilla siempre cumple el formato que el lector acepta). Trae los
+    encabezados, las fechas de la semana siguiente, la lista desplegable de `wod_tipo`
+    y una hoja de instrucciones. El nombre del archivo lleva la fecha del lunes.
+
+    Mismo permiso que el resto de la semana del coach (`get_current_coach`: coach y
+    administrador) y sin rate limit propio, como sus endpoints hermanos.
+    """
+    lunes = wod_semana.lunes_de_la_semana_siguiente(hoy_santiago())
+    contenido = wod_semana.generar_plantilla(lunes)
+    return Response(
+        content=contenido,
+        media_type=wod_semana.MEDIA_TYPE_XLSX,
+        headers={
+            "Content-Disposition": (
+                "attachment; "
+                f'filename="plantilla-wods-semana-{lunes.isoformat()}.xlsx"'),
+        },
+    )
 
 
 # ──────────────────────────────────────────────

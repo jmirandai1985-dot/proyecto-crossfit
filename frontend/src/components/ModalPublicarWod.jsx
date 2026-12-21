@@ -5,6 +5,10 @@ import {
 } from '../hooks/queries';
 import { useAuth } from '../context/AuthContext';
 import { hoyChileStr, semanaEnCurso } from '../utils/fecha';
+// La plantilla .xlsx se baja con el helper de descargas autenticadas del panel
+// (axios con responseType blob + el nombre del Content-Disposition).
+import api from '../services/api';
+import { descargarDocumentoAutenticado } from '../utils/descargaAutenticada';
 // El corte Mañana/Tarde/Noche de los horarios sale del MISMO util que la pestaña Asistencia
 // (una sola definición de franja en todo el panel).
 import { FRANJAS, franjaDe } from '../utils/franjasAsistencia';
@@ -88,6 +92,10 @@ const ModalPublicarWod = ({
     // cada día (el backend responde 400 si un coach la omite).
     const [disciplinaSel, setDisciplinaSel] = useState('');
     const [ayuda, setAyuda] = useState(false);
+    // "Descargar plantilla" (pestaña Cargar Excel): estado del botón y aviso si falla.
+    // Es solo el archivo para llenar (no escribe nada en la base).
+    const [descargandoPlantilla, setDescargandoPlantilla] = useState(false);
+    const [errorPlantilla, setErrorPlantilla] = useState('');
     // ── BLOQUE 1: los DOS controles del modo manual (días + horarios) ──
     // Reemplazan al selector "Aplicar a" (Este horario / Todo el día / La semana), que ahora
     // es la combinación de estos dos:
@@ -470,6 +478,24 @@ const ModalPublicarWod = ({
         } finally {
             evento.target.value = '';   // el mismo archivo se puede volver a elegir
         }
+    };
+
+    // "Descargar plantilla": baja el .xlsx de la semana siguiente con el MISMO helper
+    // de descargas autenticadas del panel (axios `responseType: 'blob'` y el nombre del
+    // `Content-Disposition`; si no viene, `plantilla-wods-semana.xlsx`).
+    const descargarPlantilla = async () => {
+        setErrorPlantilla('');
+        setDescargandoPlantilla(true);
+        const resultado = await descargarDocumentoAutenticado({
+            cliente: api,
+            url: '/api/v1/wods/plantilla-semana',
+            nombreFallback: 'plantilla-wods-semana.xlsx',
+        });
+        if (!resultado.ok) {
+            setErrorPlantilla(
+                'No se pudo descargar la plantilla. Revisa tu conexión e intenta nuevamente.');
+        }
+        setDescargandoPlantilla(false);
     };
 
     const volverAlManual = () => {
@@ -892,12 +918,41 @@ const ModalPublicarWod = ({
                                         id="wod-archivo-semana" type="file" accept=".xlsx" className="hidden"
                                         onChange={elegirArchivo} data-testid="input-archivo-semana"
                                     />
-                                    <button
-                                        type="button" onClick={() => setAyuda((v) => !v)}
-                                        className="mt-2 text-[10.5px] text-sky-300 underline"
+                                    <div className="mt-2 flex flex-wrap items-center gap-3">
+                                        <button
+                                            type="button" onClick={() => setAyuda((v) => !v)}
+                                            className="text-[10.5px] text-sky-300 underline"
+                                        >
+                                            ¿Cómo debe venir el archivo?
+                                        </button>
+                                        {/* Plantilla .xlsx de la semana siguiente: mismo
+                                            estilo discreto, sin icono. */}
+                                        <button
+                                            type="button"
+                                            onClick={descargarPlantilla}
+                                            disabled={descargandoPlantilla}
+                                            data-testid="btn-descargar-plantilla"
+                                            className="text-[10.5px] text-sky-300 underline disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                            {descargandoPlantilla ? 'Descargando...' : 'Descargar plantilla'}
+                                        </button>
+                                    </div>
+                                    <p
+                                        className="mt-2 text-[10.5px] text-zinc-500"
+                                        data-testid="ayuda-plantilla"
                                     >
-                                        ¿Cómo debe venir el archivo?
-                                    </button>
+                                        La plantilla trae las fechas de la semana siguiente.
+                                        Borra los días que no tengan WOD.
+                                    </p>
+                                    {errorPlantilla && (
+                                        <p
+                                            role="alert"
+                                            className="mt-1 text-[10.5px] text-red-400"
+                                            data-testid="error-plantilla"
+                                        >
+                                            {errorPlantilla}
+                                        </p>
+                                    )}
                                     {ayuda && (
                                         <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-[10.5px] leading-relaxed text-zinc-400"
                                             data-testid="ayuda-archivo">
