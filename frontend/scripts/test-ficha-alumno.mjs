@@ -115,6 +115,17 @@ ok(fichaSrc.includes('max-md:flex-wrap') && fichaSrc.includes('max-md:flex-none'
 ok(!fichaSrc.includes('max-md:overflow-x-auto') && !fichaSrc.includes('max-md:flex-nowrap')
     && !fichaSrc.includes('max-md:snap-x') && !fichaSrc.includes('max-md:snap-start'),
     'sin scroll horizontal ni snap en la barra de pestañas del celular');
+// Cabecera en celular (320-390 px): el grupo de botones NO puede llevar `shrink-0` a secas
+// (no se achicaba ni envolvía y la X quedaba cortada fuera de pantalla). Sólo `md:shrink-0`.
+// El div se ubica por su contenido: el que abre el bloque `{data && onVoucher`.
+const cajaBotones = (fichaSrc.match(/<div className="([^"]*)">\s*\n\s*\{data && onVoucher/) || [])[1] || '';
+ok(cajaBotones.includes('md:shrink-0') && !/(^|\s)shrink-0(\s|$)/.test(cajaBotones),
+    'el contenedor de botones de la cabecera no tiene shrink-0 sin prefijo (usa md:shrink-0)');
+ok(cajaBotones.includes('flex-wrap')
+    && (cajaBotones.includes('max-md:w-full') || cajaBotones.includes('min-w-0')),
+    'en celular el grupo de botones puede envolver y toma el ancho disponible');
+ok(/data-testid="ficha-cerrar"[\s\S]{0,320}?className="[^"]*max-md:ml-auto/.test(fichaSrc),
+    'la X de cerrar queda siempre visible y se alinea a la derecha en celular');
 
 console.log('\n== "Dar de baja" en la cabecera, con confirmación ==');
 ok(fichaSrc.includes('data-testid="btn-dar-baja-ficha-cabecera"'),

@@ -1423,8 +1423,11 @@ const FichaAlumnoTabs = ({
                         que es donde vive el historial), Editar y Dar de baja. Voucher, Editar y
                         la baja reutilizan los MISMOS manejadores de Alumnos.jsx (su modal de
                         siempre y la confirmación de baja). El grupo envuelve en varias filas en
-                        celular: no se corta ni desborda la tarjeta. */}
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        celular: sin `shrink-0` en móvil (sólo `md:shrink-0`) y tomando el ancho
+                        disponible (`max-md:w-full`), los botones bajan a la fila siguiente en vez
+                        de desbordar la tarjeta; la X queda siempre visible (alineada a la derecha
+                        si le toca una fila propia). En escritorio queda igual que antes. */}
+                    <div className="flex flex-wrap items-center gap-2 min-w-0 max-md:w-full md:shrink-0">
                         {data && onVoucher && (
                             <button
                                 type="button"
@@ -1471,7 +1474,7 @@ const FichaAlumnoTabs = ({
                                 onClick={onCerrar}
                                 aria-label="Cerrar ficha"
                                 data-testid="ficha-cerrar"
-                                className="px-3 py-1.5 rounded-lg border border-zinc-600 text-zinc-300 text-lg leading-none hover:bg-zinc-800 hover:text-white"
+                                className="px-3 py-1.5 rounded-lg border border-zinc-600 text-zinc-300 text-lg leading-none hover:bg-zinc-800 hover:text-white max-md:ml-auto"
                             >
                                 ×
                             </button>
