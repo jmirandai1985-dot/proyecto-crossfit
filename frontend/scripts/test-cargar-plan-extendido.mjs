@@ -201,9 +201,6 @@ coincide(fichaSrc, /payload\.clases_por_ciclo = clasesPorCiclo/,
     'especial con cupo manda clases_por_ciclo');
 coincide(fichaSrc, /Clases ilimitadas \(plan Full\)/, 'info de Full');
 coincide(fichaSrc, /Sin recargas - vencimiento: \$\{fechaTxt\}/, 'preview de Full con vencimiento');
-coincide(planesSrc, /esPlanEspecialMigracion/, 'Planes.jsx reconoce el especial');
-coincide(planesSrc, /Especial de migración/, 'indicador claro en el listado del admin');
-coincide(planesSrc, /badge-especial-\$\{p\.id\}/, 'badge del plan especial');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(
     fichaSrc.slice(fichaSrc.indexOf('const CargarPlanExtendidoForm'),
                    fichaSrc.indexOf('const CargarPlanPanel'))),

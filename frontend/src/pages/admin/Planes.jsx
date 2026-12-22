@@ -3,17 +3,16 @@ import { Check } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
 import { fmtFechaChile } from '../../utils/fecha';
-// Reglas puras del ahorro de los planes largos (probadas sin navegador en
+// Reglas puras de los planes largos (probadas sin navegador en
 // `scripts/test-planes-larga-duracion.mjs`). El ahorro NO se guarda: se recalcula.
 import {
-    PERIODOS_EXTENDIDOS, ahorroDelPlan, clasesPorMesDelPlan,
-    creditosDesdeClasesPorMes, esPlanEspecialMigracion,
-    mesesDelPlan, periodosExtendidosActivosDeBase,
+    PERIODOS_EXTENDIDOS, clasesPorMesDelPlan,
+    creditosDesdeClasesPorMes, mesesDelPlan, periodosExtendidosActivosDeBase,
     periodosExtendidosDisponibles, planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
 import {
     PESTANAS_PLANES, SECCIONES_EXTENDIDOS, TARJETAS_MENSUALES,
-    agruparPlanesAdmin, conteosPestanasAdmin, esPlanEstudianteAdmin,
+    agruparPlanesAdmin, conteosPestanasAdmin,
     filasExtendidosPorBase,
 } from '../../utils/planesAdmin';
 import { planEsIlimitado } from '../../utils/alumnos';
@@ -46,6 +45,163 @@ const normalizarNumericos = (datos) => {
 
 /** `$60.000` — mismo formato que las otras pantallas del panel. */
 const fmtCLP = (monto) => `$${(Number(monto) || 0).toLocaleString('es-CL')}`;
+
+// ── Grillas con bordes marcados (Mensuales, Extendidos y Otros planes) ──────
+// El borde lo pone cada celda (derecho e inferior); la última columna y la
+// última fila lo omiten para no duplicar el borde del contenedor.
+const CLASE_TABLA = 'w-full min-w-[720px] border-collapse text-sm';
+const CLASE_CELDA = 'border-b border-r border-slate-700 px-3.5 py-3 align-top';
+const CLASE_CELDA_FINAL = 'border-b border-slate-700 px-3.5 py-3 align-top';
+const CLASE_CABECERA = 'border-b border-r border-slate-700 bg-slate-800/60 px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400';
+const CLASE_CABECERA_FINAL = 'border-b border-slate-700 bg-slate-800/60 px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400';
+const CLASE_TBODY = '[&>tr:last-child>td]:border-b-0';
+
+/** Chevron del acordeón: rota 180° cuando la sección está abierta. */
+const ChevronSeccion = ({ abierta }) => (
+    <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform duration-200 ${abierta ? 'rotate-180' : ''}`}
+    >
+        <path d="M6 9l6 6 6-6" />
+    </svg>
+);
+
+/**
+ * Sección en acordeón, igual en las 3 pestañas. El encabezado es un contenedor
+ * con el botón de plegar (barra de color + título + cantidad + chevron) y, al
+ * lado, el botón "+ Añadir": hermano del botón de plegar (nunca anidado dentro
+ * de otro <button>) y con stopPropagation, así no abre ni cierra la sección.
+ */
+const SeccionAcordeon = ({
+    testId, abierta, onToggle, barColor, textColor, titulo, cantidad, accion, children,
+}) => {
+    const idBoton = `${testId}-toggle`;
+    const idPanel = `${testId}-panel`;
+    return (
+        <section data-testid={testId}
+            className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/40">
+            <div className={`flex items-stretch border-l-4 ${barColor} bg-zinc-900/50`}>
+                <button
+                    type="button"
+                    id={idBoton}
+                    aria-expanded={abierta}
+                    aria-controls={idPanel}
+                    onClick={onToggle}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-zinc-800/30"
+                >
+                    <span className={`text-base font-bold ${textColor}`}>
+                        {titulo}
+                        <span className="ml-2 text-sm font-normal text-zinc-500">({cantidad})</span>
+                    </span>
+                    <ChevronSeccion abierta={abierta} />
+                </button>
+                {accion && (
+                    <button
+                        type="button"
+                        data-testid={accion.testId}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            accion.onClick();
+                        }}
+                        className="my-2 mr-2 shrink-0 whitespace-nowrap rounded bg-blue-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800"
+                    >
+                        {accion.etiqueta}
+                    </button>
+                )}
+            </div>
+            <div id={idPanel} role="region" aria-labelledby={idBoton}
+                hidden={!abierta} className="border-t border-zinc-800">
+                {abierta ? children : null}
+            </div>
+        </section>
+    );
+};
+
+/** Punto de color + texto del estado de un plan (Activo / Inactivo). */
+const EstadoPlan = ({ activo }) => (
+    <span className="inline-flex items-center gap-2">
+        <span aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${activo ? 'bg-green-500' : 'bg-zinc-500'}`} />
+        <span className={activo ? 'text-zinc-200' : 'text-zinc-500'}>
+            {activo ? 'Activo' : 'Inactivo'}
+        </span>
+    </span>
+);
+
+/**
+ * Grilla de planes de una sección (Mensuales y Otros planes):
+ * PLAN | CLASES | PRECIO | DURACIÓN | ESTADO | ACCIONES. La fila de un plan
+ * apagado se atenúa y en ACCIONES aparece "Activar".
+ */
+const GrillaPlanes = ({ planes, subtitulo, testIdFila, onEditar, onEliminar, onActivar }) => (
+    <table className={CLASE_TABLA}>
+        <thead>
+            <tr>
+                <th scope="col" className={CLASE_CABECERA}>Plan</th>
+                <th scope="col" className={CLASE_CABECERA}>Clases</th>
+                <th scope="col" className={CLASE_CABECERA}>Precio</th>
+                <th scope="col" className={CLASE_CABECERA}>Duración</th>
+                <th scope="col" className={CLASE_CABECERA}>Estado</th>
+                <th scope="col" className={CLASE_CABECERA_FINAL}>Acciones</th>
+            </tr>
+        </thead>
+        <tbody className={CLASE_TBODY}>
+            {planes.map((p) => {
+                const activo = p.activo !== false;
+                return (
+                    <tr key={p.id} data-testid={testIdFila(p)}
+                        className={`${activo ? '' : 'opacity-60 '}transition-colors hover:bg-zinc-800/30`}>
+                        <td className={CLASE_CELDA}>
+                            <div className="font-semibold text-zinc-100">{p.nombre}</div>
+                            <div className="mt-0.5 text-xs text-zinc-500">{subtitulo(p)}</div>
+                        </td>
+                        <td className={CLASE_CELDA}>
+                            {planEsIlimitado(p) ? 'Ilimitado' : (p.creditos || 0)}
+                        </td>
+                        <td className={CLASE_CELDA}>
+                            <span className="font-bold text-zinc-100">{fmtCLP(p.precio_clp)}</span>
+                        </td>
+                        <td className={CLASE_CELDA}>{p.duracion_dias || 0} días</td>
+                        <td className={CLASE_CELDA}><EstadoPlan activo={activo} /></td>
+                        <td className={CLASE_CELDA_FINAL}>
+                            <div className="flex flex-wrap items-center gap-3">
+                                <button type="button" onClick={() => onEditar(p)}
+                                    className="text-sm text-blue-400 hover:text-blue-300 hover:underline">
+                                    Editar
+                                </button>
+                                {!activo && (
+                                    <button type="button"
+                                        data-testid={`btn-activar-plan-${p.id}`}
+                                        onClick={() => onActivar(p)}
+                                        className="text-sm text-emerald-400 hover:text-emerald-300 hover:underline">
+                                        Activar
+                                    </button>
+                                )}
+                                <button type="button" onClick={() => onEliminar(p.id)}
+                                    className="text-sm text-red-500 hover:text-red-400 hover:underline">
+                                    Eliminar
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                );
+            })}
+        </tbody>
+    </table>
+);
+
+/** Mensaje de una sección abierta sin planes. */
+const SeccionVacia = () => (
+    <div className="px-5 py-6 text-center text-sm text-zinc-500">
+        No hay planes en esta sección
+    </div>
+);
 
 
 const Planes = () => {
@@ -80,9 +236,14 @@ const Planes = () => {
     const [clasesPorMesTocado, setClasesPorMesTocado] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [showForm, setShowForm] = useState(false);
-    // Pestaña activa del listado (reemplaza los acordeones): arranca en Mensuales.
+    // Pestaña activa del listado: arranca en Mensuales.
     const [pestanaActiva, setPestanaActiva] = useState('mensuales');
     const tabsRef = useRef([]);
+    // Secciones abiertas por pestaña (`{ mensuales: { femenino: true }, ... }`).
+    // Vive en memoria (no se persiste): se conserva al cambiar de pestaña
+    // dentro de la misma visita y se pierde al recargar. Vacío = todavía no se
+    // tocó ninguna sección, así que se abre la PRIMERA que tenga planes.
+    const [seccionesAbiertas, setSeccionesAbiertas] = useState({});
 
     // ── Matrícula del box (panel superior) ──────────────────────────────────
     const { data: configMatricula } = useMatriculaConfig();
@@ -244,6 +405,18 @@ const Planes = () => {
         } catch (e) { alert('Error: ' + (e.response?.data?.detail || e.message)); }
     };
 
+    // Reactivar un plan comercial apagado (fila atenuada de la grilla). Reutiliza
+    // el MISMO flujo del modal de edición (`useGuardarPlan` -> PUT /api/v1/planes/{id}),
+    // que acepta actualización PARCIAL: viaja solo `activo: true` y el backend no
+    // toca el resto de los campos. No hay endpoint nuevo.
+    const handleActivarPlan = async (p) => {
+        try {
+            await guardar.mutateAsync({ id: p.id, payload: { activo: true } });
+        } catch (error) {
+            alert('Error: ' + (error.response?.data?.detail || error.message));
+        }
+    };
+
     // ── Planes EXTENDIDOS: formulario, precio y activar/desactivar ──────────
     const planesBase = planesBaseParaExtendidos(planes);
 
@@ -333,19 +506,59 @@ const Planes = () => {
         }
     };
 
-    const esPlanEstudiante = esPlanEstudianteAdmin;
-
-    // Reglas puras en `utils/planesAdmin.js`: cada plan cae en UNA pestaña
-    // (mensuales / extendidos / otros / ocultos), sin duplicados ni ausencias.
+    // Reglas puras en `utils/planesAdmin.js`: cada plan comercial cae en UNA de
+    // las 3 pestañas visibles (mensuales / extendidos / otros), sin duplicados
+    // ni ausencias. Los internos (es_comercial false), Prueba y periodos sin
+    // base no los devuelve el agrupador: no se muestran en esta pantalla.
     const planesPorPestana = agruparPlanesAdmin(planes);
     const conteosPestanas = conteosPestanasAdmin(planesPorPestana);
     const planesOtros = planesPorPestana.otros;
-    const planesOcultos = planesPorPestana.ocultos;
     const nombreDisciplina = (p) => {
         if (p.disciplina_id == null) return 'Sin disciplina';
         const disciplina = disciplinas.find(
             (d) => Number(d.id) === Number(p.disciplina_id));
         return disciplina?.nombre || `Disciplina #${p.disciplina_id}`;
+    };
+    // Género en texto chico bajo el nombre del plan (secciones de Mensuales).
+    const etiquetaGenero = (p) => {
+        const genero = String(p.genero || '').trim().toLowerCase();
+        if (genero === 'femenino') return 'Femenino';
+        if (genero === 'masculino') return 'Masculino';
+        return 'Sin género';
+    };
+
+    // Cantidad de planes por sección de cada pestaña: define cuál arranca
+    // abierta (la PRIMERA que tenga planes) cuando el admin no tocó nada aún.
+    const conteosSecciones = {
+        mensuales: TARJETAS_MENSUALES.map((tarjeta) => ({
+            id: tarjeta.key,
+            cantidad: (planesPorPestana.mensuales[tarjeta.key] || []).length,
+        })),
+        extendidos: SECCIONES_EXTENDIDOS.map((seccion) => ({
+            id: seccion.id,
+            cantidad: (planesPorPestana.extendidos[seccion.id] || []).length,
+        })),
+        otros: [{ id: 'otros', cantidad: planesOtros.length }],
+    };
+
+    const seccionAbierta = (pestanaId, seccionId) => {
+        const guardado = seccionesAbiertas[pestanaId]?.[seccionId];
+        if (typeof guardado === 'boolean') return guardado;
+        const secciones = conteosSecciones[pestanaId] || [];
+        const primeraConPlanes = secciones.find((seccion) => seccion.cantidad > 0);
+        return Boolean(primeraConPlanes) && primeraConPlanes.id === seccionId;
+    };
+
+    const alternarSeccion = (pestanaId, seccionId) => {
+        setSeccionesAbiertas((previo) => {
+            const actuales = previo[pestanaId] || {};
+            const guardado = actuales[seccionId];
+            const secciones = conteosSecciones[pestanaId] || [];
+            const abierta = typeof guardado === 'boolean'
+                ? guardado
+                : secciones.find((seccion) => seccion.cantidad > 0)?.id === seccionId;
+            return { ...previo, [pestanaId]: { ...actuales, [seccionId]: !abierta } };
+        });
     };
 
     // Navegación de teclado entre pestañas (patrón ARIA de tabs: flechas, Home, End).
@@ -369,12 +582,6 @@ const Planes = () => {
     const totalCreditosMostrado = clasesPorMesTocado && totalDesdeClases !== null
         ? totalDesdeClases
         : aEntero(formData.creditos, 0);
-
-    // Ahorro de una fila extendida (recalculado con los precios de HOY).
-    const ahorroDeFila = (p) => (p.plan_referencia_id
-        ? ahorroDelPlan(p, planes.find((r) => r.id === p.plan_referencia_id) || null)
-        : null);
-
 
     if (isPending) {
         return (<Layout><div className="flex items-center justify-center h-96"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-900"></div></div></Layout>);
@@ -558,72 +765,43 @@ const Planes = () => {
                             aria-labelledby="tab-planes-mensuales"
                             data-testid="panel-planes-mensuales"
                             className="space-y-3">
-                            {TARJETAS_MENSUALES.map(tarjeta => {
+                            {TARJETAS_MENSUALES.map((tarjeta) => {
                                 const planesTarjeta = planesPorPestana.mensuales[tarjeta.key] || [];
                                 return (
-                                    <div key={tarjeta.key} data-testid={`seccion-mensual-${tarjeta.key}`}
-                                        className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
-                                        <div className={`flex items-stretch border-l-4 ${tarjeta.barColor} bg-zinc-900/50`}>
-                                            <div className="flex-1 flex items-center px-4 py-3">
-                                                <span className={`text-base font-bold ${tarjeta.textColor}`}>
-                                                    {tarjeta.label}
-                                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesTarjeta.length})</span>
-                                                </span>
-                                            </div>
-                                            <button type="button" onClick={() => openNew(tarjeta)} className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap">+ Añadir</button>
-                                        </div>
-                                        <div className="border-t border-zinc-800">
-                                            {planesTarjeta.length === 0 ? (
-                                                <div className="px-5 py-6 text-center text-zinc-500 text-sm">No hay planes en esta categoría</div>
-                                            ) : (
-                                                <div className="divide-y divide-zinc-800">
-                                                    {planesTarjeta.map(p => {
-                                                    // Ahorro de los planes largos: se recalcula
-                                                    // con los precios vigentes (no se guarda).
-                                                    const ahorro = ahorroDeFila(p);
-                                                    return (
-                                                    <div key={p.id} className="flex items-center justify-between px-4 py-3 hover:bg-zinc-800/30 transition-colors">
-                                                        <div className="flex items-center gap-3 min-w-0">
-                                                            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
-                                                            <div className="min-w-0">
-                                                                <div className="flex items-center gap-2 flex-wrap">
-                                                                    <span className="font-semibold text-zinc-100">{p.nombre}</span>
-                                                                    {esPlanEstudiante(p) && (
-                                                                        <span className="bg-amber-500 text-white uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">Estudiante</span>
-                                                                    )}
-                                                                    {ahorro && (
-                                                                        <span
-                                                                            data-testid={`badge-ahorro-${p.id}`}
-                                                                            className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase text-[10px] font-bold tracking-wide px-2 py-0.5 rounded-full">
-                                                                            Ahorra {fmtCLP(ahorro.ahorro)} ({ahorro.pct}%)
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="text-sm text-zinc-400">
-                                                                    {fmtCLP(p.precio_clp)} · {p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · {p.duracion_dias || 0} días
-                                                                </div>
-                                                                {ahorro && (
-                                                                    <div
-                                                                        className="text-xs text-emerald-400/80"
-                                                                        data-testid={`ahorro-detalle-${p.id}`}>
-                                                                        vs. {ahorro.meses} {ahorro.meses === 1 ? 'mes' : 'meses'} de
-                                                                        {' '}'{planes.find((r) => r.id === p.plan_referencia_id)?.nombre}'
-                                                                        {' '}({fmtCLP(ahorro.contra)})
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex items-center gap-3 shrink-0 ml-4">
-                                                            <button onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
-                                                            <button onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
-                                                        </div>
+                                    <SeccionAcordeon
+                                        key={tarjeta.key}
+                                        testId={`seccion-mensual-${tarjeta.key}`}
+                                        abierta={seccionAbierta('mensuales', tarjeta.key)}
+                                        onToggle={() => alternarSeccion('mensuales', tarjeta.key)}
+                                        barColor={tarjeta.barColor}
+                                        textColor={tarjeta.textColor}
+                                        titulo={tarjeta.label}
+                                        cantidad={planesTarjeta.length}
+                                        accion={{
+                                            testId: `btn-anadir-mensual-${tarjeta.key}`,
+                                            etiqueta: '+ Añadir',
+                                            onClick: () => openNew(tarjeta),
+                                        }}
+                                    >
+                                        {planesTarjeta.length === 0 ? (
+                                            <SeccionVacia />
+                                        ) : (
+                                            <div className="p-3">
+                                                <div className="overflow-hidden rounded-lg border border-slate-700">
+                                                    <div className="overflow-x-auto">
+                                                        <GrillaPlanes
+                                                            planes={planesTarjeta}
+                                                            subtitulo={etiquetaGenero}
+                                                            testIdFila={(p) => `fila-plan-mensual-${p.id}`}
+                                                            onEditar={openEdit}
+                                                            onEliminar={handleDelete}
+                                                            onActivar={handleActivarPlan}
+                                                        />
                                                     </div>
-                                                    );
-                                                })}
                                                 </div>
-                                            )}
-                                        </div>
-                                    </div>
+                                            </div>
+                                        )}
+                                    </SeccionAcordeon>
                                 );
                             })}
                         </div>
@@ -650,63 +828,75 @@ const Planes = () => {
                                 const extendidosSeccion = planesPorPestana.extendidos[seccion.id] || [];
                                 const filas = filasExtendidosPorBase(extendidosSeccion, planes);
                                 return (
-                                    <section key={seccion.id} data-testid={`seccion-extendidos-${seccion.id}`}
-                                        className="rounded-xl border border-zinc-800 bg-zinc-900/40 shadow-lg shadow-black/30 overflow-hidden">
-                                        <div className={`flex items-center justify-between border-l-4 ${seccion.barColor} bg-zinc-900/60 px-4 py-3`}>
-                                            <h3 className={`text-base font-bold ${seccion.textColor}`}>
-                                                {seccion.label}
-                                                <span className="ml-2 text-zinc-500 font-normal text-sm">({extendidosSeccion.length})</span>
-                                            </h3>
-                                        </div>
-                                        <div className="overflow-x-auto border-t border-zinc-800">
-                                            <div className="min-w-[620px]">
-                                                <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 bg-zinc-900/60 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500"
-                                                    data-testid={`encabezado-extendidos-${seccion.id}`}>
-                                                    <span>Plan base</span>
-                                                    {PERIODOS_EXTENDIDOS.map((periodo) => (
-                                                        <span key={periodo.meses}>{periodo.meses} meses</span>
-                                                    ))}
-                                                </div>
-                                                {filas.length === 0 ? (
-                                                    <div className="px-4 py-6 text-center text-zinc-500 text-sm">
-                                                        No hay planes extendidos en esta categoría
-                                                    </div>
-                                                ) : (
-                                                    <div className="divide-y divide-zinc-800">
-                                                        {filas.map((fila) => (
-                                                            <div key={fila.clave}
-                                                                data-testid={`fila-extendido-base-${fila.clave}`}
-                                                                className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
-                                                                <div className="min-w-0">
-                                                                    <div className="font-semibold text-zinc-100 truncate">{fila.nombre}</div>
-                                                                    {fila.base && (
-                                                                        <div className="text-xs text-zinc-500">
-                                                                            {fmtCLP(fila.base.precio_clp)} · {planEsIlimitado(fila.base) ? 'ilimitado' : `${clasesPorMesDelPlan(fila.base)} clases por mes`}
-                                                                        </div>
-                                                                    )}
-                                                                    {fila.otrosPeriodos.length > 0 && (
-                                                                        <div className="mt-1 text-xs text-zinc-400">
-                                                                            Otros periodos: {fila.otrosPeriodos.map((p) => p.nombre).join(', ')}
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                                {PERIODOS_EXTENDIDOS.map((periodo) => {
+                                    <SeccionAcordeon
+                                        key={seccion.id}
+                                        testId={`seccion-extendidos-${seccion.id}`}
+                                        abierta={seccionAbierta('extendidos', seccion.id)}
+                                        onToggle={() => alternarSeccion('extendidos', seccion.id)}
+                                        barColor={seccion.barColor}
+                                        textColor={seccion.textColor}
+                                        titulo={seccion.label}
+                                        cantidad={extendidosSeccion.length}
+                                        accion={{
+                                            testId: `btn-anadir-extendido-${seccion.id}`,
+                                            etiqueta: '+ Añadir',
+                                            onClick: openNewExtendido,
+                                        }}
+                                    >
+                                        {filas.length === 0 ? (
+                                            <SeccionVacia />
+                                        ) : (
+                                            <div className="p-3">
+                                                <div className="overflow-hidden rounded-lg border border-slate-700">
+                                                    <div className="overflow-x-auto">
+                                                        <table className={CLASE_TABLA}>
+                                                            <thead data-testid={`encabezado-extendidos-${seccion.id}`}>
+                                                                <tr>
+                                                                    <th scope="col" className={CLASE_CABECERA}>Plan base</th>
+                                                                    {PERIODOS_EXTENDIDOS.map((periodo, indice) => (
+                                                                        <th key={periodo.meses} scope="col"
+                                                                            className={indice === PERIODOS_EXTENDIDOS.length - 1
+                                                                                ? CLASE_CABECERA_FINAL : CLASE_CABECERA}>
+                                                                            {periodo.meses} meses
+                                                                        </th>
+                                                                    ))}
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody className={CLASE_TBODY}>
+                                                                {filas.map((fila) => (
+                                                                    <tr key={fila.clave}
+                                                                        data-testid={`fila-extendido-base-${fila.clave}`}
+                                                                        className="transition-colors hover:bg-zinc-800/30">
+                                                                        <td className={CLASE_CELDA}>
+                                                                            <div className="font-semibold text-zinc-100 break-words">{fila.nombre}</div>
+                                                                            {fila.base && (
+                                                                                <div className="mt-0.5 text-xs text-zinc-500">
+                                                                                    {fmtCLP(fila.base.precio_clp)} · {planEsIlimitado(fila.base) ? 'Ilimitado' : `${clasesPorMesDelPlan(fila.base)} clases por mes`}
+                                                                                </div>
+                                                                            )}
+                                                                            {fila.otrosPeriodos.length > 0 && (
+                                                                                <div className="mt-1 text-xs text-zinc-400">
+                                                                                    Otros periodos: {fila.otrosPeriodos.map((p) => p.nombre).join(', ')}
+                                                                                </div>
+                                                                            )}
+                                                                        </td>
+                                                                {PERIODOS_EXTENDIDOS.map((periodo, indice) => {
                                                                     const planesPeriodo = fila.periodos[periodo.meses] || [];
+                                                                    const esUltimaColumna = indice === PERIODOS_EXTENDIDOS.length - 1;
                                                                     return (
-                                                                        <div key={periodo.meses}
+                                                                        <td key={periodo.meses}
                                                                             data-testid={`celda-extendido-${fila.clave}-${periodo.meses}`}
-                                                                            className="min-w-0">
+                                                                            className={esUltimaColumna ? CLASE_CELDA_FINAL : CLASE_CELDA}>
                                                                             {planesPeriodo.length === 0 ? (
                                                                                 <span className="text-zinc-500">-</span>
                                                                             ) : (
-                                                                                planesPeriodo.map((p) => {
-                                                                                    const ahorro = ahorroDeFila(p);
-                                                                                    return (
+                                                                                <div className="flex flex-col gap-3">
+                                                                                    {planesPeriodo.map((p) => (
                                                                                         <div key={p.id}
                                                                                             data-testid={`fila-plan-extendido-${p.id}`}
                                                                                             className="flex flex-col gap-1">
-                                                                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                                                                                <span className="font-semibold text-zinc-100 text-sm">{fmtCLP(p.precio_clp)}</span>
+                                                                                            <div className="flex items-center gap-2 flex-wrap">
+                                                                                                <span className="text-base font-bold text-zinc-100">{fmtCLP(p.precio_clp)}</span>
                                                                                                 {p.activo === false && (
                                                                                                     <span
                                                                                                         data-testid={`badge-sin-publicar-${p.id}`}
@@ -716,20 +906,8 @@ const Planes = () => {
                                                                                                 )}
                                                                                             </div>
                                                                                             <div className="text-xs text-zinc-500">
-                                                                                                {planEsIlimitado(p) ? 'ilimitado' : `${clasesPorMesDelPlan(p)} clases por mes`}
+                                                                                                {planEsIlimitado(p) ? 'Ilimitado' : `${clasesPorMesDelPlan(p)} clases por mes`}
                                                                                             </div>
-                                                                                            {ahorro && (
-                                                                                                <span
-                                                                                                    data-testid={`badge-ahorro-${p.id}`}
-                                                                                                    className="w-fit bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase text-[10px] font-bold tracking-wide px-2 py-0.5 rounded-full">
-                                                                                                    Ahorra {fmtCLP(ahorro.ahorro)} ({ahorro.pct}%)
-                                                                                                </span>
-                                                                                            )}
-                                                                                            {ahorro && (
-                                                                                                <span className="text-xs text-emerald-400/80">
-                                                                                                    vs. {ahorro.meses} {ahorro.meses === 1 ? 'mes' : 'meses'} sueltos ({fmtCLP(ahorro.contra)})
-                                                                                                </span>
-                                                                                            )}
                                                                                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
                                                                                                 <button type="button"
                                                                                                     data-testid={`btn-editar-precio-${p.id}`}
@@ -748,19 +926,21 @@ const Planes = () => {
                                                                                                 </button>
                                                                                             </div>
                                                                                         </div>
-                                                                                    );
-                                                                                })
+                                                                                    ))}
+                                                                                </div>
                                                                             )}
-                                                                        </div>
+                                                                        </td>
                                                                     );
                                                                 })}
-                                                            </div>
-                                                        ))}
+                                                                    </tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
                                                     </div>
-                                                )}
+                                                </div>
                                             </div>
-                                        </div>
-                                    </section>
+                                        )}
+                                    </SeccionAcordeon>
                                 );
                             })}
                         </div>
@@ -768,117 +948,43 @@ const Planes = () => {
                     {pestanaActiva === 'otros' && (
                         <div role="tabpanel" id="panel-planes-otros"
                             aria-labelledby="tab-planes-otros"
-                            data-testid="seccion-otros-planes"
-                            className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
-                            <div className="flex items-stretch border-l-4 border-l-emerald-500 bg-zinc-900/50">
-                                <div className="flex-1 flex items-center px-4 py-3">
-                                    <span className="text-base font-bold text-emerald-400">
-                                        Otros planes
-                                        <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOtros.length})</span>
-                                    </span>
-                                </div>
-                                <button
-                                    type="button"
-                                    data-testid="btn-crear-otro-plan"
-                                    onClick={() => openNew({ key: 'otros', genero: null, soloEstudiante: false })}
-                                    className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap"
-                                >+ Añadir</button>
-                            </div>
-                            <div className="border-t border-zinc-800">
+                            data-testid="panel-planes-otros"
+                            className="space-y-3">
+                            <SeccionAcordeon
+                                testId="seccion-otros-planes"
+                                abierta={seccionAbierta('otros', 'otros')}
+                                onToggle={() => alternarSeccion('otros', 'otros')}
+                                barColor="border-l-emerald-500"
+                                textColor="text-emerald-400"
+                                titulo="Otros planes"
+                                cantidad={planesOtros.length}
+                                accion={{
+                                    testId: 'btn-crear-otro-plan',
+                                    etiqueta: '+ Añadir',
+                                    onClick: () => openNew({ key: 'otros', genero: null, soloEstudiante: false }),
+                                }}
+                            >
                                 {planesOtros.length === 0 ? (
-                                    <div className="px-5 py-6 text-center text-zinc-500 text-sm">
-                                        No hay otros planes creados
-                                    </div>
+                                    <SeccionVacia />
                                 ) : (
-                                    <div className="divide-y divide-zinc-800">
-                                        {planesOtros.map(p => (
-                                            <div key={p.id} data-testid={`fila-otro-plan-${p.id}`}
-                                                className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
-                                                <div className="flex items-center gap-3 min-w-0">
-                                                    <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
-                                                    <div className="min-w-0">
-                                                        <div className="font-semibold text-zinc-100">{p.nombre}</div>
-                                                        <div className="text-sm text-zinc-400">
-                                                            {fmtCLP(p.precio_clp)} · {p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · {p.duracion_dias || 0} días · {nombreDisciplina(p)}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div className="flex items-center gap-3 shrink-0">
-                                                    <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
-                                                    <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
-                                                </div>
+                                    <div className="p-3">
+                                        <div className="overflow-hidden rounded-lg border border-slate-700">
+                                            <div className="overflow-x-auto">
+                                                <GrillaPlanes
+                                                    planes={planesOtros}
+                                                    subtitulo={nombreDisciplina}
+                                                    testIdFila={(p) => `fila-otro-plan-${p.id}`}
+                                                    onEditar={openEdit}
+                                                    onEliminar={handleDelete}
+                                                    onActivar={handleActivarPlan}
+                                                />
                                             </div>
-                                        ))}
+                                        </div>
                                     </div>
                                 )}
-                            </div>
+                            </SeccionAcordeon>
                         </div>
                     )}
-                    {pestanaActiva === 'ocultos' && (
-                        <div role="tabpanel" id="panel-planes-ocultos"
-                            aria-labelledby="tab-planes-ocultos"
-                            data-testid="panel-planes-ocultos"
-                            className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
-                            <div className="border-l-4 border-l-zinc-500 bg-zinc-900/50 px-4 py-3">
-                                <span className="text-base font-bold text-zinc-300">
-                                    Ocultos
-                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOcultos.length})</span>
-                                </span>
-                                <p className="mt-1 text-xs text-zinc-500">
-                                    Planes que el alumno no ve o que están apagados.
-                                </p>
-                            </div>
-                            <div className="border-t border-zinc-800">
-                                {planesOcultos.length === 0 ? (
-                                    <div className="px-5 py-6 text-center text-zinc-500 text-sm">
-                                        No hay planes ocultos
-                                    </div>
-                                ) : (
-                                    <div className="divide-y divide-zinc-800">
-                                        {planesOcultos.map(p => {
-                                            const interno = p.es_comercial === false;
-                                            const especial = esPlanEspecialMigracion(p);
-                                            return (
-                                                <div key={p.id} data-testid={`fila-plan-oculto-${p.id}`}
-                                                    className="flex flex-col gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors sm:flex-row sm:items-center sm:justify-between">
-                                                    <div className="flex items-start gap-3 min-w-0">
-                                                        <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
-                                                        <div className="min-w-0">
-                                                            <div className="flex items-center gap-2 flex-wrap">
-                                                                <span className="font-semibold text-zinc-100">{p.nombre}</span>
-                                                                <span className={interno
-                                                                    ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded'
-                                                                    : 'bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded'}>
-                                                                    {interno ? 'Interno' : 'Oculto'}
-                                                                </span>
-                                                                {especial && (
-                                                                    <span
-                                                                        data-testid={`badge-especial-${p.id}`}
-                                                                        className="bg-amber-500/20 text-amber-300 border border-amber-500/30 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">
-                                                                        Especial de migración
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <div className="text-sm text-zinc-400">
-                                                                {especial
-                                                                    ? `Sin precio · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} clases por ciclo`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`
-                                                                    : `${fmtCLP(p.precio_clp)} · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · ${p.duracion_dias || 0} días${!p.genero ? ` · ${nombreDisciplina(p)}` : ''}`}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex items-center gap-3 shrink-0 sm:ml-4">
-                                                        <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
-                                                        <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
                 </div>
 
                 {showForm && (

@@ -1,21 +1,26 @@
 // Reglas puras de las pestañas del panel de Planes (presentación, no negocio).
 //
-// Cada plan del box cae en UNA sola pestaña:
-//   - mensuales: planes visibles para el alumno, con género y sin periodo;
+// Cada plan del box cae en UNA sola de las tres pestañas visibles:
+//   - mensuales: planes comerciales normales con género y sin periodo;
 //   - extendidos: periodos (3/6/12) que cuelgan de un plan base;
-//   - otros: planes visibles sin género y sin periodo (Open Box, Musculación...);
-//   - ocultos: todo lo demás (apagados, no comerciales, Prueba, especiales de
-//     migración, internos).
+//   - otros: planes comerciales normales sin género y sin periodo (Open Box,
+//     Musculación...).
+// Los planes INTERNOS (es_comercial false: Staff, Pase de regreso, especiales
+// de migración), el plan Prueba y los periodos sin plan base NO se muestran en
+// ninguna pestaña: se gestionan por SQL y `planesOcultosAdmin` los devuelve
+// aparte solo para las pruebas. Un plan comercial desactivado (activo=false)
+// sigue en su pestaña: la pantalla lo atenúa y ofrece "Activar".
+//
 // La clasificación vive acá (y no dentro del JSX) para poder probar sin
 // navegador que ningún plan quede en dos pestañas ni fuera de todas:
 // `scripts/test-planes-pestanas.mjs`.
-import { esPlanVisibleSelector, periodoMesesDelPlan } from './planes.js';
+import { esPlanDePrueba } from './descuentoConvenio.js';
+import { periodoMesesDelPlan } from './planes.js';
 
 export const PESTANAS_PLANES = [
     { id: 'mensuales', etiqueta: 'Mensuales' },
     { id: 'extendidos', etiqueta: 'Extendidos' },
     { id: 'otros', etiqueta: 'Otros planes' },
-    { id: 'ocultos', etiqueta: 'Ocultos' },
 ];
 
 // Orden de las 4 secciones de la pestaña Mensuales.
@@ -69,12 +74,28 @@ export const esPlanExtendidoConBase = (plan) => Boolean(plan)
 export const esPlanEstudianteAdmin = (plan) =>
     (plan?.requiere_certificado_estudiante || false) === true;
 
-/** Pestaña única de un plan: 'mensuales' | 'extendidos' | 'otros' | 'ocultos'. */
+/**
+ * Plan comercial normal (lo que el admin sí administra en las pestañas):
+ * `es_comercial` distinto de false y que no sea el plan Prueba. NO mira
+ * `activo`: un plan comercial apagado sigue siendo comercial y tiene que poder
+ * reactivarse desde la pantalla.
+ */
+export const esPlanComercialAdmin = (plan) => Boolean(plan)
+    && plan.es_comercial !== false
+    && !esPlanDePrueba(plan.nombre);
+
+/**
+ * Pestaña única de un plan:
+ * 'mensuales' | 'extendidos' | 'otros' | 'ocultos'.
+ *
+ * `ocultos` = interno (es_comercial false), Prueba, periodo sin plan base o
+ * género desconocido: la pantalla NO los muestra (se gestionan por SQL).
+ */
 export const clasificarPlanAdmin = (plan) => {
     if (!plan) return 'ocultos';
     if (esPlanExtendidoConBase(plan)) return 'extendidos';
     const sinPeriodo = periodoMesesDelPlan(plan) === null;
-    if (esPlanVisibleSelector(plan) && sinPeriodo) {
+    if (esPlanComercialAdmin(plan) && sinPeriodo) {
         const genero = String(plan.genero || '').trim().toLowerCase();
         if (genero === 'femenino' || genero === 'masculino') return 'mensuales';
         if (!genero) return 'otros';
@@ -101,33 +122,38 @@ export const seccionExtendidoDePlan = (plan, planes = []) => {
 };
 
 /**
- * Agrupa los planes en las cuatro pestañas (sin duplicar ninguno):
+ * Agrupa los planes en las TRES pestañas visibles (sin duplicar ninguno):
  * `{ mensuales: {femenino, masculino, estudiante_femenino, estudiante_masculino},
  *    extendidos: {femenino, masculino, estudiante, otros},
- *    otros: [], ocultos: [] }`.
+ *    otros: [] }`.
+ * Los planes internos (es_comercial false), Prueba y periodos sin base NO
+ * entran acá: los devuelve `planesOcultosAdmin` para las pruebas.
  */
 export const agruparPlanesAdmin = (planes = []) => {
     const lista = Array.isArray(planes) ? planes : [];
     const mensuales = Object.fromEntries(TARJETAS_MENSUALES.map((t) => [t.key, []]));
     const extendidos = Object.fromEntries(SECCIONES_EXTENDIDOS.map((s) => [s.id, []]));
     const otros = [];
-    const ocultos = [];
     for (const plan of lista) {
         const pestana = clasificarPlanAdmin(plan);
         if (pestana === 'mensuales') {
             const tarjeta = tarjetaMensualDePlan(plan);
             if (tarjeta) mensuales[tarjeta.key].push(plan);
-            else ocultos.push(plan);
         } else if (pestana === 'extendidos') {
             extendidos[seccionExtendidoDePlan(plan, lista)].push(plan);
         } else if (pestana === 'otros') {
             otros.push(plan);
-        } else {
-            ocultos.push(plan);
         }
     }
-    return { mensuales, extendidos, otros, ocultos };
+    return { mensuales, extendidos, otros };
 };
+
+/**
+ * Planes que la pantalla NO muestra en ninguna pestaña (internos, Prueba,
+ * especiales de migración, periodos sin plan base). Solo para las pruebas.
+ */
+export const planesOcultosAdmin = (planes = []) => (Array.isArray(planes) ? planes : [])
+    .filter((plan) => clasificarPlanAdmin(plan) === 'ocultos');
 
 /** Conteo por pestaña para las etiquetas "Mensuales (N)", etc. */
 export const conteosPestanasAdmin = (agrupados) => {
@@ -139,7 +165,6 @@ export const conteosPestanasAdmin = (agrupados) => {
         mensuales,
         extendidos,
         otros: agrupados?.otros?.length || 0,
-        ocultos: agrupados?.ocultos?.length || 0,
     };
 };
 
