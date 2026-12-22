@@ -87,6 +87,8 @@
     "test:planes": "node scripts/test-planes-larga-duracion.mjs",
     "test:ciclos-plan": "node scripts/test-ciclos-plan.mjs",
     "test:planes-extendidos": "node scripts/test-planes-extendidos.mjs",
+    "test:planes-pestanas": "node scripts/test-planes-pestanas.mjs",
+    "test:asistencia-real": "node scripts/test-asistencia-real.mjs",
     "test:cargar-plan-extendido": "node scripts/test-cargar-plan-extendido.mjs",
     "test:carga-con-cobro": "node scripts/test-carga-con-cobro.mjs",
     "test:registro-aceptaciones": "node scripts/test-registro-aceptaciones.mjs",
