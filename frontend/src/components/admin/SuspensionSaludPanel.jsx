@@ -156,6 +156,9 @@ const SuspensionSaludPanel = ({ usuarioId }) => {
                 ) : items.length === 0 ? (
                     <p className="px-4 py-6 text-sm text-zinc-500">Sin suspensiones por salud.</p>
                 ) : (
+                    /* 6 columnas con fechas, motivo y botón: en celular (360-400 px) no cabe y
+                       scrollea DENTRO de su contenedor en vez de ensanchar la ficha. */
+                    <div className="overflow-x-auto">
                     <table className="w-full text-left">
                         <thead className="bg-zinc-800/60">
                             <tr className="text-[11px] uppercase tracking-wider text-zinc-500">
@@ -203,6 +206,7 @@ const SuspensionSaludPanel = ({ usuarioId }) => {
                             ))}
                         </tbody>
                     </table>
+                    </div>
                 )}
             </div>
 

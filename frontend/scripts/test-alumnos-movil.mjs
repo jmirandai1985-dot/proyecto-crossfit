@@ -127,7 +127,7 @@ ok(fichaSrc.includes("['Teléfono', data.telefono]")
     && fichaSrc.includes("['Fecha de registro', fmtFecha(data.created_at)]"),
     'la ficha conserva teléfono y fecha de registro en la pestaña Datos');
 ok(fichaSrc.includes('btn-voucher-ficha') && fichaSrc.includes('btn-editar-ficha')
-    && fichaSrc.includes('btn-dar-baja-ficha'),
+    && fichaSrc.includes('btn-dar-baja-ficha-cabecera'),
     'la ficha ofrece Voucher, Editar y Dar de baja');
 ok(!jsx.includes('detalleTarjeta') && !jsx.includes('fechaRegistroTexto'),
     'la tarjeta móvil ya no duplica el detalle de contacto');
@@ -277,8 +277,8 @@ ok(/data-testid="btn-voucher-ficha"[\s\S]{0,300}>\s*Voucher\s*</.test(fichaSrc),
     'Voucher está en la cabecera de la ficha');
 ok(/data-testid="btn-editar-ficha"[\s\S]{0,300}>\s*Editar\s*</.test(fichaSrc),
     'Editar está en la cabecera de la ficha');
-ok(/data-testid="btn-dar-baja-ficha"[\s\S]{0,300}>\s*Dar de baja\s*</.test(fichaSrc),
-    'Dar de baja está al final de la pestaña Suspensión de la ficha');
+ok(/data-testid="btn-dar-baja-ficha-cabecera"[\s\S]{0,300}>\s*Dar de baja\s*</.test(fichaSrc),
+    'Dar de baja está en la cabecera de la ficha (junto a Voucher, Historial y Editar)');
 ok(fichaSrc.includes('flex flex-col flex-1 min-h-0')
     && fichaSrc.includes('p-5 overflow-y-auto flex-1 min-h-0'),
     'la ficha abre arriba: cabecera fija y cuerpo con scroll interno desde el inicio');

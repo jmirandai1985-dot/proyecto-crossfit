@@ -39,6 +39,7 @@ eq(esSuscripcionVigente(null, HOY), false, 'suscripción nula → no vigente');
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
 const cardSrc = leer('../src/components/FichaAlumnoCard.jsx');
+const alumnosSrc = leer('../src/pages/admin/Alumnos.jsx');
 const modalSrc = leer('../src/components/ModalBase.jsx');
 const confirmarSrc = leer('../src/components/ModalConfirmarBaja.jsx');
 const capasSrc = leer('../src/utils/capas.js');
@@ -97,34 +98,45 @@ ok(/data-testid="btn-voucher-ficha"[\s\S]{0,300}>\s*Voucher\s*</.test(fichaSrc),
     'botón Voucher en la cabecera');
 ok(/data-testid="btn-historial-ficha"[\s\S]{0,300}>\s*Historial\s*</.test(fichaSrc),
     'botón Historial en la cabecera');
+ok(fichaSrc.includes("onClick={() => { setPagina(1); setTab('asistencia'); }}")
+    && !fichaSrc.includes('onHistorial'),
+    'Historial lleva a la pestaña Asistencia de la ficha (sin handler de Alumnos.jsx)');
 ok(/data-testid="btn-editar-ficha"[\s\S]{0,300}>\s*Editar\s*</.test(fichaSrc),
     'botón Editar en la cabecera');
 ok(fichaSrc.includes('onClick={() => onVoucher(data)}')
-    && fichaSrc.includes('onClick={() => onHistorial(data)}')
     && fichaSrc.includes('onClick={() => onEditar(data)}'),
-    'los botones reutilizan los callbacks de Alumnos.jsx (misma lógica)');
+    'Voucher y Editar reutilizan los callbacks de Alumnos.jsx (misma lógica)');
 ok(fichaSrc.includes('data-testid="ficha-cerrar"') && fichaSrc.includes('aria-label="Cerrar ficha"'),
     'la cabecera tiene el botón X de cierre');
 ok(fichaSrc.includes('data-testid="ficha-volver-lista"') && fichaSrc.includes('md:hidden mb-3'),
     'en celular hay botón claro "Volver a la lista"');
-ok(fichaSrc.includes('max-md:overflow-x-auto') && fichaSrc.includes('max-md:flex-nowrap'),
-    'las pestañas se desplazan horizontalmente en celular');
+ok(fichaSrc.includes('max-md:flex-wrap') && fichaSrc.includes('max-md:flex-none'),
+    'en celular las pestañas se acomodan en varias filas (flex-wrap)');
+ok(!fichaSrc.includes('max-md:overflow-x-auto') && !fichaSrc.includes('max-md:flex-nowrap')
+    && !fichaSrc.includes('max-md:snap-x') && !fichaSrc.includes('max-md:snap-start'),
+    'sin scroll horizontal ni snap en la barra de pestañas del celular');
 
-console.log('\n== "Dar de baja" al final de Suspensión, con confirmación ==');
-ok(fichaSrc.includes('data-testid="zona-dar-baja"')
-    && fichaSrc.includes('Dar de baja al alumno'),
-    'la zona "Dar de baja al alumno" existe en la ficha');
-ok(fichaSrc.includes('border-red-500/60') && fichaSrc.includes('bg-red-600'),
-    'la zona tiene borde rojo y el botón es rojo');
-ok(fichaSrc.includes('onClick={() => onSolicitarBaja(data)}')
-    && fichaSrc.includes('data-testid="btn-dar-baja-ficha"'),
+console.log('\n== "Dar de baja" en la cabecera, con confirmación ==');
+ok(fichaSrc.includes('data-testid="btn-dar-baja-ficha-cabecera"'),
+    'el botón "Dar de baja" está en la cabecera de la ficha');
+ok(/data-testid="btn-dar-baja-ficha-cabecera"[\s\S]{0,300}>\s*Dar de baja\s*</.test(fichaSrc),
+    'el botón de la cabecera dice "Dar de baja"');
+ok(fichaSrc.includes('border-red-500/60') && fichaSrc.includes('text-red-300')
+    && fichaSrc.includes('hover:bg-red-500/10'),
+    'el botón de la cabecera es rojo (borde, texto y hover)');
+ok(fichaSrc.includes('onClick={() => onSolicitarBaja(data)}'),
     'el botón llama al manejador de baja de la pantalla (no reimplementa la baja)');
-ok(fichaSrc.includes('(!puedeDarDeBaja || puedeDarDeBaja(data))'),
+ok(fichaSrc.includes('{data && onSolicitarBaja && (!puedeDarDeBaja || puedeDarDeBaja(data)) && ('),
     'se conserva la regla: ni el propio admin ni un administrador se dan de baja');
-const posPanel = fichaSrc.indexOf('<SuspensionSaludPanel usuarioId={alumnoId} />');
-const posBaja = fichaSrc.indexOf('data-testid="zona-dar-baja"');
-ok(posPanel >= 0 && posBaja > posPanel,
-    'la zona de baja está DENTRO de la pestaña Suspensión (después del panel de salud)');
+ok(!fichaSrc.includes('zona-dar-baja') && !fichaSrc.includes('data-testid="btn-dar-baja-ficha"'),
+    'la zona roja "Dar de baja al alumno" de Suspensión ya no existe (un solo lugar)');
+ok(fichaSrc.includes('<SuspensionSaludPanel usuarioId={alumnoId} />'),
+    'el panel de salud de Suspensión se conserva');
+const posCabecera = fichaSrc.indexOf('data-testid="btn-voucher-ficha"');
+const posBajaCabecera = fichaSrc.indexOf('data-testid="btn-dar-baja-ficha-cabecera"');
+const posCerrarCabecera = fichaSrc.indexOf('data-testid="ficha-cerrar"');
+ok(posCabecera >= 0 && posBajaCabecera > posCabecera && posCerrarCabecera > posBajaCabecera,
+    'el botón de baja vive en el grupo de la cabecera (después de Voucher, antes de la X)');
 ok(confirmarSrc.includes('<ModalBase') && confirmarSrc.includes('CLASES_CAPA.confirmacion'),
     'la confirmación de baja es un modal en la capa superior a la ficha');
 ok(confirmarSrc.includes('alumno.nombre') && confirmarSrc.includes('¿Dar de baja a'),
@@ -139,6 +151,22 @@ console.log('\n== Capas y grilla cuadriculada ==');
 ok(capasSrc.includes("fichaAlumno: 'z-[45]'") && capasSrc.includes("confirmacion: 'z-[70]'"),
     'las capas de la ficha y de la confirmación son literales y están declaradas');
 const { ORDEN_CAPAS } = await import('../src/utils/capas.js');
+// "Editar" de la cabecera: el modal "Editar Alumno" se abre POR ENCIMA de la ficha.
+// Se comprobó con la app real (clics/taps de verdad, escritorio y 390 px): el modal
+// queda en z-50 sobre la capa fichaAlumno (z-[45]) y el foco entra en el formulario.
+// Este bloque fija ese contrato para que ningún refactor lo desconecte en silencio.
+ok(fichaSrc.includes('onClick={() => onEditar(data)}')
+    && cardSrc.includes('onEditar={onEditar}')
+    && alumnosSrc.includes('onEditar={(alumno) => openModal(alumno)}'),
+    'Editar -> onEditar(data) -> openModal(alumno), de punta a punta');
+ok(alumnosSrc.includes('setShowModal(true)')
+    && alumnosSrc.includes('{showModal && (')
+    && alumnosSrc.includes("'Editar Alumno'"),
+    'openModal abre el modal de edición (showModal) con el título "Editar Alumno"');
+ok(alumnosSrc.includes('fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4'),
+    'el modal de edición está en la capa z-50');
+ok(ORDEN_CAPAS.fichaAlumno < 50,
+    'la capa de la ficha (45) queda por debajo del modal de edición (z-50): no lo tapa');
 ok(ORDEN_CAPAS.fichaAlumno < ORDEN_CAPAS.notificaciones
     && ORDEN_CAPAS.notificaciones < ORDEN_CAPAS.modalAviso
     && ORDEN_CAPAS.modalAviso < ORDEN_CAPAS.confirmacion,

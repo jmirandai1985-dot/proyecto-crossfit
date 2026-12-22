@@ -19,7 +19,7 @@ import { CLASES_CAPA } from '../utils/capas';
  * la propia ficha (Editar/Voucher) y de la confirmación de baja (z-[70]).
  */
 const FichaAlumnoCard = ({
-    alumnoId, nombre, onClose, onVoucher, onHistorial, onEditar,
+    alumnoId, nombre, onClose, onVoucher, onEditar,
     onSolicitarBaja, puedeDarDeBaja, devolverFocoA,
 }) => {
     if (!alumnoId) return null;
@@ -38,7 +38,6 @@ const FichaAlumnoCard = ({
                 nombre={nombre}
                 onCerrar={onClose}
                 onVoucher={onVoucher}
-                onHistorial={onHistorial}
                 onEditar={onEditar}
                 onSolicitarBaja={onSolicitarBaja}
                 puedeDarDeBaja={puedeDarDeBaja}

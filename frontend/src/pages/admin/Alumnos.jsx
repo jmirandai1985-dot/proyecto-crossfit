@@ -851,15 +851,15 @@ const Alumnos = () => {
                     (o toda la fila) y desde el deep-link `?alumno_id=`. La lista de abajo
                     NO se filtra ni se mueve, y al cerrar el foco vuelve al nombre de la
                     fila. Las acciones de la cabecera reutilizan los MISMOS manejadores
-                    (Voucher -> modal de comprobante; Historial -> misma ficha; Editar ->
-                    formulario; Dar de baja -> confirmación). */}
+                    (Voucher -> modal de comprobante; Editar -> formulario; Dar de baja ->
+                    confirmación). "Historial" no necesita manejador: cambia a la pestaña
+                    Asistencia de esta misma ficha. */}
                 {alumnoConsultaId && (
                     <FichaAlumnoCard
                         alumnoId={alumnoConsultaId}
                         nombre={alumnos.find((a) => a.id === alumnoConsultaId)?.nombre}
                         onClose={cerrarFicha}
                         onVoucher={openVoucherModal}
-                        onHistorial={(alumno) => abrirFicha(alumno)}
                         onEditar={(alumno) => openModal(alumno)}
                         onSolicitarBaja={handleDelete}
                         puedeDarDeBaja={puedeDarDeBaja}

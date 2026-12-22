@@ -1202,13 +1202,14 @@ const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
  * eso ya no hay botón "Ver historial completo": no había a dónde ir.
  */
 const BOTON_CABECERA = 'px-3 py-1.5 rounded-lg border border-zinc-600 text-sm font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors';
+// Mismo botón de cabecera en rojo (acción destructiva: "Dar de baja").
+const BOTON_CABECERA_PELIGRO = 'px-3 py-1.5 rounded-lg border border-red-500/60 text-sm font-medium text-red-300 hover:bg-red-500/10 hover:border-red-500 transition-colors';
 
 const FichaAlumnoTabs = ({
     alumnoId,
     nombre,
     onCerrar,
     onVoucher,
-    onHistorial,
     onEditar,
     onSolicitarBaja,
     puedeDarDeBaja,
@@ -1418,9 +1419,11 @@ const FichaAlumnoTabs = ({
                         </div>
                         <p className="text-sm text-zinc-400 break-words">{correoAlumno}</p>
                     </div>
-                    {/* Acciones de la fila que salieron de la columna "Acciones": Voucher,
-                        Historial y Editar. Los manejadores son los MISMOS de Alumnos.jsx
-                        (abren su modal/ruta de siempre); la baja quedó al final de Suspensión. */}
+                    {/* Acciones de la ficha: Voucher, Historial (lleva a la pestaña Asistencia,
+                        que es donde vive el historial), Editar y Dar de baja. Voucher, Editar y
+                        la baja reutilizan los MISMOS manejadores de Alumnos.jsx (su modal de
+                        siempre y la confirmación de baja). El grupo envuelve en varias filas en
+                        celular: no se corta ni desborda la tarjeta. */}
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {data && onVoucher && (
                             <button
@@ -1432,10 +1435,10 @@ const FichaAlumnoTabs = ({
                                 Voucher
                             </button>
                         )}
-                        {data && onHistorial && (
+                        {data && (
                             <button
                                 type="button"
-                                onClick={() => onHistorial(data)}
+                                onClick={() => { setPagina(1); setTab('asistencia'); }}
                                 data-testid="btn-historial-ficha"
                                 className={BOTON_CABECERA}
                             >
@@ -1450,6 +1453,16 @@ const FichaAlumnoTabs = ({
                                 className={BOTON_CABECERA}
                             >
                                 Editar
+                            </button>
+                        )}
+                        {data && onSolicitarBaja && (!puedeDarDeBaja || puedeDarDeBaja(data)) && (
+                            <button
+                                type="button"
+                                onClick={() => onSolicitarBaja(data)}
+                                data-testid="btn-dar-baja-ficha-cabecera"
+                                className={BOTON_CABECERA_PELIGRO}
+                            >
+                                Dar de baja
                             </button>
                         )}
                         {onCerrar && (
@@ -1474,13 +1487,16 @@ const FichaAlumnoTabs = ({
                 </div>
             )}
 
-            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-nowrap max-md:gap-1 max-md:overflow-x-auto max-md:snap-x" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
+            {/* Pestañas: en escritorio es la grilla auto-fit de siempre; en celular se acomodan
+                en VARIAS FILAS (flex-wrap) con botones un poco más chicos, sin scroll horizontal
+                ni snap: ninguna pestaña queda escondida a la derecha. */}
+            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-wrap max-md:gap-1.5 max-md:pb-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
                 {tabsVisibles.map((t) => (
                     <button
                         key={t.key}
                         type="button"
                         onClick={() => { setPagina(1); setTab(t.key); }}
-                        className={`px-3 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap max-md:shrink-0 max-md:snap-start ${tab === t.key ? 'border-orange-500 bg-orange-500/10 text-orange-400' : 'border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:border-zinc-500'}`}
+                        className={`px-3 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap max-md:flex-none max-md:px-2.5 max-md:py-1.5 max-md:text-[13px] ${tab === t.key ? 'border-orange-500 bg-orange-500/10 text-orange-400' : 'border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:border-zinc-500'}`}
                     >
                         {t.label}
                     </button>
@@ -1789,30 +1805,11 @@ const FichaAlumnoTabs = ({
                         {/* Panel de salud (crea/cancela el admin) */}
                         <SuspensionSaludPanel usuarioId={alumnoId} />
 
-                        {/* Dar de baja: salió de la columna "Acciones" de la tabla y vive al
-                            final de la pestaña Suspensión, en una zona separada con borde
-                            rojo. La confirmación y la baja REAL las sigue resolviendo
-                            Alumnos.jsx (`onSolicitarBaja`). Se conserva la regla de siempre:
-                            ni el propio admin ni otro administrador se dan de baja desde acá. */}
-                        {data && onSolicitarBaja && (!puedeDarDeBaja || puedeDarDeBaja(data)) && (
-                            <div
-                                className="rounded-lg border-2 border-red-500/60 bg-red-500/5 p-4"
-                                data-testid="zona-dar-baja"
-                            >
-                                <p className="text-base font-bold text-red-300">Dar de baja al alumno</p>
-                                <p className="mt-1 text-sm text-zinc-300">
-                                    El alumno perderá el acceso al box. Su historial se conserva.
-                                </p>
-                                <button
-                                    type="button"
-                                    onClick={() => onSolicitarBaja(data)}
-                                    data-testid="btn-dar-baja-ficha"
-                                    className="mt-3 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors"
-                                >
-                                    Dar de baja
-                                </button>
-                            </div>
-                        )}
+                        {/* "Dar de baja" vive en la CABECERA de la ficha (botón rojo, junto a
+                            Voucher/Historial/Editar): un solo lugar para la acción. La
+                            confirmación y la baja REAL las sigue resolviendo Alumnos.jsx
+                            (`onSolicitarBaja`) con la misma regla de siempre: ni el propio
+                            admin ni otro administrador se dan de baja. */}
                     </div>
                 )}
             </div>
