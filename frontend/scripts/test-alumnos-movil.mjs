@@ -1,24 +1,25 @@
-// Test aislado del rediseño MÓVIL del padrón de alumnos (<768px): tarjetas con acordeón.
+// Test aislado de las tarjetas MÓVILES del padrón de alumnos (<768px).
 //   Ejecutar:  node scripts/test-alumnos-movil.mjs   (`npm run test:alumnos-movil`)
 //
-// Cubre las reglas del pedido (A5.2), sin navegador:
-//   A. SÓLO UNA tarjeta abierta a la vez: abrir otra cierra la anterior y tocar la abierta
-//      la cierra (misma regla que el panel de Fidelización móvil).
-//   B. La tarjeta CERRADA no inventa nada: nombre, estado, plan y créditos salen de las
-//      MISMAS reglas de la tabla de escritorio (`utils/alumnos`), así que las dos vistas
-//      del padrón no pueden decir cosas distintas del mismo alumno.
-//   C. Al abrir no se pierde información: el contacto (correo, teléfono, fecha de registro)
-//      se deriva del mismo dato, con `—` cuando falta, y la fecha es la del calendario
-//      CHILENO (no la del navegador).
-//   D. Guard de FUENTE (sin DOM): el componente trae su CSS scopeado, cada alumno es una
-//      tarjeta con marco propio, NO usa `title=` (en un teléfono no hay hover: todo lo que
-//      explica la pantalla es texto visible), no usa breakpoints `md:` ni llama a la API, y
-//      la pantalla que lo monta conserva la tabla de escritorio EXACTAMENTE como estaba.
+// Regla nueva: al tocar una tarjeta se abre DIRECTAMENTE la ficha completa
+// (`onVerFicha`), igual que en el PC. Ya no hay panel desplegable ni botones
+// propios en la tarjeta; Voucher, Editar y Dar de baja viven en la ficha.
+//
+// Cubre, sin navegador:
+//   A. Al tocar la tarjeta se llama `onVerFicha`; no queda panel desplegable.
+//   B. La tarjeta no inventa nada: nombre, estado, plan, créditos y vencimiento salen de
+//      las MISMAS reglas de la tabla de escritorio (`utils/alumnos`).
+//   C. La ficha completa conserva el contacto (correo, teléfono, fecha de registro) y
+//      las acciones Voucher, Editar y Dar de baja.
+//   D. Guard de FUENTE (sin DOM): CSS scopeado, tarjeta con marco propio, sin `title=`,
+//      sin breakpoints `md:` en el móvil, sin API, y la tabla de escritorio intacta.
+//   E. En 375 px: tocar un alumno abre la ficha; la ficha ofrece Voucher, Editar y Dar de
+//      baja, abre arriba y bloquea el scroll del fondo.
 import { readFileSync } from 'node:fs';
 import { badgeEstadoTabla, fechaVenceTexto } from '../src/utils/alumnos.js';
 import {
-    CREDITOS_ILIMITADOS, SIN_DATO, SIN_PLAN, alternarTarjeta, creditosResumen,
-    detalleTarjeta, estaAbierta, fechaRegistroTexto, resumenTarjeta, vencimientoDe,
+    CREDITOS_ILIMITADOS, SIN_DATO, SIN_PLAN, creditosResumen,
+    resumenTarjeta, vencimientoDe,
 } from '../src/utils/alumnosMovil.js';
 import { hoyChileStr } from '../src/utils/fecha.js';
 
@@ -44,25 +45,31 @@ const eq = (obtenido, esperado, msg) => {
 };
 const ok = (valor, msg) => eq(!!valor, true, msg);
 
-// ── A. SÓLO UNA tarjeta abierta a la vez ─────────────────────────────────────
-console.log('A. Acordeón: una sola tarjeta abierta');
-eq(alternarTarjeta(null, 1), 1, 'sin nada abierto -> abre la tocada');
-eq(alternarTarjeta(1, 1), null, 'tocar la ABIERTA -> la cierra (toggle)');
-eq(alternarTarjeta(1, 2), 2, 'tocar otra -> abre esa');
-eq(estaAbierta(alternarTarjeta(1, 2), 1), false, 'y la ANTERIOR queda cerrada');
-eq(estaAbierta(null, 1), false, 'sin nada abierto ninguna lo está');
-eq(alternarTarjeta('1', 1), null, 'el id como texto no rompe el acordeón');
-eq(estaAbierta('1', 1), true, 'id texto vs número -> sigue siendo la misma tarjeta');
+const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const jsx = leer('../src/pages/admin/AlumnosMovil.jsx');
+const css = leer('../src/pages/admin/alumnosMovil.css');
+const pagina = leer('../src/pages/admin/Alumnos.jsx');
 
-const IDS = [1, 2, 3, 4, 5];
-let abierta = null;
-let maxAbiertas = 0;
-for (const id of IDS) {
-    abierta = alternarTarjeta(abierta, id);
-    maxAbiertas = Math.max(maxAbiertas, IDS.filter((x) => estaAbierta(abierta, x)).length);
+// ── A. Al tocar la tarjeta se abre la ficha (sin panel desplegable) ──────────
+console.log('A. Tocar la tarjeta abre la ficha completa');
+ok(jsx.includes('onClick={() => onVerFicha(alumno)}'),
+    'la tarjeta llama directo a onVerFicha(alumno)');
+ok(jsx.includes('aria-label={`Ver ficha de ${resumen.nombre}`}'),
+    'la tarjeta se anuncia como "Ver ficha de [nombre]"');
+ok(!jsx.includes('useState') && !jsx.includes('setAbierta'),
+    'ya no hay estado de tarjeta abierta');
+ok(!jsx.includes('estado abierta') && !/\babierta\b/.test(jsx),
+    'sin variable/estado abierta');
+ok(!jsx.includes('detalle-alumno-movil') && !jsx.includes('ub-alu-panel'),
+    'ya no existe el panel desplegable');
+for (const testid of ['btn-voucher-movil-', 'btn-ficha-movil-', 'btn-editar-movil-', 'btn-eliminar-movil-']) {
+    ok(!jsx.includes(testid), `ya no existe el botón viejo ${testid}`);
 }
-eq(maxAbiertas, 1, 'abriendo 5 alumnos, nunca hay más de UNA abierta');
-eq(abierta, 5, 'y la última tocada es la que queda abierta');
+ok(!jsx.includes('aria-expanded') && !jsx.includes('aria-controls'),
+    'la tarjeta ya no se anuncia como acordeón');
+ok(!jsx.includes('onVoucher') && !jsx.includes('onEditar')
+    && !jsx.includes('onEliminar') && !jsx.includes('puedeDarDeBaja'),
+    'sin props muertas (Voucher/Editar/Eliminar/baja viven en la ficha)');
 
 // ── B. La fila cerrada: la misma verdad que la tabla ─────────────────────────
 console.log('B. Fila cerrada: estado, plan y créditos iguales a la tabla');
@@ -112,18 +119,18 @@ eq(creditosResumen(undefined).texto, SIN_DATO, 'sin suscripción tampoco rompe')
 eq(creditosResumen({ creditos_disponibles: undefined }).texto, CREDITOS_ILIMITADOS,
     'cupo ausente se trata como ilimitado (misma regla que la fila NULL)');
 
-// ── C. Al abrir no se pierde nada (y la fecha es la CHILENA) ─────────────────
-console.log('C. Detalle abierto: contacto completo, sin huecos en blanco');
-eq(detalleTarjeta(ACTIVO), {
-    correo: 'ana@box.cl', telefono: '+56911111111', registro: '—',
-}, 'correo y teléfono se derivan del mismo alumno (sin created_at -> "—")');
-eq(detalleTarjeta({ id: 5, correo: '', telefono: null }).correo, SIN_DATO, 'correo vacío -> "—" (no celda en blanco)');
-eq(detalleTarjeta({ id: 5 }).telefono, SIN_DATO, 'teléfono ausente -> "—"');
-eq(fechaRegistroTexto('2026-01-15T12:00:00Z'), '15-01-2026', 'la fecha de registro va en formato chileno');
-ok(fechaRegistroTexto('2026-01-16T01:00:00Z').startsWith('15-01'),
-    'y usa el día CHILENO (a las 01:00 UTC en Chile todavía es el 15)');
-eq(fechaRegistroTexto('no-es-una-fecha'), SIN_DATO, 'una fecha inválida no rompe la tarjeta');
-eq(fechaRegistroTexto(null), SIN_DATO, 'sin fecha -> "—"');
+// ── C. La ficha completa conserva contacto y acciones ────────────────────────
+console.log('C. La ficha completa conserva contacto y acciones');
+const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
+ok(fichaSrc.includes('{correoAlumno}'), 'la ficha muestra el correo en la cabecera');
+ok(fichaSrc.includes("['Teléfono', data.telefono]")
+    && fichaSrc.includes("['Fecha de registro', fmtFecha(data.created_at)]"),
+    'la ficha conserva teléfono y fecha de registro en la pestaña Datos');
+ok(fichaSrc.includes('btn-voucher-ficha') && fichaSrc.includes('btn-editar-ficha')
+    && fichaSrc.includes('btn-dar-baja-ficha'),
+    'la ficha ofrece Voucher, Editar y Dar de baja');
+ok(!jsx.includes('detalleTarjeta') && !jsx.includes('fechaRegistroTexto'),
+    'la tarjeta móvil ya no duplica el detalle de contacto');
 
 // ── C2. Vencimiento en la tarjeta cerrada (misma regla que la columna "Vence") ──
 console.log('C2. Vencimiento: vigente, vence hoy, en 2 días, vencido y sin suscripción');
@@ -170,37 +177,25 @@ eq(BAJA_PROGRAMADA.estado.texto, 'baja programada',
 
 // ── D. Guard de fuente: el componente y la pantalla que lo monta ─────────────
 console.log('D. Fuente: tarjeta con CSS propio, texto visible y escritorio intacto');
-const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
-const jsx = leer('../src/pages/admin/AlumnosMovil.jsx');
-const css = leer('../src/pages/admin/alumnosMovil.css');
-const pagina = leer('../src/pages/admin/Alumnos.jsx');
 
 // El componente es SÓLO presentación: no llama a la API ni usa hooks por su cuenta.
 ok(jsx.includes("import './alumnosMovil.css'"), 'el componente trae su CSS de tarjeta');
 ok(jsx.includes("from '../../utils/alumnosMovil'"), 'y las reglas de utils/alumnosMovil (fuente única)');
-ok(jsx.includes('resumenTarjeta(') && jsx.includes('detalleTarjeta(') && jsx.includes('alternarTarjeta('),
-    'calcula la tarjeta con las reglas puras (no re-implementa el dato en el JSX)');
+ok(jsx.includes('resumenTarjeta(') && !jsx.includes('detalleTarjeta')
+    && !jsx.includes('alternarTarjeta'),
+    'calcula la tarjeta con resumenTarjeta (sin helpers del panel viejo)');
 ok(!jsx.includes('services/api') && !/(^|[^\w.$])api\s*\./m.test(jsx), 'no llama a la API a mano');
 ok(!jsx.includes('hooks/queries'), 'no usa hooks: recibe el padrón por props (la pantalla es la dueña)');
 
-// Cada alumno es una TARJETA con marco propio, y el panel abierto vive DENTRO del mismo.
+// Cada alumno es una TARJETA con marco propio que abre la ficha.
 ok(jsx.includes('ub-alu-card'), 'cada fila lleva la clase de tarjeta (ub-alu-card)');
-ok(jsx.indexOf('ub-alu-card') < jsx.indexOf('ub-alu-panel'), 'el panel abierto vive en el MISMO marco');
-ok(jsx.includes('data-estado') && jsx.includes('data-abierta'), 'el estado y la tarjeta abierta se marcan');
-ok(jsx.includes('aria-expanded') && jsx.includes('aria-controls'),
-    'el acordeón se anuncia (aria-expanded + aria-controls)');
+ok(jsx.includes('data-estado') && !jsx.includes('data-abierta'), 'sólo se marca el estado real del alumno');
+ok(jsx.includes('ChevronRight') && !css.includes('.ub-alu-chevron.abierto')
+    && !/rotate\(90deg\)/.test(css),
+    'el chevron apunta a la derecha ("ir a la ficha"), ya no rota como desplegable');
 ok(!jsx.includes('title='), 'SIN title=: en el teléfono no hay hover, todo se explica con texto visible');
-ok(jsx.includes('aria-label'), 'y cada acción tiene nombre accesible (no reemplaza el texto visible)');
-const ACCIONES_MOVIL = [
-    { label: 'Voucher', testid: 'btn-voucher-movil-' },
-    { label: 'Ver ficha', testid: 'btn-ficha-movil-' },
-    { label: 'Editar', testid: 'btn-editar-movil-' },
-    { label: 'Dar de baja', testid: 'btn-eliminar-movil-' },
-];
-for (const accion of ACCIONES_MOVIL) {
-    ok(new RegExp(`/>\\s*${accion.label}\\s*</`).test(jsx), `la tarjeta ofrece la acción "${accion.label}" (igual que la tabla)`);
-    ok(jsx.includes(accion.testid), `la acción "${accion.label}" usa testid propio del móvil`);
-}
+ok(jsx.includes('aria-label={`Ver ficha de ${resumen.nombre}`}'),
+    'la tarjeta tiene nombre accesible "Ver ficha de [nombre]"');
 ok(!/\bmd:(hidden|block|flex|grid|w-|p-|gap-)/.test(jsx),
     'el componente móvil no usa breakpoints md: (nada se filtra a >=768px)');
 
@@ -213,10 +208,11 @@ ok(/box-shadow/.test(cuerpoCard), 'relieve sutil (box-shadow)');
 ok(/gap: 12px/.test(css), 'separación clara entre una tarjeta y la siguiente');
 ok(/radial-gradient/.test(css), 'reutiliza la luz radial de las KPI del dashboard móvil');
 ok(css.includes("[data-estado='activo']"), 'el tinte de la tarjeta sale del estado real del alumno');
-ok(css.includes("[data-abierta='true']"), 'la tarjeta abierta se distingue (borde/fondo)');
-ok(/min-height: 44px/.test(css), 'los botones son tocables (alto de dedo)');
+ok(!css.includes('.ub-alu-panel') && !css.includes('.ub-alu-acciones')
+    && !css.includes('.ub-alu-btn'),
+    'sin CSS muerto del panel desplegable y sus botones');
 ok(!/^\s*\.ub-admin\b/m.test(css),
-    'NO usa selectores .ub-admin (traía `button {background:none}` que apagaría los botones)');
+    'NO usa selectores .ub-admin (traía `button {background:none}` que apagaría el botón)');
 ok(jsx.includes('data-testid={`vence-alumno-movil-${alumno.id}`}'),
     'la línea de vencimiento tiene su data-testid vence-alumno-movil-{id}');
 ok(jsx.includes('resumen.vence.hay &&'), 'la línea se pinta sólo cuando hay vencimiento (sin suscripción no aparece)');
@@ -232,42 +228,65 @@ ok(pagina.includes('<AlumnosMovil'), 'la pantalla monta el componente de tarjeta
 ok((pagina.match(/<th className=\{TH\}>/g) || []).length === 9,
     'la tabla de escritorio conserva sus 8 columnas + la condicional "Correo" (plan=en_prueba)');
 ok(pagina.includes('overflow-x-auto'), 'la tabla de escritorio sigue con su contenedor de scroll');
-ok(pagina.includes('onVoucher={openVoucherModal}') && pagina.includes('onEliminar={handleDelete}'),
-    'el móvil usa los MISMOS manejadores de la tabla (no hay segunda copia)');
+const bloqueMovil = pagina.slice(
+    pagina.indexOf('<AlumnosMovil'),
+    pagina.indexOf('/>', pagina.indexOf('<AlumnosMovil')));
+ok(bloqueMovil.includes('onVerFicha={(alumno) => abrirFicha(alumno)}'),
+    'AlumnosMovil recibe onVerFicha que abre la ficha');
+ok(!/onVoucher|onEditar|onEliminar|puedeDarDeBaja/.test(bloqueMovil),
+    'AlumnosMovil ya no recibe las props del panel viejo');
+ok(pagina.includes('onVoucher={openVoucherModal}')
+    && pagina.includes('onEditar={(alumno) => openModal(alumno)}')
+    && pagina.includes('onSolicitarBaja={handleDelete}'),
+    'la ficha reutiliza los MISMOS manejadores de la tabla (no hay segunda copia)');
 ok(!/window\.confirm\s*\(/.test(pagina), 'la confirmación de baja ya no usa window.confirm');
 ok(pagina.includes('<ModalConfirmarBaja'), 'la confirmación de baja usa el modal propio');
 for (const testid of ['rango-alumnos', 'por-pagina', 'pagina-anterior', 'pagina-siguiente']) {
     ok(pagina.includes(testid), `el pie del padrón sigue igual (${testid})`);
 }
 
-// Guard extra: los nombres que el JSX lee de las reglas EXISTEN de verdad. Un typo dentro
-// del panel abierto (p. ej. `detalle.correos`) sólo se vería al tocar la tarjeta en el
-// teléfono; acá se detecta sin navegador.
+// Guard extra: los nombres que el JSX lee de las reglas EXISTEN de verdad.
 const clavesResumen = Object.keys(resumen(ACTIVO));
-const clavesDetalle = Object.keys(detalleTarjeta(ACTIVO));
-eq(clavesResumen.sort(), ['creditos', 'estado', 'nombre', 'plan', 'vence'], 'la fila cerrada expone lo que el JSX lee');
+eq(clavesResumen.sort(), ['creditos', 'estado', 'nombre', 'plan', 'vence'], 'la tarjeta expone lo que el JSX lee');
 eq(Object.keys(resumen(ACTIVO).estado).sort(), ['clase', 'key', 'texto'], 'el estado trae clave, texto y clase');
 eq(Object.keys(resumen(ACTIVO).plan).sort(), ['hay', 'texto'], 'el plan trae su texto');
 eq(Object.keys(resumen(ACTIVO).creditos).sort(), ['hay', 'ilimitado', 'texto'], 'los créditos traen su texto');
 eq(Object.keys(resumen(ACTIVO).vence).sort(), ['hay', 'texto', 'tono'], 'el vencimiento trae hay, texto y tono');
-eq(clavesDetalle.sort(), ['correo', 'registro', 'telefono'], 'el detalle expone lo que pinta el panel');
 for (const clave of new Set([...jsx.matchAll(/resumen\.(\w+)/g)].map((m) => m[1]))) {
     ok(clavesResumen.includes(clave), `el JSX lee resumen.${clave} y la regla lo devuelve`);
 }
-for (const clave of new Set([...jsx.matchAll(/detalle\.(\w+)/g)].map((m) => m[1]))) {
-    ok(clavesDetalle.includes(clave), `el JSX lee detalle.${clave} y la regla lo devuelve`);
-}
-// Y las props que el componente declara son las que la pantalla le pasa (una prop
-// renombrada se vería recién al tocar una acción).
-for (const prop of [
-    'alumnos', 'suscripciones', 'planes',
-    'onVoucher', 'onVerFicha', 'onEditar', 'onEliminar', 'puedeDarDeBaja',
-]) {
+// Las props que el componente declara son las que la pantalla le pasa.
+for (const prop of ['alumnos', 'suscripciones', 'planes', 'onVerFicha']) {
     ok(jsx.includes(prop), `el componente declara la prop ${prop}`);
     ok(pagina.includes(`${prop}=`), `la pantalla pasa ${prop}`);
 }
-// La baja no se ofrece para un admin ni para la fila del propio usuario logueado.
-ok(jsx.includes('puedeDarDeBaja(alumno)'), 'la tarjeta consulta si la baja está permitida');
+
+// ── E. En 375 px: tocar un alumno abre la ficha; desde la ficha están las acciones ──
+console.log('E. 375px: tocar un alumno abre la ficha con Voucher, Editar y Dar de baja');
+const fichaCardSrc = leer('../src/components/FichaAlumnoCard.jsx');
+const modalSrc = leer('../src/components/ModalBase.jsx');
+ok(/<AlumnosMovil[\s\S]{0,220}?onVerFicha={\(alumno\) => abrirFicha\(alumno\)}/.test(pagina),
+    'en móvil tocar un alumno llama a abrirFicha');
+ok(pagina.includes('<FichaAlumnoCard') && pagina.includes('alumnoId={alumnoConsultaId}'),
+    'abrirFicha monta la ficha completa como tarjeta modal');
+ok(fichaCardSrc.includes('h-[100dvh]') && fichaCardSrc.includes('overflow-hidden flex flex-col'),
+    'en 375px la ficha ocupa toda la pantalla con cabecera fija y cuerpo propio');
+ok(/<FichaAlumnoCard[\s\S]{0,520}?onVoucher={openVoucherModal}[\s\S]{0,220}?onEditar=\{\(alumno\) => openModal\(alumno\)\}[\s\S]{0,220}?onSolicitarBaja={handleDelete}/.test(pagina),
+    'desde la ficha están disponibles Voucher, Editar y Dar de baja');
+ok(/data-testid="btn-voucher-ficha"[\s\S]{0,300}>\s*Voucher\s*</.test(fichaSrc),
+    'Voucher está en la cabecera de la ficha');
+ok(/data-testid="btn-editar-ficha"[\s\S]{0,300}>\s*Editar\s*</.test(fichaSrc),
+    'Editar está en la cabecera de la ficha');
+ok(/data-testid="btn-dar-baja-ficha"[\s\S]{0,300}>\s*Dar de baja\s*</.test(fichaSrc),
+    'Dar de baja está al final de la pestaña Suspensión de la ficha');
+ok(fichaSrc.includes('flex flex-col flex-1 min-h-0')
+    && fichaSrc.includes('p-5 overflow-y-auto flex-1 min-h-0'),
+    'la ficha abre arriba: cabecera fija y cuerpo con scroll interno desde el inicio');
+ok(modalSrc.includes("document.body.style.overflow = 'hidden'")
+    && modalSrc.includes('preventScroll: true'),
+    'al abrir la ficha el cuerpo queda bloqueado y el foco no arrastra scroll');
+ok(!pagina.includes('scrollIntoView'),
+    'no hay scrollIntoView que haga abrir la ficha al final de la pantalla');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);

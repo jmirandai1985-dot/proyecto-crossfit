@@ -1,16 +1,15 @@
-/* alumnosMovil.css — tarjetas con acordeón del padrón de alumnos en móvil (<768px).
+/* alumnosMovil.css — tarjetas del padrón de alumnos en móvil (<768px).
  *
  * POR QUÉ EXISTE: en el teléfono la tabla de 8 columnas obliga a scroll horizontal y las
  * acciones quedan fuera de la pantalla; además las filas vivían separadas sólo por
  * `divide-y`, así que no se distinguía dónde empieza y termina cada alumno. Acá cada
- * alumno es una tarjeta con marco propio y sus acciones dentro.
+ * alumno es una tarjeta con marco propio que al tocarla abre la ficha completa.
  *
  * Reutiliza el MISMO lenguaje de tarjeta que las KPI del Dashboard admin móvil
- * (`inicioMobileAdmin.css`) y el panel de Fidelización móvil (`fidelizacionMovil.css`):
- * superficie propia, línea de 1px, radio xl de 20px, luz radial tenida y sombra sutil.
- * NO importa esos archivos: traen reglas globales bajo `.ub-admin` (`button
- * { background: none }`, `svg { width: 22px }`) que apagarían los botones de acción y
- * agrandarían sus iconos.
+ * (`inicioMobileAdmin.css`): superficie propia, línea de 1px, radio xl de 20px, luz radial
+ * tenida y sombra sutil. NO importa ese archivo: trae reglas globales bajo `.ub-admin`
+ * (`button { background: none }`, `svg { width: 22px }`) que apagarían el botón y
+ * agrandarían su icono.
  *
  * Todo va scopeado bajo `.ub-alu` y el componente sólo se monta en <768px (`md:hidden` en
  * `pages/admin/Alumnos.jsx`): en >=768px no llega ninguna de estas reglas, así que la
@@ -78,13 +77,7 @@
 .ub-alu .ub-alu-card[data-estado='rechazado'],
 .ub-alu .ub-alu-card[data-estado='baja'] { --alu-tint: rgba(240, 89, 79, .13); }
 
-/* Abierta: el borde y el fondo cambian para que se vea que ESA tarjeta es la activa. */
-.ub-alu .ub-alu-card[data-abierta='true'] {
-    border-color: #46516b;
-    background: var(--alu-surface-abierto);
-}
-
-/* ── Fila cerrada (el <button> que despliega) ──────────────────────────────── */
+/* ── Tarjeta completa (el <button> que abre la ficha) ──────────────────────── */
 .ub-alu .ub-alu-cabecera {
     position: relative;
     display: flex;
@@ -95,17 +88,12 @@
     text-align: left;
 }
 
-/* El chevron no se encoge cuando el nombre es largo. */
+/* El chevron no se encoge cuando el nombre es largo; apunta a la derecha ("ir a"). */
 .ub-alu .ub-alu-chevron {
     flex: none;
     width: 16px;
     height: 16px;
     color: #8d95a4;
-    transition: transform .18s ease;
-}
-
-.ub-alu .ub-alu-chevron.abierto {
-    transform: rotate(90deg);
 }
 
 /* El nombre cede el espacio (puntos suspensivos) antes que la píldora de estado. */
@@ -180,108 +168,4 @@
 
 .ub-alu .ub-alu-vence.aviso {
     color: #f5a524;
-}
-
-/* ── Panel abierto: mismo marco, un peldaño más oscuro ────────────────────── */
-.ub-alu .ub-alu-panel {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    border-top: 1px solid var(--alu-line);
-    background: var(--alu-surface-abierto);
-    padding: 12px 16px;
-}
-
-/* El contacto: rótulo a la izquierda (Correo / Teléfono / Fecha Registro) y el dato a la
-   derecha, en dos columnas alineadas. Un correo largo se parte en vez de desbordar. */
-.ub-alu .ub-alu-datos {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 4px 10px;
-    margin: 0;
-}
-
-.ub-alu .ub-alu-datos dt {
-    font-size: .625rem;
-    font-weight: 600;
-    letter-spacing: .04em;
-    text-transform: uppercase;
-    color: #8d95a4;
-}
-
-.ub-alu .ub-alu-datos dd {
-    margin: 0;
-    font-size: .75rem;
-    color: #c8cdd8;
-    overflow-wrap: anywhere;
-}
-
-/* ── Las 5 acciones de la fila de escritorio ───────────────────────────────── */
-/* Dos columnas de botones con alto de dedo (44px) y la baja a lo ancho: en el teléfono
-   las acciones de la tabla quedaban fuera de la pantalla y el toque necesita superficie
-   (el color de cada acción es el de su equivalente del panel: morado del comprobante,
-   verde de la ficha, índigo del historial, azul de editar y rojo de eliminar). */
-.ub-alu .ub-alu-acciones {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-}
-
-.ub-alu .ub-alu-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 44px;
-    padding: 0 10px;
-    border-radius: 12px;
-    border: 1px solid var(--alu-line);
-    font-size: .75rem;
-    font-weight: 700;
-    color: #eceef2;
-    background: #262c37;
-    transition: filter .15s ease;
-}
-
-.ub-alu .ub-alu-btn svg {
-    flex: none;
-    width: 14px;
-    height: 14px;
-}
-
-.ub-alu .ub-alu-btn:active {
-    filter: brightness(1.25);
-}
-
-.ub-alu .ub-alu-btn.voucher {
-    border-color: rgba(147, 51, 234, .45);
-    background: rgba(147, 51, 234, .18);
-    color: #e9d5ff;
-}
-
-.ub-alu .ub-alu-btn.ficha {
-    border-color: rgba(16, 185, 129, .4);
-    background: rgba(16, 185, 129, .16);
-    color: #a7f3d0;
-}
-
-.ub-alu .ub-alu-btn.historial {
-    border-color: rgba(99, 102, 241, .4);
-    background: rgba(99, 102, 241, .16);
-    color: #c7d2fe;
-}
-
-.ub-alu .ub-alu-btn.editar {
-    border-color: rgba(59, 130, 246, .4);
-    background: rgba(59, 130, 246, .16);
-    color: #bfdbfe;
-}
-
-/* La baja ocupa la fila completa: no se toca por accidente al lado de otra acción. */
-.ub-alu .ub-alu-btn.eliminar {
-    grid-column: 1 / -1;
-    border-color: rgba(239, 68, 68, .4);
-    background: rgba(239, 68, 68, .14);
-    color: #fecaca;
 }

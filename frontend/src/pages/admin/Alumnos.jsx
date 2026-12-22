@@ -635,21 +635,16 @@ const Alumnos = () => {
                         />
                     </div>
 
-                    {/* Vista MÓVIL (<768px): el padrón como TARJETAS con acordeón.
-                        Reemplaza a la tabla en el teléfono; en >=768px no se muestra.
-                        Los modales y los manejadores NO se duplican: son los mismos de
-                        abajo y acá sólo se avisa por callback. La ficha (también desde
-                        acá) abre como tarjeta modal de pantalla completa. */}
+                    {/* Vista MÓVIL (<768px): el padrón como TARJETAS. Al tocar un alumno
+                        se abre la ficha completa (igual que en el PC); en >=768px no se
+                        muestra. Los modales y los manejadores NO se duplican: son los
+                        mismos de abajo. */}
                     <div data-testid="padron-movil" className="md:hidden">
                         <AlumnosMovil
                             alumnos={alumnos}
                             suscripciones={suscripciones}
                             planes={planes}
-                            onVoucher={openVoucherModal}
                             onVerFicha={(alumno) => abrirFicha(alumno)}
-                            onEditar={(alumno) => openModal(alumno)}
-                            onEliminar={handleDelete}
-                            puedeDarDeBaja={puedeDarDeBaja}
                         />
                     </div>
 

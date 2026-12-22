@@ -3,17 +3,8 @@
  * (<768px).
  *
  * POR QUÉ EXISTE: la tabla de 8 columnas no entra en un móvil (scroll horizontal y cada
- * alumno ocupaba media pantalla). Acá viven las dos reglas de esa vista (A5.2), para que
- * el JSX y los tests no repitan literales:
- *
- *  1. UNA sola tarjeta abierta a la vez (`alternarTarjeta`): abrir otra cierra la
- *     anterior y volver a tocar la abierta la cierra. Es la misma regla del panel de
- *     Fidelización móvil (`utils/fidelizacionMovil.js`), por la misma razón: con cientos
- *     de alumnos, dos paneles abiertos a la vez hacen perder el hilo de a quién se mira.
- *  2. La fila CERRADA muestra sólo lo que decide (nombre, estado, plan y créditos). El
- *     resto —el contacto y las 5 acciones— NO se pierde: se calcula de los MISMOS datos
- *     del alumno cuando la tarjeta se abre (`detalleTarjeta`), sin estado propio que
- *     pueda quedar viejo ni copia mutada.
+ * alumno ocupaba media pantalla). La tarjeta muestra sólo lo que decide (nombre, estado,
+ * plan, créditos y vencimiento) y al tocarla abre la ficha completa, igual que en el PC.
  *
  * Nada de esto decide datos: el estado, el plan y los créditos salen de `utils/alumnos`
  * (la fuente única que ya usaba la tabla), así que el teléfono no puede decir algo
@@ -23,7 +14,7 @@ import {
     badgeEstadoTabla, estadoDe, fechaVenceTexto, nombrePlan,
     suscripcionDeAlumno, suscripcionVigenteHoy,
 } from './alumnos.js';
-import { fmtFechaChile, hoyChileStr, toChileFechaStr } from './fecha.js';
+import { hoyChileStr, toChileFechaStr } from './fecha.js';
 
 /** Lo que se muestra cuando la fila no tiene suscripción (igual que la tabla). */
 export const SIN_PLAN = 'Sin plan';
@@ -31,21 +22,6 @@ export const SIN_PLAN = 'Sin plan';
 export const SIN_DATO = '—';
 /** Cupo de un plan ilimitado: el MISMO rótulo de la columna "Créditos". */
 export const CREDITOS_ILIMITADOS = '∞';
-
-/**
- * La regla del acordeón. Devuelve el id que debe quedar abierto:
- *  · el id tocado si estaba cerrada o si la abierta era OTRA (cierra la anterior),
- *  · `null` si se tocó la que ya estaba abierta (toggle).
- * Compara como texto para no depender de si el id llega como número o string.
- */
-export const alternarTarjeta = (abierta, id) => (
-    abierta != null && String(abierta) === String(id) ? null : id
-);
-
-/** ¿Esta tarjeta es la (única) abierta? */
-export const estaAbierta = (abierta, id) => (
-    abierta != null && String(abierta) === String(id)
-);
 
 /**
  * Rótulo de los créditos de una suscripción: sin suscripción `—`, cupo NULL (o ausente)
@@ -65,9 +41,6 @@ export const creditosResumen = (suscripcion) => {
     }
     return { hay: true, ilimitado: false, texto: String(valor) };
 };
-
-/** Fecha de registro en horario CHILENO (el mismo `fmtFecha` de la tabla). */
-export const fechaRegistroTexto = (createdAt) => fmtFechaChile(createdAt) || SIN_DATO;
 
 /**
  * Instante de una fecha de vencimiento con la MISMA normalización de `fechaVenceTexto`:
@@ -151,17 +124,3 @@ export const resumenTarjeta = ({ alumno, suscripciones = [], planes = [] } = {})
         vence: vencimientoDe(sus),
     };
 };
-
-/**
- * Lo que aparece al ABRIR la tarjeta: el contacto de la fila de escritorio (Correo,
- * Teléfono y Fecha Registro). Las 5 acciones no están acá: siguen viviendo en
- * `pages/admin/Alumnos.jsx` y el componente las avisa por callback.
- *
- * Un dato que falta se muestra como `—` y no en blanco: en el teléfono una fila vacía se
- * ve rota (el escritorio deja la celda en blanco y NO se toca).
- */
-export const detalleTarjeta = (alumno) => ({
-    correo: alumno?.correo || SIN_DATO,
-    telefono: alumno?.telefono || SIN_DATO,
-    registro: fechaRegistroTexto(alumno?.created_at),
-});
