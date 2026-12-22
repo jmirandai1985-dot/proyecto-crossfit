@@ -39,6 +39,11 @@ from app.services.asistencia_real import ultima_asistencia_por_alumno
 from app.services.alertas_email_service import ultimos_envios_invitacion
 from app.services import descuento_convenio
 from app.services.auditoria_service import registrar_auditoria
+# Regla ÚNICA de "plan de prueba" por nombre (prueba/test/trial): la misma que usa
+# el Dashboard. La baja diferida la necesita para no programar la baja sobre la
+# clase de prueba (gratis). `metricas_service` no importa nada de `app.api`, así
+# que este import no crea un ciclo.
+from app.services.metricas_service import FRAGMENTOS_PLAN_PRUEBA
 # Cancelación del cobro automático (preapproval) al dar de baja: el cliente de MP
 # vive en un solo lugar y la baja REUSA su `cancelar_preapproval` (lo mismo que hace
 # `POST /suscripciones/{id}/cancelar-recurrente`). Nunca se toca MP directo acá.
@@ -1485,17 +1490,28 @@ def _preapprovals_a_cancelar(db: Session, tenant_id: int,
 
 def _fin_de_acceso_vigente(db: Session, tenant_id: int,
                            usuario_id: int) -> Optional[datetime]:
-    """Último día pagado: `fecha_expiracion` MÁS LEJANA de las suscripciones que dan
-    acceso HOY (el MISMO predicado que `POST /reservas`: `da_acceso_hoy`).
+    """Último día PAGADO: `fecha_expiracion` MÁS LEJANA de las suscripciones que dan
+    acceso HOY (el MISMO predicado que `POST /reservas`: `da_acceso_hoy`) y que NO
+    son del plan de PRUEBA.
 
-    `None` = el alumno hoy no tiene plan que dé acceso (→ baja inmediata).
+    La baja diferida existe para respetar un periodo PAGADO; la clase de prueba da
+    acceso hoy pero es gratis, así que no programa la baja (un alumno que sólo
+    tiene la prueba se da de baja en el acto, igual que quien no tiene plan).
+    El plan de prueba se reconoce por NOMBRE con la regla única del Dashboard
+    (`metricas_service.FRAGMENTOS_PLAN_PRUEBA`: prueba / test / trial).
+
+    `None` = el alumno hoy no tiene plan pagado que dé acceso (→ baja inmediata).
     """
     return (
         db.query(func.max(Suscripcion.fecha_expiracion))
+        .join(Plan, Plan.id == Suscripcion.plan_id)
         .filter(
             Suscripcion.tenant_id == tenant_id,
             Suscripcion.usuario_id == usuario_id,
             da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion),
+            Plan.tenant_id == tenant_id,
+            *[func.lower(Plan.nombre).notlike(f"%{fragmento}%")
+              for fragmento in FRAGMENTOS_PLAN_PRUEBA],
         )
         .scalar()
     )
@@ -1513,13 +1529,15 @@ def eliminar_usuario(
       1. si el alumno tiene un cobro automático vivo en Mercado Pago se CANCELA en MP;
          si MP no confirma (red/4xx/5xx) se responde **502** —o **503** si la pasarela
          está apagada— y la base queda **SIN CAMBIOS**: el alumno NO se da de baja;
-      2. **ALUMNO con un plan que DA ACCESO hoy** ⇒ baja DIFERIDA: se guarda
+      2. **ALUMNO con un plan PAGADO que DA ACCESO hoy** ⇒ baja DIFERIDA: se guarda
          `baja_programada_en = fecha_expiracion` (su último día pagado) y NO se toca
          `estado` ni `activo` — sigue entrando y reservando hasta ese día. El job
          diario (`maintenance/ejecutar_bajas_programadas.py`) lo pasa a baja cuando el
-         día ya pasó;
-      3. **sin plan vigente (o staff/coach)** ⇒ baja inmediata, exactamente como hoy:
-         `estado='baja'` + `activo=False` (sin borrar filas);
+         día ya pasó. La clase de PRUEBA (plan de prueba, gratis) no cuenta como
+         periodo pagado: ver `_fin_de_acceso_vigente`;
+      3. **sin plan pagado vigente (sólo prueba, o none) o staff/coach** ⇒ baja
+         inmediata, exactamente como hoy: `estado='baja'` + `activo=False` (sin
+         borrar filas);
       4. la auditoría sigue con `registrar_auditoria` (savepoint): nunca rompe la baja.
 
     El estado de la SUSCRIPCIÓN no se toca a mano: el webhook de MP (`cancelled`) es el

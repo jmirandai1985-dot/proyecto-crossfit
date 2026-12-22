@@ -16,6 +16,12 @@ Casos que fija:
      acceso) y CERO llamadas a MP;
   c) alumno con `mp_preapproval_id` y MP que falla (`ErrorMercadoPago`) → 502 y la
      base SIN CAMBIOS (ni `estado`, ni `activo`, ni `baja_programada_en`).
+  d) alumno con SOLO el plan de PRUEBA vigente → baja INMEDIATA (la prueba es
+     gratis: no es un periodo pagado y no programa la baja), `baja_programada_en`
+     queda NULL;
+  e) alumno con plan PAGADO y ADEMÁS la prueba → baja diferida con la fecha del
+     plan pagado (no la de la prueba, aunque la prueba venza después);
+  f) alumno con plan pagado solamente → igual que (b): baja diferida con su fecha.
 
 (a) y (c) ya los cubren `tests/test_baja_alumno_cancela_mp.py` y
 `tests/test_baja_programada.py`, pero mockeando el SDK por debajo; acá el mock es la
@@ -176,15 +182,20 @@ def _baja(cliente, escenario, usuario_id):
 # ── Escenario ───────────────────────────────────────────────────────────────
 @pytest.fixture
 def escenario(db):
-    """Box propio con admin y un plan: cada test crea su alumno."""
+    """Box propio con admin y un plan pagado + el plan de prueba: cada test crea su alumno."""
     sufijo = f"{datetime.now():%Y%m%d%H%M%S%f}"
-    datos = {"sufijo": sufijo, "tenant": None, "admin": None, "plan": None}
+    datos = {"sufijo": sufijo, "tenant": None, "admin": None, "plan": None,
+             "plan_prueba": None}
     correo_admin = f"bint.admin.{sufijo}@test.local"
     try:
         datos["tenant"] = _insertar_tenant(db, sufijo)
         datos["admin"] = _insertar_usuario(
             db, datos["tenant"], "administrador", correo_admin)
         datos["plan"] = _insertar_plan(db, datos["tenant"], f"Plan BInt {sufijo}")
+        # Plan de PRUEBA (gratis): su nombre lleva "prueba", que es lo que reconoce
+        # la regla única del Dashboard (`metricas_service.FRAGMENTOS_PLAN_PRUEBA`).
+        datos["plan_prueba"] = _insertar_plan(
+            db, datos["tenant"], f"Prueba gratis {sufijo}")
         db.commit()
     except Exception:
         db.rollback()
@@ -290,3 +301,66 @@ def test_si_mp_falla_no_se_da_de_baja(cliente, db, escenario, cancelaciones):
         "sin OK de MP el alumno NO se da de baja")
     assert despues.baja_programada_en is None, "ni se programa la baja"
     assert _auditorias(db, datos["usuario"]) == [], "sin baja no hay auditoría"
+
+
+# ── d) Solo el plan de PRUEBA vigente → baja INMEDIATA ──────────────────────
+def test_solo_plan_prueba_vigente_baja_inmediata(cliente, db, escenario, cancelaciones):
+    """La clase de prueba da acceso pero es gratis: NO es un periodo pagado."""
+    datos = _crear(escenario, db)                       # alumno sin suscripciones
+    fin_prueba = fin_del_dia_chile(hoy_santiago() + timedelta(days=7))
+    _insertar_suscripcion(db, escenario["tenant"], datos["usuario"],
+                          escenario["plan_prueba"], estado="activo",
+                          expiracion=fin_prueba)
+    db.commit()
+
+    respuesta = _baja(cliente, escenario, datos["usuario"])
+
+    assert respuesta.status_code == 204, respuesta.text
+    assert cancelaciones.ids == [], "sin cobro automático no se llama a MP"
+    fila = _usuario(db, datos["usuario"])
+    assert (fila.estado, fila.activo) == ("baja", False), (
+        "con solo la clase de prueba la baja es inmediata, como quien no tiene plan")
+    assert fila.baja_programada_en is None, (
+        "la clase de prueba no programa la baja: baja_programada_en queda NULL")
+    assert [a.accion for a in _auditorias(db, datos["usuario"])] == ["DELETE"]
+
+
+# ── e) Plan PAGADO + prueba vigentes → fecha del PAGADO, no la de la prueba ──
+def test_plan_pagado_y_prueba_programa_con_la_fecha_del_pagado(
+        cliente, db, escenario, cancelaciones):
+    """La prueba vence DESPUÉS del plan pagado: la fecha no puede ser la de la prueba."""
+    datos = _crear(escenario, db, estado_sub="activo", dias=20)
+    fin_prueba = fin_del_dia_chile(hoy_santiago() + timedelta(days=40))
+    assert fin_prueba > datos["fin"], "la prueba vence después del plan pagado"
+    _insertar_suscripcion(db, escenario["tenant"], datos["usuario"],
+                          escenario["plan_prueba"], estado="activo",
+                          expiracion=fin_prueba)
+    db.commit()
+
+    respuesta = _baja(cliente, escenario, datos["usuario"])
+
+    assert respuesta.status_code == 204, respuesta.text
+    assert cancelaciones.ids == [], "sin cobro automático no se llama a MP"
+    fila = _usuario(db, datos["usuario"])
+    assert (fila.estado, fila.activo) == ("activo", True), (
+        "con un plan pagado vigente se conserva el acceso hasta ese día")
+    assert fila.baja_programada_en == datos["fin"], (
+        "la baja se programa para el último día del plan PAGADO")
+    assert fila.baja_programada_en != fin_prueba, (
+        "la fecha de la clase de prueba NO se usa para programar la baja")
+    assert [a.accion for a in _auditorias(db, datos["usuario"])] == ["UPDATE"]
+
+
+# ── f) Plan pagado solamente → sin cambios (baja diferida con su fecha) ──────
+def test_plan_pagado_solo_programa_la_baja_con_su_fecha(
+        cliente, db, escenario, cancelaciones):
+    datos = _crear(escenario, db, estado_sub="activo", dias=20)
+
+    respuesta = _baja(cliente, escenario, datos["usuario"])
+
+    assert respuesta.status_code == 204, respuesta.text
+    fila = _usuario(db, datos["usuario"])
+    assert (fila.estado, fila.activo) == ("activo", True)
+    assert fila.baja_programada_en == datos["fin"], (
+        "sin prueba de por medio, la fecha sigue siendo la del último día pagado")
+    assert [a.accion for a in _auditorias(db, datos["usuario"])] == ["UPDATE"]
