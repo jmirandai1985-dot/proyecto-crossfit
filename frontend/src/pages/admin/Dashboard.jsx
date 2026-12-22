@@ -25,6 +25,7 @@ import {
     PanelAlumnosActivos,
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
+import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaReal';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
     COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
@@ -732,15 +733,26 @@ const AdminDashboard = () => {
                                 chevron
                             />
                         </TarjetaConPanel>
-                        <KpiCard
-                            label="Asistencia real"
-                            value={formatPorcentaje(resumenAdmin.asistenciaReal)}
-                            icon={Activity}
-                            color="border-purple-500"
-                            hint={resumenAdmin.periodoTexto
-                                ? `Mes en curso · ${resumenAdmin.periodoTexto} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`
-                                : 'Mes en curso · asistencias marcadas ÷ reservas confirmadas (no es ocupación)'}
-                        />
+                        <TarjetaConPanel
+                            abierto={panelActivo === 'asistencia'}
+                            align="right"
+                            panel={(
+                                <PanelAsistenciaReal
+                                    valor={resumenAdmin.asistenciaReal}
+                                    detalle={resumenAdmin.asistenciaDetalle}
+                                    onCerrar={cerrarPanel}
+                                />
+                            )}>
+                            <KpiCard
+                                label="Asistencia real"
+                                value={formatPorcentaje(resumenAdmin.asistenciaReal)}
+                                icon={Activity}
+                                color="border-purple-500"
+                                hint={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.asistenciaReal, resumenAdmin.asistenciaDetalle?.clases_con_asistencia, resumenAdmin.asistenciaDetalle?.clases_realizadas)} — Clic para ver el detalle`}
+                                onDetalle={() => alternarPanel('asistencia')}
+                                chevron
+                            />
+                        </TarjetaConPanel>
                     </div>
                 </section>
 

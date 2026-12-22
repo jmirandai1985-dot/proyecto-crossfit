@@ -2140,7 +2140,9 @@ def desglose_asistencia(
     db: Session = Depends(get_db),
 ):
     """ASISTENCIA REAL por clase (asistencias / reservas confirmadas).
-    total_cuadre = % agregado (misma fórmula que `calcular_asistencia_mes`)."""
+    total_cuadre = % agregado (misma fórmula y mismo umbral de cobertura que
+    `calcular_asistencia_mes`: si la asistencia marcada no cubre al menos el 50%
+    de las clases realizadas, el total es None = "Sin datos")."""
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
     sql = f"""
@@ -2171,10 +2173,18 @@ def desglose_asistencia(
         })
     tot_asis = sum(f["asistentes"] for f in filas)
     tot_conf = sum(f["confirmadas"] for f in filas)
-    total = round(tot_asis / tot_conf * 100, 2) if (tot_conf and tot_asis) else None
+    clases_realizadas = len(filas)
+    clases_con_asistencia = sum(1 for f in filas if f["asistentes"] > 0)
+    total = None
+    if (tot_conf and tot_asis
+            and ocupacion_cumple_umbral(clases_con_asistencia,
+                                        clases_realizadas)):
+        total = round(tot_asis / tot_conf * 100, 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
             "unidad": "porcentaje", "total_cuadre": total,
+            "clases_realizadas": clases_realizadas,
+            "clases_con_asistencia": clases_con_asistencia,
             "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 

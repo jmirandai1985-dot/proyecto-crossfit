@@ -334,6 +334,12 @@ def calcular_asistencia_mes(db, tenant_id, inicio, fin) -> dict:
     panel. El denominador son las reservas `confirmada` de las clases
     REALIZADAS del período.
 
+    Si la asistencia marcada NO cubre al menos el 50% de las clases realizadas
+    (`metricas_service.ocupacion_cumple_umbral`, el MISMO umbral de la
+    ocupación), el porcentaje es None ("Sin datos"). Los conteos de la base
+    (clases con asistencia, clases realizadas, asistentes y reservas) viajan
+    SIEMPRE en la respuesta para que la UI explique la base.
+
     Se extrajo del populate para que la prueba de integración pueda verificar
     el valor sin escribir `monthly_kpis` (que haría commit).
     """
@@ -389,12 +395,16 @@ def calcular_asistencia_mes(db, tenant_id, inicio, fin) -> dict:
         ).distinct().all()
         clases_con_asistencia = len(con_asis)
 
+    cobertura_suficiente = metricas.ocupacion_cumple_umbral(
+        clases_con_asistencia, clases_realizadas)
+    asistencia_promedio = None
+    if cobertura_suficiente and asistentes_mes and reservas_mes:
+        asistencia_promedio = round(asistentes_mes / reservas_mes * 100, 2)
+
     return {
         "asistentes": int(asistentes_mes),
         "reservas": int(reservas_mes),
-        "asistencia_promedio": (
-            round(asistentes_mes / reservas_mes * 100, 2)
-            if (asistentes_mes and reservas_mes) else None),
+        "asistencia_promedio": asistencia_promedio,
         "clases_realizadas": clases_realizadas,
         "clases_con_asistencia": clases_con_asistencia,
     }
@@ -770,8 +780,9 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
     row.ingresos_bazar = ingresos_bazar
     row.asistencia_promedio = asistencia_promedio
     row.frecuencia_semanal = frecuencia_semanal
-    # Migración 105: las columnas aceptan NULL. Sin asistencia confirmada se
-    # guarda NULL ("Sin datos"), no 0 (decisión 5).
+    # Migración 105: las columnas aceptan NULL. Sin asistencia confirmada o con
+    # cobertura menor al 50% de las clases realizadas se guarda NULL ("Sin datos"),
+    # no 0 (decisión 5). No se recalculan snapshots históricos ya guardados.
     row.ocupacion_promedio = ocupacion_promedio
     db.commit()
 

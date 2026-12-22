@@ -153,7 +153,17 @@ export function useResumenAdmin() {
     // Asistencia real del mes: reservas confirmadas de clases realizadas CON
     // asistencia marcada / reservas confirmadas de esas mismas clases
     // (`kpis_populate.calcular_asistencia_mes`, la MISMA definición del BI).
+    // Si la asistencia marcada no cubre al menos el 50% de las clases realizadas,
+    // el backend manda null y la tarjeta/panel muestran "Sin datos".
     const asistenciaReal = numOrNull(datos.mesCurso?.asistencia_promedio);
+    // Base de la asistencia real (viaja siempre, también cuando el % es null):
+    // clases con asistencia marcada / clases realizadas y asistencias / reservas.
+    const asistenciaDetalle = datos.mesCurso ? {
+        asistentes: numOrNull(datos.mesCurso.asistentes),
+        reservas_confirmadas: numOrNull(datos.mesCurso.reservas_confirmadas),
+        clases_realizadas: numOrNull(datos.mesCurso.clases_realizadas),
+        clases_con_asistencia: numOrNull(datos.mesCurso.clases_con_asistencia),
+    } : null;
     // Ocupación del mes: asistencias REALES / cupos de las clases realizadas
     // (`metricas_service.ocupacion_promedio`). Antes se multiplicaba por la tasa
     // de asistencia y el número quedaba compuesto (marcado como pendiente en el
@@ -239,6 +249,7 @@ export function useResumenAdmin() {
         conversionRate,
         conversionHint,
         asistenciaReal,
+        asistenciaDetalle,
         ocupacionReal,
         periodoTexto,
         periodoAnio: anioHoy,

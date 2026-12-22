@@ -227,6 +227,139 @@ def test_umbral_ocupacion_cero_clases_da_none():
     assert det["clases"] == 0 and det["clases_con_asistencia"] == 0
 
 
+# ── Asistencia REAL con el mismo umbral de cobertura que la ocupación ────────
+class _QueryAsistencia:
+    """Query ORM falsa para `calcular_asistencia_mes` (sin BD)."""
+
+    def __init__(self, escalar=None, filas=None):
+        self._escalar = escalar
+        self._filas = filas
+
+    def join(self, *args, **kwargs):
+        return self
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def distinct(self):
+        return self
+
+    def scalar(self):
+        return self._escalar
+
+    def all(self):
+        return list(self._filas or [])
+
+
+class _DbAsistencia:
+    def __init__(self, respuestas):
+        self.respuestas = list(respuestas)
+
+    def query(self, *args, **kwargs):
+        return self.respuestas.pop(0)
+
+
+def _asistencia_mes(con_asistencia, realizadas, asistentes=6, reservas=10):
+    from app.api.v1 import kpis_populate
+
+    clases = [(i + 1, 10) for i in range(realizadas)]
+    con_asis = [(i + 1,) for i in range(con_asistencia)]
+    db = _DbAsistencia([
+        _QueryAsistencia(escalar=asistentes),
+        _QueryAsistencia(escalar=reservas),
+        _QueryAsistencia(filas=clases),
+        _QueryAsistencia(filas=con_asis),
+    ])
+    return kpis_populate.calcular_asistencia_mes(
+        db, 7, date(2026, 12, 1), date(2026, 12, 19))
+
+
+def test_asistencia_real_bajo_el_umbral_es_none_con_la_base_presente():
+    datos = _asistencia_mes(con_asistencia=4, realizadas=9)
+    assert datos["asistencia_promedio"] is None, (
+        "4 de 9 clases (44,4%) no cubre el 50%: Sin datos, no un % falso")
+    assert datos["clases_realizadas"] == 9
+    assert datos["clases_con_asistencia"] == 4
+    assert datos["asistentes"] == 6
+    assert datos["reservas"] == 10
+
+
+def test_asistencia_real_justo_en_el_umbral_publica_el_porcentaje():
+    datos = _asistencia_mes(con_asistencia=5, realizadas=10)
+    assert datos["asistencia_promedio"] == 60.0
+    assert datos["clases_realizadas"] == 10
+    assert datos["clases_con_asistencia"] == 5
+    # 1 de 2 clases (50% exacto, inclusive) también publica.
+    datos_borde = _asistencia_mes(con_asistencia=1, realizadas=2)
+    assert datos_borde["asistencia_promedio"] == 60.0
+
+
+def test_asistencia_real_sin_clases_realizadas_es_none():
+    datos = _asistencia_mes(con_asistencia=0, realizadas=0, asistentes=0,
+                            reservas=0)
+    assert datos["asistencia_promedio"] is None
+    assert datos["clases_realizadas"] == 0
+    assert datos["clases_con_asistencia"] == 0
+    assert datos["asistentes"] == 0 and datos["reservas"] == 0
+
+
+def test_snapshot_mensual_guarda_null_de_asistencia_bajo_el_umbral(monkeypatch):
+    from app.api.v1 import kpis_populate
+
+    class _Q:
+        def __init__(self, escalar=None, primero=None):
+            self._escalar = escalar
+            self._primero = primero
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def scalar(self):
+            return self._escalar
+
+        def first(self):
+            return self._primero
+
+    class _DbMonthly:
+        def __init__(self):
+            self.respuestas = [_Q(escalar=0), _Q(primero=None)]
+            self.agregados = []
+            self.commits = 0
+
+        def query(self, *args, **kwargs):
+            return self.respuestas.pop(0)
+
+        def add(self, obj):
+            self.agregados.append(obj)
+
+        def commit(self):
+            self.commits += 1
+
+    monkeypatch.setattr(kpis_populate, "calcular_embudo_conversion", lambda *a, **k: {
+        "alumnos_prueba": 0, "alumnos_clase_prueba_ejecutada": 0,
+        "alumnos_plan_comprado": 0, "conversion_rate": None})
+    monkeypatch.setattr(kpis_populate, "calcular_asistencia_mes", lambda *a, **k: {
+        "asistentes": 6, "reservas": 10, "asistencia_promedio": None,
+        "clases_realizadas": 9, "clases_con_asistencia": 4})
+    monkeypatch.setattr(kpis_populate.metricas, "alumnos_vigentes", lambda *a, **k: 10)
+    monkeypatch.setattr(kpis_populate.metricas, "retencion_cohorte", lambda *a, **k: (None, 0))
+    monkeypatch.setattr(kpis_populate.metricas, "churn_desde_retencion", lambda *a, **k: None)
+    monkeypatch.setattr(kpis_populate.metricas, "mrr", lambda *a, **k: 0)
+    monkeypatch.setattr(kpis_populate.metricas, "ingresos_netos", lambda *a, **k: 0)
+    monkeypatch.setattr(kpis_populate.metricas, "ventas_bazar", lambda *a, **k: 0)
+    monkeypatch.setattr(kpis_populate.metricas, "ocupacion_promedio", lambda *a, **k: None)
+    monkeypatch.setattr(kpis_populate, "hoy_santiago", lambda: date(2026, 12, 31))
+
+    db = _DbMonthly()
+    resultado = kpis_populate._upsert_mes_monthly(db, 7, 2026, 12)
+
+    assert db.commits == 1 and len(db.agregados) == 1
+    fila = db.agregados[0]
+    assert fila.asistencia_promedio is None
+    assert fila.ocupacion_promedio is None
+    assert resultado["valores"]["asistencia_promedio"] is None
+
+
 def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
     from app.services import dashboard_admin as svc
     from app.api.v1 import kpis

@@ -44,6 +44,7 @@ import {
     PanelAlumnosActivos, PanelMembresiasMes,
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
+import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaReal';
 import { iniciales } from '../../utils/iniciales';
 // Pedidos listos para entrega (Bazar): qué fila se lista y qué dice cada una.
 // OJO: el CÓDIGO DE RETIRO no se muestra en la tarjeta —es la prueba de que el pedido
@@ -594,6 +595,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
     const [panelNegocio, setPanelNegocio] = useState(null);
     const [mostrarOcupacion, setMostrarOcupacion] = useState(false);
+    const [mostrarAsistencia, setMostrarAsistencia] = useState(false);
     const [mostrarAlumnosActivos, setMostrarAlumnosActivos] = useState(false);
     const [mostrarNuevosMes, setMostrarNuevosMes] = useState(false);
 
@@ -1088,12 +1090,24 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 chevron onClick={() => setMostrarOcupacion((v) => !v)}
                             />
                         </TarjetaMovilConPanel>
-                        <Kpi
-                            clase="k-activos" icono="check" label="Asistencia real"
-                            valor={formatPorcentaje(resumenAdmin.asistenciaReal)}
-                            error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                            sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · asistencias marcadas ÷ reservas confirmadas (no es ocupación)`}
-                        />
+                        <TarjetaMovilConPanel
+                            abierto={mostrarAsistencia}
+                            onCerrar={() => setMostrarAsistencia(false)}
+                            panel={(
+                                <PanelAsistenciaReal
+                                    valor={resumenAdmin.asistenciaReal}
+                                    detalle={resumenAdmin.asistenciaDetalle}
+                                    onCerrar={() => setMostrarAsistencia(false)}
+                                />
+                            )}>
+                            <Kpi
+                                clase="k-activos" icono="check" label="Asistencia real"
+                                valor={formatPorcentaje(resumenAdmin.asistenciaReal)}
+                                error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
+                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.asistenciaReal, resumenAdmin.asistenciaDetalle?.clases_con_asistencia, resumenAdmin.asistenciaDetalle?.clases_realizadas)} — Clic para ver el detalle`}
+                                chevron onClick={() => setMostrarAsistencia((v) => !v)}
+                            />
+                        </TarjetaMovilConPanel>
                     </div>
                 </section>
 
