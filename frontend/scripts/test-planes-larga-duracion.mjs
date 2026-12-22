@@ -96,8 +96,9 @@ coincide(planesSrc, /Activa desde el/, 'texto "Activa desde el <fecha>"');
 coincide(planesSrc, /data-testid="contador-matricula"/, 'contador de alumnos cobrados');
 coincide(planesSrc, /alumnos nuevos cobrados hasta hoy/, 'el contador se explica solo');
 coincide(planesSrc, /data-testid="guardar-matricula"/, 'botón para guardar la config');
-coincide(planesSrc, /SECCION_EXTENDIDOS = \{[\s\S]{0,300}?label: 'Planes extendidos'/,
-    'sección "Planes extendidos"');
+coincide(planesSrc, /PESTANAS_PLANES\.map/,
+    'barra de pestañas (Mensuales / Extendidos / Otros planes / Ocultos)');
+coincide(planesSrc, /<h2[^>]*>Planes extendidos<\/h2>/, 'sección "Planes extendidos"');
 coincide(planesSrc, /btn-crear-planes-extendidos/, 'botón "Crear planes extendidos"');
 coincide(planesSrc, /seccion-planes-extendidos/, 'la sección se renderiza en la pantalla');
 ok(!/TARJETA_LARGA/.test(planesSrc), 'se eliminó la tarjeta vieja "Larga duración"');

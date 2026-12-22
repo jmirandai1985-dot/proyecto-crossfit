@@ -7,44 +7,21 @@ import { fmtFechaChile } from '../../utils/fecha';
 // `scripts/test-planes-larga-duracion.mjs`). El ahorro NO se guarda: se recalcula.
 import {
     PERIODOS_EXTENDIDOS, ahorroDelPlan, clasesPorMesDelPlan,
-    creditosDesdeClasesPorMes, esPlanEspecialMigracion, esPlanExtendidoBase,
+    creditosDesdeClasesPorMes, esPlanEspecialMigracion,
     mesesDelPlan, periodosExtendidosActivosDeBase,
     periodosExtendidosDisponibles, planesBaseParaExtendidos, resumenPlanExtendido,
 } from '../../utils/planes';
+import {
+    PESTANAS_PLANES, SECCIONES_EXTENDIDOS, TARJETAS_MENSUALES,
+    agruparPlanesAdmin, conteosPestanasAdmin, esPlanEstudianteAdmin,
+    filasExtendidosPorBase,
+} from '../../utils/planesAdmin';
 import { planEsIlimitado } from '../../utils/alumnos';
 import {
     useActivarPlanExtendido, useCrearPlanExtendido, useDisciplinas,
     useEditarPrecioPlanExtendido, useEliminarPlan, useGuardarMatriculaConfig,
     useGuardarPlan, useMatriculaConfig, usePlanes, SIN_DATOS,
 } from '../../hooks/queries';
-
-const TARJETAS = [
-    { key: 'masculino', label: 'Masculino', barColor: 'border-l-blue-500', textColor: 'text-blue-400', genero: 'masculino', soloEstudiante: false },
-    { key: 'femenino', label: 'Femenino', barColor: 'border-l-pink-500', textColor: 'text-pink-400', genero: 'femenino', soloEstudiante: false },
-    { key: 'estudiante_m', label: 'Estudiante Masculino', barColor: 'border-l-blue-500', textColor: 'text-blue-400', genero: 'masculino', soloEstudiante: true },
-    { key: 'estudiante_f', label: 'Estudiante Femenino', barColor: 'border-l-pink-500', textColor: 'text-pink-400', genero: 'femenino', soloEstudiante: true },
-];
-
-// Sección propia (misma jerarquía visual, al mismo nivel que las 4 categorías)
-// de los planes EXTENDIDOS (trimestral / semestral / anual). Se crean desde un
-// plan base de la grilla con el botón "Crear planes extendidos" y se listan
-// debajo con precio, editar precio y activar/desactivar.
-const SECCION_EXTENDIDOS = {
-    key: 'extendida',
-    label: 'Planes extendidos',
-    barColor: 'border-l-orange-500',
-    textColor: 'text-orange-400',
-};
-
-// Planes SIN GÉNERO (p. ej. Open y Musculación): se crean/editan acá con una
-// disciplina opcional que restringe qué clases pueden reservar. No se siembran
-// ni se les agrega compra online: el admin los crea desde esta sección.
-const SECCION_OTROS = {
-    key: 'otros',
-    label: 'Otros planes',
-    barColor: 'border-l-emerald-500',
-    textColor: 'text-emerald-400',
-};
 
 // Campos numéricos del modal y su default cuando el valor queda vacío o inválido.
 // Mientras se edita se acepta el texto tal cual (incluido `''`): normalizar en el `onChange`
@@ -103,9 +80,9 @@ const Planes = () => {
     const [clasesPorMesTocado, setClasesPorMesTocado] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [showForm, setShowForm] = useState(false);
-    // Acordeón de categorías: arranca solo la primera abierta; se pueden abrir varias a la vez.
-    const [openCategories, setOpenCategories] = useState({ masculino: true, extendida: true, otros: true });
-    const toggleCategory = (key) => setOpenCategories(prev => ({ ...prev, [key]: !prev[key] }));
+    // Pestaña activa del listado (reemplaza los acordeones): arranca en Mensuales.
+    const [pestanaActiva, setPestanaActiva] = useState('mensuales');
+    const tabsRef = useRef([]);
 
     // ── Matrícula del box (panel superior) ──────────────────────────────────
     const { data: configMatricula } = useMatriculaConfig();
@@ -269,10 +246,6 @@ const Planes = () => {
 
     // ── Planes EXTENDIDOS: formulario, precio y activar/desactivar ──────────
     const planesBase = planesBaseParaExtendidos(planes);
-    // Los especiales de migración (sin precio, no comerciales, ocultos) van en la
-    // MISMA sección de extendidos, con su indicador claro "Especial de migración".
-    const planesExtendidos = planes.filter(
-        (p) => esPlanExtendidoBase(p) || esPlanEspecialMigracion(p));
 
     const openNewExtendido = () => {
         const primerBase = planesBase[0] || null;
@@ -360,24 +333,33 @@ const Planes = () => {
         }
     };
 
-    const esPlanEstudiante = (p) => (p.requiere_certificado_estudiante || false) === true;
+    const esPlanEstudiante = esPlanEstudianteAdmin;
 
-    // Regla de negocio (igual que la vista del alumno): un plan es
-    // "estudiantil" si requiere_certificado_estudiante === true (NO
-    // es_estudiante, que en los 6 planes con certificado quedó en False).
-    const planesPorTarjeta = (tarjeta) => planes.filter(p => (
-        p.genero === tarjeta.genero
-        && esPlanEstudiante(p) === tarjeta.soloEstudiante
-        && p.activo !== false));
-
-    // "Otros planes": planes sin género que NO son extendidos (los extendidos
-    // viven en su propia sección). Incluye los ocultos para poder editarlos.
-    const planesOtros = planes.filter(p => !p.genero && !p.periodo_meses);
+    // Reglas puras en `utils/planesAdmin.js`: cada plan cae en UNA pestaña
+    // (mensuales / extendidos / otros / ocultos), sin duplicados ni ausencias.
+    const planesPorPestana = agruparPlanesAdmin(planes);
+    const conteosPestanas = conteosPestanasAdmin(planesPorPestana);
+    const planesOtros = planesPorPestana.otros;
+    const planesOcultos = planesPorPestana.ocultos;
     const nombreDisciplina = (p) => {
         if (p.disciplina_id == null) return 'Sin disciplina';
         const disciplina = disciplinas.find(
             (d) => Number(d.id) === Number(p.disciplina_id));
         return disciplina?.nombre || `Disciplina #${p.disciplina_id}`;
+    };
+
+    // Navegación de teclado entre pestañas (patrón ARIA de tabs: flechas, Home, End).
+    const handleTabKeyDown = (event, index) => {
+        let siguiente = null;
+        const cantidad = PESTANAS_PLANES.length;
+        if (event.key === 'ArrowRight') siguiente = (index + 1) % cantidad;
+        else if (event.key === 'ArrowLeft') siguiente = (index - 1 + cantidad) % cantidad;
+        else if (event.key === 'Home') siguiente = 0;
+        else if (event.key === 'End') siguiente = cantidad - 1;
+        if (siguiente === null) return;
+        event.preventDefault();
+        setPestanaActiva(PESTANAS_PLANES[siguiente].id);
+        tabsRef.current[siguiente]?.focus();
     };
 
     // Vista previa del formulario (misma aritmética que se guarda).
@@ -434,7 +416,7 @@ const Planes = () => {
             <div className="space-y-6">
                 <div className="flex items-center justify-between">
                     <div><h1 className="text-3xl font-bold text-zinc-100">Planes</h1><p className="text-zinc-400 mt-1">Administra los planes de suscripción</p></div>
-                    <button onClick={() => openNew(TARJETAS[0])} className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium text-sm">+ Nuevo Plan</button>
+                    <button onClick={() => openNew(TARJETAS_MENSUALES[0])} className="px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 font-medium text-sm">+ Nuevo Plan</button>
                 </div>
 
                 {/* ── PARTE SUPERIOR: matrícula configurable (un valor por box) ── */}
@@ -540,100 +522,62 @@ const Planes = () => {
                     )}
                 </div>
 
-                <div className="space-y-3">
-                    {/* ── OTROS PLANES (sin género; p. ej. Open y Musculación) ── */}
-                    {(() => {
-                        const abierta = !!openCategories[SECCION_OTROS.key];
+                {/* ── BARRA DE PESTAÑAS (reemplaza los acordeones) ── */}
+                <div role="tablist" aria-label="Categorías de planes"
+                    data-testid="pestanas-planes"
+                    className="flex flex-wrap gap-2">
+                    {PESTANAS_PLANES.map((pestana, index) => {
+                        const activa = pestanaActiva === pestana.id;
                         return (
-                            <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40"
-                                data-testid="seccion-otros-planes">
-                                <div className={`flex items-stretch border-l-4 ${SECCION_OTROS.barColor} bg-zinc-900/50`}>
-                                    <button
-                                        type="button"
-                                        onClick={() => toggleCategory(SECCION_OTROS.key)}
-                                        className="flex-1 flex items-center justify-between px-4 py-3 text-left hover:bg-zinc-800/40 transition-colors"
-                                    >
-                                        <span className={`text-base font-bold ${SECCION_OTROS.textColor}`}>
-                                            {SECCION_OTROS.label}
-                                            <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOtros.length})</span>
-                                        </span>
-                                        <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${abierta ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                        </svg>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        data-testid="btn-crear-otro-plan"
-                                        onClick={() => openNew({ key: 'otros', genero: null, soloEstudiante: false })}
-                                        className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap"
-                                    >+ Añadir</button>
-                                </div>
-                                {abierta && (
-                                    <div className="border-t border-zinc-800">
-                                        {planesOtros.length === 0 ? (
-                                            <div className="px-5 py-6 text-center text-zinc-500 text-sm">
-                                                No hay otros planes creados
-                                            </div>
-                                        ) : (
-                                            <div className="divide-y divide-zinc-800">
-                                                {planesOtros.map(p => (
-                                                    <div key={p.id} data-testid={`fila-otro-plan-${p.id}`}
-                                                        className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
-                                                        <div className="flex items-center gap-3 min-w-0">
-                                                            <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Oculto'} />
-                                                            <div className="min-w-0">
-                                                                <div className="flex items-center gap-2 flex-wrap">
-                                                                    <span className="font-semibold text-zinc-100">{p.nombre}</span>
-                                                                    {p.activo === false && (
-                                                                        <span className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">Oculto</span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="text-sm text-zinc-400">
-                                                                    {fmtCLP(p.precio_clp)} · {p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · {p.duracion_dias || 0} días · {nombreDisciplina(p)}
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex items-center gap-3 shrink-0">
-                                                            <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
-                                                            <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
+                            <button
+                                key={pestana.id}
+                                ref={(el) => { tabsRef.current[index] = el; }}
+                                type="button"
+                                role="tab"
+                                id={`tab-planes-${pestana.id}`}
+                                aria-selected={activa}
+                                aria-controls={`panel-planes-${pestana.id}`}
+                                tabIndex={activa ? 0 : -1}
+                                data-testid={`pestana-planes-${pestana.id}`}
+                                onClick={() => setPestanaActiva(pestana.id)}
+                                onKeyDown={(event) => handleTabKeyDown(event, index)}
+                                className={`rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${activa
+                                    ? 'bg-[#c2410c] text-white'
+                                    : 'bg-[#18181b] text-zinc-200 hover:bg-zinc-800'}`}
+                            >
+                                {pestana.etiqueta}
+                                <span className="ml-1.5 opacity-80">({conteosPestanas[pestana.id]})</span>
+                            </button>
                         );
-                    })()}
-                    {TARJETAS.map(tarjeta => {
-                        const planesTarjeta = planesPorTarjeta(tarjeta);
-                        const abierta = !!openCategories[tarjeta.key];
-                        return (
-                            <div key={tarjeta.key} className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
-                                <div className={`flex items-stretch border-l-4 ${tarjeta.barColor} bg-zinc-900/50`}>
-                                    <button
-                                        type="button"
-                                        onClick={() => toggleCategory(tarjeta.key)}
-                                        className="flex-1 flex items-center justify-between px-4 py-3 text-left hover:bg-zinc-800/40 transition-colors"
-                                    >
-                                        <span className={`text-base font-bold ${tarjeta.textColor}`}>
-                                            {tarjeta.label}
-                                            <span className="ml-2 text-zinc-500 font-normal text-sm">({planesTarjeta.length})</span>
-                                        </span>
-                                        <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${abierta ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                        </svg>
-                                    </button>
-                                    <button type="button" onClick={() => openNew(tarjeta)} className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap">+ Añadir</button>
-                                </div>
-                                {abierta && (
-                                    <div className="border-t border-zinc-800">
-                                        {planesTarjeta.length === 0 ? (
-                                            <div className="px-5 py-6 text-center text-zinc-500 text-sm">No hay planes en esta categoría</div>
-                                        ) : (
-                                            <div className="divide-y divide-zinc-800">
-                                                {planesTarjeta.map(p => {
+                    })}
+                </div>
+
+                <div className="space-y-3">
+                    {pestanaActiva === 'mensuales' && (
+                        <div role="tabpanel" id="panel-planes-mensuales"
+                            aria-labelledby="tab-planes-mensuales"
+                            data-testid="panel-planes-mensuales"
+                            className="space-y-3">
+                            {TARJETAS_MENSUALES.map(tarjeta => {
+                                const planesTarjeta = planesPorPestana.mensuales[tarjeta.key] || [];
+                                return (
+                                    <div key={tarjeta.key} data-testid={`seccion-mensual-${tarjeta.key}`}
+                                        className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
+                                        <div className={`flex items-stretch border-l-4 ${tarjeta.barColor} bg-zinc-900/50`}>
+                                            <div className="flex-1 flex items-center px-4 py-3">
+                                                <span className={`text-base font-bold ${tarjeta.textColor}`}>
+                                                    {tarjeta.label}
+                                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesTarjeta.length})</span>
+                                                </span>
+                                            </div>
+                                            <button type="button" onClick={() => openNew(tarjeta)} className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap">+ Añadir</button>
+                                        </div>
+                                        <div className="border-t border-zinc-800">
+                                            {planesTarjeta.length === 0 ? (
+                                                <div className="px-5 py-6 text-center text-zinc-500 text-sm">No hay planes en esta categoría</div>
+                                            ) : (
+                                                <div className="divide-y divide-zinc-800">
+                                                    {planesTarjeta.map(p => {
                                                     // Ahorro de los planes largos: se recalcula
                                                     // con los precios vigentes (no se guarda).
                                                     const ahorro = ahorroDeFila(p);
@@ -676,61 +620,237 @@ const Planes = () => {
                                                     </div>
                                                     );
                                                 })}
-                                            </div>
-                                        )}
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
-                                )}
-                            </div>
-                        );
-                    })}
-
-                    {/* ── PLANES EXTENDIDOS (trimestral / semestral / anual) ──
-                        Misma jerarquía visual que las 4 categorías. El formulario
-                        viejo de "Larga duración" (clases por mes y duración a mano)
-                        fue reemplazado por "Crear planes extendidos". */}
-                    <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40"
-                        data-testid="seccion-planes-extendidos">
-                        <div className={`flex flex-wrap items-stretch border-l-4 ${SECCION_EXTENDIDOS.barColor} bg-zinc-900/50`}>
-                            <button
-                                type="button"
-                                onClick={() => toggleCategory(SECCION_EXTENDIDOS.key)}
-                                className="flex-1 min-w-[180px] flex items-center justify-between px-4 py-3 text-left hover:bg-zinc-800/40 transition-colors"
-                            >
-                                <span className={`text-base font-bold ${SECCION_EXTENDIDOS.textColor}`}>
-                                    {SECCION_EXTENDIDOS.label}
-                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesExtendidos.length})</span>
-                                </span>
-                                <svg className={`w-4 h-4 shrink-0 text-zinc-500 transition-transform ${openCategories[SECCION_EXTENDIDOS.key] ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                </svg>
-                            </button>
-                            <button
-                                type="button"
-                                data-testid="btn-crear-planes-extendidos"
-                                onClick={openNewExtendido}
-                                className="m-2 px-3 py-1.5 bg-orange-500 text-white rounded hover:bg-orange-600 text-xs font-medium whitespace-nowrap"
-                            >Crear planes extendidos</button>
+                                );
+                            })}
                         </div>
-                        {openCategories[SECCION_EXTENDIDOS.key] && (
+                    )}
+
+                    {pestanaActiva === 'extendidos' && (
+                        <div role="tabpanel" id="panel-planes-extendidos"
+                            aria-labelledby="tab-planes-extendidos"
+                            data-testid="seccion-planes-extendidos"
+                            className="space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/40 px-4 py-3">
+                                <div>
+                                    <h2 className="text-base font-bold text-zinc-100">Planes extendidos</h2>
+                                    <p className="text-sm text-zinc-400">Trimestral, semestral y anual por plan base.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    data-testid="btn-crear-planes-extendidos"
+                                    onClick={openNewExtendido}
+                                    className="px-3 py-1.5 bg-orange-500 text-white rounded hover:bg-orange-600 text-xs font-medium whitespace-nowrap"
+                                >Crear planes extendidos</button>
+                            </div>
+                            {SECCIONES_EXTENDIDOS.map((seccion) => {
+                                const extendidosSeccion = planesPorPestana.extendidos[seccion.id] || [];
+                                const filas = filasExtendidosPorBase(extendidosSeccion, planes);
+                                return (
+                                    <section key={seccion.id} data-testid={`seccion-extendidos-${seccion.id}`}
+                                        className="rounded-xl border border-zinc-800 bg-zinc-900/40 shadow-lg shadow-black/30 overflow-hidden">
+                                        <div className={`flex items-center justify-between border-l-4 ${seccion.barColor} bg-zinc-900/60 px-4 py-3`}>
+                                            <h3 className={`text-base font-bold ${seccion.textColor}`}>
+                                                {seccion.label}
+                                                <span className="ml-2 text-zinc-500 font-normal text-sm">({extendidosSeccion.length})</span>
+                                            </h3>
+                                        </div>
+                                        <div className="overflow-x-auto border-t border-zinc-800">
+                                            <div className="min-w-[620px]">
+                                                <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 bg-zinc-900/60 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500"
+                                                    data-testid={`encabezado-extendidos-${seccion.id}`}>
+                                                    <span>Plan base</span>
+                                                    {PERIODOS_EXTENDIDOS.map((periodo) => (
+                                                        <span key={periodo.meses}>{periodo.meses} meses</span>
+                                                    ))}
+                                                </div>
+                                                {filas.length === 0 ? (
+                                                    <div className="px-4 py-6 text-center text-zinc-500 text-sm">
+                                                        No hay planes extendidos en esta categoría
+                                                    </div>
+                                                ) : (
+                                                    <div className="divide-y divide-zinc-800">
+                                                        {filas.map((fila) => (
+                                                            <div key={fila.clave}
+                                                                data-testid={`fila-extendido-base-${fila.clave}`}
+                                                                className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] gap-2 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
+                                                                <div className="min-w-0">
+                                                                    <div className="font-semibold text-zinc-100 truncate">{fila.nombre}</div>
+                                                                    {fila.base && (
+                                                                        <div className="text-xs text-zinc-500">
+                                                                            {fmtCLP(fila.base.precio_clp)} · {planEsIlimitado(fila.base) ? 'ilimitado' : `${clasesPorMesDelPlan(fila.base)} clases por mes`}
+                                                                        </div>
+                                                                    )}
+                                                                    {fila.otrosPeriodos.length > 0 && (
+                                                                        <div className="mt-1 text-xs text-zinc-400">
+                                                                            Otros periodos: {fila.otrosPeriodos.map((p) => p.nombre).join(', ')}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                                {PERIODOS_EXTENDIDOS.map((periodo) => {
+                                                                    const planesPeriodo = fila.periodos[periodo.meses] || [];
+                                                                    return (
+                                                                        <div key={periodo.meses}
+                                                                            data-testid={`celda-extendido-${fila.clave}-${periodo.meses}`}
+                                                                            className="min-w-0">
+                                                                            {planesPeriodo.length === 0 ? (
+                                                                                <span className="text-zinc-500">-</span>
+                                                                            ) : (
+                                                                                planesPeriodo.map((p) => {
+                                                                                    const ahorro = ahorroDeFila(p);
+                                                                                    return (
+                                                                                        <div key={p.id}
+                                                                                            data-testid={`fila-plan-extendido-${p.id}`}
+                                                                                            className="flex flex-col gap-1">
+                                                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                                <span className="font-semibold text-zinc-100 text-sm">{fmtCLP(p.precio_clp)}</span>
+                                                                                                {p.activo === false && (
+                                                                                                    <span
+                                                                                                        data-testid={`badge-sin-publicar-${p.id}`}
+                                                                                                        className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">
+                                                                                                        Sin publicar
+                                                                                                    </span>
+                                                                                                )}
+                                                                                            </div>
+                                                                                            <div className="text-xs text-zinc-500">
+                                                                                                {planEsIlimitado(p) ? 'ilimitado' : `${clasesPorMesDelPlan(p)} clases por mes`}
+                                                                                            </div>
+                                                                                            {ahorro && (
+                                                                                                <span
+                                                                                                    data-testid={`badge-ahorro-${p.id}`}
+                                                                                                    className="w-fit bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase text-[10px] font-bold tracking-wide px-2 py-0.5 rounded-full">
+                                                                                                    Ahorra {fmtCLP(ahorro.ahorro)} ({ahorro.pct}%)
+                                                                                                </span>
+                                                                                            )}
+                                                                                            {ahorro && (
+                                                                                                <span className="text-xs text-emerald-400/80">
+                                                                                                    vs. {ahorro.meses} {ahorro.meses === 1 ? 'mes' : 'meses'} sueltos ({fmtCLP(ahorro.contra)})
+                                                                                                </span>
+                                                                                            )}
+                                                                                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                                                                                <button type="button"
+                                                                                                    data-testid={`btn-editar-precio-${p.id}`}
+                                                                                                    onClick={() => setEditandoPrecio({
+                                                                                                        id: p.id, nombre: p.nombre,
+                                                                                                        precio_clp: String(p.precio_clp ?? ''),
+                                                                                                    })}
+                                                                                                    className="text-blue-400 hover:text-blue-300 hover:underline text-xs">
+                                                                                                    Editar precios
+                                                                                                </button>
+                                                                                                <button type="button"
+                                                                                                    data-testid={`btn-toggle-extendido-${p.id}`}
+                                                                                                    onClick={() => handleToggleExtendido(p)}
+                                                                                                    className={`${p.activo !== false ? 'text-red-400 hover:text-red-300' : 'text-emerald-400 hover:text-emerald-300'} hover:underline text-xs`}>
+                                                                                                    {p.activo !== false ? 'Desactivar' : 'Activar'}
+                                                                                                </button>
+                                                                                            </div>
+                                                                                        </div>
+                                                                                    );
+                                                                                })
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </section>
+                                );
+                            })}
+                        </div>
+                    )}
+                    {pestanaActiva === 'otros' && (
+                        <div role="tabpanel" id="panel-planes-otros"
+                            aria-labelledby="tab-planes-otros"
+                            data-testid="seccion-otros-planes"
+                            className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
+                            <div className="flex items-stretch border-l-4 border-l-emerald-500 bg-zinc-900/50">
+                                <div className="flex-1 flex items-center px-4 py-3">
+                                    <span className="text-base font-bold text-emerald-400">
+                                        Otros planes
+                                        <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOtros.length})</span>
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    data-testid="btn-crear-otro-plan"
+                                    onClick={() => openNew({ key: 'otros', genero: null, soloEstudiante: false })}
+                                    className="m-2 px-3 py-1.5 bg-blue-900 text-white rounded hover:bg-blue-800 text-xs font-medium whitespace-nowrap"
+                                >+ Añadir</button>
+                            </div>
                             <div className="border-t border-zinc-800">
-                                {planesExtendidos.length === 0 ? (
+                                {planesOtros.length === 0 ? (
                                     <div className="px-5 py-6 text-center text-zinc-500 text-sm">
-                                        No hay planes extendidos creados
+                                        No hay otros planes creados
                                     </div>
                                 ) : (
                                     <div className="divide-y divide-zinc-800">
-                                        {planesExtendidos.map((p) => {
-                                            const ahorro = ahorroDeFila(p);
-                                            const basePlan = planes.find((r) => r.id === p.plan_referencia_id);
+                                        {planesOtros.map(p => (
+                                            <div key={p.id} data-testid={`fila-otro-plan-${p.id}`}
+                                                className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors">
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
+                                                    <div className="min-w-0">
+                                                        <div className="font-semibold text-zinc-100">{p.nombre}</div>
+                                                        <div className="text-sm text-zinc-400">
+                                                            {fmtCLP(p.precio_clp)} · {p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · {p.duracion_dias || 0} días · {nombreDisciplina(p)}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-3 shrink-0">
+                                                    <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
+                                                    <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+                    {pestanaActiva === 'ocultos' && (
+                        <div role="tabpanel" id="panel-planes-ocultos"
+                            aria-labelledby="tab-planes-ocultos"
+                            data-testid="panel-planes-ocultos"
+                            className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-900/40">
+                            <div className="border-l-4 border-l-zinc-500 bg-zinc-900/50 px-4 py-3">
+                                <span className="text-base font-bold text-zinc-300">
+                                    Ocultos
+                                    <span className="ml-2 text-zinc-500 font-normal text-sm">({planesOcultos.length})</span>
+                                </span>
+                                <p className="mt-1 text-xs text-zinc-500">
+                                    Planes que el alumno no ve o que están apagados.
+                                </p>
+                            </div>
+                            <div className="border-t border-zinc-800">
+                                {planesOcultos.length === 0 ? (
+                                    <div className="px-5 py-6 text-center text-zinc-500 text-sm">
+                                        No hay planes ocultos
+                                    </div>
+                                ) : (
+                                    <div className="divide-y divide-zinc-800">
+                                        {planesOcultos.map(p => {
+                                            const interno = p.es_comercial === false;
                                             const especial = esPlanEspecialMigracion(p);
                                             return (
-                                                <div key={p.id} data-testid={`fila-plan-extendido-${p.id}`}
+                                                <div key={p.id} data-testid={`fila-plan-oculto-${p.id}`}
                                                     className="flex flex-col gap-3 px-4 py-3 hover:bg-zinc-800/30 transition-colors sm:flex-row sm:items-center sm:justify-between">
                                                     <div className="flex items-start gap-3 min-w-0">
                                                         <span className={`mt-1.5 h-2.5 w-2.5 rounded-full shrink-0 ${p.activo !== false ? 'bg-green-500' : 'bg-zinc-500'}`} title={p.activo !== false ? 'Activo' : 'Inactivo'} />
                                                         <div className="min-w-0">
                                                             <div className="flex items-center gap-2 flex-wrap">
                                                                 <span className="font-semibold text-zinc-100">{p.nombre}</span>
+                                                                <span className={interno
+                                                                    ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded'
+                                                                    : 'bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded'}>
+                                                                    {interno ? 'Interno' : 'Oculto'}
+                                                                </span>
                                                                 {especial && (
                                                                     <span
                                                                         data-testid={`badge-especial-${p.id}`}
@@ -738,50 +858,17 @@ const Planes = () => {
                                                                         Especial de migración
                                                                     </span>
                                                                 )}
-                                                                {p.activo === false && (
-                                                                    <span
-                                                                        data-testid={`badge-sin-publicar-${p.id}`}
-                                                                        className="bg-zinc-700 text-zinc-300 uppercase text-[10px] font-semibold tracking-wide px-1.5 py-0.5 rounded">
-                                                                        Sin publicar
-                                                                    </span>
-                                                                )}
-                                                                {ahorro && (
-                                                                    <span
-                                                                        data-testid={`badge-ahorro-${p.id}`}
-                                                                        className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase text-[10px] font-bold tracking-wide px-2 py-0.5 rounded-full">
-                                                                        Ahorra {fmtCLP(ahorro.ahorro)} ({ahorro.pct}%)
-                                                                    </span>
-                                                                )}
                                                             </div>
                                                             <div className="text-sm text-zinc-400">
                                                                 {especial
                                                                     ? `Sin precio · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} clases por ciclo`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`
-                                                                    : `${fmtCLP(p.precio_clp)} · ${planEsIlimitado(p) ? 'ilimitado' : `${clasesPorMesDelPlan(p)} clases por mes`} · ${p.periodo_meses || mesesDelPlan(p.duracion_dias)} meses (${p.duracion_dias || 0} días)`}
-                                                            </div>
-                                                            <div className="text-xs text-zinc-500">
-                                                                {especial
-                                                                    ? 'Plan base: — (especial de migración)'
-                                                                    : `Plan base: ${basePlan?.nombre || '—'}`}
-                                                                {ahorro && ` · vs. ${ahorro.meses} meses sueltos (${fmtCLP(ahorro.contra)})`}
+                                                                    : `${fmtCLP(p.precio_clp)} · ${p.es_ilimitado ? 'ilimitado' : `${p.creditos || 0} créditos`} · ${p.duracion_dias || 0} días${!p.genero ? ` · ${nombreDisciplina(p)}` : ''}`}
                                                             </div>
                                                         </div>
                                                     </div>
                                                     <div className="flex items-center gap-3 shrink-0 sm:ml-4">
-                                                        <button type="button"
-                                                            data-testid={`btn-editar-precio-${p.id}`}
-                                                            onClick={() => setEditandoPrecio({
-                                                                id: p.id, nombre: p.nombre,
-                                                                precio_clp: String(p.precio_clp ?? ''),
-                                                            })}
-                                                            className="text-blue-400 hover:text-blue-300 hover:underline text-sm">
-                                                            Editar precio
-                                                        </button>
-                                                        <button type="button"
-                                                            data-testid={`btn-toggle-extendido-${p.id}`}
-                                                            onClick={() => handleToggleExtendido(p)}
-                                                            className={`${p.activo !== false ? 'text-red-400 hover:text-red-300' : 'text-emerald-400 hover:text-emerald-300'} hover:underline text-sm`}>
-                                                            {p.activo !== false ? 'Desactivar' : 'Activar'}
-                                                        </button>
+                                                        <button type="button" onClick={() => openEdit(p)} className="text-blue-400 hover:text-blue-300 hover:underline text-sm">Editar</button>
+                                                        <button type="button" onClick={() => handleDelete(p.id)} className="text-red-500 hover:text-red-400 hover:underline text-sm">Eliminar</button>
                                                     </div>
                                                 </div>
                                             );
@@ -789,8 +876,9 @@ const Planes = () => {
                                     </div>
                                 )}
                             </div>
-                        )}
-                    </div>
+                        </div>
+                    )}
+
                 </div>
 
                 {showForm && (
