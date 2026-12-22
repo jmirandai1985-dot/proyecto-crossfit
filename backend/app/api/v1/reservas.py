@@ -17,7 +17,7 @@ from app.models.clase import Clase
 from app.models.reserva import Reserva, es_reserva_duplicada
 from app.db.database import get_db
 from typing import Optional
-from sqlalchemy import and_, func, or_, text, update
+from sqlalchemy import and_, exists, func, or_, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from fastapi import (APIRouter, BackgroundTasks, Body, Depends, HTTPException,
@@ -160,6 +160,35 @@ def crear_reserva(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="La clase fue cancelada por el box",
         )
+
+    # ── Una clase por franja: el alumno no puede reservar DOS clases distintas
+    # el mismo día a la misma hora de inicio (p. ej. Musculación y CrossFit a
+    # las 07:00). Cada reserva descuenta un crédito, así que se cobraría por
+    # clases que no se pueden tomar a la vez. Compara fecha + hora_inicio
+    # EXACTA (no rangos que se traslapan) y sólo mira reservas VIVAS del mismo
+    # alumno en clases del box NO canceladas (`no_cancelada` = la misma lista
+    # de estados que usa el índice único de la migración 057). Exento el
+    # staff: la reserva que coach/admin hace en nombre del alumno (p. ej. una
+    # presencia en Asistencia) queda como estaba.
+    if not es_staff:
+        cruce_horario = db.query(
+            exists().where(
+                Reserva.clase_id == Clase.id,
+                Reserva.tenant_id == tenant_id,
+                Reserva.alumno_id == reserva_data.alumno_id,
+                no_cancelada(Reserva.estado),
+                Clase.id != clase.id,
+                Clase.tenant_id == tenant_id,
+                Clase.fecha == clase.fecha,
+                Clase.hora_inicio == clase.hora_inicio,
+                Clase.cancelada.is_(False),
+            )
+        ).scalar()
+        if cruce_horario:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Ya tienes una clase reservada a esa hora. Cancélala si quieres cambiarte.",
+            )
 
     # ARREGLO 1+3: Validación de aforo + incremento ATÓMICOS.
     # UPDATE condicional: solo incrementa si hay cupo (WHERE asistentes < cupo).
