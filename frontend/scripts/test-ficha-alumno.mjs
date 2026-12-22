@@ -108,12 +108,49 @@ ok(fichaSrc.includes('onClick={() => onVoucher(data)}')
     'Voucher y Editar reutilizan los callbacks de Alumnos.jsx (misma lógica)');
 ok(fichaSrc.includes('data-testid="ficha-cerrar"') && fichaSrc.includes('aria-label="Cerrar ficha"'),
     'la cabecera tiene el botón X de cierre');
-ok(fichaSrc.includes('data-testid="ficha-volver-lista"') && fichaSrc.includes('md:hidden mb-3'),
-    'en celular hay botón claro "Volver a la lista"');
-ok(fichaSrc.includes('max-md:flex-wrap') && fichaSrc.includes('max-md:flex-none'),
+const idxVolver = fichaSrc.indexOf('data-testid="ficha-volver-lista"');
+const idxCerrarMovil = fichaSrc.indexOf('data-testid="ficha-cerrar-movil"');
+ok(idxVolver >= 0 && idxCerrarMovil > idxVolver
+    && !fichaSrc.slice(idxVolver, idxCerrarMovil).includes('</div>'),
+    'en celular "Volver a la lista" y la X móvil (ficha-cerrar-movil) comparten la fila superior');
+const aperturaFilaMovil = fichaSrc.slice(fichaSrc.lastIndexOf('<div', idxVolver), idxVolver);
+const clasesFilaMovil = ((aperturaFilaMovil.match(/className="([^"]*)"/) || [])[1] || '').split(/\s+/);
+ok(clasesFilaMovil.includes('md:hidden') && clasesFilaMovil.includes('flex')
+    && clasesFilaMovil.includes('items-center') && clasesFilaMovil.includes('justify-between')
+    && clasesFilaMovil.includes('mb-2'),
+    'fila superior en celular: md:hidden, flex, items-center, justify-between y mb-2');
+ok(/\{onCerrar && \([\s\S]{0,500}?data-testid="ficha-volver-lista"/.test(fichaSrc),
+    'la fila superior móvil se renderiza solo si existe onCerrar');
+const claseDeBotonCabecera = (testid) => {
+    const idx = fichaSrc.indexOf(`data-testid="${testid}"`);
+    if (idx < 0) return '';
+    const ini = fichaSrc.lastIndexOf('<button', idx);
+    const fin = fichaSrc.indexOf('>', idx);
+    return (fichaSrc.slice(ini, fin).match(/className="([^"]*)"/) || [])[1] || '';
+};
+const tokensVolver = claseDeBotonCabecera('ficha-volver-lista').split(/\s+/);
+ok(tokensVolver.includes('h-10') && !tokensVolver.includes('mb-3'),
+    'el botón "Volver a la lista" mide 40px y ya no lleva mb-3 propio');
+const tokensCerrarMovil = claseDeBotonCabecera('ficha-cerrar-movil').split(/\s+/);
+ok(tokensCerrarMovil.includes('md:hidden') && tokensCerrarMovil.includes('w-10')
+    && tokensCerrarMovil.includes('h-10'),
+    'la X móvil (ficha-cerrar-movil) mide 40px y es md:hidden');
+const botonCerrarMovil = fichaSrc.slice(fichaSrc.lastIndexOf('<button', idxCerrarMovil),
+    fichaSrc.indexOf('</button>', idxCerrarMovil) + 9);
+ok(botonCerrarMovil.includes('onClick={onCerrar}')
+    && botonCerrarMovil.includes('aria-label="Cerrar ficha"'),
+    'la X móvil llama a onCerrar y se anuncia como "Cerrar ficha"');
+const claseCerrarEscritorio = claseDeBotonCabecera('ficha-cerrar');
+ok(claseCerrarEscritorio.split(/\s+/).includes('max-md:hidden')
+    && !claseCerrarEscritorio.includes('max-md:ml-auto'),
+    'la X ficha-cerrar es solo de escritorio (max-md:hidden, ya no lleva max-md:ml-auto)');
+const inicioTabs = fichaSrc.indexOf('grid gap-2 px-3 pt-3');
+const finTabs = fichaSrc.indexOf('<div className="p-5', inicioTabs);
+const bloqueTabs = inicioTabs >= 0 && finTabs > inicioTabs ? fichaSrc.slice(inicioTabs, finTabs) : '';
+ok(bloqueTabs.includes('max-md:flex-wrap') && bloqueTabs.includes('max-md:flex-none'),
     'en celular las pestañas se acomodan en varias filas (flex-wrap)');
-ok(!fichaSrc.includes('max-md:overflow-x-auto') && !fichaSrc.includes('max-md:flex-nowrap')
-    && !fichaSrc.includes('max-md:snap-x') && !fichaSrc.includes('max-md:snap-start'),
+ok(!bloqueTabs.includes('max-md:overflow-x-auto') && !bloqueTabs.includes('max-md:snap-x')
+    && !bloqueTabs.includes('max-md:snap-start'),
     'sin scroll horizontal ni snap en la barra de pestañas del celular');
 // Cabecera en celular (320-390 px): el grupo de botones NO puede llevar `shrink-0` a secas
 // (no se achicaba ni envolvía y la X quedaba cortada fuera de pantalla). Sólo `md:shrink-0`.
@@ -123,9 +160,52 @@ ok(cajaBotones.includes('md:shrink-0') && !/(^|\s)shrink-0(\s|$)/.test(cajaBoton
     'el contenedor de botones de la cabecera no tiene shrink-0 sin prefijo (usa md:shrink-0)');
 ok(cajaBotones.includes('flex-wrap')
     && (cajaBotones.includes('max-md:w-full') || cajaBotones.includes('min-w-0')),
-    'en celular el grupo de botones puede envolver y toma el ancho disponible');
-ok(/data-testid="ficha-cerrar"[\s\S]{0,320}?className="[^"]*max-md:ml-auto/.test(fichaSrc),
-    'la X de cerrar queda siempre visible y se alinea a la derecha en celular');
+    'en escritorio el grupo de botones puede envolver y toma el ancho disponible');
+ok(cajaBotones.split(/\s+/).includes('max-md:flex-nowrap')
+    && cajaBotones.split(/\s+/).includes('max-md:gap-1.5'),
+    'en celular los botones de acción van en UNA sola fila (flex-nowrap, gap 1.5)');
+
+// Compactación SOLO en celular (escritorio sin cambios visuales).
+const botonCabecera = (fichaSrc.match(/const BOTON_CABECERA = '([^']+)'/) || [])[1] || '';
+const botonCabeceraPeligro = (fichaSrc.match(/const BOTON_CABECERA_PELIGRO = '([^']+)'/) || [])[1] || '';
+const tokensBotonCabecera = botonCabecera.split(/\s+/);
+const tokensBotonPeligro = botonCabeceraPeligro.split(/\s+/);
+ok(tokensBotonCabecera.includes('px-3') && tokensBotonCabecera.includes('py-1.5')
+    && !tokensBotonCabecera.includes('max-md:px-3') && !tokensBotonCabecera.includes('max-md:py-1.5'),
+    'escritorio: BOTON_CABECERA conserva px-3 py-1.5 (los max-md son adicionales)');
+ok(tokensBotonCabecera.includes('max-md:flex-1') && tokensBotonCabecera.includes('max-md:min-w-0')
+    && tokensBotonCabecera.includes('max-md:h-10')
+    && tokensBotonCabecera.includes('max-md:text-[13px]'),
+    'botones de acción en celular: flex-1, min-w-0, alto 40px y texto 13px');
+ok(tokensBotonPeligro.includes('max-md:flex-[1.2]') && tokensBotonPeligro.includes('max-md:min-w-0')
+    && tokensBotonPeligro.includes('max-md:h-10')
+    && tokensBotonPeligro.includes('max-md:text-[13px]'),
+    '"Dar de baja" en celular: flex-[1.2] (un poco más de ancho), alto 40px y texto 13px');
+ok((fichaSrc.match(/className=\{BOTON_CABECERA\}/g) || []).length >= 3
+    && fichaSrc.includes('className={BOTON_CABECERA_PELIGRO}'),
+    'los 4 botones de acción de la cabecera usan las clases compactas de celular');
+const inicioCabecera = fichaSrc.indexOf('data-testid="ficha-alumno-contenido"');
+const finCabecera = fichaSrc.indexOf('{mensajeCarga && (', inicioCabecera);
+const bloqueCabecera = inicioCabecera >= 0 && finCabecera > inicioCabecera
+    ? fichaSrc.slice(inicioCabecera, finCabecera) : '';
+const tokensHeader = ((bloqueCabecera.match(/<div className="([^"]*)"/) || [])[1] || '').split(/\s+/);
+ok(tokensHeader.includes('md:px-5') && tokensHeader.includes('md:py-4'),
+    'escritorio: la cabecera conserva md:px-5 md:py-4');
+ok(tokensHeader.includes('max-md:px-3') && tokensHeader.includes('max-md:pt-2.5')
+    && tokensHeader.includes('max-md:pb-0') && tokensHeader.includes('max-md:gap-2')
+    && tokensHeader.includes('max-md:flex-col'),
+    'cabecera en celular: px-3, pt-2.5, pb-0 y gap vertical de 8px entre filas');
+ok(bloqueCabecera.includes('text-xl md:text-2xl')
+    && bloqueCabecera.includes('text-[13px] md:text-sm'),
+    'nombre y correo más chicos en celular (text-xl / 13px), iguales en escritorio');
+ok(bloqueTabs.includes('max-md:h-[34px]') && bloqueTabs.includes('max-md:py-0')
+    && bloqueTabs.includes('max-md:inline-flex') && bloqueTabs.includes('max-md:items-center'),
+    'pestañas en celular: chips de 34px con el texto centrado');
+ok(bloqueTabs.includes('max-md:px-3') && bloqueTabs.includes('max-md:pt-2')
+    && bloqueTabs.includes('max-md:pb-2.5'),
+    'contenedor de pestañas en celular: px-3, pt-2, pb-2.5');
+ok(fichaSrc.includes('p-5 max-md:p-3 overflow-y-auto flex-1 min-h-0'),
+    'contenido con p-3 en celular y p-5 en escritorio');
 
 console.log('\n== "Dar de baja" en la cabecera, con confirmación ==');
 ok(fichaSrc.includes('data-testid="btn-dar-baja-ficha-cabecera"'),

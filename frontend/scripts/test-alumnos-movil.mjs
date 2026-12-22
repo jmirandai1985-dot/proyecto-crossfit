@@ -280,7 +280,7 @@ ok(/data-testid="btn-editar-ficha"[\s\S]{0,300}>\s*Editar\s*</.test(fichaSrc),
 ok(/data-testid="btn-dar-baja-ficha-cabecera"[\s\S]{0,300}>\s*Dar de baja\s*</.test(fichaSrc),
     'Dar de baja está en la cabecera de la ficha (junto a Voucher, Historial y Editar)');
 ok(fichaSrc.includes('flex flex-col flex-1 min-h-0')
-    && fichaSrc.includes('p-5 overflow-y-auto flex-1 min-h-0'),
+    && /className="p-5 max-md:p-3 overflow-y-auto flex-1 min-h-0"/.test(fichaSrc),
     'la ficha abre arriba: cabecera fija y cuerpo con scroll interno desde el inicio');
 ok(modalSrc.includes("document.body.style.overflow = 'hidden'")
     && modalSrc.includes('preventScroll: true'),
