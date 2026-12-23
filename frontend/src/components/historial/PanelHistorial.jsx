@@ -11,6 +11,9 @@ import { porcentajeDesdeResumen } from '../../utils/porcentajeAsistencia';
 // Nota y medio de pago de los cobros manuales (carga con cobro desde la ficha): el backend
 // manda esas claves SÓLO al staff (`incluir_privado`), así que al alumno no le llegan nunca.
 import { etiquetaMedioPago, notaPago } from '../../utils/historialPagos';
+// Plan diferido: la marca del detalle de una suscripción viene SÓLO desde la
+// ficha del admin (`marcaDiferida`); el alumno ve su deuda en su propio inicio.
+import { esSuscripcionDiferida } from '../../utils/pagoDiferidoAdmin';
 
 /**
  * Panel del Historial del alumno: la MISMA pantalla para el box y para el alumno.
@@ -563,7 +566,36 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
 };
 
 
-export const SeccionMembresias = ({ datos, onPagina, misPagos }) => {
+/**
+ * Marca del plan diferido dentro del detalle de UNA suscripción (pestaña
+ * Membresías de la ficha del admin): "Pago pendiente, paga el 5 de enero de
+ * 2027, $64.000" y, si el comprobante está en revisión, "Comprobante por
+ * revisar". Naranja a tiempo, rojo vencido. Los textos ya vienen armados desde
+ * `utils/pagoDiferidoAdmin.marcaPlanDiferido`.
+ */
+const MarcaDiferida = ({ marca, testid }) => {
+    if (!marca) return null;
+    return (
+        <span
+            className={`block mt-1 rounded border-l-2 pl-2 text-[11px] leading-snug normal-case ${marca.vencida
+                ? 'border-red-500 text-red-300'
+                : 'border-orange-500 text-orange-200'}`}
+            data-testid={testid}
+        >
+            {marca.estado}
+            {marca.enRevision && (
+                <span
+                    className="block font-semibold text-orange-300"
+                    data-testid={`${testid}-revision`}
+                >
+                    {marca.revision}
+                </span>
+            )}
+        </span>
+    );
+};
+
+export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = null }) => {
     const r = datos.resumen || {};
     const actual = datos.membresia_actual;
     const items = datos.items || [];
@@ -586,12 +618,18 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos }) => {
                 {!actual ? (
                     <p className="text-sm text-zinc-500">Sin plan vigente hoy</p>
                 ) : (
-                    <p className="text-sm text-zinc-300">
-                        <strong className="text-white">{actual.plan}</strong> · {clp(actual.precio_clp)}
-                        {' · '}créditos {actual.es_ilimitado ? '∞' : (actual.creditos_disponibles ?? '—')}
-                        {' · '}vence el {fechaCorta(actual.fecha_expiracion)}
-                        {' '}({num(actual.dias_restantes)} días)
-                    </p>
+                    <>
+                        <p className="text-sm text-zinc-300">
+                            <strong className="text-white">{actual.plan}</strong> · {clp(actual.precio_clp)}
+                            {' · '}créditos {actual.es_ilimitado ? '∞' : (actual.creditos_disponibles ?? '—')}
+                            {' · '}vence el {fechaCorta(actual.fecha_expiracion)}
+                            {' '}({num(actual.dias_restantes)} días)
+                        </p>
+                        {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
+                        {esSuscripcionDiferida(marcaDiferida, actual.suscripcion_id) && (
+                            <MarcaDiferida marca={marcaDiferida} testid="membresia-actual-diferida" />
+                        )}
+                    </>
                 )}
             </Card>
 
@@ -632,7 +670,13 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos }) => {
                             <td className="py-2 px-3 border border-zinc-500 text-zinc-200">
                                 {s.plan || `Plan ${s.plan_id}`}
                             </td>
-                            <td className="py-2 px-3 border border-zinc-500 capitalize text-zinc-400">{s.estado}</td>
+                            <td className="py-2 px-3 border border-zinc-500 capitalize text-zinc-400">
+                                {s.estado}
+                                {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
+                                {esSuscripcionDiferida(marcaDiferida, s.id) && (
+                                    <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-${s.id}`} />
+                                )}
+                            </td>
                             <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
                                 {s.cuenta_como_vigente ? 'Sí' : 'No (nunca estuvo vigente)'}
                             </td>

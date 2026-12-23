@@ -35,6 +35,10 @@ import {
 // abiertas (`GET /pagos-diferidos`), la util de formato y el MISMO modal del
 // panel del inicio (no hay lógica nueva que probar acá).
 import FichaAlumnoPlanDiferido from './FichaAlumnoPlanDiferido';
+// Marca del plan diferido DENTRO de los datos del plan (Resumen, Planes y
+// Membresías): la deuda se pega a SU suscripción por `suscripcion_id`. Los
+// textos salen de la misma util (reutiliza `filaPagoDiferido`).
+import { esSuscripcionDiferida, marcaPlanDiferido } from '../utils/pagoDiferidoAdmin';
 import {
     calcularDescuento, calcularInicioPlan, fechaCortaISO,
     planesParaCargaConCobro, tuvoSuscripcionReal,
@@ -1352,6 +1356,14 @@ const FichaAlumnoTabs = ({
         const lista = Array.isArray(pagosDiferidosQ.data) ? pagosDiferidosQ.data : [];
         return lista.find((d) => String(d.alumno_id) === String(alumnoId)) || null;
     }, [pagosDiferidosQ.data, alumnoId]);
+    // La misma deuda pegada a SU suscripción (`suscripcion_id`): marca el
+    // Resumen, la fila de Planes y el detalle de Membresías. `null` sin deuda o
+    // si la deuda no está vinculada a una suscripción (ahí sólo queda la franja).
+    const hoyISO = hoyChileStr();
+    const marcaDiferida = useMemo(
+        () => marcaPlanDiferido(deudaDiferida, hoyISO),
+        [deudaDiferida, hoyISO],
+    );
 
     // Pestañas de historial (membresías/asistencia/pagos/bazar/rms/beneficios + el bloque
     // de gestión del Resumen): la MISMA fuente que ve el alumno en `/mi-historial`. Sólo se
@@ -1731,12 +1743,38 @@ const FichaAlumnoTabs = ({
                                 <div className="space-y-3">
                                     {planesVigentes.map((sus) => {
                                         const plan = planes.find((p) => p.id === sus.plan_id);
+                                        // ¿Esta suscripción es la que debe el plan diferido?
+                                        const diferida = esSuscripcionDiferida(marcaDiferida, sus.id);
                                         return (
                                             <div key={sus.id} className="grid grid-cols-2 gap-3 text-sm border-b border-zinc-700/60 pb-3 last:border-b-0 last:pb-0">
                                                 <div><p className="text-xs text-zinc-500">Plan</p><p className="text-zinc-200">{plan ? plan.nombre : `Plan ID ${sus.plan_id}`}</p></div>
                                                 <div><p className="text-xs text-zinc-500">Créditos</p><p className="text-zinc-200">{sus.creditos_disponibles === null || sus.creditos_disponibles === undefined ? <span className="text-orange-500">∞</span> : sus.creditos_disponibles}</p></div>
                                                 <div><p className="text-xs text-zinc-500">Vence el</p><p className="text-zinc-200">{fmtFecha(sus.fecha_expiracion)}</p></div>
                                                 <div><p className="text-xs text-zinc-500">Estado</p><p className="text-zinc-200 capitalize">{sus.estado || '—'}</p></div>
+                                                {/* Plan diferido: naranja a tiempo, rojo vencido (sin
+                                                    animación). Sólo en la suscripción que debe ese plan. */}
+                                                {diferida && (
+                                                    <div
+                                                        className={`col-span-2 rounded-lg border-l-4 px-3 py-2 ${marcaDiferida.vencida
+                                                            ? 'border-red-500 bg-red-500/10'
+                                                            : 'border-orange-500 bg-orange-500/10'}`}
+                                                        data-testid={`resumen-plan-diferido-${sus.id}`}
+                                                    >
+                                                        <p className={`text-xs md:text-[13px] font-semibold ${marcaDiferida.vencida ? 'text-red-300' : 'text-orange-300'}`}>
+                                                            {marcaDiferida.resumen}
+                                                        </p>
+                                                        {marcaDiferida.plazo && (
+                                                            <p className="mt-0.5 text-xs text-zinc-400">
+                                                                <span
+                                                                    className={marcaDiferida.vencida ? 'font-semibold text-red-400' : ''}
+                                                                    data-testid={`resumen-plan-diferido-plazo-${sus.id}`}
+                                                                >
+                                                                    {marcaDiferida.plazo}
+                                                                </span>
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                         );
                                     })}
@@ -1800,13 +1838,48 @@ const FichaAlumnoTabs = ({
                                 // volvería a escribir esos campos, así que el backend
                                 // responde 409 y acá el botón queda deshabilitado.
                                 const cobroAutomatico = Boolean(s.mp_preapproval_id);
+                                // ¿Esta suscripción es la que debe el plan diferido?
+                                const diferida = esSuscripcionDiferida(marcaDiferida, s.id);
                                 return (
-                                    <div key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-800/40 px-3 py-2.5">
-                                        <div className="min-w-0">
+                                    <div
+                                        key={s.id}
+                                        className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-zinc-800/40 px-3 py-2.5 ${diferida
+                                            ? (marcaDiferida.vencida ? 'border-red-500/60' : 'border-orange-500/50')
+                                            : 'border-zinc-800'}`}
+                                    >
+                                        <div className="min-w-0 flex-1">
                                             <p className="text-zinc-200 font-medium truncate">{planes.find((p) => p.id === s.plan_id)?.nombre || `Plan ID ${s.plan_id}`}</p>
                                             <p className="text-xs text-zinc-500">{fmtFecha(s.fecha_inicio)} → {fmtFecha(s.fecha_expiracion)}</p>
+                                            {/* Plan diferido: fecha de pago y monto por pagar
+                                                (mismos textos que la franja y el Resumen). */}
+                                            {diferida && (
+                                                <p
+                                                    className={`mt-1 text-xs ${marcaDiferida.vencida ? 'text-red-300' : 'text-orange-200'}`}
+                                                    data-testid={`plan-diferido-detalle-${s.id}`}
+                                                >
+                                                    {marcaDiferida.estado}
+                                                    {marcaDiferida.plazo && (
+                                                        <>
+                                                            {' · '}
+                                                            <span className={marcaDiferida.vencida ? 'font-semibold text-red-400' : 'text-zinc-400'}>
+                                                                {marcaDiferida.plazo}
+                                                            </span>
+                                                        </>
+                                                    )}
+                                                </p>
+                                            )}
                                         </div>
-                                        <div className="flex shrink-0 items-center gap-2">
+                                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                            {diferida && (
+                                                <span
+                                                    className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${marcaDiferida.vencida
+                                                        ? 'bg-red-500/15 text-red-300'
+                                                        : 'bg-orange-500/15 text-orange-300'}`}
+                                                    data-testid={`chip-plan-diferido-${s.id}`}
+                                                >
+                                                    {marcaDiferida.chip}
+                                                </span>
+                                            )}
                                             {esAdmin && (
                                                 <span
                                                     title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
@@ -1835,7 +1908,13 @@ const FichaAlumnoTabs = ({
                     </div>
                 ) : tab === 'membresias' ? (
                     <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
-                        <SeccionMembresias datos={panel?.datos || {}} onPagina={setPagina} />
+                        {/* La marca del plan diferido viaja sólo desde la ficha del
+                            admin: el alumno (PanelHistorial) ve su deuda en su inicio. */}
+                        <SeccionMembresias
+                            datos={panel?.datos || {}}
+                            onPagina={setPagina}
+                            marcaDiferida={marcaDiferida}
+                        />
                     </SeccionPanel>
                 ) : tab === 'asistencia' ? (
                     <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>

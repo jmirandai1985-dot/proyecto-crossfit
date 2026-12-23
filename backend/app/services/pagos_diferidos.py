@@ -273,10 +273,16 @@ def vista_alumno(db: Session, deuda: PagoDiferido, hoy=None) -> dict:
 
 
 def vista_admin(deuda: PagoDiferido, alumno_nombre, plan_nombre, hoy) -> dict:
-    """Una fila de la lista del ADMIN (tarjeta "Pagos diferidos")."""
+    """Una fila de la lista del ADMIN (tarjeta "Pagos diferidos").
+
+    `suscripcion_id` es SOLO LECTURA: la ficha del alumno lo usa para marcar la
+    suscripcion a la que pertenece la deuda (Resumen, Planes y Membresias) sin
+    pedir otro endpoint.
+    """
     return {
         "id": deuda.id,
         "alumno_id": deuda.alumno_id,
+        "suscripcion_id": deuda.suscripcion_id,
         "alumno_nombre": alumno_nombre or f"Alumno #{deuda.alumno_id}",
         "plan_nombre": plan_nombre or "Plan eliminado",
         "monto_clp": int(deuda.monto_clp or 0),

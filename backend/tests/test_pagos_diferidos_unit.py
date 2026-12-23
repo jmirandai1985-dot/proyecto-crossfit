@@ -516,3 +516,27 @@ def test_vista_alumno_arma_la_etiqueta_y_el_aviso():
                     ultimo_aviso_fecha=date(2026, 12, 16)),
         hoy=date(2026, 12, 16))
     assert vista3["mostrar_aviso"] is False
+
+
+# ── Vista del admin (lista GET /pagos-diferidos) ─────────────────────────────
+def test_vista_admin_expone_la_suscripcion_de_la_deuda():
+    """`suscripcion_id` viaja en la lista del admin (solo lectura).
+
+    La ficha del alumno lo necesita para marcar la suscripcion exacta a la que
+    pertenece la deuda; sin el campo la marca no se puede ubicar.
+    """
+    deuda = _deuda(id=44, suscripcion_id=3)
+    vista = pd.vista_admin(deuda, "Ana Pérez", "Plan Full", HOY)
+    assert vista["suscripcion_id"] == 3
+    # Es el id de la SUSCRIPCION, no el de la deuda ni el del plan.
+    assert vista["suscripcion_id"] != vista["id"]
+    assert vista["suscripcion_id"] != deuda.plan_id
+    assert vista["id"] == 44
+
+    # Una deuda sin suscripcion (dato viejo o suscripcion borrada) devuelve None
+    # y la fila igual se arma: la ficha simplemente no marca nada extra.
+    sin_suscripcion = pd.vista_admin(
+        _deuda(suscripcion_id=None), "Ana Pérez", "Plan Full", HOY)
+    assert sin_suscripcion["suscripcion_id"] is None
+    assert sin_suscripcion["alumno_id"] == 7
+    assert sin_suscripcion["monto_clp"] == 55000

@@ -38,8 +38,10 @@ import {
     TEXTO_VER_COMPROBANTE,
     TITULO_TARJETA,
     datosComprobante,
+    esSuscripcionDiferida,
     filaPagoDiferido,
     filasPagoDiferido,
+    marcaPlanDiferido,
     nombreArchivoVoucher,
     ordenarDeudas,
     resumenTarjeta,
@@ -122,9 +124,12 @@ eq(semanasDelMes({ anio: 2026, mes: 12 }, { hoyISO: HOY }).flat().filter(Boolean
 
 // ── 2. Presentación de la lista del admin ────────────────────────────────────
 // Fixture: lo que devuelve `GET /pagos-diferidos` (una fila por deuda abierta).
+// `suscripcion_id` es el campo (solo lectura) con el que la ficha del alumno
+// marca la suscripción a la que pertenece la deuda.
 const DEUDA = (extra = {}) => ({
     id: 7,
     alumno_id: 3,
+    suscripcion_id: 3,
     alumno_nombre: 'Camila Rojas',
     plan_nombre: 'Plan Full',
     monto_clp: 55000,
@@ -226,6 +231,63 @@ eq(urlVoucherDiferido(7), '/api/v1/pagos-diferidos/7/voucher?inline=1',
 eq(urlVoucherDiferido(7, false), '/api/v1/pagos-diferidos/7/voucher', 'URL de descarga');
 eq(urlVoucherDiferido(null), '', 'sin id no hay URL');
 eq(nombreArchivoVoucher(7), 'comprobante_diferido_7', 'nombre de archivo de respaldo');
+
+console.log('\n== 2e. Marca del plan diferido en SU suscripción (ficha del alumno) ==');
+// Sin deuda no hay marca.
+eq(marcaPlanDiferido(null, HOY), null, 'sin deuda no hay marca');
+eq(marcaPlanDiferido(undefined, HOY), null, 'sin deuda (undefined) tampoco');
+// Deuda sin suscripción vinculada: no se marca nada extra (sigue sólo la franja).
+eq(marcaPlanDiferido(DEUDA({ suscripcion_id: null }), HOY), null,
+    'deuda sin suscripcion_id: no marca nada');
+eq(marcaPlanDiferido(DEUDA({ suscripcion_id: undefined }), HOY), null,
+    'deuda con suscripcion_id vacío: no marca nada');
+
+const marca = marcaPlanDiferido(DEUDA(), HOY);
+eq(marca.suscripcionId, 3, 'la marca apunta a la suscripción de la deuda');
+eq(marca.id, 7, 'conserva el id de la deuda');
+eq(marca.chip, 'Plan diferido', 'chip de la pestaña Planes');
+eq(marca.resumen, 'Plan diferido: paga el 7 de enero de 2027, $55.000',
+    'Resumen: "Plan diferido: paga el <fecha>, <monto>"');
+eq(marca.estado, 'Pago pendiente, paga el 7 de enero de 2027, $55.000',
+    'detalle: "Pago pendiente, paga el <fecha>, <monto>"');
+eq(marca.plazo, 'Faltan 15 días', 'el plazo es el mismo de la franja');
+eq(marca.vencida, false, 'a tiempo: no está vencida');
+eq(marca.tono, 'normal', 'a tiempo: tono normal');
+eq(marca.enRevision, false, 'sin comprobante en revisión');
+eq(marca.revision, '', 'sin revisión no hay texto de comprobante');
+
+// El ejemplo del pedido: $64.000 y paga el 5 de enero de 2027 -> faltan 13 días.
+const marcaEjemplo = marcaPlanDiferido(DEUDA({ monto_clp: 64000, fecha_pago: '2027-01-05' }), HOY);
+eq(marcaEjemplo.resumen, 'Plan diferido: paga el 5 de enero de 2027, $64.000',
+    'Resumen con el ejemplo exacto del pedido');
+eq(marcaEjemplo.estado, 'Pago pendiente, paga el 5 de enero de 2027, $64.000',
+    'detalle de Membresías con el ejemplo exacto del pedido');
+eq(marcaEjemplo.plazo, 'Faltan 13 días', '"Faltan 13 días"');
+
+// Vencida: rojo y "Vencido hace N días" (mismo plazo que la franja).
+const marcaVencida = marcaPlanDiferido(DEUDA({
+    estado_fecha: 'vencido', dias_vencido: 4, fecha_pago: '2026-12-19',
+}), HOY);
+eq(marcaVencida.vencida, true, 'vencida: la marca es roja');
+eq(marcaVencida.tono, 'vencida', 'vencida: tono vencida');
+eq(marcaVencida.plazo, 'Vencido hace 4 días', 'vencida: "Vencido hace N días"');
+
+// En revisión: el detalle de Membresías suma "Comprobante por revisar".
+const marcaRevision = marcaPlanDiferido(DEUDA({
+    estado: 'en_revision', tiene_comprobante: true,
+}), HOY);
+eq(marcaRevision.enRevision, true, 'en revisión');
+eq(marcaRevision.revision, TEXTO_EN_REVISION, '"Comprobante por revisar" en el detalle');
+eq(marcaRevision.revision, 'Comprobante por revisar', 'texto exacto de la revisión');
+
+// ¿Es la suscripción de la deuda? (número o texto, nunca otra)
+ok(esSuscripcionDiferida(marca, 3), 'la suscripción 3 es la deudora');
+ok(esSuscripcionDiferida(marca, '3'), 'acepta el id como texto (el backend manda número)');
+ok(!esSuscripcionDiferida(marca, 4), 'otra suscripción NO se marca');
+ok(!esSuscripcionDiferida(marca, null), 'sin id de suscripción no marca');
+ok(!esSuscripcionDiferida(null, 3), 'sin marca (sin deuda) no marca nada');
+ok(!esSuscripcionDiferida(marcaPlanDiferido(DEUDA({ suscripcion_id: null }), HOY), 3),
+    'deuda sin suscripción no marca ninguna fila');
 
 // ── 3. Guardas de fuente (JSX y CSS) ─────────────────────────────────────────
 const FICHA = leer('../src/components/FichaAlumnoTabs.jsx');
@@ -416,7 +478,63 @@ noCoincide(FRANJA, /window\.(confirm|alert)\(/, 'sin confirm/alert del navegador
 noCoincide(FRANJA, /useAprobarPagoDiferido|useRechazarPagoDiferido/,
     'no duplica aprobar/rechazar: lo hace el modal');
 
-console.log('\n== 3i. Sin emojis ni "usted" en lo nuevo ==');
+console.log('\n== 3i. Marca DENTRO de los datos del plan (Resumen, Planes, Membresías) ==');
+const HISTORIAL = leer('../src/components/historial/PanelHistorial.jsx');
+// La deuda se pega a SU suscripción: la marca sale de la util compartida.
+coincide(FICHA, /import \{ esSuscripcionDiferida, marcaPlanDiferido \} from '\.\.\/utils\/pagoDiferidoAdmin';/,
+    'la ficha usa la util de la marca (mismos textos que la franja)');
+coincide(FICHA, /const marcaDiferida = useMemo\(\s*\(\) => marcaPlanDiferido\(deudaDiferida, hoyISO\),/,
+    'la marca se arma una vez desde la deuda del alumno');
+// 1) Resumen: recuadro de la membresía/plan activo.
+coincide(FICHA, /const diferida = esSuscripcionDiferida\(marcaDiferida, sus\.id\);/,
+    'Resumen: marca SÓLO la suscripción que debe el plan');
+coincide(FICHA, /data-testid=\{`resumen-plan-diferido-\$\{sus\.id\}`\}/, 'Resumen: testid de la línea');
+coincide(FICHA, /\{marcaDiferida\.resumen\}/, 'Resumen: "Plan diferido: paga el ..., $..."');
+coincide(FICHA, /data-testid=\{`resumen-plan-diferido-plazo-\$\{sus\.id\}`\}/,
+    'Resumen: "Faltan N días" / "Vencido hace N días"');
+coincide(FICHA, /marcaDiferida\.vencida\s*\?\s*'border-red-500 bg-red-500\/10'\s*:\s*'border-orange-500 bg-orange-500\/10'/,
+    'Resumen: naranja a tiempo, rojo vencido');
+// 2) Pestaña Planes: chip "Plan diferido" junto a "Vigente" + detalle.
+coincide(FICHA, /const diferida = esSuscripcionDiferida\(marcaDiferida, s\.id\);/,
+    'Planes: marca SÓLO la suscripción que debe el plan');
+coincide(FICHA, /data-testid=\{`chip-plan-diferido-\$\{s\.id\}`\}[\s\S]{0,220}?\{marcaDiferida\.chip\}/,
+    'Planes: chip "Plan diferido" en la fila');
+coincide(FICHA, /\{marcaDiferida\.chip\}/, 'Planes: el chip usa el texto de la util');
+coincide(FICHA, /data-testid=\{`plan-diferido-detalle-\$\{s\.id\}`\}[\s\S]{0,120}?\{marcaDiferida\.estado\}/,
+    'Planes: detalle con fecha de pago y monto por pagar');
+coincide(FICHA, /data-testid=\{`chip-plan-diferido-\$\{s\.id\}`\}/,
+    'Planes: el chip se pinta aparte del chip Vigente/Finalizado');
+// 3) Pestaña Membresías: el detalle de esa suscripción.
+coincide(FICHA, /<SeccionMembresias[\s\S]{0,220}?marcaDiferida=\{marcaDiferida\}/,
+    'Membresías: la marca viaja sólo desde la ficha del admin');
+coincide(HISTORIAL, /import \{ esSuscripcionDiferida \} from '\.\.\/\.\.\/utils\/pagoDiferidoAdmin';/,
+    'Membresías: usa la misma util para decidir qué suscripción se marca');
+coincide(HISTORIAL, /export const SeccionMembresias = \(\{ datos, onPagina, misPagos, marcaDiferida = null \}\)/,
+    'Membresías: prop opcional (el alumno no la pasa: su vista no cambia)');
+coincide(HISTORIAL, /const MarcaDiferida = \(\{ marca, testid \}\) => \{[\s\S]{0,700}?\{marca\.estado\}[\s\S]{0,300}?\{marca\.revision\}/,
+    'Membresías: estado "Pago pendiente, ..." + "Comprobante por revisar"');
+coincide(HISTORIAL, /esSuscripcionDiferida\(marcaDiferida, actual\.suscripcion_id\)/,
+    'Membresías: marca el "Plan vigente hoy" si es esa suscripción');
+coincide(HISTORIAL, /esSuscripcionDiferida\(marcaDiferida, s\.id\)/,
+    'Membresías: marca la fila de "Suscripciones registradas"');
+coincide(HISTORIAL, /testid=\{`membresia-diferida-\$\{s\.id\}`\}/, 'Membresías: testid de la fila');
+coincide(HISTORIAL, /testid="membresia-actual-diferida"/, 'Membresías: testid del plan vigente');
+coincide(HISTORIAL, /marca\.vencida\s*\?\s*'border-red-500 text-red-300'\s*:\s*'border-orange-500 text-orange-200'/,
+    'Membresías: naranja a tiempo, rojo vencido');
+// 4) Sin botones nuevos: el "Ver comprobante" sigue SOLO en la franja de arriba.
+noCoincide(FICHA, /Ver comprobante/, 'la ficha NO agrega "Ver comprobante" en los datos del plan');
+noCoincide(FICHA, /ModalComprobanteDiferido/, 'la ficha no abre otro modal desde la marca');
+noCoincide(HISTORIAL, /Ver comprobante/, 'Membresías no agrega botones');
+const iMarcaHist = HISTORIAL.indexOf('const MarcaDiferida =');
+const bloqueMarcaHist = HISTORIAL.slice(iMarcaHist, HISTORIAL.indexOf('\n};', iMarcaHist));
+ok(iMarcaHist > 0 && !/<button/.test(bloqueMarcaHist), 'la marca de Membresías no tiene botones');
+// 5) Al pagarse la deuda sale de las abiertas: la marca desaparece sola.
+coincide(FICHA, /return lista\.find\(\(d\) => String\(d\.alumno_id\) === String\(alumnoId\)\) \|\| null;/,
+    'sin deuda abierta no hay deuda ni marca (se limpia sola)');
+coincide(FICHA, /\{deudaDiferida && <FichaAlumnoPlanDiferido deuda=\{deudaDiferida\} \/>\}/,
+    'la franja de arriba sigue igual (queda sin deuda -> desaparece)');
+
+console.log('\n== 3j. Sin emojis ni "usted" en lo nuevo ==');
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 const NUEVOS = {
     'utils/calendarioPagoDiferido.js': leer('../src/utils/calendarioPagoDiferido.js'),

@@ -135,6 +135,65 @@ export function ordenarDeudas(lista) {
     });
 }
 
+// ── Marca del plan diferido DENTRO de los datos del plan (ficha del alumno) ──
+// Chip de la pestaña Planes (junto a "Vigente") y estado del detalle.
+export const TEXTO_CHIP_DIFERIDO = 'Plan diferido';
+export const TEXTO_ESTADO_PENDIENTE = 'Pago pendiente';
+
+/** "Paga el 5 de enero" -> "paga el 5 de enero" (para ir dentro de una frase). */
+const enMinuscula = (texto) => (texto
+    ? texto.charAt(0).toLowerCase() + texto.slice(1)
+    : '');
+
+/**
+ * Marca del plan diferido sobre la SUSCRIPCIÓN que debe ese plan, para las tres
+ * vistas de la ficha del alumno:
+ *
+ *   · Resumen (recuadro de la membresía activa): `resumen` + `plazo`;
+ *   · pestaña Planes (fila de esa suscripción): `chip` + `estado` + `plazo`;
+ *   · pestaña Membresías (detalle de esa suscripción): `estado` + `revision`.
+ *
+ * `null` cuando no hay deuda O cuando la deuda no está vinculada a una
+ * suscripción (`suscripcion_id`): en ese caso la ficha no marca nada extra y el
+ * aviso sigue siendo sólo la franja de arriba.
+ *
+ * Reutiliza `filaPagoDiferido` (mismos `monto`, `fecha` y `plazo` que la franja
+ * y la lista): acá sólo se arman las frases, no se recalculan fechas ni montos.
+ */
+export function marcaPlanDiferido(deuda, hoyISO) {
+    if (!deuda) return null;
+    const suscripcionId = deuda.suscripcion_id;
+    if (suscripcionId === null || suscripcionId === undefined || suscripcionId === '') {
+        return null;
+    }
+    const fila = filaPagoDiferido(deuda, hoyISO);
+    const pago = enMinuscula(fila.fecha);   // "paga el 5 de enero de 2027"
+    return {
+        id: fila.id,
+        suscripcionId,
+        tono: fila.tono,
+        vencida: fila.tono === 'vencida',
+        enRevision: fila.enRevision,
+        monto: fila.monto,
+        plazo: fila.plazo,
+        chip: TEXTO_CHIP_DIFERIDO,
+        revision: fila.etiquetaRevision,
+        // "Plan diferido: paga el 5 de enero de 2027, $64.000" (Resumen)
+        resumen: `${TEXTO_CHIP_DIFERIDO}: ${pago}, ${fila.monto}`,
+        // "Pago pendiente, paga el 5 de enero de 2027, $64.000" (Planes y Membresías)
+        estado: `${TEXTO_ESTADO_PENDIENTE}, ${pago}, ${fila.monto}`,
+    };
+}
+
+/** ¿La suscripción `suscripcionId` es la que debe el plan diferido? */
+export function esSuscripcionDiferida(marca, suscripcionId) {
+    if (!marca) return false;
+    if (suscripcionId === null || suscripcionId === undefined || suscripcionId === '') {
+        return false;
+    }
+    return String(marca.suscripcionId) === String(suscripcionId);
+}
+
 /** Datos del modal del comprobante (alumno, plan, monto y fecha acordada). */
 export function datosComprobante(deuda) {
     return {
