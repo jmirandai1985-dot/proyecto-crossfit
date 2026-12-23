@@ -27,8 +27,14 @@ import EditarSuscripcionModal, {
 } from './EditarSuscripcionModal';
 import {
     useActualizarDescuentoConvenio, useCargarPlanConCobro,
-    useCargarPlanExistente, useCargarPlanExtendido, usePanelHistorial,
+    useCargarPlanExistente, useCargarPlanExtendido, usePagosDiferidosAdmin,
+    usePanelHistorial,
 } from '../hooks/queries';
+// Franja "Plan diferido" de la cabecera de la ficha: se muestra SÓLO si el
+// alumno debe un plan cargado con "Paga después". Reutiliza la lista de deudas
+// abiertas (`GET /pagos-diferidos`), la util de formato y el MISMO modal del
+// panel del inicio (no hay lógica nueva que probar acá).
+import FichaAlumnoPlanDiferido from './FichaAlumnoPlanDiferido';
 import {
     calcularDescuento, calcularInicioPlan, fechaCortaISO,
     planesParaCargaConCobro, tuvoSuscripcionReal,
@@ -1334,6 +1340,19 @@ const FichaAlumnoTabs = ({
     const { rol } = useAuth();
     const esAdmin = rol === 'administrador' || rol === 'admin';
 
+    // ── "Plan diferido" del alumno (franja bajo la cabecera de la ficha) ──────
+    // MISMA lista que la tarjeta "Pagos diferidos" del inicio
+    // (`GET /pagos-diferidos`, deudas abiertas del box): no hay endpoint por
+    // alumno, así que se filtra por `alumno_id` acá. Las mutaciones invalidan
+    // `['pagos-diferidos']` al aprobar/rechazar el comprobante, la lista se
+    // refresca y la franja se actualiza sola. `autoRefrescoMs` de 30 s es el
+    // mismo del panel: si el alumno sube su comprobante, la franja lo muestra.
+    const pagosDiferidosQ = usePagosDiferidosAdmin({ autoRefrescoMs: 30_000 });
+    const deudaDiferida = useMemo(() => {
+        const lista = Array.isArray(pagosDiferidosQ.data) ? pagosDiferidosQ.data : [];
+        return lista.find((d) => String(d.alumno_id) === String(alumnoId)) || null;
+    }, [pagosDiferidosQ.data, alumnoId]);
+
     // Pestañas de historial (membresías/asistencia/pagos/bazar/rms/beneficios + el bloque
     // de gestión del Resumen): la MISMA fuente que ve el alumno en `/mi-historial`. Sólo se
     // pide cuando la pestaña activa lo necesita (`enabled`), para no pegar al backend en
@@ -1598,6 +1617,11 @@ const FichaAlumnoTabs = ({
                     </div>
                 </div>
             </div>
+
+            {/* Franja "Plan diferido": SÓLO si el alumno debe un plan cargado con
+                "Paga después". Va justo bajo la cabecera y antes de las pestañas,
+                así se ve apenas se abre la ficha; sin deuda no se dibuja nada. */}
+            {deudaDiferida && <FichaAlumnoPlanDiferido deuda={deudaDiferida} />}
 
             {mensajeCarga && (
                 <div className="mx-3 mt-3 rounded-lg border-l-4 border-emerald-500 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300"

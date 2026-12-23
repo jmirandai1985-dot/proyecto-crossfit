@@ -5,6 +5,11 @@ import { createPortal } from 'react-dom';
 // pública. Es el MISMO hook que usa el comprobante de "Solicitudes" (plazo,
 // revoke del blob y detalle del error incluidos).
 import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
+// Aprobar y rechazar viven ACÁ: el panel "Pagos diferidos" del inicio y la
+// franja "Plan diferido" de la ficha del alumno abren este MISMO modal, así que
+// la acción (y el bloqueo de doble clic) se comporta igual en los dos lados.
+import { useAprobarPagoDiferido, useRechazarPagoDiferido } from '../../hooks/queries';
+import { mensajeError } from '../../services/queryClient';
 import {
     AVISO_REVISAR,
     TEXTO_RECHAZO,
@@ -15,6 +20,13 @@ import {
 } from '../../utils/pagoDiferidoAdmin';
 import './pagosDiferidosAdmin.css';
 
+// Resultado de la acción: lo muestra quien abrió el modal (el panel del inicio
+// o la propia franja de la ficha).
+export const MSG_DIFERIDO_APROBADO =
+    'Pago aprobado. La deuda quedó cerrada y el ingreso se registró en el día.';
+export const MSG_DIFERIDO_RECHAZADO =
+    'Comprobante rechazado. El alumno ya puede ver el motivo y volver a intentarlo.';
+
 /**
  * Modal "Ver comprobante" de un pago diferido (deuda en revisión).
  *
@@ -23,19 +35,23 @@ import './pagosDiferidosAdmin.css';
  * OPCIONAL: el backend lo acepta vacío) y "Aprobar pago".
  *
  * Se monta por PORTAL a <body> para quedar sobre las hojas inferiores del
- * inicio móvil y sobre el menú del Dashboard.
+ * inicio móvil, sobre el menú del Dashboard y sobre la ficha del alumno.
  *
- * `enviando` lo maneja el panel: mientras hay una petición en vuelo los dos
+ * `enviando` es estado de ESTE modal: mientras hay una petición en vuelo los dos
  * botones quedan deshabilitados (no se puede tocar dos veces) y el modal no se
- * cierra (ni con Escape ni con clic afuera).
+ * cierra (ni con Escape ni con clic afuera). Al terminar bien se avisa con
+ * `onResultado(mensaje)` y se cierra con `onCerrar()`; si falla, queda abierto
+ * con el motivo del backend a la vista.
  */
-const ModalComprobanteDiferido = ({
-    deuda, enviando = false, error = '', onAprobar, onRechazar, onCerrar,
-}) => {
+const ModalComprobanteDiferido = ({ deuda, onCerrar, onResultado }) => {
     // 'ver' = botones Rechazar / Aprobar pago; 'rechazar' = motivo + confirmar.
     const [paso, setPaso] = useState('ver');
     const [motivo, setMotivo] = useState('');
     const [errorDescarga, setErrorDescarga] = useState('');
+    const [enviando, setEnviando] = useState(false);
+    const [error, setError] = useState('');
+    const aprobar = useAprobarPagoDiferido();
+    const rechazar = useRechazarPagoDiferido();
     const datos = datosComprobante(deuda);
     const { preview, descargando, descargar, reintentar } = useDocumentoAutenticado({
         previewUrl: urlVoucherDiferido(deuda?.id),
@@ -58,6 +74,36 @@ const ModalComprobanteDiferido = ({
         const res = await descargar();
         if (!res?.ok) {
             setErrorDescarga(res?.error || 'No se pudo descargar el comprobante.');
+        }
+    };
+
+    const aprobarDeuda = async () => {
+        if (enviando) return;
+        setEnviando(true);
+        setError('');
+        try {
+            await aprobar.mutateAsync(deuda.id);
+            onResultado?.(MSG_DIFERIDO_APROBADO);
+            onCerrar?.();
+        } catch (err) {
+            setError(mensajeError(err, 'No se pudo aprobar el pago. Intenta nuevamente.'));
+        } finally {
+            setEnviando(false);
+        }
+    };
+
+    const rechazarDeuda = async (comentario) => {
+        if (enviando) return;
+        setEnviando(true);
+        setError('');
+        try {
+            await rechazar.mutateAsync({ deudaId: deuda.id, comentario });
+            onResultado?.(MSG_DIFERIDO_RECHAZADO);
+            onCerrar?.();
+        } catch (err) {
+            setError(mensajeError(err, 'No se pudo rechazar el comprobante. Intenta nuevamente.'));
+        } finally {
+            setEnviando(false);
         }
     };
 
@@ -216,7 +262,7 @@ const ModalComprobanteDiferido = ({
                             <button
                                 type="button"
                                 className="pgd-btn pgd-btn-rechazar"
-                                onClick={() => onRechazar?.(motivo.trim())}
+                                onClick={() => rechazarDeuda(motivo.trim())}
                                 disabled={enviando}
                                 data-testid="diferido-rechazo-confirmar"
                             >
@@ -237,7 +283,7 @@ const ModalComprobanteDiferido = ({
                             <button
                                 type="button"
                                 className="pgd-btn pgd-btn-aprobar"
-                                onClick={() => onAprobar?.()}
+                                onClick={aprobarDeuda}
                                 disabled={enviando}
                                 data-testid="diferido-aprobar"
                             >

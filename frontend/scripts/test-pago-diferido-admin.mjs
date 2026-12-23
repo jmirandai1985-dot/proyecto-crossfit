@@ -285,12 +285,10 @@ coincide(PANEL, /filasPagoDiferido\(deudas, hoy\)/, 'las filas salen de la util 
 coincide(PANEL, /const hoy = hoyChileStr\(\);/, 'los días se cuentan contra el día de Chile');
 coincide(PANEL, /data-testid="diferidos-tarjetas"/, 'tarjetas apiladas para el celular');
 coincide(PANEL, /data-testid="diferidos-tabla"/, 'tabla para el computador');
-coincide(PANEL, /<ModalComprobanteDiferido/, 'abre el modal del comprobante');
-coincide(PANEL, /await aprobar\.mutateAsync\(abiertaId\)/, 'aprueba con la mutación');
-coincide(PANEL, /await rechazar\.mutateAsync\(\{ deudaId: abiertaId, comentario \}\)/,
-    'rechaza con el motivo (opcional)');
-coincide(PANEL, /if \(enviando \|\| abiertaId === null\) return;/,
-    'no dispara dos veces la misma acción (doble clic)');
+coincide(PANEL, /<ModalComprobanteDiferido[\s\S]{0,160}?onCerrar=\{cerrarModal\}[\s\S]{0,120}?onResultado=\{setMensaje\}/,
+    'abre el modal del comprobante y muestra su resultado');
+noCoincide(PANEL, /useAprobarPagoDiferido|useRechazarPagoDiferido/,
+    'el panel NO duplica aprobar/rechazar: la acción vive en el modal');
 coincide(PANEL, /fila\.verComprobante && \(/, 'el botón depende de verComprobante (sólo en revisión)');
 coincide(PANEL, /No hay pagos diferidos abiertos/, 'estado vacío explicado');
 
@@ -310,10 +308,22 @@ coincide(MODAL, /\{enviando \? 'Aprobando…' : 'Aprobar pago'\}/, 'botón "Apro
 coincide(MODAL, /onClick=\{\(\) => setPaso\('rechazar'\)\}/, 'botón "Rechazar"');
 coincide(MODAL, /maxLength=\{500\}[\s\S]{0,400}?data-testid="diferido-motivo"/,
     'el motivo del rechazo es opcional (textarea sin obligatorio)');
-coincide(MODAL, /onClick=\{\(\) => onRechazar\?\.\(motivo\.trim\(\)\)\}/,
+coincide(MODAL, /onClick=\{\(\) => rechazarDeuda\(motivo\.trim\(\)\)\}/,
     'el motivo se envía recortado (puede ir vacío)');
 coincide(MODAL, /if \(!enviando\) onCerrar\?\.\(\)/, 'no se cierra a mitad de una petición');
 noCoincide(MODAL, /window\.(confirm|alert)\(/, 'sin confirm/alert del navegador');
+// La acción vive en el modal: la usan el panel del inicio Y la franja de la ficha.
+coincide(MODAL, /const aprobar = useAprobarPagoDiferido\(\);/, 'el modal aprueba con su mutación');
+coincide(MODAL, /const rechazar = useRechazarPagoDiferido\(\);/, 'el modal rechaza con su mutación');
+coincide(MODAL, /await aprobar\.mutateAsync\(deuda\.id\)/, 'aprueba la deuda abierta en el modal');
+coincide(MODAL, /await rechazar\.mutateAsync\(\{ deudaId: deuda\.id, comentario \}\)/,
+    'rechaza con el motivo (opcional)');
+coincide(MODAL, /if \(enviando\) return;[\s\S]{0,120}?setEnviando\(true\)/,
+    'no dispara dos veces la misma acción (doble clic)');
+coincide(MODAL, /onResultado\?\.\(MSG_DIFERIDO_APROBADO\)/,
+    'al aprobar avisa el resultado a quien abrió el modal');
+coincide(MODAL, /onResultado\?\.\(MSG_DIFERIDO_RECHAZADO\)/,
+    'al rechazar avisa el resultado a quien abrió el modal');
 
 console.log('\n== 3e. La tarjeta del inicio (escritorio y móvil) ==');
 coincide(DASHBOARD, /const resumenDiferidosQ = useResumenPagosDiferidos\(\);/,
@@ -366,7 +376,47 @@ coincide(QUERIES, /queryKey: \['pagos-diferidos'\] \}\);\s*\}\s*,?\s*\}\s*\);\s*
 coincide(DESTINOS, /pago_diferido_cargado: 'Plan diferido cargado'/, 'etiqueta del correo de carga');
 coincide(DESTINOS, /pago_diferido_pagado: 'Plan diferido pagado'/, 'etiqueta del correo de pago');
 
-console.log('\n== 3h. Sin emojis ni "usted" en lo nuevo ==');
+console.log('\n== 3h. Franja "Plan diferido" en la ficha del alumno ==');
+const FRANJA = leer('../src/components/FichaAlumnoPlanDiferido.jsx');
+coincide(FICHA, /const pagosDiferidosQ = usePagosDiferidosAdmin\(\{ autoRefrescoMs: 30_000 \}\);/,
+    'la ficha reutiliza la lista de deudas abiertas (sin endpoint nuevo)');
+coincide(FICHA, /lista\.find\(\(d\) => String\(d\.alumno_id\) === String\(alumnoId\)\) \|\| null/,
+    'filtra la deuda por el id del alumno');
+coincide(FICHA, /\{deudaDiferida && <FichaAlumnoPlanDiferido deuda=\{deudaDiferida\} \/>\}/,
+    'sin deuda no se dibuja nada');
+// La franja va JUSTO bajo la cabecera (el nombre del alumno, `id="ficha-alumno-titulo"`)
+// y ANTES de las pestañas.
+const iTituloFicha = FICHA.indexOf('id="ficha-alumno-titulo"');
+const iFranjaFicha = FICHA.indexOf('<FichaAlumnoPlanDiferido');
+const iPestanasFicha = FICHA.indexOf('{tabsVisibles.map(');
+ok(iTituloFicha > 0 && iFranjaFicha > iTituloFicha && iPestanasFicha > iFranjaFicha,
+    'la franja va bajo la cabecera y antes de las pestañas');
+coincide(FRANJA, /import ModalComprobanteDiferido from '\.\/dashboard\/ModalComprobanteDiferido';/,
+    'reutiliza el MISMO modal del panel del inicio');
+coincide(FRANJA, /import \{ TEXTO_VER_COMPROBANTE, filaPagoDiferido \} from '\.\.\/utils\/pagoDiferidoAdmin';/,
+    'reutiliza la util de la lista (textos, tono y si lleva botón)');
+coincide(FRANJA, /filaPagoDiferido\(deuda, hoyISO\)/, 'los textos y el tono salen de la util');
+coincide(FRANJA, /const hoyISO = hoyChileStr\(\);/, 'los días se cuentan contra el día de Chile');
+coincide(FRANJA, /data-testid="ficha-plan-diferido"/, 'testid de la franja');
+coincide(FRANJA, /data-testid="ficha-diferido-monto"/, 'muestra el monto');
+coincide(FRANJA, /data-testid="ficha-diferido-fecha"/, 'muestra "Paga el ..."');
+coincide(FRANJA, /data-testid="ficha-diferido-plazo"/, 'muestra los días que faltan o vencidos');
+coincide(FRANJA, /data-testid="ficha-diferido-revision"/, 'chip "Comprobante por revisar"');
+coincide(FRANJA, /data-testid="ficha-diferido-ver-comprobante"/, 'botón "Ver comprobante"');
+coincide(FRANJA, /\{fila\.verComprobante && \(/, 'el botón SÓLO sale con el comprobante en revisión');
+coincide(FRANJA, /\{TEXTO_VER_COMPROBANTE\}/, 'el botón usa el texto compartido');
+coincide(FRANJA, /border-orange-500 bg-orange-500\/10/, 'naranja cuando NO está vencida');
+coincide(FRANJA, /border-red-500 bg-red-500\/10/, 'roja cuando está vencida');
+coincide(FRANJA, /min-h-\[44px\]/, 'botón de 44 px de alto mínimo');
+coincide(FRANJA, /w-full md:w-auto/, 'mobile first: botón a lo ancho en el celular');
+coincide(FRANJA, /<ModalComprobanteDiferido[\s\S]{0,120}?deuda=\{deuda\}/,
+    'abre el modal con la deuda del alumno');
+noCoincide(FRANJA, /animate-/, 'sin animación (la franja vencida queda quieta)');
+noCoincide(FRANJA, /window\.(confirm|alert)\(/, 'sin confirm/alert del navegador');
+noCoincide(FRANJA, /useAprobarPagoDiferido|useRechazarPagoDiferido/,
+    'no duplica aprobar/rechazar: lo hace el modal');
+
+console.log('\n== 3i. Sin emojis ni "usted" en lo nuevo ==');
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 const NUEVOS = {
     'utils/calendarioPagoDiferido.js': leer('../src/utils/calendarioPagoDiferido.js'),
@@ -375,6 +425,7 @@ const NUEVOS = {
     'dashboard/PanelPagosDiferidos.jsx': PANEL,
     'dashboard/ModalComprobanteDiferido.jsx': MODAL,
     'dashboard/pagosDiferidosAdmin.css': CSS_PANEL,
+    'FichaAlumnoPlanDiferido.jsx': FRANJA,
 };
 for (const [nombre, fuente] of Object.entries(NUEVOS)) {
     ok(!EMOJI.test(fuente), `${nombre}: sin emojis`);
