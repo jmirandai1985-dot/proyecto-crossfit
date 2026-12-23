@@ -306,3 +306,239 @@
 .ub-hor .ub-hor-nuevo:active {
     filter: brightness(1.1);
 }
+
+/* ── Foco visible en todos los botones de la vista móvil ─────────────────────── */
+.ub-hor button:focus-visible {
+    outline: 2px solid #f97316;
+    outline-offset: 2px;
+}
+
+/* ── Botón "Ver grilla completa" (vista por día) ────────────────────────────── */
+.ub-hor .ub-hor-ver-grilla {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    height: 48px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid var(--hor-line);
+    background: var(--hor-surface);
+    color: #eceef2;
+    font-size: .875rem;
+    font-weight: 700;
+}
+
+.ub-hor .ub-hor-ver-grilla:active {
+    filter: brightness(1.2);
+}
+
+.ub-hor .ub-hor-ver-grilla-icono {
+    width: 18px;
+    height: 18px;
+    flex: none;
+}
+
+/* ── Vista "Grilla completa" (solo consulta) ─────────────────────────────────── */
+.ub-hor.ub-hor-grilla-vista {
+    padding-bottom: 16px;
+}
+
+.ub-hor .ub-hor-grilla-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.ub-hor .ub-hor-volver {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    border: 1px solid var(--hor-line);
+    background: var(--hor-surface);
+    color: #eceef2;
+}
+
+.ub-hor .ub-hor-volver:active {
+    filter: brightness(1.2);
+}
+
+.ub-hor .ub-hor-volver-icono {
+    width: 20px;
+    height: 20px;
+}
+
+.ub-hor .ub-hor-grilla-titulo {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: #eceef2;
+    line-height: 1.2;
+}
+
+.ub-hor .ub-hor-grilla-sub {
+    margin: 2px 0 0;
+    font-size: .75rem;
+    color: #8d95a4;
+    line-height: 1.25;
+}
+
+/* Cuadro: 44px de hora + una columna por día visible, gap 4px; SIN scroll lateral. */
+.ub-hor .ub-hor-grilla {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+    align-items: stretch;
+}
+
+.ub-hor .ub-hor-grilla-esquina,
+.ub-hor .ub-hor-grilla-dia {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 0;
+    font-size: .625rem;
+    font-weight: 700;
+    color: #8d95a4;
+    text-align: center;
+    line-height: 1.1;
+}
+
+.ub-hor .ub-hor-grilla-hora {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1px;
+    font-size: .6875rem;
+    font-weight: 700;
+    color: #c8cdd8;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.ub-hor .ub-hor-grilla-hora-fin {
+    font-size: .5625rem;
+    font-weight: 600;
+    color: #8d95a4;
+}
+
+/* Celda: <button> de 46px de alto; el color de fondo lo trae `colorCelda`. */
+.ub-hor .ub-hor-celda {
+    min-width: 0;
+    width: 100%;
+    height: 46px;
+    padding: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, .14);
+    background: #3f3f46;
+    color: #fff;
+    font-size: .625rem;
+    font-weight: 800;
+    letter-spacing: .02em;
+    line-height: 1;
+    text-align: center;
+    overflow: hidden;
+}
+
+.ub-hor .ub-hor-celda.libre {
+    background: #262c37;
+    border-color: var(--hor-line);
+    color: #8d95a4;
+    font-weight: 600;
+}
+
+.ub-hor .ub-hor-celda.seleccionada {
+    outline: 2px solid #f97316;
+    outline-offset: 1px;
+}
+
+/* Leyenda: cuadrito de color + "Abreviatura Nombre" y "Libre". */
+.ub-hor .ub-hor-leyenda {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.ub-hor .ub-hor-leyenda-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: .75rem;
+    color: #c8cdd8;
+    min-width: 0;
+}
+
+.ub-hor .ub-hor-leyenda-abrev {
+    font-weight: 800;
+    color: #eceef2;
+}
+
+.ub-hor .ub-hor-muestra {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, .18);
+}
+
+/* Panel de detalle (solo lectura) y pie de consulta. */
+.ub-hor .ub-hor-detalle {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 16px;
+    border: 1px solid var(--hor-line);
+    background: var(--hor-surface);
+}
+
+.ub-hor .ub-hor-detalle-titulo {
+    margin: 0;
+    font-size: .8125rem;
+    font-weight: 700;
+    color: #eceef2;
+}
+
+.ub-hor .ub-hor-detalle-vacio {
+    margin: 0;
+    font-size: .8125rem;
+    color: #8d95a4;
+}
+
+.ub-hor .ub-hor-detalle-disc {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: .8125rem;
+    color: #eceef2;
+    min-width: 0;
+}
+
+.ub-hor .ub-hor-detalle-cupo {
+    margin-left: auto;
+    font-size: .75rem;
+    font-weight: 600;
+    color: #8d95a4;
+    white-space: nowrap;
+}
+
+.ub-hor .ub-hor-grilla-pie {
+    margin: 0;
+    font-size: .75rem;
+    color: #8d95a4;
+    line-height: 1.35;
+}

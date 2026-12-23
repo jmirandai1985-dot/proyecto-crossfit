@@ -11,8 +11,9 @@
 //     revisa por fuente (guardas de texto, como el resto de los tests de pantalla).
 import { readFileSync } from 'node:fs';
 import {
-    DIAS, DIAS_CORTOS, TURNOS, agruparGrilla, alternarFranja, datosFormularioNuevo,
-    disciplinasDisponibles, esFijo, estiloChip, etiquetaCeldaVacia, franjaAbierta,
+    DIAS, DIAS_CORTOS, TEXTO_CELDA, TURNOS, abreviaturasDisciplinas, agruparGrilla,
+    alternarFranja, colorCelda, datosFormularioNuevo, diasVisibles, disciplinasDisponibles,
+    esFijo, estiloChip, etiquetaCeldaGrilla, etiquetaCeldaVacia, franjaAbierta,
     franjasDelDia, indiceDiaHoy, primeraDisciplinaActiva, textoCupo, turnoDeHora,
 } from '../src/utils/horariosGrid.js';
 import { hoyChileStr } from '../src/utils/fecha.js';
@@ -77,6 +78,58 @@ eq(esFijo('crossfit'), true, 'comparada normalizada');
 eq(esFijo('Levantamiento Olímpico'), true, 'Levantamiento Olímpico también es FIJO');
 eq(esFijo('Open Box'), false, 'Open Box no');
 eq(esFijo('GAP'), false, 'GAP no');
+
+console.log('A2. Días visibles: Lun-Sáb y Domingo solo si tiene horarios');
+eq(diasVisibles(GRID), [0, 1, 2, 3, 4, 5], 'sin horarios el domingo, la fila muestra Lun a Sáb');
+eq(diasVisibles([...GRID, {
+    dia_semana: 6, hora_inicio: '10:00:00', hora_fin: '11:00:00', cupo_maximo: 10, disciplinas: [],
+}]), [0, 1, 2, 3, 4, 5, 6], 'con al menos un horario el domingo, se agrega Domingo');
+eq(diasVisibles(GRID, 6), [0, 1, 2, 3, 4, 5, 6],
+    'si HOY es domingo se muestra igual (hoy tiene que poder elegirse)');
+eq(diasVisibles([], 0), [0, 1, 2, 3, 4, 5], 'grid vacío: Lun a Sáb (sin inventar días)');
+eq(diasVisibles(undefined), [0, 1, 2, 3, 4, 5], 'sin datos tampoco revienta');
+
+console.log('B2. Colores de celda: misma paleta que el chip, con contraste >= 4.5:1');
+const luminancia = (hex) => {
+    const canales = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+    return 0.2126 * canales[0] + 0.7152 * canales[1] + 0.0722 * canales[2];
+};
+const contraste = (fondo, texto) => {
+    const a = luminancia(fondo);
+    const b = luminancia(texto);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
+eq(colorCelda('CrossFit'), colorCelda('crossfit'), 'el color de celda no depende de mayúsculas');
+eq(colorCelda('Musculación'), colorCelda('musculacion'), 'ni de tildes');
+ok(/^#[0-9a-f]{6}$/.test(colorCelda('CrossFit')), 'devuelve un color hex de fondo');
+ok(colorCelda('Disciplina inventada') !== colorCelda('CrossFit'),
+    'una disciplina desconocida no reusa el color de otra');
+for (const nombre of ['CrossFit', 'Musculación', 'Open Box', 'Levantamiento Olímpico', 'GAP',
+    'Disciplina inventada']) {
+    ok(contraste(colorCelda(nombre), TEXTO_CELDA) >= 4.5,
+        `texto blanco sobre ${nombre} cumple contraste 4.5:1`);
+}
+
+console.log('B3. Abreviaturas de disciplinas y etiqueta de celda');
+eq(abreviaturasDisciplinas(['CrossFit', 'GAP']).map((a) => a.abreviatura), ['C', 'G'],
+    'sin choque: 1 letra por disciplina');
+eq(abreviaturasDisciplinas(['CrossFit', 'Cardio']).map((a) => a.abreviatura), ['CR', 'CA'],
+    'choque en la inicial: 2 letras en las dos que chocan');
+eq(abreviaturasDisciplinas(['CrossFit', 'Cardio', 'GAP']).map((a) => a.abreviatura),
+    ['CR', 'CA', 'G'], 'las que no chocan conservan 1 letra');
+eq(abreviaturasDisciplinas([{ disciplina_nombre: 'Musculación' }, { disciplina_nombre: 'Movilidad' }])
+    .map((a) => a.abreviatura), ['MU', 'MO'], 'acepta filas y normaliza tildes');
+eq(abreviaturasDisciplinas([]), [], 'sin disciplinas no inventa abreviaturas');
+eq(etiquetaCeldaGrilla(1, '10:00-11:00', [DIS(1, 'CrossFit'), DIS(3, 'Musculación')]),
+    'Martes 10:00: CrossFit, Musculación', 'aria-label: día, hora y disciplinas');
+eq(etiquetaCeldaGrilla(1, '10:00-11:00', []), 'Martes 10:00: libre', 'celda sin clases: libre');
+eq(agruparGrilla([
+    { dia_semana: 1, hora_inicio: '19:00', hora_fin: '20:00' },
+    { dia_semana: 0, hora_inicio: '07:00', hora_fin: '08:00' },
+    { dia_semana: 2, hora_inicio: '12:00', hora_fin: '13:00' },
+]).filas, ['07:00-08:00', '12:00-13:00', '19:00-20:00'],
+    'las franjas de la grilla completa van en orden cronológico');
 
 console.log('C. agruparGrilla: filas, celdas y casos límite');
 eq(agruparGrilla([]), { filas: [], celdasMap: {} }, 'sin horarios -> grid vacío (y no revienta)');
@@ -254,6 +307,72 @@ ok(!/window\.confirm|alert\s*\(/.test(MOVIL_CODIGO), 'el móvil tampoco usa vent
 ok(!MOVIL.includes('title='), 'sin title=: en el teléfono no hay hover');
 ok(!/\bmd:(hidden|block|flex|grid|w-)/.test(MOVIL), 'el componente móvil no usa breakpoints md:');
 ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(MOVIL), 'sin emojis en la vista móvil');
+
+console.log('K. Vista "Grilla completa" del celular (solo consulta)');
+ok(MOVIL.includes('data-testid="btn-ver-grilla-completa"'), 'existe el botón "Ver grilla completa"');
+ok(/<button[\s\S]{0,160}?data-testid="btn-ver-grilla-completa"[\s\S]{0,300}?>\s*<LayoutGrid[\s\S]{0,140}?Ver grilla completa\s*<\/button>/.test(MOVIL),
+    'es un <button type="button"> con el icono LayoutGrid y el texto visible');
+ok(MOVIL.includes("useState('dia')") && MOVIL.includes("vista === 'grilla'"),
+    'la vista es estado local de HorariosMovil (dia | grilla), sin rutas nuevas');
+ok(MOVIL.includes('diasVisibles(grid, hoyIdx)') && MOVIL.includes('dias.map((i) =>'),
+    'la fila de días usa diasVisibles (ya no 7 botones fijos)');
+ok(!MOVIL.includes('DIAS_CORTOS.map'), 'la fila de días ya no recorre los 7 días fijos');
+ok(MOVIL.includes('data-testid="btn-nuevo-horario-movil"')
+    && MOVIL.includes('className="ub-hor-pie"'),
+    'el botón fijo "Nuevo horario" sigue en la vista por día');
+const inicioGrillaComp = MOVIL.indexOf('const VistaGrillaCompleta');
+const finGrillaComp = MOVIL.indexOf('const HorariosMovil', inicioGrillaComp);
+ok(inicioGrillaComp >= 0 && finGrillaComp > inicioGrillaComp,
+    'la grilla completa vive en su propio bloque de solo lectura');
+const GRILLA = sinComentarios(MOVIL.slice(inicioGrillaComp, finGrillaComp));
+ok(!/onEditar|onEliminar|onNuevo|onCrear/.test(GRILLA),
+    'la grilla es SOLO LECTURA: sin onEditar/onEliminar/onNuevo/onCrear dentro del bloque');
+ok(!GRILLA.includes('btn-nuevo-horario-movil') && !GRILLA.includes('ub-hor-pie'),
+    'en la vista grilla NO se muestra el botón fijo "Nuevo horario"');
+ok(GRILLA.includes('data-testid="btn-volver-grilla"')
+    && GRILLA.includes('aria-label="Volver a Horarios"')
+    && GRILLA.includes('onClick={onVolver}'),
+    'la grilla tiene la flecha atrás (btn-volver-grilla) que vuelve a la vista por día');
+ok(GRILLA.includes('Grilla completa') && GRILLA.includes('Toca un cuadro para ver las clases'),
+    'encabezado: título y subtítulo');
+ok(GRILLA.includes('agruparGrilla(grid)') && GRILLA.includes('44px repeat(')
+    && GRILLA.includes('minmax(0, 1fr)'),
+    'cuadro: columna de hora de 44px + una columna por día visible');
+ok(GRILLA.includes('etiquetaCeldaGrilla(d, horaKey, disciplinas)')
+    && GRILLA.includes('aria-pressed={activa}'),
+    'cada celda es un botón con aria-label de día/hora/disciplinas y aria-pressed');
+ok(GRILLA.includes('colorCelda(disciplinas[0].disciplina_nombre)') && GRILLA.includes('TEXTO_CELDA'),
+    'la celda usa el color de la primera disciplina y texto con contraste');
+ok(GRILLA.includes('abreviaturaDe(disc.disciplina_nombre)'), 'la celda muestra las abreviaturas');
+ok(GRILLA.includes('abreviaturasDisciplinas(disciplinasGrilla)'),
+    'las abreviaturas se calculan una vez sobre todas las disciplinas de la grilla');
+ok(GRILLA.includes('className="ub-hor-leyenda"') && GRILLA.includes('Libre')
+    && GRILLA.includes('ub-hor-leyenda-abrev'),
+    'leyenda: color + "Abreviatura Nombre" por disciplina y "Libre"');
+ok(GRILLA.includes('Toca un cuadro') && GRILLA.includes('Horario libre, sin clases.')
+    && GRILLA.includes('textoCupo(disc.cupo_maximo ?? cellSel.cupo_maximo)'),
+    'panel de detalle: estado inicial, celda libre y cupo por disciplina');
+ok(GRILLA.includes('seleccionada') && GRILLA.includes('setSeleccion({ horaKey, dia: d })'),
+    'al tocar una celda se resalta y se muestra su detalle');
+ok(GRILLA.includes('Vista de consulta. Para crear o editar un horario, vuelve a la vista por día.'),
+    'pie de consulta visible');
+ok(MOVIL.includes('const volverAlDia = () => {')
+    && /const volverAlDia = \(\) => \{[\s\S]{0,120}?setVista\('dia'\)/.test(MOVIL),
+    'volver a la vista por día conserva el día elegido (no llama a setDia)');
+// CSS de la grilla y del botón.
+ok(/\.ub-hor \.ub-hor-ver-grilla\s*\{[^}]*height: 48px/.test(CSS),
+    'el botón "Ver grilla completa" mide 48px de alto y ancho completo');
+ok(/\.ub-hor \.ub-hor-volver\s*\{[^}]*width: 44px[^}]*height: 44px/s.test(CSS),
+    'la flecha atrás es un cuadrado de 44px');
+ok(/\.ub-hor \.ub-hor-grilla\s*\{[^}]*display: grid[^}]*gap: 4px/s.test(CSS)
+    && !/\.ub-hor-grilla\s*\{[^}]*overflow-x/.test(CSS),
+    'el cuadro es grid con gap 4px y sin scroll lateral');
+ok(/\.ub-hor \.ub-hor-celda\s*\{[^}]*height: 46px/.test(CSS),
+    'cada celda mide 46px de alto');
+ok(/\.ub-hor \.ub-hor-celda\.seleccionada\s*\{[^}]*outline/.test(CSS),
+    'la celda seleccionada se resalta con outline');
+ok(/\.ub-hor button:focus-visible\s*\{[^}]*outline/.test(CSS),
+    'foco visible en los botones de la vista móvil');
 
 console.log('J. CSS de la vista móvil (scopeado y tocable)');
 ok(CSS.includes('.ub-hor {') && /^\.ub-hor \./m.test(CSS), 'las reglas van scopeadas bajo .ub-hor');

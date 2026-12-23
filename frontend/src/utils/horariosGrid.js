@@ -37,17 +37,68 @@ export const SIN_CUPO_TEXTO = 'sin cupo (acceso libre)';
 // NORMALIZADAS (sin tildes, minusculas) para no depender de la capitalizacion
 // real del nombre. Disciplinas no listadas caen al color por defecto, que deja
 // de parecer un link suelto.
-const ESTILO_DISCIPLINA = {
-    'musculacion': 'bg-[rgba(59,90,170,0.35)] text-[#f4f6fb] border-[rgba(99,130,220,0.5)]',
-    'open box': 'bg-[rgba(34,197,94,0.15)] text-[#86efac] border-[rgba(34,197,94,0.35)]',
-    'crossfit': 'bg-[rgba(255,140,0,0.15)] text-[#ffb559] border-[rgba(255,140,0,0.4)]',
-    'levantamiento olimpico': 'bg-[rgba(168,85,247,0.15)] text-[#d8b4fe] border-[rgba(168,85,247,0.4)]',
-    'gap': 'bg-[rgba(20,184,166,0.15)] text-[#5eead4] border-[rgba(20,184,166,0.35)]',
+// Cada disciplina define las clases Tailwind de su chip y un fondo sólido oscuro para
+// la celda de la grilla completa del teléfono. Con texto blanco (`TEXTO_CELDA`) todos
+// los fondos superan contraste 4.5:1 (verificado en scripts/test-horarios.mjs).
+const PALETA_DISCIPLINA = {
+    'musculacion': {
+        chip: 'bg-[rgba(59,90,170,0.35)] text-[#f4f6fb] border-[rgba(99,130,220,0.5)]',
+        fondo: '#2f4b8f',
+    },
+    'open box': {
+        chip: 'bg-[rgba(34,197,94,0.15)] text-[#86efac] border-[rgba(34,197,94,0.35)]',
+        fondo: '#166534',
+    },
+    'crossfit': {
+        chip: 'bg-[rgba(255,140,0,0.15)] text-[#ffb559] border-[rgba(255,140,0,0.4)]',
+        fondo: '#9a3412',
+    },
+    'levantamiento olimpico': {
+        chip: 'bg-[rgba(168,85,247,0.15)] text-[#d8b4fe] border-[rgba(168,85,247,0.4)]',
+        fondo: '#6b21a8',
+    },
+    'gap': {
+        chip: 'bg-[rgba(20,184,166,0.15)] text-[#5eead4] border-[rgba(20,184,166,0.35)]',
+        fondo: '#115e59',
+    },
 };
-const ESTILO_DEFAULT = 'bg-zinc-800/50 text-zinc-300 border-zinc-600';
+const PALETA_DEFAULT = {
+    chip: 'bg-zinc-800/50 text-zinc-300 border-zinc-600',
+    fondo: '#3f3f46',
+};
+
+const paletaDe = (nombre) => PALETA_DISCIPLINA[normalizarDisciplina(nombre)] || PALETA_DEFAULT;
 
 /** Clases Tailwind del chip de una disciplina (las comparten escritorio y celular). */
-export const estiloChip = (nombre) => ESTILO_DISCIPLINA[normalizarDisciplina(nombre)] || ESTILO_DEFAULT;
+export const estiloChip = (nombre) => paletaDe(nombre).chip;
+
+/**
+ * Color de fondo (hex) de una celda de la grilla completa para una disciplina. Usa la
+ * MISMA paleta (mismas claves normalizadas y mismos tonos) que `estiloChip`; una
+ * disciplina sin color definido cae al neutro.
+ */
+export const colorCelda = (nombre) => paletaDe(nombre).fondo;
+
+/** Texto de las celdas de la grilla completa: blanco (contraste >= 4.5:1 en la paleta). */
+export const TEXTO_CELDA = '#ffffff';
+
+/**
+ * Días visibles en la fila de botones y en la grilla completa: Lunes a Sábado (0..5) y
+ * Domingo (6) SOLO si el grid trae al menos un horario ese día. Si `hoy` (índice 0..6)
+ * no está en la lista, se agrega igual: HOY siempre tiene que poder elegirse, aunque
+ * sea domingo y no haya horarios. Devuelve índices ordenados.
+ */
+export const diasVisibles = (gridData = [], hoy = null) => {
+    const lista = Array.isArray(gridData) ? gridData : [];
+    const dias = [0, 1, 2, 3, 4, 5];
+    if (lista.some((fila) => Number(fila?.dia_semana) === 6)) dias.push(6);
+    const hoyNum = Number(hoy);
+    if (Number.isInteger(hoyNum) && hoyNum >= 0 && hoyNum <= 6 && !dias.includes(hoyNum)) {
+        dias.push(hoyNum);
+        dias.sort((a, b) => a - b);
+    }
+    return dias;
+};
 
 /**
  * La disciplina lleva la etiqueta FIJO: la insignia del box (CrossFit) y Levantamiento
@@ -175,6 +226,58 @@ export const franjaAbierta = (abierta, clave) => (
 export const alternarFranja = (abierta, clave) => (
     franjaAbierta(abierta, clave) ? null : clave
 );
+
+/**
+ * Abreviatura de cada disciplina para las celdas de la grilla completa: 1 letra por
+ * disciplina (su inicial). Si dos o más empiezan con la MISMA letra, TODAS las que
+ * chocan pasan a 2 letras (y si aun así chocan, se alargan hasta distinguirse). Las
+ * que no chocan conservan 1 letra. Acepta nombres o filas con `disciplina_nombre` /
+ * `nombre` y devuelve `{ nombre, abreviatura }` en el mismo orden recibido.
+ */
+export const abreviaturasDisciplinas = (disciplinas = []) => {
+    const lista = (Array.isArray(disciplinas) ? disciplinas : []).map((d) => {
+        const nombre = typeof d === 'string' ? d : (d?.disciplina_nombre ?? d?.nombre ?? '');
+        const letras = normalizarDisciplina(nombre).replace(/[^a-z0-9]/g, '').toUpperCase();
+        return { nombre: String(nombre || ''), letras };
+    });
+    const largos = lista.map(() => 1);
+    for (let paso = 0; paso < 12; paso++) {
+        const grupos = new Map();
+        lista.forEach((item, i) => {
+            const prefijo = (item.letras || '?').slice(0, largos[i]);
+            if (!grupos.has(prefijo)) grupos.set(prefijo, []);
+            grupos.get(prefijo).push(i);
+        });
+        let cambio = false;
+        for (const indices of grupos.values()) {
+            if (indices.length < 2) continue;
+            for (const i of indices) {
+                if (largos[i] < lista[i].letras.length) {
+                    largos[i] += 1;
+                    cambio = true;
+                }
+            }
+        }
+        if (!cambio) break;
+    }
+    return lista.map((item, i) => ({
+        nombre: item.nombre,
+        abreviatura: (item.letras || '?').slice(0, largos[i]) || '?',
+    }));
+};
+
+/**
+ * aria-label de una celda de la grilla completa: "Martes 10:00: CrossFit, Musculación"
+ * (día, hora de inicio y disciplinas) o "Martes 10:00: libre" si no hay clases.
+ */
+export const etiquetaCeldaGrilla = (dia, horaKey, disciplinas = []) => {
+    const [horaInicio] = String(horaKey || '').split('-');
+    const nombres = (Array.isArray(disciplinas) ? disciplinas : [])
+        .map((d) => (typeof d === 'string' ? d : (d?.disciplina_nombre ?? d?.nombre ?? '')))
+        .filter(Boolean);
+    const sufijo = nombres.length ? nombres.join(', ') : 'libre';
+    return `${DIAS[dia] || 'Día'} ${horaInicio || ''}: ${sufijo}`;
+};
 
 /** Nombre accesible de una celda vacía del grid: "Agregar horario el {Día} a las {hora}". */
 export const etiquetaCeldaVacia = (dia, horaKey) => {
