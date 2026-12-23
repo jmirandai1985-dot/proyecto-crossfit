@@ -11,6 +11,15 @@ import { formatearRut } from '../utils/rut';
 import { planEsIlimitado } from '../utils/alumnos';
 import { useAuth } from '../context/AuthContext';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
+// Calendario de la fecha de pago del plan diferido ("Paga después") + reglas
+// puras de la ventana hoy .. hoy + 90 días (testeadas en `test:pago-diferido-admin`).
+import CalendarioFechaPago from './admin/CalendarioFechaPago';
+import {
+    DIAS_MAXIMOS_FECHA_PAGO,
+    esFechaPagoValida,
+    fechaPagoPorDefecto,
+    fechaPagoMaxima,
+} from '../utils/calendarioPagoDiferido';
 // Editar una suscripción ya cargada (corrección de datos del admin, no una
 // compra). El modal vive aparte para no inflar esta ficha.
 import EditarSuscripcionModal, {
@@ -647,6 +656,10 @@ const CargarPlanConCobroForm = ({
     const [valorCobrado, setValorCobrado] = useState('');
     const [cortesia, setCortesia] = useState(false);
     const [medioPago, setMedioPago] = useState('transferencia');
+    // Plan diferido ("Paga después"): día acordado de pago (Chile). Arranca en
+    // hoy + 15 días; el calendario sólo deja elegir entre hoy y hoy + 90.
+    const hoyISO = hoyChileStr();
+    const [fechaPago, setFechaPago] = useState(() => fechaPagoPorDefecto(hoyISO));
     const [nota, setNota] = useState('');
     const [guardarDescuento, setGuardarDescuento] = useState(true);
     const [avisar, setAvisar] = useState(false);
@@ -685,6 +698,30 @@ const CargarPlanConCobroForm = ({
         : null;
     const nombreCorto = String(alumnoNombre || 'El alumno').trim().split(/\s+/)[0];
 
+    // "Paga después" = PLAN DIFERIDO: el plan se activa igual que hoy, pero NO se
+    // registra ingreso hasta que el alumno pague (tarjeta o comprobante aprobado).
+    // Una cortesía (valor 0) no se puede diferir: no hay saldo que cobrar.
+    const esPagaDespues = medioPago === 'paga_despues';
+    const fechaPagoValida = !esPagaDespues || esFechaPagoValida(fechaPago, hoyISO);
+    const fechaMaximaISO = fechaPagoMaxima(hoyISO);
+
+    // Al cambiar de medio, si se elige "Paga después" se desmarca la cortesía y
+    // vuelve el precio de lista (0 no es un saldo válido para diferir).
+    const elegirMedioPago = (e) => {
+        const medio = e.target.value;
+        setIdempotencia(null);
+        setMedioPago(medio);
+        if (medio === 'paga_despues' && cortesia) {
+            setCortesia(false);
+            setValorCobrado(planElegido ? String(Number(planElegido.precio_clp) || 0) : '');
+        }
+    };
+
+    const elegirFechaPago = (iso) => {
+        setIdempotencia(null);
+        setFechaPago(iso);
+    };
+
     // Si cambian los datos del formulario, el próximo envío es un intento nuevo;
     // un reintento sin cambios conserva la clave (idempotencia del backend).
     const cambiarCampo = (setter) => (e) => {
@@ -715,6 +752,8 @@ const CargarPlanConCobroForm = ({
     };
 
     const alternarCortesia = (marcada) => {
+        // Con "Paga después" no hay cortesía posible: el saldo tiene que ser > 0.
+        if (marcada && esPagaDespues) return;
         setIdempotencia(null);
         setCortesia(marcada);
         if (marcada) {
@@ -744,6 +783,16 @@ const CargarPlanConCobroForm = ({
             e.inicio = `El alumno ya tiene una suscripción futura (empieza el ${fechaCortaISO(inicioPlan.fechaFutura)}). No se apilan dos planes futuros.`;
         }
         if (nota.length > 200) e.nota = 'La nota no puede superar 200 caracteres.';
+        // Plan diferido ("Paga después"): la fecha de pago es obligatoria y el
+        // saldo tiene que ser mayor que 0 (una cortesía no se puede diferir).
+        if (esPagaDespues) {
+            if (valorCobrado !== '' && (cortesia || Number(valorCobrado) <= 0)) {
+                e.valor = 'Con "Paga después" el valor a cobrar tiene que ser mayor que 0: una cortesía no se puede diferir.';
+            }
+            if (!fechaPagoValida) {
+                e.fechaPago = `Elige una fecha de pago entre hoy y el ${fechaCortaISO(fechaMaximaISO)} (máximo ${DIAS_MAXIMOS_FECHA_PAGO} días).`;
+            }
+        }
         setErrores(e);
         return Object.keys(e).length === 0;
     };
@@ -759,6 +808,9 @@ const CargarPlanConCobroForm = ({
                 plan_id: Number(planId),
                 valor_cobrado_clp: Number(valorCobrado),
                 medio_pago: medioPago,
+                // Sólo con "Paga después": la fecha acordada (YYYY-MM-DD, día de
+                // Chile). Con otro medio el backend la ignora.
+                ...(esPagaDespues ? { fecha_pago: fechaPago } : {}),
                 nota: nota.trim() ? nota.trim() : null,
                 guardar_descuento: Boolean(guardarDescuento && guardarVisible),
                 idempotencia: clave,
@@ -779,20 +831,29 @@ const CargarPlanConCobroForm = ({
             ? `Empieza el ${fechaCortaISO(inicioPlan.fechaInicio)}, al vencer su plan actual (${fechaCortaISO(inicioPlan.vigenteHasta)}).`
             : `Empieza hoy (${fechaCortaISO(inicioPlan.fechaInicio)}).`);
     const resumen = planElegido && calc.ok && !inicioPlan.futura
-        ? (cortesia
-            ? `${nombreCorto}: ${planElegido.nombre} · cortesía, sin cobro`
-            : `${nombreCorto}: ${planElegido.nombre} · cobrado $${Number(valorCobrado).toLocaleString('es-CL')}`
+        ? (esPagaDespues
+            ? `${nombreCorto}: ${planElegido.nombre} · paga después $${Number(valorCobrado).toLocaleString('es-CL')}`
               + (descuentoVisible
                   ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
                   : '')
-              + ` · ${medioPago}`
+              + ` · sin ingreso hasta que pague · fecha de pago ${fechaCortaISO(fechaPago)}`
               + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
-              + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : ''))
+              + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : '')
+            : (cortesia
+                ? `${nombreCorto}: ${planElegido.nombre} · cortesía, sin cobro`
+                : `${nombreCorto}: ${planElegido.nombre} · cobrado $${Number(valorCobrado).toLocaleString('es-CL')}`
+                  + (descuentoVisible
+                      ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
+                      : '')
+                  + ` · ${medioPago}`
+                  + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
+                  + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : '')))
         : '';
     return (
         <div className="space-y-4" data-testid="form-cargar-plan-con-cobro">
             <p className="text-sm text-zinc-400">
-                Registra un plan con cobro real (transferencia, efectivo u otro) o una cortesía con valor 0.
+                Registra un plan con cobro real (transferencia, efectivo u otro), un plan con
+                &quot;Paga después&quot; (se activa hoy y el alumno paga más adelante) o una cortesía con valor 0.
             </p>
 
             <div>
@@ -857,7 +918,7 @@ const CargarPlanConCobroForm = ({
                 </label>
                 <input
                     type="number"
-                    min="0"
+                    min={esPagaDespues ? 1 : 0}
                     step="1"
                     value={valorCobrado}
                     disabled={confirmando || cortesia}
@@ -878,7 +939,7 @@ const CargarPlanConCobroForm = ({
                     <input
                         type="checkbox"
                         checked={cortesia}
-                        disabled={confirmando}
+                        disabled={confirmando || esPagaDespues}
                         onChange={(e) => alternarCortesia(e.target.checked)}
                         data-testid="cargar-cobro-cortesia"
                         className="mt-0.5"
@@ -886,7 +947,9 @@ const CargarPlanConCobroForm = ({
                     <span>
                         Cortesía (no se cobra)
                         <span className="block text-[11px] text-zinc-500">
-                            El plan se carga con valor $0 y no se registra ingreso.
+                            {esPagaDespues
+                                ? 'No se puede con "Paga después": una cortesía no tiene saldo que cobrar después.'
+                                : 'El plan se carga con valor $0 y no se registra ingreso.'}
                         </span>
                     </span>
                 </label>
@@ -913,13 +976,14 @@ const CargarPlanConCobroForm = ({
                     <select
                         value={medioPago}
                         disabled={confirmando || cortesia}
-                        onChange={cambiarCampo(setMedioPago)}
+                        onChange={elegirMedioPago}
                         data-testid="cargar-cobro-medio"
                         className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                         <option value="transferencia">Transferencia</option>
                         <option value="efectivo">Efectivo</option>
                         <option value="otro">Otro</option>
+                        <option value="paga_despues">Paga después</option>
                     </select>
                 </div>
 
@@ -939,6 +1003,32 @@ const CargarPlanConCobroForm = ({
                     {errores.nota && <p className="text-xs text-red-400 mt-1">{errores.nota}</p>}
                 </div>
             </div>
+
+            {esPagaDespues && (
+                <div className="space-y-2" data-testid="cargar-cobro-diferido">
+                    <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide">
+                        Fecha de pago acordada
+                    </label>
+                    <CalendarioFechaPago
+                        fecha={fechaPago}
+                        hoyISO={hoyISO}
+                        onCambiar={elegirFechaPago}
+                        disabled={confirmando}
+                    />
+                    {errores.fechaPago && (
+                        <p className="text-xs text-red-400" data-testid="cargar-cobro-fecha-error">
+                            {errores.fechaPago}
+                        </p>
+                    )}
+                    <p className="rounded-lg bg-amber-500/10 border-l-4 border-amber-500 px-3 py-2 text-xs text-amber-200"
+                        data-testid="cargar-cobro-diferido-nota">
+                        El plan se activa hoy y el alumno puede usarlo desde ya. No se registra
+                        ingreso hasta que pague: cuando pague con tarjeta desde la app, el ingreso
+                        se registra solo. Si paga por transferencia, el alumno sube su comprobante
+                        y lo apruebas tú acá.
+                    </p>
+                </div>
+            )}
 
             <div className="rounded-lg bg-zinc-800/60 px-3 py-2 text-sm text-zinc-300"
                 data-testid="cargar-cobro-inicio">
@@ -966,7 +1056,9 @@ const CargarPlanConCobroForm = ({
             {confirmando ? (
                 <div className="bg-amber-500/10 border-l-4 border-amber-500 rounded p-4 text-sm text-amber-200"
                     data-testid="cargar-cobro-confirmar">
-                    <p>¿Confirmas cargar este plan y registrar el cobro?</p>
+                    <p>{esPagaDespues
+                        ? '¿Confirmas cargar este plan con "Paga después"?'
+                        : '¿Confirmas cargar este plan y registrar el cobro?'}</p>
                     <p className="mt-1 text-amber-100" data-testid="cargar-cobro-resumen">{resumen}</p>
                     <div className="flex gap-3 pt-3">
                         <button
@@ -986,7 +1078,11 @@ const CargarPlanConCobroForm = ({
                         >
                             {cargar.isPending
                                 ? 'Cargando...'
-                                : (cortesia ? 'Confirmar carga como cortesía' : 'Confirmar carga y cobro')}
+                                : (cortesia
+                                    ? 'Confirmar carga como cortesía'
+                                    : (esPagaDespues
+                                        ? 'Confirmar plan con "Paga después"'
+                                        : 'Confirmar carga y cobro'))}
                         </button>
                     </div>
                 </div>
@@ -1006,7 +1102,9 @@ const CargarPlanConCobroForm = ({
                         data-testid="cargar-cobro-enviar"
                         className="flex-1 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                        {cortesia ? 'Cargar plan como cortesía' : 'Cargar plan y registrar cobro'}
+                        {cortesia
+                            ? 'Cargar plan como cortesía'
+                            : (esPagaDespues ? 'Cargar plan con "Paga después"' : 'Cargar plan y registrar cobro')}
                     </button>
                 </div>
             )}
@@ -1338,12 +1436,17 @@ const FichaAlumnoTabs = ({
             precio_pagado_clp: data.precio_final_clp,
         };
         setSuscripciones((prev) => [...prev, nueva]);
+        // "Paga después": el plan rige igual, pero el pago queda agendado como
+        // deuda del alumno (visible en la tarjeta "Pagos diferidos" del panel).
+        const textoDiferido = data.pago_diferido_id
+            ? ` Plan con "Paga después": el pago quedó agendado para el ${fechaCortaISO(data.fecha_pago)}.`
+            : '';
         if (data.motivo_inicio === 'al_vencer_plan_actual') {
             const inicioTxt = fmtFechaChile(data.fecha_inicio) || '';
             const conCobro = data.precio_final_clp !== undefined;
             setMensajeCarga(
                 `${conCobro ? 'Plan cargado con cobro' : 'Plan cargado'}. `
-                + `Empieza el ${inicioTxt}, al vencer su plan actual.`);
+                + `Empieza el ${inicioTxt}, al vencer su plan actual.${textoDiferido}`);
             setTab('resumen');
             return;
         }
@@ -1352,8 +1455,8 @@ const FichaAlumnoTabs = ({
             ...prev.filter((s) => s.id !== nueva.id), nueva,
         ]);
         setMensajeCarga(avisar && !data.correo_enviado
-            ? 'Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.'
-            : 'Plan cargado. El alumno ya puede reservar.');
+            ? `Plan cargado. El alumno ya puede reservar. No se pudo enviar el correo.${textoDiferido}`
+            : `Plan cargado. El alumno ya puede reservar.${textoDiferido}`);
         setTab('resumen');
     };
 

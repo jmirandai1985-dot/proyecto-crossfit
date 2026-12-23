@@ -925,11 +925,15 @@ class CargarPlanConCobroIn(BaseModel):
     `valor_cobrado_clp` es lo que el admin recibio de verdad (0 = cortesia).
     `idempotencia` la genera el front por intento para que un doble clic o un
     reintento devuelva el mismo resultado en vez de duplicar plan y cobro.
+    `fecha_pago` ("YYYY-MM-DD") es la fecha acordada del plan diferido: solo se
+    usa con `medio_pago = paga_despues` (con otro medio se ignora).
     """
     usuario_id: int = Field(..., gt=0)
     plan_id: int = Field(..., gt=0)
     valor_cobrado_clp: int = Field(..., ge=0)
-    medio_pago: str = Field(..., pattern="^(transferencia|efectivo|otro)$")
+    medio_pago: str = Field(
+        ..., pattern="^(transferencia|efectivo|otro|paga_despues)$")
+    fecha_pago: Optional[str] = Field(None, max_length=10)
     nota: Optional[str] = Field(None, max_length=200)
     guardar_descuento: bool = False
     idempotencia: Optional[str] = Field(None, max_length=48)
@@ -952,6 +956,10 @@ def cargar_plan_con_cobro_endpoint(
     pago aprobado con origen manual_admin, transaccion de caja, cortesia sin
     pago, descuento por convenio opcional, auditoria e idempotencia.
 
+    Con `medio_pago = paga_despues` (plan diferido): el plan se activa igual,
+    pero NO se registra ingreso: nace la deuda (`pago_diferido_id` y
+    `fecha_pago` en la respuesta) que el alumno paga despues.
+
     🔒 SEGURIDAD: tenant y actor salen SIEMPRE del JWT (el body no los manda).
     """
     try:
@@ -963,6 +971,7 @@ def cargar_plan_con_cobro_endpoint(
             plan_id=data.plan_id,
             valor_cobrado_clp=data.valor_cobrado_clp,
             medio_pago=data.medio_pago,
+            fecha_pago=data.fecha_pago,
             nota=data.nota,
             guardar_descuento=data.guardar_descuento,
             idempotencia=data.idempotencia,

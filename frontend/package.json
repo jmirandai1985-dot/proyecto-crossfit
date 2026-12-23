@@ -96,7 +96,9 @@
     "test:origen": "node scripts/test-origen-adquisicion.mjs",
     "test:migracion-recuperacion": "node scripts/test-migracion-recuperacion.mjs",
     "test:landing": "node scripts/test-landing-registro.mjs",
-    "test:instalar": "node scripts/test-instalar-app.mjs"
+    "test:instalar": "node scripts/test-instalar-app.mjs",
+    "test:pago-diferido": "node scripts/test-pago-diferido.mjs",
+    "test:pago-diferido-admin": "node scripts/test-pago-diferido-admin.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.1",

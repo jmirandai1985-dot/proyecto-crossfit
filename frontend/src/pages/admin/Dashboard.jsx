@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Activity, Banknote, DollarSign, ShoppingCart,
+    Activity, Banknote, Clock, DollarSign, ShoppingCart,
     Target, TrendingUp, TriangleAlert, UserPlus, Users,
 } from 'lucide-react';
 import Layout from '../../components/Layout';
@@ -26,6 +26,12 @@ import {
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaReal';
+// "Pagos diferidos": la tarjeta del inicio (resumen) abre ESTE panel con la lista
+// de deudas abiertas. Es el mismo componente que usa el inicio móvil.
+// `resumenTarjeta` decide los textos ("3 alumnos" / "1 vencido") y cuándo NO se
+// dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
+import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
+import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
     COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
@@ -50,7 +56,8 @@ import {
     useAprobarCertificado, useAprobarSolicitud, useAlumnosNuevosMes,
     useClasesAsistenciaHoy, useCountPendientesActivacion,
     useDesgloseAlumnos,
-    useRechazarCertificado, useRechazarSolicitud, useResumenPendientes,
+    useRechazarCertificado, useRechazarSolicitud, useResumenPagosDiferidos,
+    useResumenPendientes,
     useSolicitudesPendientes, useStatsDashboard,
 } from '../../hooks/queries';
 // Contadores de la pantalla unificada "Pendientes" (Tanda 4): la tarjeta del
@@ -218,6 +225,11 @@ const AdminDashboard = () => {
     const alternarPanel = (clave) => setPanelActivo(
         (actual) => (actual === clave ? null : clave));
     const cerrarPanel = () => setPanelActivo(null);
+    // "Pagos diferidos": resumen para la TARJETA del inicio (cantidad, total,
+    // vencidos). La lista se pide recién al abrir el panel. Con cantidad 0 la
+    // tarjeta NO se dibuja (no es un $0 de "no entró plata").
+    const resumenDiferidosQ = useResumenPagosDiferidos();
+    const diferidos = resumenTarjeta(resumenDiferidosQ.data);
     // Fidelización — modal membresías del mes
     const [fidelizacionModal, setFidelizacionModal] = useState(null); // 'membresias'
     // Filtros del listado de membresías: un mes normal trae 263 filas y sin buscador
@@ -487,6 +499,44 @@ const AdminDashboard = () => {
                                 chevron
                             />
                         </TarjetaConPanel>
+                        {/* "Pagos diferidos": planes cargados con "Paga después" que
+                            el alumno todavía no paga. El total NO es ingreso (no se
+                            suma a "Ingresos del día"): es plata que falta cobrar.
+                            Se oculta con cantidad 0; el borde naranja y los vencidos
+                            en rojo avisan que hay algo que revisar. */}
+                        {diferidos.visible && (
+                            <TarjetaConPanel
+                                abierto={panelActivo === 'diferidos'}
+                                align="right"
+                                panel={<PanelPagosDiferidos />}>
+                                <KpiCard
+                                    label="Pagos diferidos"
+                                    value={resumenDiferidosQ.data?.total_clp ?? null}
+                                    unit="CLP"
+                                    icon={Clock}
+                                    color="border-orange-500"
+                                    hint={(
+                                        <>
+                                            {`${diferidos.alumnos}`}
+                                            {diferidos.textoVencidos ? (
+                                                <>
+                                                    {' · '}
+                                                    <span
+                                                        className="font-semibold text-red-400"
+                                                        data-testid="diferidos-vencidos"
+                                                    >
+                                                        {diferidos.textoVencidos}
+                                                    </span>
+                                                </>
+                                            ) : null}
+                                            {' — Clic para revisar'}
+                                        </>
+                                    )}
+                                    onDetalle={() => alternarPanel('diferidos')}
+                                    chevron
+                                />
+                            </TarjetaConPanel>
+                        )}
                     </div>
 
                 </section>

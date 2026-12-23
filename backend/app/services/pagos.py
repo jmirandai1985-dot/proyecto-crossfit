@@ -54,6 +54,11 @@ logger = logging.getLogger(__name__)
 
 CONCEPTO_MEMBRESIA = "membresia"
 CONCEPTO_BAZAR = "bazar"
+# Saldo de un plan cargado con "Paga despues" (migracion 106). Su `referencia_id`
+# es la DEUDA (`pagos_diferidos.id`), NO una solicitud: el cierre lo hace
+# `services/pagos_diferidos.cerrar_por_pago_diferido` (nunca `activar_plan`, el
+# plan ya quedo activo al cargarlo).
+CONCEPTO_PAGO_DIFERIDO = "pago_diferido"
 
 # `pagos.referencia_tipo` de un cobro de PLAN (Checkout Pro): `referencia_id` apunta a
 # `solicitudes_planes`. Es el ÚNICO tipo que puede cerrar una solicitud al expirar
@@ -137,6 +142,14 @@ MENSAJE_PAGO_EN_CURSO = (
     "Ya tienes un pago en curso. Termínalo o espera "
     f"{MINUTOS_GUARD_MEMBRESIA} minutos antes de intentar otra vez."
 )
+# Mensaje del bloqueo cuando el ALUMNO debe un plan diferido: no puede pedir ni
+# comprar otro plan hasta cerrarlo (sus clases siguen funcionando igual).
+MENSAJE_PAGO_DIFERIDO_PENDIENTE = (
+    "Para tomar un plan nuevo, primero dejemos al día tu plan diferido: puedes "
+    "pagarlo con tarjeta o subir tu comprobante desde el inicio. Sigue "
+    "entrenando con total normalidad, tus clases no se tocan."
+)
+CODIGO_PAGO_DIFERIDO_PENDIENTE = "pago_diferido_pendiente"
 # ── Aviso al ALUMNO cuando su pago online NO se completa ──────────────────────
 # El admin ya recibe su campana (`_avisar_pago_online`) y el rechazo MANUAL del
 # panel ya avisa al alumno (api/v1/solicitudes_planes.py, tipo 'rechazado'). Lo
@@ -160,12 +173,18 @@ class ErrorPago(Exception):
     `status_code` es el código con el que se responde y `detalle` el mensaje que
     ve el alumno: "el pago online no está disponible, usa transferencia" en vez
     de un 500.
+
+    `codigo` (opcional) es un motivo corto y estable para que el front lo
+    distinga sin leer el texto (p. ej. `pago_diferido_pendiente`); el endpoint
+    lo devuelve como `{"codigo": ..., "detail": ...}`.
     """
 
-    def __init__(self, detalle: str, status_code: int = 400):
+    def __init__(self, detalle: str, status_code: int = 400,
+                 codigo: Optional[str] = None):
         super().__init__(detalle)
         self.detalle = detalle
         self.status_code = status_code
+        self.codigo = codigo
 
 
 # ── Guard de "solicitud en curso" (membresía) ────────────────────────────────
@@ -205,6 +224,16 @@ def _payment_intent_vigente(db: Session, *, tenant_id: int, alumno_id: int,
         if iniciado_vigente(pago, ahora=ahora, minutos=minutos):
             return pago
     return None
+
+
+def _rol_de(current_user: dict) -> str:
+    """El rol del token como texto (`alumno`, `coach`, `administrador`, ...).
+
+    `current_user["rol"]` puede venir como miembro de `RolUsuario` (str enum) o
+    como string: se normaliza a texto en minusculas.
+    """
+    rol = (current_user or {}).get("rol")
+    return str(getattr(rol, "value", rol) or "").strip().lower()
 
 
 def bloqueo_solicitud_en_curso(db: Session, *, tenant_id: int,
@@ -497,6 +526,19 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
     (F2) se aplica acá y ese número es el que se cobra y el que después registra
     la transacción.
     """
+    # Plan diferido abierto: el ALUMNO no puede comprar otro plan hasta cerrar
+    # esa deuda (el staff NO se bloquea: el admin carga planes por el panel).
+    # Va ANTES del fail-fast de la pasarela: es un bloqueo de negocio definitivo
+    # y no tiene sentido responder "Mercado Pago no está disponible" a alguien
+    # que igual no puede comprar todavía.
+    if _rol_de(current_user) == "alumno":
+        from app.services import pagos_diferidos
+        if pagos_diferidos.tiene_deuda_abierta(
+                db, tenant_id=current_user["tenant_id"],
+                alumno_id=current_user["usuario_id"]):
+            raise ErrorPago(MENSAJE_PAGO_DIFERIDO_PENDIENTE, 409,
+                            codigo=CODIGO_PAGO_DIFERIDO_PENDIENTE)
+
     # Fail-fast ANTES de tocar la base: si la pasarela está apagada no se crea
     # una solicitud huérfana que después hay que rechazar a mano.
     config = mp.configuracion()  # noqa: F841  (valida habilitado + credenciales)
@@ -1107,6 +1149,17 @@ def aplicar_pago(db: Session, pago: Pago, detalle: dict) -> str:
 
 def _aplicar_beneficio(db: Session, pago: Pago) -> None:
     """Ejecuta la activación que corresponde al concepto del pago."""
+    if pago.concepto == CONCEPTO_PAGO_DIFERIDO:
+        # Saldo de un plan cargado con "Paga despues": el plan YA esta activo.
+        # Aca solo se cierra la DEUDA (estado `pagado` + `pago_id`), se registra
+        # el ingreso UNA vez y se manda el correo "ya estas al dia". Si la deuda
+        # ya estaba cerrada por otro pago, `cerrar_por_pago_diferido` avisa a los
+        # admins (plata sin contraprestacion) y no duplica el ingreso.
+        # Import perezoso: `pagos_diferidos` importa este modulo.
+        from app.services import pagos_diferidos
+        pagos_diferidos.cerrar_por_pago_diferido(db, pago)
+        return
+
     if pago.concepto == CONCEPTO_MEMBRESIA:
         try:
             aprobacion_planes.activar_plan(
@@ -1306,6 +1359,15 @@ def estado_publico(db: Session, pago: Pago) -> dict:
             fila = db.query(Pedido.estado).filter(
                 Pedido.id == pago.referencia_id).first()
             aplicado = bool(fila and fila.estado in ESTADOS_PAGO_BAZAR)
+        elif pago.concepto == CONCEPTO_PAGO_DIFERIDO:
+            # `referencia_id` es la deuda (`pagos_diferidos.id`), NO una
+            # solicitud: "aplicado" = la deuda ya quedo `pagado`.
+            from app.models.pago_diferido import PagoDiferido
+            fila = db.query(PagoDiferido.estado).filter(
+                PagoDiferido.id == pago.referencia_id,
+                PagoDiferido.tenant_id == pago.tenant_id,
+            ).first()
+            aplicado = bool(fila and fila.estado == "pagado")
 
     return {
         "id": pago.id,

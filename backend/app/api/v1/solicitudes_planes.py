@@ -5,6 +5,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
@@ -56,7 +57,15 @@ from app.services.notificaciones_panel import notificar_admins_del_tenant
 # El guard de "solicitud en curso" es el MISMO para transferencia y tarjeta:
 # mira la solicitud `pending` y también un checkout online `iniciado` que
 # todavía no generó ningún webhook (ver `services/pagos.py`).
-from app.services.pagos import MENSAJE_PAGO_EN_CURSO, bloqueo_solicitud_en_curso
+from app.services.pagos import (
+    CODIGO_PAGO_DIFERIDO_PENDIENTE,
+    MENSAJE_PAGO_DIFERIDO_PENDIENTE,
+    MENSAJE_PAGO_EN_CURSO,
+    bloqueo_solicitud_en_curso,
+)
+# Plan diferido ("paga después"): con una deuda abierta el ALUMNO no puede
+# pedir otro plan (el staff sí: carga planes por el panel).
+from app.services import pagos_diferidos
 from app.utils.santiago import ahora_santiago
 
 router = APIRouter()
@@ -119,6 +128,18 @@ def solicitar_plan(
                 detail="No puedes solicitar un plan para otro alumno",
             )
         data.alumno_id = current_user["usuario_id"]
+        # ── Plan diferido abierto: el alumno no puede pedir OTRO plan ──
+        # Sus clases siguen funcionando igual (esto solo bloquea la compra de un
+        # plan nuevo). El staff NO se bloquea: carga planes desde el panel.
+        if pagos_diferidos.tiene_deuda_abierta(
+                db, tenant_id=tenant_id, alumno_id=data.alumno_id):
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "codigo": CODIGO_PAGO_DIFERIDO_PENDIENTE,
+                    "detail": MENSAJE_PAGO_DIFERIDO_PENDIENTE,
+                },
+            )
     else:
         # Staff: permitir pedido en nombre de un alumno, pero dentro del box.
         # El alumno destino debe pertenecer al tenant del token.

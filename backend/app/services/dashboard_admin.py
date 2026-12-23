@@ -57,6 +57,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app.core.estados import vigente_hoy
 from app.models.pago import Pago
+from app.models.pago_diferido import PagoDiferido
 from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
@@ -84,6 +85,7 @@ from app.services.pagos_del_dia import (
     productos_por_pedido,
     serializar_pago,
     suscripciones_por_pago,
+    suscripciones_por_pago_diferido,
 )
 from app.utils.santiago import (
     fecha_chile,
@@ -340,8 +342,12 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
     plan_solicitud = aliased(Plan)
     plan_suscripcion = aliased(Plan)
+    # Plan del saldo de un plan diferido (`pago_diferido`, migración 106).
+    deuda_ref = aliased(PagoDiferido)
+    plan_diferido = aliased(Plan)
     suscripcion_ref = aliased(Suscripcion)
-    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre)
+    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre,
+                                plan_diferido.nombre)
     filas = (
         db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"))
         .outerjoin(SolicitudPlan, and_(
@@ -364,6 +370,16 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
             plan_suscripcion.id == suscripcion_ref.plan_id,
             plan_suscripcion.tenant_id == Pago.tenant_id,
         ))
+        # `referencia_id` de un pago diferido = id de la DEUDA (`pagos_diferidos`).
+        .outerjoin(deuda_ref, and_(
+            deuda_ref.id == Pago.referencia_id,
+            deuda_ref.tenant_id == Pago.tenant_id,
+            Pago.referencia_tipo == "pago_diferido",
+        ))
+        .outerjoin(plan_diferido, and_(
+            plan_diferido.id == deuda_ref.plan_id,
+            plan_diferido.tenant_id == Pago.tenant_id,
+        ))
         .outerjoin(Usuario, and_(
             Usuario.id == Pago.usuario_id,
             Usuario.tenant_id == Pago.tenant_id,
@@ -381,6 +397,9 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
 
     vigencias = suscripciones_por_pago(
         db, tenant_id, [pago.id for pago, *_ in filas])
+    if filas:
+        vigencias.update(suscripciones_por_pago_diferido(
+            db, tenant_id, [pago.id for pago, *_ in filas]))
     pedidos_bazar = [
         getattr(pago, "referencia_id", None) for pago, *_ in filas
         if origen_del_pago(pago) == CONCEPTO_BAZAR

@@ -204,6 +204,12 @@
 .ub-admin .k-activos { --tint: var(--ub-teal); }
 .ub-admin .k-vouch { --tint: var(--ub-blue); }
 .ub-admin .k-caja { --tint: var(--ub-violet); }
+/* "Pagos diferidos": plata que FALTA cobrar (no es ingreso). Acento naranja y
+   borde del mismo tono, como la tarjeta del Dashboard de escritorio. */
+.ub-admin .k-difer {
+    --tint: #f97316;
+    border-color: rgba(249, 115, 22, .55);
+}
 
 .ub-admin .kpi.alive {
     border-color: rgba(59, 114, 246, .6);

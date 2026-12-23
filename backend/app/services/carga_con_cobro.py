@@ -17,6 +17,13 @@ Una sola pieza para el endpoint `POST /suscripciones/cargar-con-cobro`:
   `precio_pagado_clp=0`, NO crea `Pago` ni transaccion, y el MRR la excluye.
 * Si `guardar_descuento` esta marcado y hay descuento > 0, guarda en el alumno
   el porcentaje EXACTO (4 decimales) que lleva de la lista al valor cobrado.
+* Con el medio `paga_despues` (plan diferido, migracion 106): la suscripcion se
+  activa EXACTAMENTE igual que hoy, pero NO se crea `Pago` ni
+  `TransaccionFinanciera`: nace un `PagoDiferido` en estado `pendiente` con el
+  monto, la fecha de pago acordada (hoy .. hoy + 90 dias, hora de Chile) y quien
+  cargo el plan, en la MISMA transaccion. El ingreso se registra recien cuando
+  el alumno paga (`services/pagos_diferidos.py`). Un alumno solo puede tener
+  UNA deuda abierta a la vez (409 `pago_diferido_abierto`).
 * Idempotencia: `idempotencia` (enviada por el front) viaja en
   `pagos.external_reference = 'manual:<clave>'` (UNIQUE). Un reintento con la
   misma clave devuelve el resultado existente sin duplicar nada. Ademas se
@@ -31,6 +38,7 @@ import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.estados import (
@@ -38,11 +46,17 @@ from app.core.estados import (
     ESTADOS_SUSCRIPCION_SIN_ACCESO,
 )
 from app.models.pago import Pago
+from app.models.pago_diferido import (
+    ESTADO_PENDIENTE,
+    PagoDiferido,
+    es_deuda_abierta_duplicada,
+)
 from app.models.plan import Plan
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import RolUsuario, Usuario
 from app.services import descuento_convenio
+from app.services import pagos_diferidos
 from app.services.auditoria_service import registrar_auditoria
 from app.services.metricas_service import es_plan_de_prueba
 from app.utils.planes import datos_suscripcion_plan
@@ -56,7 +70,10 @@ from app.utils.santiago import (
 logger = logging.getLogger(__name__)
 
 ORIGEN_MANUAL_ADMIN = "manual_admin"
-MEDIOS_PAGO = ("transferencia", "efectivo", "otro")
+# `paga_despues` = plan diferido: el plan queda ACTIVO y la deuda se guarda en
+# `pagos_diferidos` (ver `services/pagos_diferidos.py`).
+MEDIO_PAGA_DESPUES = "paga_despues"
+MEDIOS_PAGO = ("transferencia", "efectivo", "otro", MEDIO_PAGA_DESPUES)
 VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 _CLAVE_IDEMPOTENCIA = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ESTADOS_RECURRENTE_CERRADO = (
@@ -248,9 +265,18 @@ def _validar_medio(medio_pago):
     medio = str(medio_pago or "").strip().lower()
     if medio not in MEDIOS_PAGO:
         raise ErrorCargaConCobro(
-            "Medio de pago invalido: usa transferencia, efectivo u otro.", 422,
-            "medio_invalido")
+            "Medio de pago invalido: usa transferencia, efectivo, otro o "
+            "paga_despues.", 422, "medio_invalido")
     return medio
+
+
+def _fecha_pago_diferida(fecha_pago, hoy: date) -> date:
+    """Fecha de pago del plan diferido (regla en `services/pagos_diferidos`)."""
+    try:
+        return pagos_diferidos.validar_fecha_pago(fecha_pago, hoy)
+    except pagos_diferidos.ErrorPagoDiferido as error:
+        raise ErrorCargaConCobro(error.detalle, error.status_code,
+                                 "fecha_pago_invalida") from error
 
 
 def _validar_idempotencia(idempotencia):
@@ -267,7 +293,7 @@ def _validar_idempotencia(idempotencia):
 def _resultado(suscripcion, plan, pago=None, *, alumno=None, correo_enviado=False,
                descuento_guardado=False, idempotente=False, motivo_inicio=None,
                vigente_hasta=None, valor=None, precio_lista=None,
-               descuento_pct=None, medio_pago=None) -> dict:
+               descuento_pct=None, medio_pago=None, pago_diferido=None) -> dict:
     """Respuesta comun (alta nueva o reintento idempotente)."""
     if valor is None:
         valor = (suscripcion.precio_pagado_clp
@@ -302,6 +328,13 @@ def _resultado(suscripcion, plan, pago=None, *, alumno=None, correo_enviado=Fals
         "medio_pago": medio_pago,
         "pago_id": (pago.id if pago is not None
                     else getattr(suscripcion, "pago_id", None)),
+        # Plan diferido ("paga despues"): la deuda abierta que quedo creada (o
+        # `None` en una carga normal / cortesia).
+        "pago_diferido_id": (pago_diferido.id if pago_diferido is not None
+                             else None),
+        "fecha_pago": (pago_diferido.fecha_pago.isoformat()
+                       if pago_diferido is not None
+                       and pago_diferido.fecha_pago else None),
         "es_cortesia": valor == 0,
         "descuento_guardado": descuento_guardado,
         "correo_enviado": correo_enviado,
@@ -327,6 +360,12 @@ def _resultado_existente_suscripcion(db: Session, suscripcion: Suscripcion) -> d
         ).first()
     if pago is not None:
         return _resultado_existente(db, pago)
+    # Plan diferido: la suscripcion NO tiene `Pago` (se crea recien al pagar),
+    # asi que su deuda es lo que identifica el reintento.
+    deuda = db.query(PagoDiferido).filter(
+        PagoDiferido.suscripcion_id == suscripcion.id,
+        PagoDiferido.tenant_id == suscripcion.tenant_id,
+    ).order_by(PagoDiferido.id.desc()).first()
     plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
     alumno = db.query(Usuario).filter(
         Usuario.id == suscripcion.usuario_id).first()
@@ -346,7 +385,8 @@ def _resultado_existente_suscripcion(db: Session, suscripcion: Suscripcion) -> d
                if getattr(suscripcion, "precio_pagado_clp", None) is not None
                else int(getattr(plan, "precio_clp", 0) or 0)),
         precio_lista=int(getattr(plan, "precio_clp", 0) or 0),
-        medio_pago=None,
+        medio_pago=(MEDIO_PAGA_DESPUES if deuda is not None else None),
+        pago_diferido=deuda,
     )
 
 
@@ -388,6 +428,7 @@ def cargar_plan_con_cobro(
     plan_id: int,
     valor_cobrado_clp: int,
     medio_pago: str,
+    fecha_pago=None,
     nota=None,
     guardar_descuento: bool = False,
     idempotencia=None,
@@ -398,6 +439,10 @@ def cargar_plan_con_cobro(
     medio = _validar_medio(medio_pago)
     clave = _validar_idempotencia(idempotencia)
     nota_limpia = (str(nota).strip()[:200] or None) if nota is not None else None
+    hoy = hoy_santiago()
+    # La fecha de pago SOLO se usa con `paga_despues`: con otro medio se ignora.
+    fecha_diferida = (_fecha_pago_diferida(fecha_pago, hoy)
+                      if medio == MEDIO_PAGA_DESPUES else None)
 
     # Serializa dos cargas simultaneas del MISMO alumno (doble clic / dos pestanas).
     alumno = db.query(Usuario).filter(
@@ -418,6 +463,13 @@ def cargar_plan_con_cobro(
         if existente is not None:
             db.rollback()
             return _resultado_existente_suscripcion(db, existente)
+
+    # Una sola deuda abierta por alumno: se revisa ANTES de crear nada (el
+    # indice unico parcial es la ultima red, ver el commit mas abajo).
+    if medio == MEDIO_PAGA_DESPUES and pagos_diferidos.tiene_deuda_abierta(
+            db, tenant_id=tenant_id, alumno_id=alumno_id):
+        raise ErrorCargaConCobro(pagos_diferidos.MENSAJE_DEUDA_ABIERTA, 409,
+                                 "pago_diferido_abierto")
 
     plan = db.query(Plan).filter(
         Plan.id == plan_id,
@@ -459,13 +511,18 @@ def cargar_plan_con_cobro(
                 409, "duplicado_reciente")
 
     desglose = validar_valor_cobrado(plan, valor_cobrado_clp)
+    # Una cortesia (valor 0) NO se puede diferir: no hay saldo que pagar despues.
+    if medio == MEDIO_PAGA_DESPUES and desglose["valor_cobrado_clp"] <= 0:
+        raise ErrorCargaConCobro(
+            "Un plan con 'Paga después' tiene que tener un valor a cobrar "
+            "mayor que 0: una cortesía no se puede diferir.", 422,
+            "valor_diferido_invalido")
 
     # Suscripciones del alumno: futuro existente / plan vigente / inicio.
     suscripciones = db.query(Suscripcion).filter(
         Suscripcion.tenant_id == tenant_id,
         Suscripcion.usuario_id == alumno_id,
     ).order_by(Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc()).all()
-    hoy = hoy_santiago()
     futuras = suscripciones_futuras(suscripciones, hoy)
     if futuras:
         futura = futuras[0]
@@ -527,7 +584,25 @@ def cargar_plan_con_cobro(
     db.flush()
 
     pago = None
-    if desglose["valor_cobrado_clp"] > 0:
+    pago_diferido = None
+    if medio == MEDIO_PAGA_DESPUES:
+        # PLAN DIFERIDO ("paga despues"): el plan queda ACTIVO igual que hoy,
+        # pero NO se registra ingreso (ni `Pago` ni `TransaccionFinanciera`):
+        # la deuda guarda el saldo y su fecha. El ingreso nace cuando el alumno
+        # paga (tarjeta por webhook o comprobante aprobado por el admin).
+        pago_diferido = PagoDiferido(
+            tenant_id=tenant_id,
+            alumno_id=alumno_id,
+            suscripcion_id=suscripcion.id,
+            plan_id=plan.id,
+            monto_clp=desglose["valor_cobrado_clp"],
+            fecha_pago=fecha_diferida,
+            estado=ESTADO_PENDIENTE,
+            creado_por=actor_id,
+        )
+        db.add(pago_diferido)
+        db.flush()
+    elif desglose["valor_cobrado_clp"] > 0:
         pago = Pago(
             tenant_id=tenant_id,
             usuario_id=alumno_id,
@@ -596,7 +671,20 @@ def cargar_plan_con_cobro(
 
     suscripcion_id = suscripcion.id
     pago_id = pago.id if pago is not None else None
-    db.commit()
+    pago_diferido_id = pago_diferido.id if pago_diferido is not None else None
+    try:
+        # La suscripcion y la deuda (o el pago + la transaccion) se confirman
+        # en la MISMA transaccion: si algo falla no queda nada a medias.
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        # Red del indice unico parcial: dos cargas simultaneas del mismo alumno
+        # con "paga despues" -> la segunda responde 409, nunca 500.
+        if es_deuda_abierta_duplicada(error):
+            raise ErrorCargaConCobro(
+                pagos_diferidos.MENSAJE_DEUDA_ABIERTA, 409,
+                "pago_diferido_abierto") from error
+        raise
     db.refresh(suscripcion)
 
     registrar_auditoria(
@@ -607,9 +695,12 @@ def cargar_plan_con_cobro(
         entidad="suscripcion",
         entidad_id=suscripcion_id,
         detalle={
-            "accion": "cargar_plan_con_cobro",
+            "accion": ("cargar_plan_pago_diferido"
+                       if pago_diferido is not None
+                       else "cargar_plan_con_cobro"),
             "origen": ORIGEN_MANUAL_ADMIN,
             "admin_id": actor_id,
+            "actor_id": actor_id,
             "alumno_id": alumno_id,
             "plan_id": plan.id,
             "plan_nombre": plan.nombre,
@@ -620,6 +711,11 @@ def cargar_plan_con_cobro(
             "medio_pago": medio,
             "nota": nota_limpia,
             "pago_id": pago_id,
+            # Plan diferido: la deuda abierta que nace (monto y fecha acordada).
+            "pago_diferido_id": pago_diferido_id,
+            "monto": desglose["valor_cobrado_clp"],
+            "fecha_pago": (fecha_diferida.isoformat()
+                           if fecha_diferida else None),
             "es_cortesia": desglose["valor_cobrado_clp"] == 0,
             "guardar_descuento": bool(guardar_descuento),
             "descuento_guardado": descuento_guardado,
@@ -641,7 +737,28 @@ def cargar_plan_con_cobro(
     )
 
     correo_enviado = False
-    if avisar_por_correo and (alumno.correo or "").strip():
+    if pago_diferido is not None:
+        # Correo del plan diferido: sale SIEMPRE (no depende del checkbox
+        # `avisar_por_correo`), porque al alumno hay que contarle cuando paga.
+        if (alumno.correo or "").strip():
+            try:
+                from app.services import email_service
+                correo_enviado = bool(
+                    email_service.enviar_email_pago_diferido_cargado(
+                        nombre=alumno.nombre,
+                        correo=alumno.correo,
+                        plan=plan.nombre,
+                        monto=desglose["valor_cobrado_clp"],
+                        fecha_pago=fecha_diferida,
+                        alumno_id=alumno.id,
+                        tenant_id=tenant_id,
+                    ))
+            except Exception as error:  # noqa: BLE001 - el correo nunca tumba la carga
+                logger.warning(
+                    "No se pudo enviar el correo de plan diferido cargado "
+                    "(deuda %s): %s", pago_diferido_id, error)
+                correo_enviado = False
+    elif avisar_por_correo and (alumno.correo or "").strip():
         try:
             from app.services import email_service
             correo_enviado = bool(email_service.enviar_email_plan_cargado(
@@ -678,4 +795,5 @@ def cargar_plan_con_cobro(
         precio_lista=desglose["precio_lista_clp"],
         descuento_pct=desglose["descuento_pct"],
         medio_pago=medio,
+        pago_diferido=pago_diferido,
     )

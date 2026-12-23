@@ -100,7 +100,11 @@ def test_desglose_mrr_muestra_aporte_real_y_omite_cortesia():
             _fila("Beto", "Plan Full", 60000, None, None),
             _fila("Caro", "Plan Full", 60000, None, 0),
         ]),
-        _Resultado(escalar=Decimal("110000.00")),
+        # Después de la consulta de filas, `kpis.desglose_mrr` hace DOS lecturas
+        # escalares, en este orden: `mrr_estimado_metrica(...)` (cargas sin cobro,
+        # línea aparte) y `mrr_metrica(...)` (MRR confirmado -> `mrr_helper`).
+        _Resultado(escalar=Decimal("25000.00")),   # estimado
+        _Resultado(escalar=Decimal("110000.00")),  # confirmado (`mrr_helper`)
     ])
     datos = kpis.desglose_mrr(
         year=2026, month=12, pagina=1, por_pagina=50,
@@ -113,6 +117,10 @@ def test_desglose_mrr_muestra_aporte_real_y_omite_cortesia():
     assert por_alumno["Beto"]["monto"] == 60000
     assert por_alumno["Beto"]["precio_pagado_clp"] is None
     assert datos["total_cuadre"] == 110000
+    # Cada escalar va a su campo: `mrr_helper` sale de `mrr_metrica` y el
+    # estimado de `mrr_estimado_metrica` (no se cruzan).
+    assert datos["mrr_helper"] == 110000
+    assert datos["mrr_estimado_clp"] == 25000
 
 
 def test_activar_plan_guarda_el_precio_cobrado_en_la_suscripcion():

@@ -1543,3 +1543,210 @@
     margin-top: 0;
 }
 
+/* ============================================================================
+   PLAN DIFERIDO ("paga después"): etiqueta del inicio, panel inferior y aviso
+   ----------------------------------------------------------------------------
+   Se acota a `.ub-inicio` igual que el resto del Inicio (no toca el tema de las
+   otras pantallas) y usa las variables `--ub-*` de arriba: naranja para la
+   deuda vigente, rojo SOLO cuando está vencida. Botones de 44 px o más.
+   ============================================================================ */
+
+/* Etiqueta "Plan diferido" en la fila de chips de la identidad. */
+.ub-inicio .pd-etiqueta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 6px 14px 6px 10px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+    transition: background .2s, border-color .2s, color .2s;
+}
+
+.ub-inicio .pd-etiqueta .pd-reloj {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* Vigente (antes / hoy) o con el comprobante en revisión: naranja y quieta. */
+.ub-inicio .pd-etiqueta--quieta {
+    color: var(--ub-orange);
+    background: rgba(234, 118, 48, .14);
+    border: 1px solid rgba(234, 118, 48, .45);
+}
+
+/* Vencida: roja, con latido suave (box-shadow, no mueve el layout). */
+.ub-inicio .pd-etiqueta--vencida {
+    color: #ff8a80;
+    background: rgba(220, 38, 38, .16);
+    border: 1px solid rgba(220, 38, 38, .5);
+    animation: ub-latido 1.8s ease-in-out infinite;
+}
+
+@keyframes ub-latido {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .45); }
+    50% { box-shadow: 0 0 0 7px rgba(220, 38, 38, 0); }
+}
+
+/* Quien pide menos movimiento ve la etiqueta roja quieta. */
+@media (prefers-reduced-motion: reduce) {
+    .ub-inicio .pd-etiqueta--vencida {
+        animation: none;
+    }
+}
+
+/* ── Panel inferior de pago y pop-up de aviso ──
+   Cuelgan de `.pd-raiz` (y NO de `.ub-inicio`) porque el mismo panel se abre
+   también desde "Solicitar plan", que es el tema claro: así el panel y el aviso
+   se ven igual en las dos pantallas. La paleta es la misma del Inicio. */
+.pd-raiz {
+    --ub-panel: #1a1b21;
+    --ub-line: #2a2c35;
+    --ub-text: #f3efe8;
+    --ub-muted: #a9abb5;
+    --ub-orange: #ea7630;
+    --ub-r-md: 16px;
+    --ub-r-sm: 10px;
+    --ub-cond: 'Barlow Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif;
+    --ub-body: 'Barlow', 'Roboto', system-ui, sans-serif;
+
+    font-family: var(--ub-body);
+    color: var(--ub-text);
+}
+
+.pd-raiz .pd-panel {
+    display: grid;
+    gap: 14px;
+}
+
+.pd-raiz .pd-saldo {
+    font-family: var(--ub-cond);
+    font-size: 46px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--ub-text);
+}
+
+.pd-raiz .pd-detalle {
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ub-muted);
+}
+
+.pd-raiz .pd-revision,
+.pd-raiz .pd-rechazo {
+    border-radius: var(--ub-r-sm);
+    padding: 12px 14px;
+    font-size: 15px;
+    line-height: 1.5;
+}
+
+.pd-raiz .pd-revision {
+    background: rgba(110, 168, 255, .12);
+    border: 1px solid rgba(110, 168, 255, .4);
+    color: #cfe0ff;
+}
+
+/* Rechazo del comprobante: tono cordial (naranja suave, no una alarma roja). */
+.pd-raiz .pd-rechazo {
+    background: rgba(234, 118, 48, .12);
+    border: 1px solid rgba(234, 118, 48, .45);
+    color: #ffd9c2;
+}
+
+.pd-raiz .pd-error {
+    font-size: 14px;
+    line-height: 1.45;
+    color: #ff8f8f;
+}
+
+.pd-raiz .pd-nota {
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--ub-muted);
+}
+
+.pd-raiz .pd-input {
+    display: none;
+}
+
+/* Botones del panel y del aviso (44 px de alto mínimo, cómodos en celular). */
+.pd-raiz .pd-btn {
+    display: block;
+    width: 100%;
+    min-height: 50px;
+    padding: 12px 16px;
+    border-radius: var(--ub-r-md);
+    font-family: var(--ub-body);
+    font-size: 16px;
+    font-weight: 700;
+    text-align: center;
+    cursor: pointer;
+    transition: background .2s, border-color .2s, opacity .2s;
+}
+
+.pd-raiz .pd-btn-primario {
+    background: var(--ub-orange);
+    border: 1px solid var(--ub-orange);
+    color: #160b03;
+}
+
+.pd-raiz .pd-btn-secundario {
+    background: transparent;
+    border: 1px solid var(--ub-line);
+    color: var(--ub-text);
+}
+
+.pd-raiz .pd-btn:disabled {
+    opacity: .6;
+    cursor: not-allowed;
+}
+
+/* El pop-up de aviso (dentro de ModalBase): mismo look del panel. */
+.pd-raiz.pd-pop {
+    background: var(--ub-panel);
+    border: 1px solid var(--ub-line);
+    border-radius: var(--ub-r-md);
+}
+
+.pd-raiz .pd-pop-cuerpo {
+    padding: 22px 20px;
+}
+
+.pd-raiz .pd-pop-titulo {
+    font-family: var(--ub-cond);
+    font-size: 26px;
+    font-weight: 800;
+    line-height: 1.1;
+    color: var(--ub-text);
+}
+
+.pd-raiz .pd-pop-texto {
+    margin-top: 10px;
+    font-size: 16px;
+    line-height: 1.55;
+    color: #d7d4cd;
+}
+
+.pd-raiz .pd-pop-nota {
+    margin-top: 10px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ub-muted);
+}
+
+.pd-raiz .pd-pop-acciones {
+    display: grid;
+    gap: 10px;
+    margin-top: 18px;
+}
+

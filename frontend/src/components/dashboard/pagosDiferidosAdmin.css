@@ -1,0 +1,467 @@
+/* ── "Pagos diferidos": lista del panel + modal del comprobante (admin) ─────
+   Cuelgan de `.pgd-raiz` (y NO de `.ub-admin` ni de Tailwind): el mismo panel
+   se abre en el menú del Dashboard de escritorio, en la hoja inferior del
+   inicio móvil y en un portal a <body> (el modal), así que los estilos no
+   pueden depender de ninguno de esos contenedores. Paleta = la del panel
+   oscuro. Mobile first: tarjetas apiladas en el celular y tabla desde 768 px;
+   botones con 44 px de alto mínimo. */
+
+.pgd-raiz {
+    --pgd-surface: #161a21;
+    --pgd-surface2: #1e232c;
+    --pgd-line: #2a2f3a;
+    --pgd-text: #eceef2;
+    --pgd-muted: #9aa2b1;
+    --pgd-emerald: #10b981;
+    --pgd-amber: #f59e0b;
+    --pgd-red: #ef4444;
+    --pgd-orange: #f97316;
+    --pgd-blue: #60a5fa;
+    --pgd-r-md: 14px;
+    --pgd-r-sm: 10px;
+
+    font-family: 'Barlow', 'Roboto', system-ui, sans-serif;
+    color: var(--pgd-text);
+    box-sizing: border-box;
+}
+
+.pgd-raiz .pgd-panel {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+}
+
+.pgd-raiz .pgd-mensaje {
+    border-radius: var(--pgd-r-sm);
+    padding: 10px 12px;
+    font-size: 14px;
+    line-height: 1.45;
+    background: rgba(16, 185, 129, .14);
+    border: 1px solid rgba(16, 185, 129, .45);
+    color: #a7f3d0;
+}
+
+.pgd-raiz .pgd-error-panel {
+    border-radius: var(--pgd-r-sm);
+    padding: 10px 12px;
+    font-size: 14px;
+    line-height: 1.45;
+    background: rgba(239, 68, 68, .12);
+    border: 1px solid rgba(239, 68, 68, .45);
+    color: #fca5a5;
+}
+
+.pgd-raiz .pgd-cargando,
+.pgd-raiz .pgd-vacio {
+    color: var(--pgd-muted);
+    font-size: 14px;
+    line-height: 1.5;
+    text-align: center;
+    padding: 18px 0;
+}
+
+.pgd-raiz .pgd-reintentar {
+    margin-top: 10px;
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: var(--pgd-r-sm);
+    border: 1px solid var(--pgd-line);
+    background: var(--pgd-surface2);
+    color: var(--pgd-text);
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+/* ── Lista: tarjetas en el celular, tabla en el computador ────────────────── */
+.pgd-raiz .pgd-tarjetas {
+    display: grid;
+    gap: 10px;
+}
+
+.pgd-raiz .pgd-tabla-wrap {
+    display: none;
+}
+
+.pgd-raiz .pgd-tarjeta {
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border: 1px solid var(--pgd-line);
+    border-left: 3px solid var(--pgd-line);
+    border-radius: var(--pgd-r-md);
+    background: rgba(30, 35, 44, .7);
+}
+
+.pgd-raiz .pgd-tarjeta--vencida {
+    border-left-color: var(--pgd-red);
+}
+
+.pgd-raiz .pgd-tarjeta-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.pgd-raiz .pgd-alumno {
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.pgd-raiz .pgd-plan {
+    font-size: 13px;
+    color: var(--pgd-muted);
+}
+
+.pgd-raiz .pgd-monto {
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--pgd-emerald);
+    white-space: nowrap;
+}
+
+.pgd-raiz .pgd-fecha {
+    font-size: 14px;
+}
+
+.pgd-raiz .pgd-plazo {
+    font-size: 13px;
+    color: var(--pgd-muted);
+}
+
+.pgd-raiz .pgd-plazo--vencida {
+    color: var(--pgd-red);
+    font-weight: 700;
+}
+
+/* "Comprobante por revisar" (sólo filas en_revision). */
+.pgd-raiz .pgd-chip-revision {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffd9c2;
+    background: rgba(249, 115, 22, .14);
+    border: 1px solid rgba(249, 115, 22, .45);
+}
+
+/* ── Botones (44 px de alto mínimo: cómodos con el dedo) ─────────────────── */
+.pgd-raiz .pgd-btn {
+    min-height: 44px;
+    padding: 10px 16px;
+    border-radius: var(--pgd-r-sm);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: center;
+    cursor: pointer;
+    transition: background .2s, border-color .2s, opacity .2s;
+}
+
+.pgd-raiz .pgd-btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.pgd-raiz .pgd-btn-ver {
+    width: 100%;
+    background: rgba(96, 165, 250, .14);
+    border: 1px solid rgba(96, 165, 250, .45);
+    color: #cfe0ff;
+}
+
+.pgd-raiz .pgd-btn-aprobar {
+    background: var(--pgd-emerald);
+    border: 1px solid var(--pgd-emerald);
+    color: #04231a;
+}
+
+.pgd-raiz .pgd-btn-rechazar {
+    background: transparent;
+    border: 1px solid rgba(239, 68, 68, .5);
+    color: #fca5a5;
+}
+
+.pgd-raiz .pgd-btn-cerrar {
+    background: var(--pgd-surface2);
+    border: 1px solid var(--pgd-line);
+    color: var(--pgd-text);
+}
+
+/* ── Tabla (computador) ──────────────────────────────────────────────────── */
+@media (min-width: 768px) {
+    .pgd-raiz .pgd-tarjetas {
+        display: none;
+    }
+
+    .pgd-raiz .pgd-tabla-wrap {
+        display: block;
+    }
+}
+
+.pgd-raiz .pgd-tabla {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.pgd-raiz .pgd-tabla th {
+    text-align: left;
+    padding: 8px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: var(--pgd-muted);
+    border-bottom: 1px solid var(--pgd-line);
+}
+
+.pgd-raiz .pgd-tabla td {
+    padding: 10px;
+    vertical-align: middle;
+    border-bottom: 1px solid rgba(42, 47, 58, .7);
+}
+
+.pgd-raiz .pgd-tabla tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.pgd-raiz .pgd-fila-vencida td:first-child {
+    box-shadow: inset 3px 0 0 var(--pgd-red);
+}
+
+.pgd-raiz .pgd-tabla .pgd-celda-monto {
+    font-weight: 700;
+    color: var(--pgd-emerald);
+    white-space: nowrap;
+}
+
+.pgd-raiz .pgd-tabla .pgd-celda-accion {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.pgd-raiz .pgd-tabla .pgd-btn-ver {
+    width: auto;
+    padding: 8px 14px;
+    font-size: 13px;
+}
+
+/* ── Modal del comprobante (portal a <body>: sobre las hojas móviles) ────── */
+.pgd-raiz.pgd-capa {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, .65);
+}
+
+.pgd-raiz .pgd-modal {
+    width: 100%;
+    max-width: 620px;
+    max-height: 92dvh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    background: var(--pgd-surface);
+    border: 1px solid var(--pgd-line);
+    border-radius: 18px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, .55);
+}
+
+.pgd-raiz .pgd-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 16px 16px 10px;
+}
+
+.pgd-raiz .pgd-modal-titulo {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.pgd-raiz .pgd-cerrar-x {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: 1px solid var(--pgd-line);
+    background: var(--pgd-surface2);
+    color: var(--pgd-text);
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.pgd-raiz .pgd-modal-body {
+    display: grid;
+    gap: 12px;
+    padding: 0 16px 12px;
+}
+
+.pgd-raiz .pgd-datos {
+    display: grid;
+    gap: 4px;
+    font-size: 14px;
+}
+
+.pgd-raiz .pgd-datos-fila {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.pgd-raiz .pgd-datos-fila span:first-child {
+    color: var(--pgd-muted);
+}
+
+.pgd-raiz .pgd-datos-fila span:last-child {
+    font-weight: 700;
+    text-align: right;
+}
+
+.pgd-raiz .pgd-aviso {
+    border-radius: var(--pgd-r-sm);
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.45;
+    background: rgba(245, 158, 11, .12);
+    border-left: 4px solid var(--pgd-amber);
+    color: #fde68a;
+}
+
+.pgd-raiz .pgd-preview {
+    min-height: 180px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+    border: 1px solid var(--pgd-line);
+    border-radius: var(--pgd-r-md);
+    background: var(--pgd-surface2);
+}
+
+.pgd-raiz .pgd-preview img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: var(--pgd-r-sm);
+}
+
+.pgd-raiz .pgd-preview iframe {
+    display: block;
+    width: 100%;
+    height: 360px;
+    border: 0;
+    border-radius: var(--pgd-r-sm);
+    background: #fff;
+}
+
+.pgd-raiz .pgd-preview-error {
+    font-size: 14px;
+    line-height: 1.45;
+    color: #fca5a5;
+    text-align: center;
+    padding: 10px 0;
+}
+
+.pgd-raiz .pgd-preview-acciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-bottom: 8px;
+}
+
+.pgd-raiz .pgd-enlace {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: var(--pgd-r-sm);
+    border: 1px solid var(--pgd-line);
+    background: transparent;
+    color: var(--pgd-text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.pgd-raiz .pgd-spinner {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, .14);
+    border-top-color: var(--pgd-orange);
+    animation: pgd-giro .8s linear infinite;
+}
+
+@keyframes pgd-giro {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .pgd-raiz .pgd-spinner {
+        animation: none;
+    }
+}
+
+.pgd-raiz .pgd-error {
+    font-size: 14px;
+    line-height: 1.45;
+    color: #fca5a5;
+}
+
+.pgd-raiz .pgd-rechazo-caja {
+    display: grid;
+    gap: 6px;
+}
+
+.pgd-raiz .pgd-textarea {
+    width: 100%;
+    min-height: 80px;
+    padding: 10px 12px;
+    border-radius: var(--pgd-r-sm);
+    border: 1px solid var(--pgd-line);
+    background: var(--pgd-surface2);
+    color: var(--pgd-text);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1.4;
+    resize: vertical;
+}
+
+.pgd-raiz .pgd-nota {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--pgd-muted);
+}
+
+.pgd-raiz .pgd-modal-foot {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 12px 16px 16px;
+    border-top: 1px solid var(--pgd-line);
+}
+
+@media (min-width: 768px) {
+    .pgd-raiz .pgd-modal-foot {
+        grid-template-columns: repeat(2, minmax(0, 200px));
+        justify-content: end;
+    }
+}

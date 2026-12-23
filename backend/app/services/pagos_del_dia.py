@@ -29,6 +29,7 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, aliased
 
 from app.models.pago import Pago
+from app.models.pago_diferido import PagoDiferido
 from app.models.pedido import Pedido
 from app.models.plan import Plan
 from app.models.producto import Producto
@@ -41,8 +42,14 @@ from app.utils.santiago import (
 
 CONCEPTO_MEMBRESIA = "membresia"
 CONCEPTO_BAZAR = "bazar"
-# Los dos orígenes que la lista muestra ("Origen: Membresía / Bazar").
-CONCEPTOS_DEL_DIA = (CONCEPTO_MEMBRESIA, CONCEPTO_BAZAR)
+# Saldo de un plan cargado con "Paga después" (migración 106): el plan ya estaba
+# activo y recién al pagarse nace su `Pago` (migración 106). Cuenta como
+# membresía en la lista del día cuando el pago existe (`aprobado`), y NO antes:
+# mientras está impago no hay fila en `pagos`.
+CONCEPTO_PAGO_DIFERIDO = "pago_diferido"
+# Los orígenes que la lista muestra ("Origen: Membresía / Bazar"). El pago
+# diferido se muestra como Membresía (ver `origen_del_pago`).
+CONCEPTOS_DEL_DIA = (CONCEPTO_MEMBRESIA, CONCEPTO_BAZAR, CONCEPTO_PAGO_DIFERIDO)
 
 # Estados del cobro que la tarjeta muestra. El resto (`iniciado`, `rechazado`,
 # `cancelado`, `reembolsado`, `expirado`) no es "un pago del día".
@@ -74,8 +81,14 @@ def valor_estado(estado) -> str:
 
 
 def origen_del_pago(pago) -> str:
-    """`membresia` | `bazar`. Un concepto raro se trata como membresía (nunca se inventa)."""
+    """`membresia` | `bazar`. Un concepto raro se trata como membresía (nunca se inventa).
+
+    El saldo de un plan diferido (`pago_diferido`) ES una membresía: el plan ya
+    estaba activo y este cobro cierra su deuda.
+    """
     concepto = getattr(pago, "concepto", None)
+    if concepto == CONCEPTO_PAGO_DIFERIDO:
+        return CONCEPTO_MEMBRESIA
     return concepto if concepto in CONCEPTOS_DEL_DIA else CONCEPTO_MEMBRESIA
 
 
@@ -218,6 +231,29 @@ def suscripciones_por_pago(db: Session, tenant_id: int,
     return mapa
 
 
+def suscripciones_por_pago_diferido(db: Session, tenant_id: int,
+                                    pagos_ids: Sequence[int]) -> dict:
+    """`{pago_id: Suscripcion}` de las deudas de plan diferido que esos cobros cerraron.
+
+    Un `Pago` de `concepto='pago_diferido'` NO apunta a la suscripción por
+    `referencia_id` (apunta a la DEUDA, `referencia_tipo='pago_diferido'`): el
+    plan ya estaba activo desde la carga. Se resuelve por
+    `pagos_diferidos.pago_id`, así la fila del día dice "activo" igual que
+    cualquier otra membresía pagada.
+    """
+    if not pagos_ids:
+        return {}
+    filas = (
+        db.query(PagoDiferido.pago_id, Suscripcion)
+        .join(Suscripcion, Suscripcion.id == PagoDiferido.suscripcion_id)
+        .filter(PagoDiferido.tenant_id == tenant_id)
+        .filter(PagoDiferido.pago_id.in_(list(pagos_ids)))
+        .all()
+    )
+    return {pago_id: suscripcion for pago_id, suscripcion in filas
+            if pago_id is not None}
+
+
 def productos_por_pedido(db: Session, tenant_id: int,
                          pedidos_ids: Sequence[int]) -> dict:
     """`{pedido_id: nombre del producto (+ talla si la tiene)}` de ese día.
@@ -252,8 +288,12 @@ def resumen_del_dia(db: Session, tenant_id: int,
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
     plan_solicitud = aliased(Plan)
     plan_suscripcion = aliased(Plan)
+    # Plan del saldo de un plan diferido (`pago_diferido`, migración 106).
+    deuda_ref = aliased(PagoDiferido)
+    plan_diferido = aliased(Plan)
     suscripcion_ref = aliased(Suscripcion)
-    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre)
+    plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre,
+                                plan_diferido.nombre)
     filas = (
         db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"))
         # La solicitud se busca por `referencia_id` (el id de la solicitud) y no
@@ -283,6 +323,16 @@ def resumen_del_dia(db: Session, tenant_id: int,
             plan_suscripcion.id == suscripcion_ref.plan_id,
             plan_suscripcion.tenant_id == Pago.tenant_id,
         ))
+        # `referencia_id` de un pago diferido = id de la DEUDA (`pagos_diferidos`).
+        .outerjoin(deuda_ref, and_(
+            deuda_ref.id == Pago.referencia_id,
+            deuda_ref.tenant_id == Pago.tenant_id,
+            Pago.referencia_tipo == "pago_diferido",
+        ))
+        .outerjoin(plan_diferido, and_(
+            plan_diferido.id == deuda_ref.plan_id,
+            plan_diferido.tenant_id == Pago.tenant_id,
+        ))
         .outerjoin(Usuario, and_(
             Usuario.id == Pago.usuario_id,
             Usuario.tenant_id == Pago.tenant_id,
@@ -297,8 +347,13 @@ def resumen_del_dia(db: Session, tenant_id: int,
         .all()
     )
 
-    vigencias = suscripciones_por_pago(
-        db, tenant_id, [pago.id for pago, *_ in filas])
+    ids_pagos = [pago.id for pago, *_ in filas]
+    ids_diferido = [pago.id for pago, *_ in filas
+                    if getattr(pago, "concepto", None) == CONCEPTO_PAGO_DIFERIDO]
+    # Solo se consulta la tabla nueva si algún cobro del día es un plan
+    # diferido: los días sin deudas no pagan una consulta extra.
+    vigencias = suscripciones_por_pago_diferido(db, tenant_id, ids_diferido)
+    vigencias.update(suscripciones_por_pago(db, tenant_id, ids_pagos))
     pedidos_bazar = [
         getattr(pago, "referencia_id", None) for pago, *_ in filas
         if origen_del_pago(pago) == CONCEPTO_BAZAR

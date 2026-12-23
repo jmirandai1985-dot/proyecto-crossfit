@@ -15,7 +15,7 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
 import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
 import { formatCLP, formatPorcentaje, textoOcupacion } from '../../utils/formato';
-import { useClasesAsistenciaHoy, useDesgloseAlumnos } from '../../hooks/queries';
+import { useClasesAsistenciaHoy, useDesgloseAlumnos, useResumenPagosDiferidos } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
 import { contadoresDeClases, sinCoach } from '../../utils/asistenciaDia';
@@ -45,6 +45,12 @@ import {
     PanelOcupacionConDatos,
 } from '../../components/dashboard/PanelesNegocio';
 import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaReal';
+// "Pagos diferidos": la tarjeta del inicio (resumen) abre la hoja inferior con la
+// lista de deudas. Es el MISMO panel que usa el Dashboard de escritorio.
+// `resumenTarjeta` decide los textos ("3 alumnos" / "1 vencido") y cuándo NO se
+// dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
+import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
+import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
 import { iniciales } from '../../utils/iniciales';
 // Pedidos listos para entrega (Bazar): qué fila se lista y qué dice cada una.
 // OJO: el CÓDIGO DE RETIRO no se muestra en la tarjeta —es la prueba de que el pedido
@@ -583,6 +589,13 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     // el propio `PagosDelDia` (misma queryKey que el escritorio), así que acá no
     // hace falta el hook.
     const [mostrarPagos, setMostrarPagos] = useState(false);
+
+    // ── "Pagos diferidos" (tarjeta + hoja inferior con la lista) ────────────
+    // El resumen llena la tarjeta; la lista la pide el panel al abrirse. Con
+    // cantidad 0 la tarjeta NO se dibuja.
+    const [mostrarDiferidos, setMostrarDiferidos] = useState(false);
+    const resumenDiferidosQ = useResumenPagosDiferidos();
+    const diferidos = resumenTarjeta(resumenDiferidosQ.data);
     // "Nuevos del mes" (móvil): MISMA fuente y MISMO detalle que el Dashboard de
     // escritorio (`/kpis/desglose/alumnos`): creados en el mes, no migrados, con
     // pago real o plan Prueba. Abre una hoja inferior; no navega al padrón.
@@ -766,6 +779,36 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             chevron onClick={() => setMostrarPagos((v) => !v)}
                         />
                     </TarjetaMovilConPanel>
+                    {/* "Pagos diferidos": planes cargados con "Paga después" que el
+                        alumno todavía no paga. El total NO es ingreso (no se suma a
+                        "Ingresos del día"): es plata que falta cobrar. Se oculta con
+                        cantidad 0; el acento naranja y los vencidos en rojo avisan
+                        que hay algo que revisar. */}
+                    {diferidos.visible && (
+                        <TarjetaMovilConPanel
+                            abierto={mostrarDiferidos}
+                            titulo="Pagos diferidos"
+                            subtitulo={diferidos.textoVencidos
+                                ? `${diferidos.alumnos} · ${diferidos.textoVencidos}`
+                                : diferidos.alumnos}
+                            onCerrar={() => setMostrarDiferidos(false)}
+                            panel={<PanelPagosDiferidos />}>
+                            <Kpi
+                                clase="k-difer" icono="clock" label="Pagos diferidos" dinero
+                                testid="kpi-pagos-diferidos"
+                                valor={resumenDiferidosQ.data?.total_clp ?? null}
+                                cargando={resumenDiferidosQ.isPending}
+                                sub={diferidos.alumnos}
+                                nota={diferidos.textoVencidos ? (
+                                    <span style={{ color: 'var(--ub-red)', fontWeight: 700 }}
+                                        data-testid="kpi-diferidos-vencidos">
+                                        {diferidos.textoVencidos}
+                                    </span>
+                                ) : null}
+                                chevron onClick={() => setMostrarDiferidos((v) => !v)}
+                            />
+                        </TarjetaMovilConPanel>
+                    )}
                 </section>
 
                 {clasesSinCoach > 0 && (

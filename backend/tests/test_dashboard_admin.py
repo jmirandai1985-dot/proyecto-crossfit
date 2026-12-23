@@ -556,6 +556,9 @@ def _motor_negocio(tmp_path):
     from sqlalchemy.pool import NullPool
 
     from app.models.pago import Pago
+    # El plan del saldo de un plan diferido se resuelve con un LEFT JOIN a
+    # `pagos_diferidos` (migración 106): la tabla se crea igual que las demás.
+    from app.models.pago_diferido import PagoDiferido
     from app.models.pedido import Pedido
     from app.models.plan import Plan
     from app.models.solicitud_plan import SolicitudPlan
@@ -566,8 +569,8 @@ def _motor_negocio(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'negocio.sqlite'}",
                            poolclass=NullPool)
     metadatos = MetaData()
-    for modelo in (Usuario, Plan, SolicitudPlan, Pago, Pedido, Suscripcion,
-                   TransaccionFinanciera):
+    for modelo in (Usuario, Plan, SolicitudPlan, Pago, PagoDiferido, Pedido,
+                   Suscripcion, TransaccionFinanciera):
         columnas = [
             Column(col.name,
                    Text() if isinstance(col.type, JSONB) else col.type,

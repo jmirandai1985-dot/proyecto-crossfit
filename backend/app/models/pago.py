@@ -73,7 +73,8 @@ class Pago(Base):
     # Quién paga. Sale del JWT (nunca del body).
     usuario_id = Column(Integer, ForeignKey(
         "usuarios.id", ondelete="CASCADE"), nullable=False)
-    # membresia | bazar | emergencia (emergencia queda para una fase posterior)
+    # membresia | bazar | emergencia | pago_diferido
+    # (`pago_diferido` = saldo de un plan cargado con "Paga despues", migracion 106)
     concepto = Column(String(20), nullable=False)
     # solicitud_plan | pedido | suscripcion (referencia polimórfica, igual que
     # `transacciones_financieras`: sin FK, porque apunta a tablas distintas)
@@ -126,7 +127,7 @@ class Pago(Base):
         Index("ix_pagos_referencia", "referencia_tipo", "referencia_id"),
         Index("ix_pagos_estado", "estado"),
         CheckConstraint(
-            "concepto IN ('membresia', 'bazar', 'emergencia')",
+            "concepto IN ('membresia', 'bazar', 'emergencia', 'pago_diferido')",
             name="ck_pagos_concepto"),
         CheckConstraint(
             "monto_clp > 0",

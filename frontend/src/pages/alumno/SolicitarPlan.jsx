@@ -10,9 +10,15 @@ import {
     useConfiguracionBancaria, useCrearPagoMembresia,
     useMiCertificado, useMiMatricula,
     useMiPerfil, useMisBeneficios, usePagoDisponible, usePlanesActivos,
-    useSolicitarPlan, useSubirArchivoPrivado,
+    useSolicitarPlan, useSubirArchivoPrivado, useMiPagoDiferido,
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
+// Plan diferido ("paga después"): con una deuda abierta el alumno NO puede pedir
+// ni comprar otro plan (el backend responde 409 `pago_diferido_pendiente`). El
+// aviso y el panel de pago son los MISMOS del inicio del alumno.
+import { deudaAbierta, TITULO_BLOQUEO_PLAN, textoBloqueoPlan } from '../../utils/pagoDiferido';
+import ModalBase from '../../components/ModalBase';
+import PanelPagoDiferido from '../../components/alumno/PanelPagoDiferido';
 
 // Mockup aprobado: Barlow Condensed ya cargada en index.html y naranja de marca.
 const FUENTE_TITULO_PLAN = "'Barlow Condensed', 'Roboto Condensed', 'Arial Narrow', sans-serif";
@@ -123,6 +129,29 @@ const SolicitarPlan = () => {
     const [mensajeExito, setMensajeExito] = useState('');
     const [mensajeError, setMensajeError] = useState('');
 
+    // ─── Deuda de plan diferido ("paga después") ───────────────────────────
+    // Con una deuda abierta el alumno NO puede pedir ni comprar otro plan: el
+    // aviso sale al entrar (consulta) y también si el backend responde 409
+    // `pago_diferido_pendiente` (deuda creada con la pantalla ya abierta). Sus
+    // clases, reservas y asistencia siguen funcionando con total normalidad.
+    const pagoDiferidoQ = useMiPagoDiferido();
+    const deudaDiferida = deudaAbierta(pagoDiferidoQ.data) ? pagoDiferidoQ.data : null;
+    const [bloqueoDiferidoDescartado, setBloqueoDiferidoDescartado] = useState(false);
+    const [bloqueoDiferidoForzado, setBloqueoDiferidoForzado] = useState(false);
+    const [panelDiferidoAbierto, setPanelDiferidoAbierto] = useState(false);
+    const avisoBloqueoDiferido = bloqueoDiferidoForzado
+        || (Boolean(deudaDiferida) && !bloqueoDiferidoDescartado);
+    const esBloqueoPagoDiferido = (err) => err?.response?.status === 409
+        && err?.response?.data?.codigo === 'pago_diferido_pendiente';
+    const cerrarAvisoBloqueo = () => {
+        setBloqueoDiferidoForzado(false);
+        setBloqueoDiferidoDescartado(true);
+    };
+    const dejarloAlDia = () => {
+        cerrarAvisoBloqueo();
+        setPanelDiferidoAbierto(true);
+    };
+
     // Plan/periodo elegido en el selector de tarjetas (aún no enviado al paso 2).
     // La barra inferior "Plan elegido" muestra esta opción y su botón "Seleccionar"
     // ejecuta el mismo `handleSeleccionarPlan` que antes abría el paso de pago.
@@ -203,6 +232,13 @@ const SolicitarPlan = () => {
             setMensajeExito('✅ Tu solicitud fue enviada, espera la aprobación del administrador.');
         } catch (err) {
             console.error('Error al enviar solicitud:', err);
+            // Deuda de plan diferido: el aviso cordial en vez del error genérico.
+            if (esBloqueoPagoDiferido(err)) {
+                setMensajeError('');
+                setBloqueoDiferidoDescartado(false);
+                setBloqueoDiferidoForzado(true);
+                return;
+            }
             setMensajeError(
                 err.response?.data?.detail || 'Error al procesar la solicitud. Intenta nuevamente.'
             );
@@ -238,11 +274,18 @@ const SolicitarPlan = () => {
             window.location.href = pago.init_point;
         } catch (err) {
             console.error('Error al iniciar el pago online:', err);
+            setYendoAPagar(false);
+            // Deuda de plan diferido: el aviso cordial en vez del error genérico.
+            if (esBloqueoPagoDiferido(err)) {
+                setMensajeError('');
+                setBloqueoDiferidoDescartado(false);
+                setBloqueoDiferidoForzado(true);
+                return;
+            }
             setMensajeError(
                 err.response?.data?.detail
                 || 'No se pudo iniciar el pago online. Intenta nuevamente o usa transferencia.'
             );
-            setYendoAPagar(false);
         }
     };
 
@@ -720,6 +763,56 @@ const SolicitarPlan = () => {
                 )}
 
             </div>
+
+            {/* Plan diferido: con una deuda abierta el alumno no puede pedir ni
+                comprar otro plan. Aviso cordial con el atajo para pagarla. */}
+            {avisoBloqueoDiferido && (
+                <ModalBase
+                    onClose={cerrarAvisoBloqueo}
+                    labelledBy="titulo-bloqueo-plan-diferido"
+                    overlayClassName="p-4"
+                    testId="modal-bloqueo-plan-diferido"
+                    cardClassName="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden"
+                >
+                    <div className="px-6 py-5">
+                        <h2 id="titulo-bloqueo-plan-diferido"
+                            className="text-lg font-bold text-gray-900">
+                            {TITULO_BLOQUEO_PLAN}
+                        </h2>
+                        <p className="mt-3 text-sm text-gray-700 leading-relaxed"
+                            data-testid="bloqueo-plan-diferido-cuerpo">
+                            {textoBloqueoPlan(deudaDiferida)}
+                        </p>
+                        <div className="mt-6 flex flex-col gap-3">
+                            <button
+                                type="button"
+                                onClick={dejarloAlDia}
+                                data-testid="bloqueo-plan-diferido-pagar"
+                                className="w-full min-h-[48px] px-4 py-3 bg-orange-500 text-white rounded-xl hover:bg-orange-600 font-bold text-sm transition-colors"
+                            >
+                                Dejarlo al día
+                            </button>
+                            <button
+                                type="button"
+                                onClick={cerrarAvisoBloqueo}
+                                data-testid="bloqueo-plan-diferido-volver"
+                                className="w-full min-h-[48px] px-4 py-3 border border-gray-300 text-gray-700 rounded-xl hover:bg-gray-50 font-medium text-sm transition-colors"
+                            >
+                                Volver
+                            </button>
+                        </div>
+                    </div>
+                </ModalBase>
+            )}
+
+            {/* Plan diferido: el MISMO panel de pago del inicio del alumno. */}
+            {panelDiferidoAbierto && deudaDiferida && (
+                <PanelPagoDiferido
+                    deuda={deudaDiferida}
+                    isOpen={panelDiferidoAbierto}
+                    onCerrar={() => setPanelDiferidoAbierto(false)}
+                />
+            )}
         </Layout>
     );
 };

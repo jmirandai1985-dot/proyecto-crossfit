@@ -12,7 +12,8 @@ import { formatCLP } from '../../utils/formato';
  * @param {Function} onDetalle Abre el detalle del KPI (opcional). Con esto la tarjeta se puede
  *                             clickear (y con Enter/Espacio) y muestra el aviso "Ver detalle":
  *                             es el MISMO patrón de las otras tarjetas del BI.
- * @param {string}   hint      Período o contexto corto debajo del valor (ej. "Hoy · ..." / "Mes cerrado · ...").
+ * @param {React.ReactNode} hint Período o contexto corto debajo del valor (ej. "Hoy · ..."). Admite
+ *                             un nodo para resaltar una parte (ej. los vencidos en rojo de "Pagos diferidos").
  * @param {string}   nota      Línea secundaria opcional debajo del hint (ej. "Cargas sin cobro: 2").
  * @param {boolean}  chevron   Muestra el chevron "›" de las tarjetas que abren un panel/pantalla
  *                             (mismo indicador que el Inicio móvil del admin).

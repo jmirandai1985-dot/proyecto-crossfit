@@ -98,6 +98,11 @@ export const ETIQUETAS = {
     plan_en_cola: 'Plan en cola',
     prueba_clase_manual: 'Invitación a clase de prueba',
     migracion_activacion: 'Activación de migración',
+    // Plan diferido ("Paga después"): el correo al cargar el plan con fecha de
+    // pago acordada y el de cierre cuando la deuda se paga (tarjeta o comprobante
+    // aprobado). Sin entrada acá la tabla mostraba el slug crudo.
+    pago_diferido_cargado: 'Plan diferido cargado',
+    pago_diferido_pagado: 'Plan diferido pagado',
 };
 
 /** "hito_racha_N" -> "Hito de racha (N)"; el resto, fallback al slug. */

@@ -25,6 +25,7 @@ from typing import Optional
 from fastapi import (
     APIRouter, Body, Depends, HTTPException, Query, Request, status,
 )
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.v1 import mp_webhook as mp_webhook_api
@@ -181,6 +182,12 @@ def pagar_membresia(
     except mp.PagoOnlineNoDisponible as error:
         raise _no_disponible(error)
     except pagos.ErrorPago as error:
+        if error.codigo:
+            # Motivo corto y estable (`{"codigo": ..., "detail": ...}`): el front
+            # lo usa para abrir el aviso del plan diferido sin leer el texto.
+            return JSONResponse(
+                status_code=error.status_code,
+                content={"codigo": error.codigo, "detail": error.detalle})
         raise _error_pago(error)
 
 

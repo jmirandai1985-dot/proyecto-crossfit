@@ -81,8 +81,15 @@ const PagoResultado = () => {
         }
     }, [membresiaAplicada, qc]);
 
+    // "Intentar de nuevo" (y el destino al cancelar un checkout abandonado):
+    // un pago de PLAN DIFERIDO NO es la compra de un plan nuevo -> vuelve al
+    // inicio, donde está la etiqueta "Plan diferido" y su panel de pago. Mandarlo
+    // a /alumno/solicitar-plan lo llevaría a la pantalla que tiene bloqueada.
     const volverA = pago?.concepto === 'bazar'
-        ? '/alumno/bazar' : '/alumno/solicitar-plan';
+        ? '/alumno/bazar'
+        : pago?.concepto === 'pago_diferido'
+            ? '/alumno/dashboard'
+            : '/alumno/solicitar-plan';
     const verDestino = pago?.concepto === 'bazar'
         ? '/alumno/mis-pedidos' : '/alumno/dashboard';
     const info = pago ? MENSAJES[pago.estado] : null;

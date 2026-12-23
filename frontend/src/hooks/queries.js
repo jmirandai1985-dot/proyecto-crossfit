@@ -35,6 +35,17 @@ export const claves = {
     // (`GET /pagos/mi-certificado`): decide si la pantalla de planes bloquea la
     // compra de planes de estudiante.
     miCertificado: ['pagos', 'mi-certificado'],
+    // Plan diferido ("paga después"): la deuda del PROPIO alumno
+    // (`GET /pagos-diferidos/mio`). Familia propia `['pagos-diferidos']`: el panel
+    // del admin (otra etapa) cuelga de la misma, así aprobar/rechazar refresca
+    // también la etiqueta del inicio del alumno.
+    miPagoDiferido: ['pagos-diferidos', 'mio'],
+    // Plan diferido: las DEUDAS ABIERTAS del box (`GET /pagos-diferidos`, la lista
+    // de la tarjeta "Pagos diferidos" del admin) y el resumen de la tarjeta
+    // (`GET /pagos-diferidos/resumen`). Misma familia `['pagos-diferidos']`, así
+    // aprobar/rechazar o el alumno subiendo su comprobante refrescan todo junto.
+    pagosDiferidosAdmin: ['pagos-diferidos', 'admin'],
+    resumenPagosDiferidos: ['pagos-diferidos', 'resumen'],
     // Cobros de planes del DÍA (tarjeta y pantalla "Pagos del día" del admin).
     // `dia` vacío = hoy en Chile: lo resuelve el backend.
     pagosDelDia: (dia) => ['admin', 'pagos-del-dia', dia || 'hoy'],
@@ -1633,6 +1644,130 @@ export function useSubirArchivoPrivado() {
     });
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// PLAN DIFERIDO ("paga después") — la deuda del PROPIO alumno
+// ══════════════════════════════════════════════════════════════════════════════
+// El backend manda el `estado` de la tabla y el `estado_fecha` CALCULADO con el
+// día de Chile (`antes` | `hoy` | `vencido`), más `mostrar_aviso`. El front no
+// recalcula fechas: sólo pinta lo que llega (`utils/pagoDiferido.js`).
+
+/**
+ * `GET /pagos-diferidos/mio`: la deuda abierta del alumno, o `null`.
+ *
+ * `staleTime: 0`: el estado lo mueven el webhook (pago con tarjeta) y el admin
+ * (aprobar/rechazar el comprobante), así que se pregunta al abrir el inicio.
+ */
+export function useMiPagoDiferido({ enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.miPagoDiferido,
+        queryFn: async () => (await api.get('/api/v1/pagos-diferidos/mio')).data,
+        staleTime: 0,
+        enabled,
+    });
+}
+
+/** `POST /pagos-diferidos/mio/aviso-visto`: el pop-up ya se mostró hoy. */
+export function useAvisoPagoDiferidoVisto() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: () => api.post('/api/v1/pagos-diferidos/mio/aviso-visto')
+            .then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.miPagoDiferido }),
+    });
+}
+
+/**
+ * `POST /pagos-diferidos/mio/pagar-con-tarjeta`: abre el checkout del SALDO.
+ *
+ * Devuelve `{pago_id, init_point, monto_clp}` (lo mismo que el pago de
+ * membresía): el front redirige a `init_point` y la confirmación real llega por
+ * el webhook. El monto lo pone el backend (el body no manda plata).
+ */
+export function usePagarPagoDiferidoConTarjeta() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: () => api.post('/api/v1/pagos-diferidos/mio/pagar-con-tarjeta')
+            .then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.miPagoDiferido }),
+    });
+}
+
+/**
+ * `POST /pagos-diferidos/mio/comprobante`: sube el comprobante de transferencia.
+ *
+ * Recibe la URL PRIVADA que devolvió `POST /upload/voucher?privado=1`
+ * (`useSubirArchivoPrivado`). La deuda pasa a `en_revision`.
+ */
+export function useSubirComprobantePagoDiferido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (voucherUrl) => api.post(
+            '/api/v1/pagos-diferidos/mio/comprobante',
+            { voucher_url: voucherUrl },
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.miPagoDiferido }),
+    });
+}
+
+// ── Plan diferido: lo que ve el ADMIN (tarjeta "Pagos diferidos") ────────────
+// La lista y el resumen cuelgan de `['pagos-diferidos']`: aprobar o rechazar un
+// comprobante invalida la familia entera (lista + resumen + la etiqueta del
+// inicio del alumno), así que no queda ningún número viejo en pantalla.
+// `autoRefrescoMs` NO corre con la pestaña oculta (React Query pausa el
+// intervalo solo), igual que la cola de Solicitudes.
+
+/**
+ * `GET /pagos-diferidos`: las deudas ABIERTAS del box (vencidas primero).
+ * `staleTime` corto: el alumno puede subir su comprobante en cualquier momento.
+ */
+export function usePagosDiferidosAdmin({ autoRefrescoMs = 0, staleTime = 15_000 } = {}) {
+    return useQuery({
+        queryKey: claves.pagosDiferidosAdmin,
+        queryFn: async () => (await api.get('/api/v1/pagos-diferidos')).data || [],
+        staleTime,
+        refetchInterval: autoRefrescoMs || false,
+    });
+}
+
+/**
+ * `GET /pagos-diferidos/resumen`: `{cantidad, total_clp, vencidos}` para la
+ * tarjeta del inicio del admin (escritorio y móvil).
+ */
+export function useResumenPagosDiferidos({ autoRefrescoMs = 30_000 } = {}) {
+    return useQuery({
+        queryKey: claves.resumenPagosDiferidos,
+        queryFn: async () => (await api.get('/api/v1/pagos-diferidos/resumen')).data || {},
+        staleTime: 15_000,
+        refetchInterval: autoRefrescoMs || false,
+    });
+}
+
+/** `PUT /pagos-diferidos/{id}/aprobar`: cierra la deuda y registra el ingreso. */
+export function useAprobarPagoDiferido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (deudaId) => api.put(
+            `/api/v1/pagos-diferidos/${deudaId}/aprobar`,
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['pagos-diferidos'] }),
+    });
+}
+
+/**
+ * `PUT /pagos-diferidos/{id}/rechazar`: vuelve la deuda a `pendiente` con el
+ * motivo (opcional) que el alumno ve en su panel. El body es `{comentario}`.
+ */
+export function useRechazarPagoDiferido() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ deudaId, comentario }) => api.put(
+            `/api/v1/pagos-diferidos/${deudaId}/rechazar`,
+            { comentario: comentario || null },
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: ['pagos-diferidos'] }),
+    });
+}
+
 // ── Bloque 3 (alumno): Ajustes (perfil propio y contraseña) ───────────────────
 // Los dos PUT que quedaban a mano en Ajustes. Guardar el perfil mueve
 // `['alumnos','me']`, la MISMA clave que `useMiPerfil` comparte con Solicitar plan:
@@ -2906,6 +3041,9 @@ export function useCargarPlanConCobro() {
             qc.invalidateQueries({ queryKey: ['kpis'] });
             qc.invalidateQueries({ queryKey: ['historial-alumno'] });
             qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+            // "Paga después": nace una deuda -> refresca la tarjeta y la lista
+            // "Pagos diferidos" del panel del admin.
+            qc.invalidateQueries({ queryKey: ['pagos-diferidos'] });
         },
     });
 }

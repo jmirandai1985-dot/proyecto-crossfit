@@ -2482,3 +2482,236 @@ def enviar_email_plan_cargado(nombre: str, correo: str, plan: str, clases, fecha
     logger.info(f"[plan_cargado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
     return ok
 
+
+# ── PLAN DIFERIDO ("paga despues", migracion 106) ────────────────────────────
+# Dos correos con el mismo molde visual del resto (encabezado de marca, fondo
+# #f4f4f5, cuerpo blanco, pie "Urban Training Box — CrossFit Maipú"), mobile
+# first (ancho max 600, cuerpo 17-18 px) y SIN boton de "Reservar clase" ni
+# emojis. El texto de usuario (nombre, plan) se escapa con `_escape_html`.
+def _clp(monto) -> str:
+    """Monto en CLP con separador de miles chileno ("$55.000")."""
+    try:
+        return f"${int(monto):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "$0"
+
+
+def _correo_urban(cuerpo_html: str, franja_html: str = "") -> str:
+    """Estructura comun de los correos de plan diferido (mismo molde que `_template`).
+
+    Igual que `_template` deja `PLACEHOLDER_CONTACTO`: `render_con_contacto`
+    (dentro de `_enviar`) lo reemplaza por el WhatsApp del box.
+    """
+    return f"""<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background-color:#f4f4f5;font-family:Arial,Helvetica,sans-serif;">
+<div style="max-width:600px;margin:0 auto;background-color:#ffffff;">
+  <div style="background-color:#09090b;padding:20px 16px;text-align:center;">
+    {encabezado_marca()}
+  </div>
+  {franja_html}
+  <div style="padding:26px 20px 30px;">
+    {cuerpo_html}
+    {PLACEHOLDER_CONTACTO}
+  </div>
+  <div style="background-color:#f4f4f5;padding:16px 20px;text-align:center;color:#71717a;font-size:12px;">
+    <p style="margin:0;">Urban Training Box — CrossFit Maipú</p>
+  </div>
+</div>
+</body></html>"""
+
+
+def _seccion_urban(titulo: str, texto: str) -> str:
+    """Bloque con titulo chico naranja en mayusculas y su parrafo."""
+    return (
+        '<div style="margin:22px 0 0;">'
+        '<p style="margin:0 0 6px;color:#f97316;font-size:13px;font-weight:bold;'
+        'letter-spacing:1.5px;font-family:Arial,sans-serif;">'
+        f'{titulo}</p>'
+        '<p style="margin:0;color:#3f3f46;font-size:17px;line-height:1.6;'
+        f'font-family:Arial,sans-serif;">{texto}</p>'
+        '</div>'
+    )
+
+
+def _fila_detalle_urban(etiqueta: str, valor: str) -> str:
+    """Una fila de la tabla de detalle del correo (etiqueta / valor)."""
+    return (
+        '<tr>'
+        '<td style="padding:12px 14px;border-top:1px solid #e4e4e7;'
+        'color:#71717a;font-size:15px;font-family:Arial,sans-serif;">'
+        f'{etiqueta}</td>'
+        '<td style="padding:12px 14px;border-top:1px solid #e4e4e7;'
+        'color:#09090b;font-size:16px;font-weight:bold;text-align:right;'
+        f'font-family:Arial,sans-serif;">{valor}</td>'
+        '</tr>'
+    )
+
+
+def _tabla_detalle_urban(filas_html: str, ultima_html: str = "") -> str:
+    """Tabla con sombra suave y borde, con cabecera naranja claro."""
+    return (
+        '<div style="margin:22px 0 0;border:1px solid #e4e4e7;border-radius:10px;'
+        'overflow:hidden;box-shadow:0 2px 6px rgba(9,9,11,0.08);">'
+        '<div style="background-color:#ffedd5;padding:12px 14px;">'
+        '<p style="margin:0;color:#9a3412;font-size:13px;font-weight:bold;'
+        'letter-spacing:1.5px;font-family:Arial,sans-serif;">'
+        'DETALLE DE TU PLAN</p>'
+        '</div>'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="border-collapse:collapse;background-color:#ffffff;">'
+        f'{filas_html}{ultima_html}'
+        '</table>'
+        '</div>'
+    )
+
+
+def render_email_pago_diferido_cargado(nombre: str, plan: str, monto,
+                                       fecha_pago) -> tuple:
+    """Renderiza `(asunto, html)` del correo "tu plan ya esta activo, pagas despues".
+
+    Fuente UNICA del copy: la usan el envio real
+    (`enviar_email_pago_diferido_cargado`) y los tests. Sin boton de "Reservar
+    clase" (la accion es pagar cuando llegue la fecha) y sin emojis.
+    """
+    nombre_txt = (nombre or "").strip() or "Atleta"
+    plan_txt = (plan or "").strip() or "tu plan"
+    nombre_seguro = _escape_html(nombre_txt)
+    plan_seguro = _escape_html(plan_txt)
+    saldo = _clp(monto)
+    fecha_txt = formatear_fecha_es(fecha_pago) if fecha_pago else ""
+    asunto = f"Tu plan {plan_txt} ya está activo, pagas después"
+
+    franja = (
+        '<div style="background-color:#f97316;padding:20px 20px;">'
+        '<p style="margin:0;color:#ffffff;font-size:21px;font-weight:900;'
+        'line-height:1.25;font-family:Arial,sans-serif;">'
+        'Aquí nadie entrena solo.</p>'
+        '<p style="margin:8px 0 0;color:#ffffff;font-size:17px;line-height:1.5;'
+        'font-family:Arial,sans-serif;">'
+        f'Hola, {nombre_seguro}. Tu plan {plan_seguro} ya está activo.</p>'
+        '</div>'
+    )
+    ultima = (
+        '<tr>'
+        '<td style="padding:14px;border-top:1px solid #e4e4e7;color:#09090b;'
+        'font-size:17px;font-weight:bold;font-family:Arial,sans-serif;">'
+        'Saldo a pagar</td>'
+        '<td style="padding:14px;border-top:1px solid #e4e4e7;color:#f97316;'
+        'font-size:26px;font-weight:900;text-align:right;'
+        f'font-family:Arial,sans-serif;">{saldo}</td>'
+        '</tr>'
+    )
+    detalle = _tabla_detalle_urban(
+        _fila_detalle_urban("Plan", plan_seguro)
+        + _fila_detalle_urban("Fecha de pago", _escape_html(fecha_txt)),
+        ultima_html=ultima,
+    )
+    cuerpo = (
+        _seccion_urban(
+            "TU PLAN",
+            "Ya puedes reservar tus clases desde hoy. Lo pagas más adelante, "
+            "sin ningún costo adicional.")
+        + detalle
+        + _seccion_urban(
+            "POR QUÉ ENTRENAS",
+            "Entrenar no se trata solo de pagar una mensualidad. Se trata de "
+            "llegar a la clase aunque el día haya sido largo, de la gente que "
+            "te espera en el box y de esa meta que antes parecía lejos. Ese "
+            "esfuerzo es tuyo, y no queremos que nada lo detenga.")
+        + _seccion_urban(
+            "ESTAMOS CONTIGO",
+            "Eres parte de la manada Urban, y la manada se apoya siempre. Si en "
+            "algún momento el mes se pone difícil, no lo pienses dos veces: "
+            "habla con el administrador y activamos tu pago diferido. Sin "
+            "trámites incómodos y sin juicios.")
+        + _seccion_urban(
+            "EL DÍA DE PAGO",
+            "Te lo recordaremos en la app. Podrás pagar con tarjeta en un "
+            "minuto, o subir tu comprobante si prefieres transferir.")
+        + '<p style="margin:24px 0 0;color:#09090b;font-size:18px;font-weight:bold;'
+          'font-family:Arial,sans-serif;">Nos vemos en el box.</p>'
+        + '<p style="margin:4px 0 0;color:#3f3f46;font-size:17px;'
+          'font-family:Arial,sans-serif;">Equipo Urban Training Box</p>'
+    )
+    return asunto, _correo_urban(cuerpo, franja)
+
+
+def enviar_email_pago_diferido_cargado(nombre: str, correo: str, plan: str, monto,
+                                       fecha_pago, alumno_id: int = None,
+                                       tenant_id: int = None) -> bool:
+    """Manda el correo del plan cargado con "Paga despues" (tipo propio).
+
+    Best-effort: devuelve `True/False` para que la carga del plan informe
+    `correo_enviado` sin que un fallo de correo rompa la carga. Sin correo no se
+    intenta nada (`False`).
+    """
+    if not (correo or "").strip():
+        return False
+    asunto, html = render_email_pago_diferido_cargado(
+        nombre, plan, monto, fecha_pago)
+    ok = _enviar(correo, asunto, html, alumno_id=alumno_id,
+                 tipo="pago_diferido_cargado", destinatario_nombre=nombre,
+                 tenant_id=tenant_id)
+    logger.info(
+        f"[pago_diferido_cargado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+
+
+def render_email_pago_diferido_pagado(nombre: str, plan: str, monto, fecha_pago,
+                                      vence_el=None) -> tuple:
+    """Renderiza `(asunto, html)` del correo "recibimos tu pago, ya estas al dia".
+
+    Fuente UNICA del copy: la usan el envio real
+    (`enviar_email_pago_diferido_pagado`) y los tests. `fecha_pago` es el dia en
+    que se pago (no la fecha acordada) y `vence_el` la expiracion del plan.
+    """
+    nombre_txt = (nombre or "").strip() or "Atleta"
+    plan_txt = (plan or "").strip() or "tu plan"
+    nombre_seguro = _escape_html(nombre_txt)
+    plan_seguro = _escape_html(plan_txt)
+    pagado_txt = _clp(monto)
+    fecha_txt = formatear_fecha_es(fecha_pago) if fecha_pago else ""
+    vence_txt = formatear_fecha_es(vence_el) if vence_el else ""
+    asunto = "Recibimos tu pago, ya estás al día"
+
+    cuerpo = (
+        '<p style="margin:0;color:#09090b;font-size:24px;font-weight:900;'
+        'line-height:1.25;font-family:Arial,sans-serif;">Recibimos tu pago</p>'
+        '<p style="margin:14px 0 0;color:#3f3f46;font-size:17px;line-height:1.6;'
+        'font-family:Arial,sans-serif;">'
+        f'Hola, {nombre_seguro}. Pagaste el saldo pendiente de {pagado_txt} por '
+        f'el plan {plan_seguro}. Con este pago ya estás al día.</p>'
+        + _tabla_detalle_urban(
+            _fila_detalle_urban("Plan", plan_seguro)
+            + _fila_detalle_urban("Monto pagado", pagado_txt)
+            + _fila_detalle_urban("Fecha de pago", _escape_html(fecha_txt))
+            + _fila_detalle_urban("Tu plan vence el",
+                                  _escape_html(vence_txt or "—")))
+        + '<p style="margin:22px 0 0;color:#3f3f46;font-size:17px;line-height:1.6;'
+          'font-family:Arial,sans-serif;">Recuerda tu fecha de vencimiento para '
+          'renovar a tiempo. Gracias por ser parte de la manada Urban.</p>'
+        + '<p style="margin:20px 0 0;color:#09090b;font-size:18px;font-weight:bold;'
+          'font-family:Arial,sans-serif;">Equipo Urban Training Box</p>'
+    )
+    return asunto, _correo_urban(cuerpo)
+
+
+def enviar_email_pago_diferido_pagado(nombre: str, correo: str, plan: str,
+                                      monto, fecha_pago, vence_el=None,
+                                      alumno_id: int = None,
+                                      tenant_id: int = None) -> bool:
+    """Manda el correo "ya estas al dia" cuando se paga el plan diferido.
+
+    Best-effort: devuelve `True/False` sin lanzar (el pago ya quedo registrado).
+    """
+    if not (correo or "").strip():
+        return False
+    asunto, html = render_email_pago_diferido_pagado(
+        nombre, plan, monto, fecha_pago, vence_el)
+    ok = _enviar(correo, asunto, html, alumno_id=alumno_id,
+                 tipo="pago_diferido_pagado", destinatario_nombre=nombre,
+                 tenant_id=tenant_id)
+    logger.info(
+        f"[pago_diferido_pagado] {'EXITOSO' if ok else 'FALLIDO'} -> {correo}")
+    return ok
+

@@ -8,7 +8,16 @@ import { horaCorta } from '../../utils/grillaReserva';
 // "Buenos días / Buenas tardes / Buenas noches": el copy de la tarjeta "Tu clase
 // de hoy" según el momento del día en Chile (no el del teléfono).
 import { copyClaseHoy, momentoDelDia, saludoDelMomento } from '../../utils/momentoDia';
-import { useCancelarReserva, useMiResumenAsistencia, useProductos, usePublicIdBox, useReservasAlumno } from '../../hooks/queries';
+import {
+    useAvisoPagoDiferidoVisto, useCancelarReserva, useMiPagoDiferido,
+    useMiResumenAsistencia, useProductos, usePublicIdBox, useReservasAlumno,
+} from '../../hooks/queries';
+// Plan diferido ("paga después"): la deuda del alumno, su etiqueta y el aviso.
+// El texto/variante de la etiqueta y el copy del pop-up viven en la util
+// (`utils/pagoDiferido.js`), que se prueba aislada en `scripts/test-pago-diferido.mjs`.
+import { debeMostrarAviso, etiquetaPagoDiferido } from '../../utils/pagoDiferido';
+import AvisoPagoDiferido from '../../components/alumno/AvisoPagoDiferido';
+import PanelPagoDiferido from '../../components/alumno/PanelPagoDiferido';
 import ImagenProducto from '../../components/ImagenProducto';
 // Confirmación de cancelar la reserva de hoy: el MISMO modal de "Mis Reservas"
 // (y la misma regla de aviso: `utils/reglaCancelacion.js`).
@@ -196,6 +205,30 @@ const InicioMobile = ({
     // Tarjeta "WOD del día": colapsada por defecto para no ocupar espacio de
     // entrada; se despliega al tocar la fila.
     const [wodAbierto, setWodAbierto] = useState(false);
+
+    // ── Plan diferido ("paga después") ────────────────────────────────────
+    // La deuda abierta del alumno (o `null`). El backend manda `estado_fecha`
+    // (`antes` | `hoy` | `vencido`) y `mostrar_aviso` calculados con el día de
+    // Chile: acá no se comparan fechas.
+    const pagoDiferidoQ = useMiPagoDiferido();
+    const pagoDiferido = pagoDiferidoQ.data || null;
+    const etiquetaDiferido = etiquetaPagoDiferido(pagoDiferido);
+    // Panel inferior de pago (se abre desde la etiqueta o desde el aviso).
+    const [panelDiferidoAbierto, setPanelDiferidoAbierto] = useState(false);
+    // El pop-up de aviso: `avisoDiferidoDescartado` evita que vuelva a abrirse en
+    // esta sesión mientras se refresca la consulta (el backend ya guardó el día).
+    const [avisoDiferidoDescartado, setAvisoDiferidoDescartado] = useState(false);
+    const avisoDiferidoVisto = useAvisoPagoDiferidoVisto();
+    const avisoDiferidoVisible = debeMostrarAviso(pagoDiferido)
+        && !avisoDiferidoDescartado;
+    const cerrarAvisoDiferido = () => {
+        setAvisoDiferidoDescartado(true);
+        avisoDiferidoVisto.mutate();
+    };
+    const pagarAhoraDesdeAviso = () => {
+        cerrarAvisoDiferido();
+        setPanelDiferidoAbierto(true);
+    };
 
     // Momento del día (Chile) para el copy de "Tu clase de hoy". Se recalcula
     // cada minuto: si la pantalla queda abierta, a las 12:00 el saludo cambia
@@ -391,10 +424,28 @@ const InicioMobile = ({
                     <div>
                         <h1>Hola, {capitalizar(primerNombre)}</h1>
                         <p>{fechaLargaChile()}</p>
-                        {(plan || nivel) && (
+                        {/* Chips de plan/nivel + la etiqueta del plan diferido. La
+                            condición suma `etiquetaDiferido`: la etiqueta se ve
+                            aunque el alumno no tenga plan ni nivel cargados. */}
+                        {(plan || nivel || etiquetaDiferido) && (
                             <div className="chips">
                                 {plan && <span className="pill plan">{plan}</span>}
                                 {nivel && <span className="pill lvl">{nivel}</span>}
+                                {etiquetaDiferido && (
+                                    <button
+                                        type="button"
+                                        className={`pd-etiqueta pd-etiqueta--${etiquetaDiferido.variante}`}
+                                        onClick={() => setPanelDiferidoAbierto(true)}
+                                        aria-label={etiquetaDiferido.ariaLabel}
+                                        data-testid="etiqueta-pago-diferido"
+                                    >
+                                        <svg className="pd-reloj" viewBox="0 0 24 24" aria-hidden="true">
+                                            <circle cx="12" cy="12" r="9" />
+                                            <path d="M12 7.5V12l3 2" />
+                                        </svg>
+                                        <span>{etiquetaDiferido.texto}</span>
+                                    </button>
+                                )}
                             </div>
                         )}
                     </div>
@@ -812,6 +863,27 @@ const InicioMobile = ({
                     error={errorCancelar}
                     onConfirmar={confirmarCancelarHoy}
                     onCancelar={() => { setReservaACancelar(null); setErrorCancelar(''); }}
+                />
+            )}
+
+            {/* Plan diferido: panel inferior de pago (se abre desde la etiqueta
+                o desde el botón "Pagar ahora" del aviso). */}
+            {panelDiferidoAbierto && pagoDiferido && (
+                <PanelPagoDiferido
+                    deuda={pagoDiferido}
+                    isOpen={panelDiferidoAbierto}
+                    onCerrar={() => setPanelDiferidoAbierto(false)}
+                />
+            )}
+
+            {/* Plan diferido: pop-up de aviso (el día de pago y, ya vencida, una
+                vez al día). Cerrarlo registra el aviso como visto. */}
+            {avisoDiferidoVisible && (
+                <AvisoPagoDiferido
+                    deuda={pagoDiferido}
+                    nombre={nombre}
+                    onPagarAhora={pagarAhoraDesdeAviso}
+                    onCerrar={cerrarAvisoDiferido}
                 />
             )}
 
