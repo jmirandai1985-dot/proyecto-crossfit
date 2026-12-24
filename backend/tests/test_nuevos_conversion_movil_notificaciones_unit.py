@@ -53,11 +53,14 @@ def test_nuevo_exige_no_migrado_y_migrado_es_por_origen():
 
 
 def test_resumen_cuenta_migrados_por_marca_y_no_por_resta():
-    db = _Db(_Res(first=(10, 7, 3)))
+    # La consulta trae 5 columnas: total_creados, migrados, nuevos y las dos del
+    # subtítulo de "Nuevos del mes" (pagaron / en_prueba).
+    db = _Db(_Res(first=(10, 7, 3, 1, 2)))
     res = alumnos_svc.resumen_alumnos_nuevos(
         db, 7, date(2026, 12, 1), date(2027, 1, 1))
     assert res == {"nuevos": 3, "migrados": 7, "total": 10,
-                   "total_creados": 10}
+                   "total_creados": 10, "pagaron": 1, "en_prueba": 2}
+    assert res["pagaron"] + res["en_prueba"] == res["nuevos"]
     sql = db.consultas[0][0]
     assert "COUNT(*) FILTER (WHERE u.origen_adquisicion = 'migracion')" in sql
     assert "COUNT(*) FILTER (WHERE ((u.origen_adquisicion IS NULL" in sql

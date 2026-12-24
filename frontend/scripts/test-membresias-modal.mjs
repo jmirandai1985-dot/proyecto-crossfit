@@ -1,10 +1,16 @@
-// Test aislado del modal "Membresías del Mes" del Dashboard del admin y del
-// detalle equivalente en Reportes.
+// Test aislado de las membresías del mes del Dashboard del admin y del detalle
+// equivalente en Reportes.
 //   Ejecutar:  node scripts/test-membresias-modal.mjs
 //
-// El repo no tiene jsdom: se fija el CONTRATO de layout del componente real, que es
-// justo lo que estaba roto (barra de scroll en el borde del modal, tabla sin anchos
-// estables y tarjeta angosta). No se prueba el backend ni los datos.
+// HISTORIA (por qué cambió): el Dashboard tenía un MODAL propio "Membresías del Mes"
+// que abría la tarjeta "Membresías Mensuales" del bloque "Finanzas y negocio" y
+// pintaba el listado crudo de `/reportes/` con filtros en el cliente. Ese commit
+// borró el bloque repetido (Alumnos activos, Membresías, Ingreso neto, Ventas Bazar)
+// y con él la tarjeta y su modal: la cifra única del mes es "Membresías vendidas"
+// (Plata del mes), que abre su DESGLOSE (`/kpis/desglose/ingresos-membresia`), la
+// misma fuente que Kpis. Las reglas puras de filtrado (`utils/membresiasMes.js`)
+// siguen vivas porque las usa la tarjeta "Membresías del mes" de Reportes.
+// El repo no tiene jsdom: se fija el CONTRATO de la pantalla real.
 import { readFileSync } from 'node:fs';
 // Reglas puras de los filtros (buscador, tipo de plan y orden por fecha).
 import {
@@ -34,66 +40,36 @@ const eq = (obtenido, esperado, msg) => {
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const dashboard = leer('../src/pages/admin/Dashboard.jsx');
-const inicio = dashboard.indexOf('{/* MODAL MEMBRESÍAS DEL MES');
-// El modal "Detalle clase" se retiró (29e51827); el bloque de Membresías ahora cierra
-// justo antes del modal de rechazo.
-const fin = dashboard.indexOf('{/* MODAL RECHAZO */}', inicio);
-ok(inicio >= 0 && fin > inicio, 'se encuentra el bloque del modal en el Dashboard');
-const modal = inicio >= 0 && fin > inicio ? dashboard.slice(inicio, fin) : '';
 
-// ── 1. Tarjeta: ancho estable + alto acotado + cabecera fija ─────────────────
-console.log('1. Tarjeta y cabecera');
-ok(modal.includes('role="dialog"'), 'usa role="dialog"');
-ok(modal.includes('aria-modal="true"'), 'se declara modal para lectores de pantalla');
-ok(modal.includes('aria-labelledby="membresias-mes-titulo"')
-    && modal.includes('id="membresias-mes-titulo"'), 'el título rotula al diálogo');
-ok(modal.includes('fixed inset-0') && modal.includes('bg-black/60'),
-    'el overlay cubre la pantalla');
-ok(modal.includes('max-h-[85dvh]'), 'el alto se limita al viewport (85dvh)');
-ok(modal.includes('w-full') && modal.includes('max-w-3xl'),
-    'la tarjeta ocupa el ancho disponible hasta un máximo consistente');
-ok(modal.includes('flex-col') && modal.includes('overflow-hidden'),
-    'la tarjeta es una columna que no desborda por su cuenta');
-ok(!modal.includes('max-w-2xl max-h-[90vh] overflow-auto'),
-    'ya no queda el patrón viejo: panel angosto con TODO el modal scrolleando');
-ok(modal.includes('shrink-0 items-start justify-between'),
-    'la cabecera no se comprime ni se va con el scroll');
-ok(modal.includes('aria-label="Cerrar membresías del mes"'),
-    'el botón de cierre tiene nombre accesible');
+// ── 1. El modal viejo y su tarjeta ya no están ──────────────────────────────
+console.log('1. El modal viejo "Membresías del Mes" se retiró del Dashboard');
+ok(!dashboard.includes('MODAL MEMBRESÍAS DEL MES'), 'no queda el modal en el Dashboard');
+ok(!dashboard.includes('fidelizacionModal'), 'no quedan los estados del modal');
+ok(!dashboard.includes('busquedaMembresias') && !dashboard.includes('planMembresias')
+    && !dashboard.includes('ordenMembresias'), 'no quedan los filtros del listado crudo');
+ok(!dashboard.includes("from '../../utils/membresiasMes'"),
+    'el Dashboard ya no importa las reglas del listado (las usa Reportes)');
+ok(!dashboard.includes('Membresías Mensuales'),
+    'se fue la tarjeta "Membresías Mensuales" que abría ese modal');
 
-// ── 2. Sólo la lista scrollea, dentro de su propio contenedor ────────────────
-console.log('2. Scroll propio de la lista');
-const cuerpo = modal.indexOf('flex min-h-0 flex-1 flex-col');
-const scroller = modal.indexOf('min-h-0 w-full min-w-0 flex-1 overflow-auto');
-const tabla = modal.indexOf('<table');
-ok(cuerpo >= 0, 'el cuerpo es una columna flex que puede encogerse (min-h-0 flex-1)');
-ok(scroller > cuerpo, 'el scroll vive DENTRO del cuerpo, no en el modal entero');
-ok(tabla > scroller, 'la tabla va dentro de ese contenedor con scroll');
-ok(modal.includes('[scrollbar-gutter:stable]'),
-    'la barra reserva su carril y no pisa el contenido');
-ok(modal.includes('sticky top-0'), 'el encabezado de la tabla queda visible al bajar');
-ok(modal.indexOf('px-5 py-10 text-center') > scroller,
-    'el estado vacío también vive dentro del contenedor acotado');
+// ── 2. La cifra única del mes es una tarjeta KpiCard con su desglose ─────────
+console.log('2. "Membresías vendidas" con su desglose');
+ok(dashboard.includes('label="Membresías vendidas"'),
+    'el Dashboard tiene la tarjeta "Membresías vendidas"');
+ok(dashboard.includes('titulo="Membresías vendidas"')
+    && dashboard.includes('endpoint="/api/v1/kpis/desglose/ingresos-membresia"'),
+    'abre el desglose de membresías (misma fuente que Kpis)');
+ok(/abierto=\{panelActivo === 'membresias'\}[\s\S]{0,420}?<KpiDesgloseModal/.test(dashboard),
+    'el desglose se ancla a su tarjeta (panelActivo === membresias)');
+ok(dashboard.includes('cargas sin cobro'),
+    'la línea de cargas sin cobro sigue a la vista (no se suma al total)');
+ok(/role: 'button'/.test(leer('../src/components/kpis/KpiCard.jsx')),
+    'la tarjeta es un botón accesible (role + teclado)');
 
-// ── 3. Tabla real con columnas alineadas ─────────────────────────────────────
-console.log('3. Columnas ALUMNO / PLAN / FECHA');
-ok(modal.includes('table-fixed'), 'usa table-fixed: los anchos no dependen del texto');
-ok(modal.includes('min-w-[34rem]'),
-    'la tabla tiene un mínimo: en móvil scrollea en horizontal dentro de la tarjeta');
-const anchos = [...modal.matchAll(/w-\[(\d+)%\]/g)].map((m) => Number(m[1]));
-eq(anchos, [46, 32, 22], 'los tres anchos de columna son explícitos y suman 100%');
-eq(anchos.reduce((total, n) => total + n, 0), 100, 'las columnas no dejan hueco ni se pasan');
-ok(modal.includes('px-3 py-3') && modal.includes('sm:px-4'),
-    'las celdas tienen padding propio (más compacto en móvil)');
-ok(modal.includes('break-words'), 'un nombre/plan largo quiebra línea en vez de desbordar');
-ok(modal.includes('whitespace-nowrap') && modal.includes('tabular-nums'),
-    'la fecha no se parte y alinea sus dígitos');
-ok(modal.includes('hover:bg-zinc-900/60'), 'las filas se pueden seguir sin perder el renglón');
-
-// ── 4. Filtros del listado (reglas puras) ───────────────────────────────────
+// ── 3. Filtros del listado (reglas puras) ───────────────────────────────────
 // El mes trae cientos de suscripciones: sin buscador no se encuentra a un alumno y
 // las cuentas de "Prueba" (que no son ventas) se mezclan con las que sí lo son.
-console.log('4. Filtros del listado');
+console.log('3. Filtros del listado');
 const nombres = (filas) => filas.map((f) => f.alumno_nombre);
 const FILAS = [
     { alumno_nombre: 'María González', plan_nombre: 'Mensual', fecha_inicio: '2026-10-05' },
@@ -147,34 +123,12 @@ eq(planesDe(FILAS), ['Mensual', 'Plan de prueba gratis', 'Prueba', 'Trimestral']
 eq(planesDe([{ plan_nombre: 'Mensual' }, { plan_nombre: 'mensual' }, { plan_nombre: '  ' }]),
     ['Mensual'], 'planesDe no repite por mayúsculas ni devuelve vacíos');
 
-// ── 5. Montaje de los filtros dentro del modal ───────────────────────────────
-console.log('5. Filtros montados en el modal');
-ok(/from '\.\.\/\.\.\/utils\/membresiasMes'/.test(dashboard),
-    'el Dashboard usa las reglas compartidas (no reimplementa el filtro)');
-ok(/placeholder="Buscar alumno…"/.test(modal), 'el modal tiene buscador por alumno');
-ok(/aria-label="Buscar alumno en las membresías del mes"/.test(modal),
-    'el buscador tiene nombre accesible');
-ok(/<option value=\{FILTRO_PLAN_SIN_PRUEBA\}>Sin pruebas<\/option>/.test(modal),
-    'el select de plan ofrece "Sin pruebas"');
-eq([...modal.matchAll(/<option [^>]*value=\{([^}]+)\}>/g)].map((m) => m[1]).sort(),
-    ['FILTRO_PLAN_SIN_PRUEBA', 'FILTRO_PLAN_TODOS', 'nombre'],
-    'el select arma "Todos", "Sin pruebas" y un option por plan de los datos');
-ok(/setOrdenMembresias\(\(o\) => \(o === 'reciente' \? 'antigua' : 'reciente'\)\)/.test(modal),
-    'el botón de orden alterna reciente/antigua');
-ok(/membresiasVisibles\.map\(/.test(modal), 'la tabla pinta la lista FILTRADA');
-ok(!/stats\.suscripcionesMes \|\| \[\]\)\.map\(/.test(modal),
-    'la tabla ya no pinta el listado crudo del backend');
-ok(/membresiasVisibles\.length !== suscripcionesMes\.length/.test(modal),
-    'la cabecera avisa cuántas quedan con los filtros');
-ok(/Ninguna membresía coincide con los filtros\./.test(modal)
-    && /Limpiar filtros/.test(modal), 'si no queda nada ofrece limpiar los filtros');
-ok(/useMemo\(\(\) => filtrarMembresias\(/.test(dashboard),
-    'el filtrado está memoizado (no se recalcula en cada render)');
 
-// ── 6. El mismo detalle "Membresías del mes" aparece en Reportes ──────────────
-// El Dashboard y Reportes pintan la MISMA lista (`suscripcionesMes` de `/reportes/`):
-// si uno filtra y el otro no, el admin ve dos verdades distintas del mismo mes.
-console.log('6. Detalle "Membresías del mes" en Reportes');
+// ── 4. El detalle "Membresías del mes" de Reportes sigue igual ───────────────
+// El Dashboard y Reportes pintaban la MISMA lista (`suscripcionesMes` de `/reportes/`):
+// el modal del Dashboard se fue, pero la tarjeta de Reportes conserva su tabla y sus
+// filtros (es el único lugar donde queda el listado filtrable).
+console.log('4. Detalle "Membresías del mes" en Reportes');
 const reportes = leer('../src/pages/admin/Reportes.jsx');
 const iniRep = reportes.indexOf('id="membresias-mes"');
 const finRep = reportes.indexOf('{/* Resumen de Disciplinas */}', iniRep);
@@ -211,3 +165,4 @@ if (fallos > 0) {
     process.exit(1);
 }
 console.log('\nTodos los chequeos pasaron.');
+

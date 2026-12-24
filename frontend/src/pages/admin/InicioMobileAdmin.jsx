@@ -14,8 +14,11 @@ import { useDocumentoAutenticado } from '../../hooks/useDocumentoAutenticado';
 // Fecha de CHILE (el navegador puede estar en otra zona) para el rótulo "hoy/ayer",
 // el mes en curso y el panel de Ocupación. Ya no se usa para rejillas de asistencia.
 import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
-import { formatCLP, formatPorcentaje, textoOcupacion } from '../../utils/formato';
-import { useClasesAsistenciaHoy, useDesgloseAlumnos, useResumenPagosDiferidos } from '../../hooks/queries';
+import { formatPorcentaje, textoOcupacion } from '../../utils/formato';
+import {
+    useClasesAsistenciaHoy, useDesgloseAlumnos, useResumenPagosDiferidos,
+    useVencimientosInminentes,
+} from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
 import { contadoresDeClases, sinCoach } from '../../utils/asistenciaDia';
@@ -127,6 +130,15 @@ const CapaMovil = ({ top = 0, children }) => createPortal(
         {children}
     </div>,
     document.body,
+);
+
+/**
+ * Texto de la cifra de un porcentaje del mes: si la consulta falló dice "s/d" (nunca
+ * un 0 falso), mientras carga un punto y, si no, el porcentaje ya formateado.
+ * Misma regla que el componente `Kpi`, para las cifras tocables de una tarjeta doble.
+ */
+const cifraMes = (error, cargando, valor) => (
+    error ? 's/d' : cargando ? '·' : formatPorcentaje(valor)
 );
 
 /** "$186.000" (o "" si el valor no es un número: nunca "$NaN"). */
@@ -303,14 +315,14 @@ const TarjetaMovilConPanel = ({
 const InicioMobileAdmin = ({ resumenAdmin }) => {
     const navigate = useNavigate();
     const { tenant_id } = useAuth();
-    const [stats, setStats] = useState(null);
 
     // ── KPIs: un dato por tarjeta y error POR BLOQUE ─────────────────────────
     // Si un endpoint falla, ESA tarjeta dice "s/d" con el motivo y las demás siguen
     // mostrando su número real (mismo criterio que el panel ≥768px).
-    const [, setKpis] = useState(null);
-    const [errores, setErrores] = useState({ activos: '', vencen: '', vouchers: '', caja: '' });
-    const [cargando, setCargando] = useState(true);
+    // `errores.vouchers` es el único error de ESTA carga: la cola de comprobantes ("En
+    // revisión" y la fila "Solicitudes pendientes"). El resto de las cifras salen de
+    // `resumenAdmin` (useResumenAdmin) y de sus propios hooks.
+    const [errores, setErrores] = useState({ vouchers: '' });
 
     // Vouchers pendientes: el MISMO listado que alimenta la pantalla Pendientes.
     const [vouchers, setVouchers] = useState([]);
@@ -341,20 +353,18 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     const [ultimaEntrega, setUltimaEntrega] = useState(null);
 
     const cargarKpis = useCallback(async () => {
-        setCargando(true);
-        const [rReportes, rVencen, rVouchers, rCaja, rPedidos, rPendientes] = await Promise.allSettled([
-            // Alumnos activos + nuevos del mes: el MISMO /reportes/ del panel ≥768px
-            // (alumnos activos = dashboard_admin.ids_alumnos_activos: cualquier plan
-            // excepto el "Pase de regreso"; no confundir con alumnos con plan comercial).
-            api.get('/api/v1/reportes/', { params: { tenant_id } }),
-            // Vencen en los próximos 7 días: el endpoint que ya usa Fidelización.
-            api.get(`/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`),
+        // Sólo lo que ESTA pantalla pinta: la cola de comprobantes ("En revisión" y la
+        // fila "Solicitudes pendientes") y los pedidos del Bazar (indicador del acceso
+        // rápido + pantalla). Los vencimientos salen del hook compartido
+        // `useVencimientosInminentes` (la MISMA consulta del escritorio); reportes y
+        // `finanzas/resumen-hoy` se pidieron acá durante un tiempo sin que nadie
+        // leyera su resultado (el resumen del escritorio y `resumenAdmin` ya traen
+        // esas cifras), así que se retiraron.
+        const [rVouchers, rPedidos, rPendientes] = await Promise.allSettled([
             // Solicitudes de plan CON COMPROBANTE (transferencia): esperan validación
             // manual y son parte de "En revisión". Las de pago ONLINE (sin voucher) se
             // resuelven solas (webhook / expiran a las 24 h) y no entran acá.
             api.get('/api/v1/solicitudes/pendientes', { params: { solo_con_voucher: true } }),
-            // Caja del día (endpoint aditivo: suma la tabla de los KPIs).
-            api.get('/api/v1/finanzas/resumen-hoy'),
             // Pedidos validados sin retirar: el indicador del Bazar (y su pantalla).
             api.get('/api/v1/pedidos', { params: { estado: 'validado' } }),
             // Pedidos PENDIENTES CON COMPROBANTE (transferencia): esperan validación manual y
@@ -365,35 +375,12 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
 
         const motivo = motivoError;
 
-        const errs = { activos: '', vencen: '', vouchers: '', caja: '', pedidos: '' };
-        const nuevos = { activos: null, nuevosMes: null, vencen: null, caja: null, pagos: null };
-
-        if (rReportes.status === 'fulfilled') {
-            setStats(rReportes.value.data || null);
-            nuevos.activos = rReportes.value.data?.alumnosActivos ?? null;
-            nuevos.nuevosMes = rReportes.value.data?.nuevosAlumnosMes ?? null;
-        } else {
-            setStats(null);
-            errs.activos = motivo(rReportes);
-        }
-
-        if (rVencen.status === 'fulfilled') {
-            nuevos.vencen = rVencen.value.data?.total_vencimientos ?? null;
-        } else {
-            errs.vencen = motivo(rVencen);
-        }
+        const errs = { vouchers: '' };
 
         if (rVouchers.status === 'fulfilled') {
             setVouchers(Array.isArray(rVouchers.value.data) ? rVouchers.value.data : []);
         } else {
             errs.vouchers = motivo(rVouchers);
-        }
-
-        if (rCaja.status === 'fulfilled') {
-            nuevos.caja = rCaja.value.data?.ingresos ?? null;
-            nuevos.pagos = rCaja.value.data?.pagos ?? null;
-        } else {
-            errs.caja = motivo(rCaja);
         }
 
         if (rPedidos.status === 'fulfilled') {
@@ -414,14 +401,21 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
             setPedidosPendientesError(motivo(rPendientes));
         }
 
-        setKpis(nuevos);
         setErrores(errs);
-        setCargando(false);
-    }, [tenant_id]);
+    }, []);
 
     useEffect(() => {
         cargarKpis();
     }, [cargarKpis]);
+
+    // Vencimientos de los próximos 7 días: MISMA consulta (mismos parámetros y misma
+    // caché) que el Dashboard de escritorio, así los dos pintan el mismo número.
+    const vencimientosQ = useVencimientosInminentes(tenant_id, 7);
+    const vencimientosError = vencimientosQ.error
+        ? (vencimientosQ.error?.response?.data?.detail || 'No se pudo cargar el dato')
+        : '';
+    const planesPorVencer = vencimientosQ.data
+        ? (Number(vencimientosQ.data.total_vencimientos) || 0) : null;
 
     const hayVouchers = vouchers.length > 0;
     // "En revisión" = todo lo que espera una DECISIÓN del admin: el voucher de un plan y el
@@ -603,6 +597,25 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     const desgloseNuevosMesQ = useDesgloseAlumnos({
         periodo: 'mes', year: anioNuevos, month: mesNuevos, excluir_migracion: true,
     });
+    // Subtítulo de "Nuevos del mes": el MISMO subtítulo del escritorio, sobre el mismo
+    // conjunto de nuevos (`pagaron` + `en_prueba` = la cifra de la tarjeta).
+    const nuevosDelMes = desgloseNuevosMesQ.data || null;
+    const subtituloNuevosMes = nuevosDelMes
+        ? `${nuevosDelMes.pagaron ?? 0} pagaron plan · ${nuevosDelMes.en_prueba ?? 0} en prueba`
+        : null;
+
+    // ── "Requiere atención": sólo las filas con algo que hacer ────────────────
+    // El riesgo sale de `resumenAdmin` (mismo contador de activos); con el modelo sin
+    // reentrenar (`riesgoPendiente`) NO se pinta un 0 que parezca "nadie en riesgo".
+    const alumnosEnRiesgo = (!resumenAdmin.riesgoPendiente && resumenAdmin.alumnosRiesgo > 0)
+        ? resumenAdmin.alumnosRiesgo : 0;
+    const hayAtencion = clasesSinCoach > 0
+        || (planesPorVencer || 0) > 0
+        || alumnosEnRiesgo > 0
+        || totalRevision > 0
+        || Boolean(errorRevision)
+        || diferidos.vencidos > 0
+        || Boolean(vencimientosError);
 
     // ── Paneles de Negocio del mes y Ocupación (mismos del escritorio) ────────
     // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
@@ -738,17 +751,101 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     {fechaCorta()} · resumen del día
                 </p>
 
-                {/* ── A. Resumen de HOY: 2 tarjetas ─────────────────────────
-                    Asistentes e ingresos. "Pagos de hoy" SE ELIMINÓ: sus pagos se abren
-                    desde "Ingresos de hoy", que es la única tarjeta del día. ───────── */}
+                {/* ── 1. REQUIERE ATENCIÓN: filas tocables, sólo las que tienen algo que
+                    hacer. Si no hay nada pendiente (ni un error que avisar) el bloque NO
+                    se dibuja. ─────────────────────────────────────────────────────── */}
+                {hayAtencion && (
+                    <section className="card" aria-labelledby="ub-atencion" data-testid="admin-atencion">
+                        <div className="card-head">
+                            <h2 id="ub-atencion">Requiere atención</h2>
+                        </div>
+                        {vencimientosError && (
+                            <p className="empty-line" role="alert">
+                                {vencimientosError}
+                                <button type="button" className="btn ghost small"
+                                    onClick={() => vencimientosQ.refetch()}>
+                                    Reintentar
+                                </button>
+                            </p>
+                        )}
+                        <div className="atencion">
+                            {clasesSinCoach > 0 && (
+                                <button type="button" className="atencion-fila"
+                                    data-testid="aviso-clases-sin-coach-movil"
+                                    onClick={() => navigate('/admin/asistencia')}>
+                                    <span>
+                                        {clasesSinCoach} {clasesSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach
+                                    </span>
+                                    <span className="atencion-ir">Revisar</span>
+                                </button>
+                            )}
+                            {(planesPorVencer || 0) > 0 && (
+                                <button type="button" className="atencion-fila"
+                                    data-testid="aviso-vencimientos-movil"
+                                    aria-label={`Próximos 7 días: ${planesPorVencer} ${planesPorVencer === 1 ? 'plan vence' : 'planes vencen'}, revisar en Fidelización`}
+                                    onClick={() => navigate('/admin/fidelizacion?filtro=plan_urgente')}>
+                                    <span>
+                                        {planesPorVencer} {planesPorVencer === 1 ? 'plan vence' : 'planes vencen'} en los próximos 7 días
+                                    </span>
+                                    <span className="atencion-ir">Revisar</span>
+                                </button>
+                            )}
+                            {alumnosEnRiesgo > 0 && (
+                                <button type="button" className="atencion-fila"
+                                    data-testid="aviso-alumnos-en-riesgo-movil"
+                                    onClick={() => navigate('/admin/fidelizacion?filtro=riesgo_activos')}>
+                                    <span>
+                                        {alumnosEnRiesgo} {alumnosEnRiesgo === 1 ? 'alumno en riesgo' : 'alumnos en riesgo'}
+                                    </span>
+                                    <span className="atencion-ir">Revisar</span>
+                                </button>
+                            )}
+                            {(totalRevision > 0 || errorRevision) && (
+                                <button type="button" className="atencion-fila"
+                                    data-testid="aviso-solicitudes-pendientes-movil"
+                                    onClick={() => navigate('/admin/pendientes')}>
+                                    <span>
+                                        {errorRevision
+                                            ? 'Solicitudes pendientes: s/d'
+                                            : `${totalRevision} ${totalRevision === 1 ? 'solicitud pendiente' : 'solicitudes pendientes'}`}
+                                        <span className="atencion-sub">
+                                            {errorRevision
+                                                ? 'No se pudieron contar los pendientes'
+                                                : (
+                                                    <>
+                                                        {vouchers.length} {vouchers.length === 1 ? 'comprobante de plan' : 'comprobantes de plan'}
+                                                        {' · '}{pedidosPendientes.length} {pedidosPendientes.length === 1 ? 'pedido del Bazar' : 'pedidos del Bazar'}
+                                                    </>
+                                                )}
+                                        </span>
+                                    </span>
+                                    <span className="atencion-ir">Revisar</span>
+                                </button>
+                            )}
+                            {diferidos.vencidos > 0 && (
+                                <button type="button" className="atencion-fila"
+                                    data-testid="aviso-diferidos-vencidos-movil"
+                                    onClick={() => setMostrarDiferidos(true)}>
+                                    <span>
+                                        <span className="atencion-rojo">{diferidos.textoVencidos}</span> en pagos diferidos
+                                    </span>
+                                    <span className="atencion-ir">Revisar</span>
+                                </button>
+                            )}
+                        </div>
+                    </section>
+                )}
+
+                {/* ── 2. HOY: 2 tarjetas ─────────────────────────────────────
+                    Asistencia e ingresos del día. ─────────────────────────────── */}
                 <section className="kpis" aria-label="Resumen de hoy">
                     <Kpi
                         clase="k-venc" icono="users" label="Asistencia de hoy"
                         valor={asistenciaHoy}
                         error={clasesError} cargando={clasesQ.isPending}
                         sub={contadoresAsistencia.reservaron > 0
-                            ? `Hoy · ${contadoresAsistencia.asistieron} de ${contadoresAsistencia.reservaron} marcados${contadoresAsistencia.sinMarcar > 0 ? ` · ${contadoresAsistencia.sinMarcar} sin marcar` : ''} — Clic para marcar`
-                            : 'Hoy · sin reservas registradas — Clic para marcar'}
+                            ? `Hoy · ${contadoresAsistencia.asistieron} de ${contadoresAsistencia.reservaron} marcados${contadoresAsistencia.sinMarcar > 0 ? ` · ${contadoresAsistencia.sinMarcar} sin marcar` : ''}`
+                            : 'Hoy · sin reservas registradas'}
                         chevron onClick={() => navigate('/admin/asistencia')}
                     />
                     <TarjetaMovilConPanel
@@ -779,53 +876,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             chevron onClick={() => setMostrarPagos((v) => !v)}
                         />
                     </TarjetaMovilConPanel>
-                    {/* "Pagos diferidos": planes cargados con "Paga después" que el
-                        alumno todavía no paga. El total NO es ingreso (no se suma a
-                        "Ingresos del día"): es plata que falta cobrar. Se oculta con
-                        cantidad 0; el acento naranja y los vencidos en rojo avisan
-                        que hay algo que revisar. */}
-                    {diferidos.visible && (
-                        <TarjetaMovilConPanel
-                            abierto={mostrarDiferidos}
-                            titulo="Pagos diferidos"
-                            subtitulo={diferidos.textoVencidos
-                                ? `${diferidos.alumnos} · ${diferidos.textoVencidos}`
-                                : diferidos.alumnos}
-                            onCerrar={() => setMostrarDiferidos(false)}
-                            panel={<PanelPagosDiferidos />}>
-                            <Kpi
-                                clase="k-difer" icono="clock" label="Pagos diferidos" dinero
-                                testid="kpi-pagos-diferidos"
-                                valor={resumenDiferidosQ.data?.total_clp ?? null}
-                                cargando={resumenDiferidosQ.isPending}
-                                sub={diferidos.alumnos}
-                                nota={diferidos.textoVencidos ? (
-                                    <span style={{ color: 'var(--ub-red)', fontWeight: 700 }}
-                                        data-testid="kpi-diferidos-vencidos">
-                                        {diferidos.textoVencidos}
-                                    </span>
-                                ) : null}
-                                chevron onClick={() => setMostrarDiferidos((v) => !v)}
-                            />
-                        </TarjetaMovilConPanel>
-                    )}
                 </section>
 
-                {clasesSinCoach > 0 && (
-                    <p className="note" style={{ margin: 0, textAlign: 'left' }}>
-                        <button type="button" className="link"
-                            onClick={() => navigate('/admin/asistencia')}
-                            data-testid="aviso-clases-sin-coach-movil">
-                            {clasesSinCoach} {clasesSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach · Revisar
-                        </button>
-                    </p>
-                )}
-
-                {/* ── Pagos del día (accordion DEBAJO de la fila Hoy) ─────────
-                    La tarjeta "Ingresos de hoy" alterna este panel en el mismo lugar,
-                    sin navegar. El enlace "Ver detalle" conserva la pantalla completa
-                    /admin/pagos-del-dia. ──────────────────────────────────── */}
-                {/* ── B. Accesos rápidos ──────────────────────────────────── */}
+                {/* ── Accesos rápidos ─────────────────────────────────────── */}
                 <nav className="apps" aria-label="Accesos rápidos">
                     <button type="button" className="app a-search" onClick={abrirBuscador}>
                         <span className="ico"><Icono nombre="search" /></span>Alumnos
@@ -874,10 +927,12 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                 </nav>
 
 
-                {/* ── Negocio del mes ──────────────────────────────────────── */}
+                {/* ── 3. PLATA DEL MES: la plata del mes en curso. "Pagos diferidos por
+                    cobrar" NO es ingreso (es plata que falta cobrar) y se oculta con
+                    cantidad 0. ─────────────────────────────────────────────────── */}
                 <section className="card" aria-labelledby="ub-negocio" data-testid="admin-negocio">
                     <div className="card-head">
-                        <h2 id="ub-negocio">Negocio del mes</h2>
+                        <h2 id="ub-negocio">Plata del mes</h2>
                         <span className="badge">parcial</span>
                     </div>
                     <div className="kpis">
@@ -903,7 +958,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.ingresoMes?.total_clp ?? null}
                                 error={resumenAdmin.ingresoMesError}
                                 cargando={resumenAdmin.ingresoMesCargando}
-                                sub={`Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} movimientos (ingresos − egresos) · Clic para ver el desglose`}
+                                sub={`Mes en curso · ${resumenAdmin.ingresoMes?.cantidad ?? 0} movimientos (ingresos − egresos)`}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'ingreso' ? null : 'ingreso'))}
                             />
@@ -930,12 +985,30 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.mrr?.total_clp ?? null}
                                 error={resumenAdmin.mrrError}
                                 cargando={resumenAdmin.mrrCargando}
-                                sub={`MRR confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes · Clic para ver el detalle`}
-                                nota={resumenAdmin.mrr
-                                    ? `MRR estimado (cargas sin cobro): ${formatCLP(resumenAdmin.mrr.mrr_estimado_clp ?? 0)} · no se suma`
-                                    : null}
+                                sub={`Confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes`}
                                 chevron
                                 onClick={() => setPanelNegocio((v) => (v === 'mrr' ? null : 'mrr'))}
+                            />
+                        </TarjetaMovilConPanel>
+                        <TarjetaMovilConPanel
+                            abierto={panelNegocio === 'membresias'}
+                            onCerrar={() => setPanelNegocio(null)}
+                            panel={(
+                                <PanelMembresiasMes
+                                    ranking={resumenAdmin.membresiasMes}
+                                    cargando={resumenAdmin.membresiasMesCargando}
+                                    error={resumenAdmin.membresiasMesError}
+                                    onCerrar={() => setPanelNegocio(null)}
+                                />
+                            )}>
+                            <Kpi
+                                clase="k-vouch" icono="users" label="Membresías vendidas"
+                                valor={resumenAdmin.membresiasMes?.total_altas ?? null}
+                                error={resumenAdmin.membresiasMesError}
+                                cargando={resumenAdmin.membresiasMesCargando}
+                                sub={`Mes en curso · cargas sin cobro: ${resumenAdmin.membresiasMes?.cargas_sin_cobro ?? 0}`}
+                                chevron
+                                onClick={() => setPanelNegocio((v) => (v === 'membresias' ? null : 'membresias'))}
                             />
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
@@ -960,68 +1033,59 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.ventasBazar ?? null}
                                 error={resumenAdmin.ventasBazarError}
                                 cargando={resumenAdmin.ventasBazarCargando}
-                                sub={`Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados · Clic para ver el desglose`}
+                                sub={`Mes en curso · ${resumenAdmin.ventasBazarPedidos ?? 0} pedidos cobrados`}
                                 chevron onClick={() => setPanelNegocio((v) => (v === 'bazar' ? null : 'bazar'))}
                             />
                         </TarjetaMovilConPanel>
-                        <TarjetaMovilConPanel
-                            abierto={panelNegocio === 'membresias'}
-                            onCerrar={() => setPanelNegocio(null)}
-                            panel={(
-                                <PanelMembresiasMes
-                                    ranking={resumenAdmin.membresiasMes}
-                                    cargando={resumenAdmin.membresiasMesCargando}
-                                    error={resumenAdmin.membresiasMesError}
-                                    onCerrar={() => setPanelNegocio(null)}
+                        {/* "Pagos diferidos por cobrar": planes cargados con "Paga después"
+                            que el alumno todavía no paga. El total NO es ingreso (no se suma
+                            a "Ingreso neto del mes"): es plata que falta cobrar. Se oculta
+                            con cantidad 0; el acento naranja y los vencidos en rojo avisan
+                            que hay algo que revisar. */}
+                        {diferidos.visible && (
+                            <TarjetaMovilConPanel
+                                abierto={mostrarDiferidos}
+                                titulo="Pagos diferidos por cobrar"
+                                subtitulo={diferidos.textoVencidos
+                                    ? `${diferidos.alumnos} · ${diferidos.textoVencidos}`
+                                    : diferidos.alumnos}
+                                onCerrar={() => setMostrarDiferidos(false)}
+                                panel={<PanelPagosDiferidos />}>
+                                <Kpi
+                                    clase="k-difer" icono="clock" label="Pagos diferidos por cobrar" dinero
+                                    testid="kpi-pagos-diferidos"
+                                    valor={resumenDiferidosQ.data?.total_clp ?? null}
+                                    cargando={resumenDiferidosQ.isPending}
+                                    sub={(
+                                        <>
+                                            {diferidos.alumnos}
+                                            {diferidos.textoVencidos ? (
+                                                <>
+                                                    {' · '}
+                                                    <span style={{ color: 'var(--ub-red)', fontWeight: 700 }}
+                                                        data-testid="kpi-diferidos-vencidos">
+                                                        {diferidos.textoVencidos}
+                                                    </span>
+                                                </>
+                                            ) : null}
+                                        </>
+                                    )}
+                                    chevron onClick={() => setMostrarDiferidos((v) => !v)}
                                 />
-                            )}>
-                            <Kpi
-                                clase="k-vouch" icono="users" label="Membresías"
-                                valor={resumenAdmin.membresiasMes?.total_altas ?? null}
-                                error={resumenAdmin.membresiasMesError}
-                                cargando={resumenAdmin.membresiasMesCargando}
-                                sub="Mes en curso · cobros de membresía reales (sin cuentas de prueba) · Clic para ver el ranking"
-                                nota={resumenAdmin.membresiasMes
-                                    ? `Cargas sin cobro: ${resumenAdmin.membresiasMes.cargas_sin_cobro ?? 0}`
-                                    : null}
-                                chevron
-                                onClick={() => setPanelNegocio((v) => (v === 'membresias' ? null : 'membresias'))}
-                            />
-                        </TarjetaMovilConPanel>
+                            </TarjetaMovilConPanel>
+                        )}
                     </div>
 
                 </section>
 
-                {/* ── Alumnos ──────────────────────────────────────────────── */}
+                {/* ── 4. ALUMNOS: la base del box y el embudo de prueba a plan. La cifra
+                    de convertidos vive DENTRO de "Conversión prueba→plan" (ya no hay
+                    tarjeta "Convertidos") y el riesgo está en "Requiere atención". ── */}
                 <section className="card" aria-labelledby="ub-alumnos" data-testid="admin-alumnos-mock">
                     <div className="card-head">
                         <h2 id="ub-alumnos">Alumnos</h2>
                         <span className="live">Hoy + mes en curso</span>
                     </div>
-                    {/* El subtítulo de alumnos activos/nuevos se conserva: sus DOS
-                        números navegan a las vistas filtradas (paridad con escritorio).
-                        No es una tarjeta de asistencia y no abre ningún listado de clase. */}
-                    <p className="att-sub" data-testid="admin-activos">
-                        {resumenAdmin.errores.diario ? (
-                            <>
-                                <b className="num">n/d</b> alumnos activos
-                                <span className="att-err" role="alert">Error: {resumenAdmin.errores.diario}</span>
-                            </>
-                        ) : (
-                            <button type="button" className="att-link"
-                                onClick={() => navigate('/admin/alumnos?estado=activo')}
-                                aria-label="Ver el padrón de alumnos activos">
-                                <b className="num">{resumenAdmin.alumnosActivosCargando ? '…' : (resumenAdmin.alumnosActivos ?? 'n/d')}</b> alumnos activos
-                            </button>
-                        )}
-                        {!resumenAdmin.cargando && desgloseNuevosMesQ.data?.total_cuadre != null && (
-                            <button type="button" className="att-link"
-                                onClick={() => setMostrarNuevosMes(true)}
-                                aria-label="Ver los alumnos nuevos de este mes">
-                                · <em>+{desgloseNuevosMesQ.data.total_cuadre}</em> nuevos este mes
-                            </button>
-                        )}
-                    </p>
                     <div className="kpis">
                         <TarjetaMovilConPanel
                             abierto={mostrarAlumnosActivos}
@@ -1040,19 +1104,10 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 valor={resumenAdmin.alumnosActivos}
                                 error={resumenAdmin.errores.diario}
                                 cargando={resumenAdmin.alumnosActivosCargando}
-                                sub="Hoy · suscripciones vigentes (en vivo) · Clic para ver el resumen"
+                                sub="Hoy · suscripciones vigentes (en vivo)"
                                 chevron onClick={() => setMostrarAlumnosActivos((v) => !v)}
                             />
                         </TarjetaMovilConPanel>
-                        <Kpi
-                            clase="k-venc" icono="clock" label="Alumnos en riesgo"
-                            valor={resumenAdmin.alumnosRiesgo}
-                            error={resumenAdmin.errores.churn} cargando={resumenAdmin.cargando}
-                            sub={resumenAdmin.riesgoPendiente
-                                ? 'pendiente de reentrenar'
-                                : 'Hoy · crítico + alto entre los activos · Clic para ver la lista filtrada'}
-                            chevron onClick={() => navigate('/admin/fidelizacion?filtro=riesgo_activos')}
-                        />
                         <TarjetaMovilConPanel
                             abierto={mostrarNuevosMes}
                             titulo="Alumnos nuevos"
@@ -1074,47 +1129,36 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                 clase="k-prueba" icono="users" label="Nuevos del mes"
                                 valor={desgloseNuevosMesQ.data ? desgloseNuevosMesQ.data.total_cuadre : null}
                                 error={desgloseNuevosMesQ.error ? 'No se pudo cargar' : ''} cargando={desgloseNuevosMesQ.isPending}
-                                sub="Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba · Clic para ver el desglose"
-                                nota={desgloseNuevosMesQ.data
-                                    ? `${desgloseNuevosMesQ.data.migrados ?? 0} migrados de BoxMagic`
-                                    : null}
-                                chevron onClick={() => setMostrarNuevosMes((v) => !v)}
+                                sub={subtituloNuevosMes || 'Mes en curso · pagaron membresía/matrícula o entraron al plan Prueba'}
+                                chevron onClick={() => setMostrarNuevosMes(true)}
                             />
                         </TarjetaMovilConPanel>
-                    </div>
-                </section>
-
-                {/* ── Conversión (MES EN CURSO) ────────────────────────────── */}
-                <section className="card" aria-labelledby="ub-conversion" data-testid="admin-conversion-mock">
-                    <div className="card-head">
-                        <h2 id="ub-conversion">Conversión</h2>
-                        <span className="live">{resumenAdmin.periodoTexto
-                            ? `mes en curso · ${resumenAdmin.periodoTexto}`
-                            : 'mes en curso'}</span>
-                    </div>
-                    <div className="kpis">
                         <Kpi
                             clase="k-prueba wide" icono="chart" label="Conversión prueba→plan"
                             valor={resumenAdmin.conversionRate === null
                                 ? null
                                 : `${resumenAdmin.conversionRate}%`}
                             error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                            sub={`${resumenAdmin.conversionHint} · Clic para ver los convertidos`}
+                            sub={`${resumenAdmin.conversionHint}${resumenAdmin.periodoTexto
+                                ? ` · ${resumenAdmin.periodoTexto}` : ''}`}
                             chevron onClick={() => navigate(
                                 `/admin/alumnos-convertidos?anio=${resumenAdmin.periodoAnio}&mes=${resumenAdmin.periodoMes}`)}
                         />
                     </div>
                 </section>
 
-                {/* ── Asistencia real y Ocupación (MES EN CURSO) ───────────── */}
-                <section className="card" aria-labelledby="ub-ocupacion" data-testid="admin-ocupacion-mock">
+                {/* ── 5. OPERACIÓN DEL MES: UNA sola tarjeta ("Asistencia y ocupación")
+                    con las dos cifras; cada cifra abre SU hoja inferior. ───────── */}
+                <section className="card" aria-labelledby="ub-operacion" data-testid="admin-ocupacion-mock">
                     <div className="card-head">
-                        <h2 id="ub-ocupacion">Ocupación</h2>
+                        <h2 id="ub-operacion">Operación del mes</h2>
                         <span className="live">{resumenAdmin.periodoTexto
                             ? `mes en curso · ${resumenAdmin.periodoTexto}`
                             : 'mes en curso'}</span>
                     </div>
-                    <div className="kpis">
+                    <div className="kpi wide doble">
+                        <span className="doble-titulo">Asistencia y ocupación</span>
+                        <div className="doble-grid">
                         <TarjetaMovilConPanel
                             abierto={mostrarOcupacion}
                             onCerrar={() => setMostrarOcupacion(false)}
@@ -1125,13 +1169,18 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     onCerrar={() => setMostrarOcupacion(false)}
                                 />
                             )}>
-                            <Kpi
-                                clase="k-caja" icono="chart" label="Ocupación (asistencia confirmada)"
-                                valor={formatPorcentaje(resumenAdmin.ocupacionReal)}
-                                error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)} — Clic para ver el detalle por clase`}
-                                chevron onClick={() => setMostrarOcupacion((v) => !v)}
-                            />
+                            <button type="button" className="doble-cifra"
+                                data-testid="cifra-ocupacion"
+                                onClick={() => setMostrarOcupacion((v) => !v)}
+                                aria-label={`Ocupación del mes: ${formatPorcentaje(resumenAdmin.ocupacionReal)}, ver el detalle por clase`}>
+                                <span className="doble-label">Ocupación</span>
+                                <b className="num">
+                                    {cifraMes(resumenAdmin.errores.mensual, resumenAdmin.cargando, resumenAdmin.ocupacionReal)}
+                                </b>
+                                <span className="kpi-sub">
+                                    {textoOcupacion(resumenAdmin.ocupacionReal, resumenAdmin.ocupacionDetalle?.clases_con_asistencia, resumenAdmin.ocupacionDetalle?.clases)}
+                                </span>
+                            </button>
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
                             abierto={mostrarAsistencia}
@@ -1143,17 +1192,52 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     onCerrar={() => setMostrarAsistencia(false)}
                                 />
                             )}>
-                            <Kpi
-                                clase="k-activos" icono="check" label="Asistencia real"
-                                valor={formatPorcentaje(resumenAdmin.asistenciaReal)}
-                                error={resumenAdmin.errores.mensual} cargando={resumenAdmin.cargando}
-                                sub={`Mes en curso${resumenAdmin.periodoTexto ? ` · ${resumenAdmin.periodoTexto}` : ''} · ${textoOcupacion(resumenAdmin.asistenciaReal, resumenAdmin.asistenciaDetalle?.clases_con_asistencia, resumenAdmin.asistenciaDetalle?.clases_realizadas)} — Clic para ver el detalle`}
-                                chevron onClick={() => setMostrarAsistencia((v) => !v)}
-                            />
+                            <button type="button" className="doble-cifra"
+                                data-testid="cifra-asistencia-real"
+                                onClick={() => setMostrarAsistencia((v) => !v)}
+                                aria-label={`Asistencia real del mes: ${formatPorcentaje(resumenAdmin.asistenciaReal)}, ver el detalle`}>
+                                <span className="doble-label">Asistencia real</span>
+                                <b className="num">
+                                    {cifraMes(resumenAdmin.errores.mensual, resumenAdmin.cargando, resumenAdmin.asistenciaReal)}
+                                </b>
+                                <span className="kpi-sub">
+                                    {textoOcupacion(resumenAdmin.asistenciaReal, resumenAdmin.asistenciaDetalle?.clases_con_asistencia, resumenAdmin.asistenciaDetalle?.clases_realizadas)}
+                                </span>
+                            </button>
                         </TarjetaMovilConPanel>
+                        </div>
                     </div>
                 </section>
 
+                {/* ── 6. ALUMNOS DE PRUEBA: abre la MISMA pantalla compartida que la
+                    ruta de escritorio `/admin/alumnos-prueba` (los que están en prueba
+                    hoy/mes y los nuevos del mes). ─────────────────────────────── */}
+                <section className="card" aria-labelledby="ub-prueba" data-testid="admin-prueba-movil">
+                    <div className="card-head">
+                        <h2 id="ub-prueba">Alumnos de prueba</h2>
+                        <span className="live">Hoy + mes en curso</span>
+                    </div>
+                    <button type="button" className="atencion-fila"
+                        onClick={abrirTarjeta}
+                        aria-label="Ver los alumnos en prueba y los nuevos del mes">
+                        <span>
+                            {prueba.cargando
+                                ? 'Consultando los alumnos de prueba…'
+                                : `${prueba.enPrueba.length} ${prueba.enPrueba.length === 1 ? 'alumno en prueba' : 'alumnos en prueba'}`}
+                            <span className="atencion-sub">
+                                {prueba.errorPrueba
+                                    ? prueba.errorPrueba
+                                    : 'Toca para ver el detalle, invitar o reenviar el correo'}
+                            </span>
+                        </span>
+                        <span className="atencion-ir">Ver</span>
+                    </button>
+                </section>
+
+                {/* ── "En revisión": la cola de comprobantes del celular (en el
+                    escritorio es la tabla "Solicitudes de plan pendientes"). Cuenta lo
+                    MISMO que la fila "Solicitudes pendientes" de "Requiere atención":
+                    comprobantes de plan con voucher + pedidos del Bazar con voucher. ── */}
                 <section className="card" aria-labelledby="ub-revision" data-testid="admin-revision">
                     <div className="card-head">
                         <h2 id="ub-revision">
@@ -1171,7 +1255,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     </div>
 
                     {errorRevision ? (
-                        <p className="empty-line" role="alert">⚠️ {errorRevision}</p>
+                        <p className="empty-line" role="alert">{errorRevision}</p>
                     ) : (!hayVouchers && !hayPedidosPendientes) ? (
                         <p className="empty-line">
                             <Icono nombre="check" />

@@ -52,7 +52,6 @@ export const claves = {
     // Compras del PROPIO alumno (historial + tarjeta "Pendiente de activar").
     misPagos: ['alumnos', 'mis-pagos'],
     pendientesActivacion: ['alumnos', 'pendientes-activacion'],
-    countPendientesActivacion: ['alumnos', 'pendientes-activacion', 'count'],
     stats: (tenantId) => ['reportes', tenantId],
     // ── Tarjetas "Negocio del mes" del Dashboard (todo desde `pagos`) ─────────
     // Fuente única: `GET /admin/ingreso-mes`, `/admin/membresias-mes` y
@@ -75,10 +74,13 @@ export const claves = {
     // con el resto del panel.
     alumnosActivos: (limite) => ['admin', 'alumnos-activos', limite || 10],
     ocupacionMes: (anio, mes) => ['admin', 'ocupacion-mes', anio, mes],
-    alumnosNuevosMes: ['admin', 'alumnos-nuevos'],
     alumnosConvertidos: (anio, mes) => ['admin', 'alumnos-convertidos', anio, mes],
     alumnosEnRiesgo: (tenantId) => ['fidelizacion', 'tenant', tenantId, 'en-riesgo'],
-    vencimientosInminentes: (tenantId) => ['fidelizacion', 'tenant', tenantId, 'vencimientos'],
+    // La ventana (`diasUmbral`) va en la clave: la fila "planes vencen en los
+    // próximos 7 días" pide 7 y cualquier otra pantalla que pida otra ventana
+    // tiene que recibir SU número, no el de la caché de al lado.
+    vencimientosInminentes: (tenantId, diasUmbral) =>
+        ['fidelizacion', 'tenant', tenantId, 'vencimientos', diasUmbral],
     // La consulta de clases del día para la pantalla Asistencia (todas las clases).
     // La usan el Dashboard (contadores + alerta de coach) y /admin/asistencia.
     clasesAsistenciaHoy: ['asistencia', 'clases-hoy', 'todas'],
@@ -365,15 +367,6 @@ export function usePendientesActivacion({ autoRefrescoMs = 0, staleTime = 15_000
     });
 }
 
-export function useCountPendientesActivacion() {
-    return useQuery({
-        queryKey: claves.countPendientesActivacion,
-        queryFn: async () =>
-            (await api.get('/api/v1/alumnos/pendientes-activacion/count')).data?.count || 0,
-        staleTime: 30_000,
-    });
-}
-
 export function useStatsDashboard(tenantId) {
     return useQuery({
         queryKey: claves.stats(tenantId),
@@ -514,19 +507,7 @@ export function useOcupacionMes(anio, mes) {
     });
 }
 
-/**
- * Altas de alumnos del MES EN CURSO con su estado de conversión (`convertido`
- * + `plan_nombre`). Misma fuente que la pantalla `/admin/alumnos-prueba`.
- */
-export function useAlumnosNuevosMes() {
-    return useQuery({
-        queryKey: claves.alumnosNuevosMes,
-        queryFn: async () => (await api.get('/api/v1/admin/alumnos-nuevos')).data,
-        staleTime: 60_000,
-    });
-}
-
-/** Detalle de las altas de plan de UN mes (respalda la tarjeta "Convertidos"). */
+/** Detalle de las altas de plan de UN mes (lo abre la tarjeta "Conversión"). */
 export function useAlumnosConvertidos(anio, mes) {
     return useQuery({
         queryKey: claves.alumnosConvertidos(anio, mes),
@@ -551,10 +532,17 @@ export function useAlumnosEnRiesgo(tenantId) {
     });
 }
 
-/** Planes que vencen dentro de los próximos `diasUmbral` días. */
-export function useVencimientosInminentes(tenantId, diasUmbral = 5) {
+/**
+ * Planes que vencen dentro de los próximos `diasUmbral` días (7 por defecto: es
+ * la ventana de la decisión 6 y la que el backend usa cuando no se manda nada).
+ *
+ * FUENTE ÚNICA de la fila "planes vencen en los próximos 7 días" de "Requiere
+ * atención": la usan el Dashboard de escritorio y el Inicio móvil, así las dos
+ * pantallas pintan el MISMO número (misma queryKey y mismos parámetros).
+ */
+export function useVencimientosInminentes(tenantId, diasUmbral = 7) {
     return useQuery({
-        queryKey: claves.vencimientosInminentes(tenantId),
+        queryKey: claves.vencimientosInminentes(tenantId, diasUmbral),
         queryFn: async () => (await api.get(
             `/api/v1/fidelizacion/tenant/${tenantId}/vencimientos`,
             { params: { dias_umbral: diasUmbral } },

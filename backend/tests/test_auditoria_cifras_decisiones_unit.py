@@ -160,12 +160,14 @@ def test_sql_nuevo_usa_pago_transaccion_y_plan_prueba_no_correo():
 
 
 def test_resumen_nuevos_separa_nuevos_de_migrados():
-    # 3 columnas: total_creados, migrados (origen migracion), nuevos.
-    db = _SesionSql([_Res((10, 7, 3))])
+    # 5 columnas: total_creados, migrados (origen migracion), nuevos y las dos
+    # del subtítulo de "Nuevos del mes" (pagaron / en_prueba), que suman `nuevos`.
+    db = _SesionSql([_Res((10, 7, 3, 1, 2))])
     res = alumnos_svc.resumen_alumnos_nuevos(db, 7, date(2026, 12, 1),
                                             date(2027, 1, 1))
     assert res == {"nuevos": 3, "migrados": 7, "total": 10,
-                   "total_creados": 10}
+                   "total_creados": 10, "pagaron": 1, "en_prueba": 2}
+    assert res["pagaron"] + res["en_prueba"] == res["nuevos"]
     sql = db.consultas[0][0]
     assert "COUNT(*) FILTER" in sql
     assert "origen_adquisicion = 'migracion'" in sql

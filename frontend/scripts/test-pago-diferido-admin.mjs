@@ -392,7 +392,9 @@ coincide(DASHBOARD, /const resumenDiferidosQ = useResumenPagosDiferidos\(\);/,
     'Dashboard: pide el resumen a /pagos-diferidos/resumen');
 coincide(DASHBOARD, /const diferidos = resumenTarjeta\(resumenDiferidosQ\.data\);/,
     'Dashboard: los textos salen de la util');
-coincide(DASHBOARD, /\{diferidos\.visible && \([\s\S]{0,600}?label="Pagos diferidos"/,
+// El commit que reordenó el dashboard movió la tarjeta de la fila "Hoy" a "Plata del
+// mes" y la llamó "Pagos diferidos por cobrar" (es plata que falta cobrar, no ingreso).
+coincide(DASHBOARD, /\{diferidos\.visible && \([\s\S]{0,600}?label="Pagos diferidos por cobrar"/,
     'Dashboard: la tarjeta se dibuja sólo si hay deudas');
 coincide(DASHBOARD, /color="border-orange-500"/, 'Dashboard: borde naranja');
 coincide(DASHBOARD, /panel=\{<PanelPagosDiferidos \/>\}/, 'Dashboard: abre el panel de la lista');
@@ -400,14 +402,20 @@ coincide(DASHBOARD, /alternarPanel\('diferidos'\)/, 'Dashboard: la tarjeta abre/
 coincide(DASHBOARD, /className="font-semibold text-red-400"/, 'Dashboard: los vencidos van en rojo');
 coincide(MOVIL, /const resumenDiferidosQ = useResumenPagosDiferidos\(\);/,
     'inicio móvil: pide el mismo resumen');
-coincide(MOVIL, /\{diferidos\.visible && \([\s\S]{0,900}?titulo="Pagos diferidos"/,
-    'inicio móvil: tarjeta + hoja inferior "Pagos diferidos"');
-coincide(MOVIL, /clase="k-difer" icono="clock" label="Pagos diferidos" dinero/,
+coincide(MOVIL, /\{diferidos\.visible && \([\s\S]{0,900}?titulo="Pagos diferidos por cobrar"/,
+    'inicio móvil: tarjeta + hoja inferior "Pagos diferidos por cobrar"');
+coincide(MOVIL, /clase="k-difer" icono="clock" label="Pagos diferidos por cobrar" dinero/,
     'inicio móvil: KPI con la clase naranja');
 coincide(MOVIL, /panel=\{<PanelPagosDiferidos \/>\}/, 'inicio móvil: el MISMO panel del escritorio');
 coincide(CSS_MOVIL, /\.ub-admin \.k-difer \{[\s\S]{0,140}?border-color: rgba\(249, 115, 22/,
     'inicio móvil: borde naranja de la tarjeta');
 coincide(MOVIL, /data-testid="kpi-diferidos-vencidos"/, 'inicio móvil: vencidos con su testid');
+// La fila de "Requiere atención" usa SOLO `vencidos` (el resumen no distingue "vence
+// hoy"): si el backend agrega ese dato, esta es la línea que hay que tocar.
+coincide(DASHBOARD, /testid="aviso-diferidos-vencidos"[\s\S]{0,420}?diferidos\.textoVencidos/,
+    'Dashboard: la fila de alerta sale de los vencidos del resumen');
+coincide(MOVIL, /data-testid="aviso-diferidos-vencidos-movil"[\s\S]{0,420}?diferidos\.textoVencidos/,
+    'inicio móvil: la fila de alerta sale de los vencidos del resumen');
 
 console.log('\n== 3f. Mobile first: tarjetas en celular, tabla en computador ==');
 coincide(CSS_PANEL, /\.pgd-raiz \.pgd-tabla-wrap \{\s*display: none;/, 'la tabla arranca oculta (celular)');

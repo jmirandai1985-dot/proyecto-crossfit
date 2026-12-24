@@ -39,17 +39,22 @@ def _sql_no_migrado(alias_u: str = "u") -> str:
     )
 
 
-def _sql_es_nuevo(alias_u: str = "u") -> str:
-    """Predicado SQL: alumno NUEVO (no migrado) de la definición de negocio.
+def _sql_pago_nuevo(alias_u: str = "u") -> str:
+    """Predicado SQL: la rama de PAGO de `_sql_es_nuevo` (el alumno pagó).
 
-    NUEVO = ficha creada en el período, con `origen_adquisicion != 'migracion'`
-    (NULL cuenta como no migrado), que pagó membresía/matrícula en el período o
-    se inscribió en el plan Prueba.
+    Es UNA de las dos ramas que hacen NUEVO a un alumno:
+      * transacción `ingreso` de membresía/matrícula del período ligada a su
+        suscripción o a su solicitud de plan (`sql_transaccion_real`: no vale una
+        carga sin cobro ni una cuenta de prueba), o
+      * pago de membresía APROBADO del período.
+
+    La otra rama (solo "tiene plan Prueba") vive en `_sql_es_nuevo`. El subtítulo
+    de "Nuevos del mes" cuenta `pagaron` con este predicado y `enPrueba` con
+    `_sql_es_nuevo AND NOT` este; los dos suman el total de NUEVOS.
     """
     u = alias_u
     return (
-        f"({_sql_no_migrado(u)}"
-        f" AND ("
+        f"("
         f" EXISTS ("
         f"   SELECT 1 FROM transacciones_financieras tx"
         f"   LEFT JOIN suscripciones sx"
@@ -74,6 +79,22 @@ def _sql_es_nuevo(alias_u: str = "u") -> str:
         f"     AND {sql_fecha_en_chile('COALESCE(pg.pagado_en, pg.created_at)')}"
         f"         < :hasta"
         f" )"
+        f")"
+    )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros
+
+
+def _sql_es_nuevo(alias_u: str = "u") -> str:
+    """Predicado SQL: alumno NUEVO (no migrado) de la definición de negocio.
+
+    NUEVO = ficha creada en el período, con `origen_adquisicion != 'migracion'`
+    (NULL cuenta como no migrado), que pagó membresía/matrícula en el período
+    (`_sql_pago_nuevo`) o se inscribió en el plan Prueba.
+    """
+    u = alias_u
+    return (
+        f"({_sql_no_migrado(u)}"
+        f" AND ("
+        f" {_sql_pago_nuevo(u)}"
         f" OR EXISTS ("
         f"   SELECT 1 FROM suscripciones sp"
         f"   JOIN planes pl ON pl.id = sp.plan_id AND pl.tenant_id = sp.tenant_id"
@@ -97,8 +118,9 @@ def _base_creados(alias_u: str = "u") -> str:
 
 
 def resumen_alumnos_nuevos(db: Session, tenant_id: int,
-                           desde: date, hasta: date) -> dict:
-    """`{nuevos, migrados, total, total_creados}` de fichas creadas en el rango.
+                           desde: date, hasta: date,
+                           origen: Optional[str] = None) -> dict:
+    """`{nuevos, migrados, total, total_creados, pagaron, en_prueba}` del rango.
 
     * `nuevos`: creados en el rango, NO migrados, que pagaron membresía/matrícula
       en el rango o entraron al plan Prueba.
@@ -107,19 +129,41 @@ def resumen_alumnos_nuevos(db: Session, tenant_id: int,
     * `total_creados`: todas las fichas de alumno real creadas en el rango
       (incluye los no migrados que no pagaron ni entraron a Prueba).
     `total` se conserva como alias histórico de `total_creados`.
+
+    Subtítulo de "Nuevos del mes" (`pagaron` / `en_prueba`), SIEMPRE sobre el
+    mismo conjunto de NUEVOS y SIN cambiar la regla:
+      * `pagaron`: nuevos que cumplen la rama de PAGO de `_sql_es_nuevo`
+        (`_sql_pago_nuevo`: transacción de membresía/matrícula ligada a su
+        suscripción o solicitud, o pago de membresía aprobado del rango).
+      * `en_prueba`: el resto de los nuevos (solo la rama "tiene plan Prueba").
+    `pagaron + en_prueba == nuevos`, así el subtítulo cuadra con la cifra.
+    `origen` (opcional) filtra TODO el resumen a uno de los 4 orígenes del KPI:
+    el desglose de alumnos lo reenvía para que el subtítulo siga sumando su
+    `total_cuadre` cuando se mira un origen puntual.
     """
+    filtro_origen = ""
+    params = {"tid": tenant_id, "desde": desde, "hasta": hasta}
+    if origen:
+        filtro_origen = " AND u.origen_adquisicion = :origen"
+        params["origen"] = origen
     fila = db.execute(text(f"""
         SELECT COUNT(*) AS total_creados,
                COUNT(*) FILTER (WHERE {_sql_es_migrado("u")}) AS migrados,
-               COUNT(*) FILTER (WHERE {_sql_es_nuevo("u")}) AS nuevos
+               COUNT(*) FILTER (WHERE {_sql_es_nuevo("u")}) AS nuevos,
+               COUNT(*) FILTER (WHERE {_sql_es_nuevo("u")}
+                                  AND {_sql_pago_nuevo("u")}) AS pagaron,
+               COUNT(*) FILTER (WHERE {_sql_es_nuevo("u")}
+                                  AND NOT {_sql_pago_nuevo("u")}) AS en_prueba
         FROM usuarios u
-        WHERE {_base_creados("u")}
-    """), {"tid": tenant_id, "desde": desde, "hasta": hasta}).first()  # nosec B608
+        WHERE {_base_creados("u")}{filtro_origen}
+    """), params).first()  # nosec B608
     total = int(fila[0] or 0) if fila else 0
     migrados = int(fila[1] or 0) if fila else 0
     nuevos = int(fila[2] or 0) if fila else 0
+    pagaron = int(fila[3] or 0) if fila and len(fila) > 3 else 0
+    en_prueba = int(fila[4] or 0) if fila and len(fila) > 4 else 0
     return {"nuevos": nuevos, "migrados": migrados, "total": total,
-            "total_creados": total}
+            "total_creados": total, "pagaron": pagaron, "en_prueba": en_prueba}
 
 
 def contar_alumnos_nuevos(db: Session, tenant_id: int,

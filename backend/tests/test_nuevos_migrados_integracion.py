@@ -143,8 +143,10 @@ def test_nuevos_tres_casos_y_padron_coincide(db):
     try:
         resumen = alumnos_svc.resumen_alumnos_nuevos(
             db, tenant, inicio, siguiente)
+        # `pagaron` / `en_prueba`: "Nuevo Pagado" pagó y "Nuevo Prueba" quedó en
+        # el plan Prueba; suman los 2 nuevos.
         assert resumen == {"nuevos": 2, "migrados": 1, "total": 4,
-                           "total_creados": 4}
+                           "total_creados": 4, "pagaron": 1, "en_prueba": 1}
         assert alumnos_svc.contar_alumnos_nuevos(
             db, tenant, inicio, siguiente) == 2
         assert alumnos_svc.contar_alumnos_migrados(

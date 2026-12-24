@@ -212,8 +212,12 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
         visto["args"] = (tenant_id, origen, excluir_migracion)
         return []
 
-    def falso_resumen(db, tenant_id, desde, hasta):
-        return {"nuevos": 0, "migrados": 3, "total": 3, "total_creados": 3}
+    def falso_resumen(db, tenant_id, desde, hasta, origen=None):
+        # `origen` se reenvía para que `pagaron`/`en_prueba` sumen `total_cuadre`
+        # también cuando el desglose mira un origen puntual.
+        visto["origen_resumen"] = origen
+        return {"nuevos": 0, "migrados": 3, "total": 3, "total_creados": 3,
+                "pagaron": 0, "en_prueba": 0}
 
     monkeypatch.setattr(kpis.alumnos_svc, "listar_alumnos_nuevos", falso)
     monkeypatch.setattr(kpis.alumnos_svc, "resumen_alumnos_nuevos", falso_resumen)
@@ -223,10 +227,13 @@ def test_desglose_alumnos_reenvia_excluir_migracion(monkeypatch):
         current_user={"tenant_id": TENANT}, db=object())
 
     assert visto["args"] == (TENANT, None, True)
+    assert visto["origen_resumen"] is None
     assert datos["excluir_migracion"] is True
     assert datos["total_cuadre"] == 0
     assert datos["migrados"] == 3
     assert datos["total_creados"] == 3
+    # Campos nuevos del subtítulo de "Nuevos del mes" (aditivos).
+    assert datos["pagaron"] == 0 and datos["en_prueba"] == 0
 
 
 def test_front_dashboard_y_movil_piden_el_mismo_desglose_de_nuevos():

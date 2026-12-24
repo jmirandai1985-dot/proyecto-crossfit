@@ -17,6 +17,10 @@ import { formatCLP } from '../../utils/formato';
  * @param {string}   nota      Línea secundaria opcional debajo del hint (ej. "Cargas sin cobro: 2").
  * @param {boolean}  chevron   Muestra el chevron "›" de las tarjetas que abren un panel/pantalla
  *                             (mismo indicador que el Inicio móvil del admin).
+ * @param {boolean}  mostrarVerDetalle Muestra la línea "Ver detalle →" de abajo. El Dashboard del
+ *                             admin la apaga: sus tarjetas muestran sólo título, cifra y una
+ *                             línea de contexto (siguen siendo tocables de cuerpo entero).
+ *                             El resto de las pantallas (Kpis) la conserva tal cual.
  */
 export const KpiCard = ({
     label,
@@ -29,6 +33,7 @@ export const KpiCard = ({
     hint = null,
     nota = null,
     chevron = false,
+    mostrarVerDetalle = true,
 }) => {
     const isPositive = delta !== null ? delta >= 0 : null;
     const esMontoCLP = unit === 'CLP';
@@ -85,7 +90,7 @@ export const KpiCard = ({
                     )}
                 </div>
             </div>
-            {interactiva && (
+            {interactiva && mostrarVerDetalle && (
                 <p className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
                     Ver detalle →
                 </p>

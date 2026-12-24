@@ -96,16 +96,17 @@ ok(/className="app-sub"[\s\S]{0,80}por entregar/.test(inicio),
 // f62def4 pasó los KPIs a SECCIONES: el error de la tarjeta lo pinta el componente
 // compartido `Kpi` en `.kpi-error` (texto) y el aviso de Asistencia sigue en `.att-err`.
 // 5685444c movió el error de "Nuevos del mes" a su propia query (`desgloseNuevosMesQ`).
-ok(/className="att-err"[^>]*role="alert"[^>]*>[\s\S]{0,60}\{resumenAdmin\.errores\.diario\}/.test(inicio),
-    'KPIs: el motivo del error se imprime como texto, no como title=');
+// El commit del orden nuevo quitó el subtítulo `admin-activos` (repetía las tarjetas
+// "Alumnos activos" y "Nuevos del mes"): el motivo del error se imprime en la propia
+// tarjeta (`.kpi-error`), no en un title=.
 ok(/className="kpi-error">\{error\}/.test(inicio),
     'KPIs: la tarjeta imprime su error como texto (`.kpi-error`)');
 ok(/label="Alumnos activos"[\s\S]{0,400}error=\{resumenAdmin\.errores\.diario\}/.test(inicio),
     'KPIs: la tarjeta de Alumnos sigue recibiendo su error (sin title=)');
 ok(/label="Nuevos del mes"[\s\S]{0,400}error=\{desgloseNuevosMesQ\.error \? 'No se pudo cargar' : ''\}/.test(inicio),
     'KPIs: la tarjeta de Nuevos del mes imprime el error de su propia consulta');
-ok(/className="att-err"[^>]*role="alert"/.test(inicio),
-    'KPIs: y el aviso se anuncia (role="alert")');
+ok(/className="empty-line" role="alert">\{errorRevision\}/.test(inicio),
+    'KPIs: el error de la cola de comprobantes se anuncia (role="alert")');
 // 032ca41e retiró el bloque propio de Asistencia del Inicio móvil (con su franja del reloj):
 // la tarjeta "Asistencia de hoy" muestra el texto visible y enlaza a la pantalla única.
 ok(/label="Asistencia de hoy"[\s\S]{0,600}onClick=\{\(\) => navigate\('\/admin\/asistencia'\)\}/.test(inicio),

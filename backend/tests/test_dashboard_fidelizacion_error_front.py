@@ -1,13 +1,17 @@
-"""Dashboard admin: las tarjetas de retención avisan el fallo y ofrecen Reintentar.
+"""Dashboard admin: la alerta de vencimientos avisa el fallo y ofrece Reintentar.
 
-Qué fija este archivo (guard de fuente del FRONTEND, sin red y sin base):
+Qué fija este archivo (guard de fuente del FRONTEND, sin red y sin base). El commit
+que reordenó el dashboard cambió la FORMA (la tarjeta "Vencimientos Inminentes" pasó
+a ser una fila de "Requiere atención" y la carga local con `api.get` se reemplazó por
+el hook compartido con el Inicio móvil), pero las propiedades son las mismas:
 
-  A. El riesgo sale del resumen compartido (`useResumenAdmin`, snapshot de churn) y la
-     carga propia de la pantalla sólo pide vencimientos: dos fuentes independientes, así
-     el fallo de una no tumba la otra (ya no hay un `Promise.all` que las ate).
-  B. Las DOS tarjetas muestran el motivo cuando su fuente falla, en vez del "0" falso
-     (un panel de churn que dice 0 cuando no pudo leer es una mentira): riesgo con
-     `'n/d'` + `riesgoPendiente`, vencimientos con el `detail` del error.
+  A. El riesgo sale del resumen compartido (`useResumenAdmin`, churn en vivo) y los
+     vencimientos de la consulta compartida (`useVencimientosInminentes`, 7 días): dos
+     fuentes independientes, sin un `Promise.all` que las ate.
+  B. Cuando la consulta falla NO se pinta un "0" que parezca "todo al día": el motivo
+     va a la vista (`vencimientosError`) y la fila no se dibuja con un número falso
+     (sólo con `planesPorVencer > 0`, que exige datos). El riesgo tampoco se pinta en 0
+     mientras el modelo no esté reentrenado (`riesgoPendiente`).
   C. El bloque tiene un `AvisoCarga` con Reintentar (`cargarFidelizacion`), igual que el
      resto de la pantalla: antes, para volver a intentar había que recargar la página.
   D. No hay `admin_id` hardcodeado en la pantalla (el id sale del token).
@@ -24,27 +28,30 @@ def _fuente(relativa: str) -> str:
     return (RAIZ / relativa).read_text(encoding="utf-8")
 
 
-def test_a_el_cargador_de_fidelizacion_no_es_todo_o_nada():
+def test_a_los_vencimientos_salen_de_la_consulta_compartida():
     fuente = _fuente("frontend/src/pages/admin/Dashboard.jsx")
     assert "const cargarFidelizacion" in fuente
-    # El riesgo vive en el resumen compartido; la carga local sólo pide vencimientos.
+    # El riesgo vive en el resumen compartido; los vencimientos, en el hook compartido
+    # con el Inicio móvil (mismos parámetros: 7 días).
     assert "useResumenAdmin(" in fuente
-    assert "await api.get(`/api/v1/fidelizacion/tenant/${tenant_id}/vencimientos`)" in fuente
+    assert "useVencimientosInminentes(tenant_id, 7)" in fuente
     assert "Promise.all(" not in fuente, (
-        "un Promise.all ataría las dos tarjetas: el fallo de una dejaría la otra vacía")
+        "un Promise.all ataría las dos fuentes: el fallo de una dejaría la otra vacía")
 
 
-def test_b_las_tarjetas_muestran_el_error_y_no_un_cero_falso():
+def test_b_el_error_se_avisa_y_no_se_pinta_un_cero_falso():
     fuente = _fuente("frontend/src/pages/admin/Dashboard.jsx")
-    # Riesgo: sale del snapshot y, si todavía no se pudo leer, dice 'n/d' (nunca 0).
-    assert "resumenAdmin.alumnosRiesgo ?? 'n/d'" in fuente
+    # El motivo del fallo de la consulta compartida queda a la vista (dentro del aviso:
+    # "No se pudieron cargar: vencimientos inminentes: <motivo>")...
+    assert "vencimientosQ.error" in fuente
+    assert "mensajeError(vencimientosQ.error, 'No se pudo cargar el dato')" in fuente
+    assert "secciones={[`vencimientos inminentes: ${vencimientosError}`]}" in fuente
+    # ...y la fila del número sólo se dibuja con datos y valor > 0 (nunca un 0 falso).
+    assert "planesPorVencer = vencimientosQ.data" in fuente
+    assert "(planesPorVencer || 0) > 0 && (" in fuente
+    # Riesgo: con el modelo sin reentrenar no se pinta un 0 que parezca "nadie en riesgo".
     assert "resumenAdmin.riesgoPendiente" in fuente
-    # Vencimientos: el motivo se pregunta ANTES de pintar el número.
-    assert "fidelizacionError.vencimientos ? (" in fuente, (
-        "la tarjeta tiene que preguntar por el error ANTES de pintar el número")
-    assert "{fidelizacionError.vencimientos}" in fuente
-    assert "setFidelizacionError" in fuente
-    assert "vencimientos: error?.response?.data?.detail" in fuente
+    assert "resumenAdmin.alumnosRiesgo > 0" in fuente
 
 
 def test_c_el_bloque_ofrece_reintentar():
@@ -52,7 +59,8 @@ def test_c_el_bloque_ofrece_reintentar():
     assert "from '../../components/AvisoCarga'" in fuente
     assert 'testid="aviso-fidelizacion"' in fuente
     assert "onReintentar={cargarFidelizacion}" in fuente, (
-        "el Reintentar tiene que volver a pedir AMBAS listas")
+        "el Reintentar tiene que volver a pedir los vencimientos")
+    assert "const cargarFidelizacion = () => vencimientosQ.refetch();" in fuente
 
 
 def test_d_no_hay_admin_id_hardcodeado():

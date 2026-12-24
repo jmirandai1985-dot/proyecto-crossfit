@@ -301,30 +301,37 @@ def test_g2_la_fila_muestra_el_envio_manual_y_lleva_a_la_ficha():
 
 def test_g3_la_tarjeta_suma_la_quinta_kpi_sin_tocar_las_cuatro_de_antes():
     # NOMBRE HISTÓRICO: f62def4 ("alinear inicio admin con Hoy, Negocio, Alumnos,
-    # Conversión y Ocupación") reemplazó la fila de 5 KPIs por SECCIONES, así que
-    # `testid="kpi-prueba"` y el rótulo `Vencen en 5 días` se eliminaron a propósito
-    # (no fue una regresión: el mismo commit cambió el layout entero). El embudo de
-    # prueba vive ahora en la sección Alumnos ("Nuevos del mes") y en Conversión.
+    # Conversión y Ocupación") reemplazó la fila de 5 KPIs por SECCIONES y el commit
+    # del ORDEN NUEVO (celular primero) dejó seis bloques: Requiere atención, Hoy,
+    # Plata del mes, Alumnos (con "Conversión prueba→plan" DENTRO), Operación del mes
+    # y Alumnos de prueba. El embudo de prueba vive en el bloque Alumnos.
     fuente = _fuente("frontend/src/pages/admin/InicioMobileAdmin.jsx")
     for seccion in ('data-testid="admin-alumnos-mock"',
-                    'data-testid="admin-conversion-mock"'):
+                    'data-testid="admin-ocupacion-mock"'):
         assert seccion in fuente
     assert 'label="Nuevos del mes"' in fuente
     assert 'label="Conversión prueba' in fuente          # "Conversión prueba→plan"
+    # La cifra de conversión quedó DENTRO del bloque Alumnos (ya no hay sección aparte).
+    inicio = fuente.index('data-testid="admin-alumnos-mock"')
+    bloque_alumnos = fuente[inicio:fuente.index("</section>", inicio)]
+    assert 'label="Conversión prueba' in bloque_alumnos
     # La capa móvil reusa el panel compartido (no duplica markup ni fetch).
     assert "<PanelAlumnosPrueba" in fuente
     assert "useAlumnosPrueba()" in fuente
-    # Las tarjetas que el rediseño conservó siguen declaradas tal cual ("Alumnos activos"
-    # ya no es tarjeta: es el subtítulo `admin-activos` del encabezado).
+    # Las tarjetas que el rediseño conservó siguen declaradas tal cual. "Alumnos
+    # activos" volvió a ser TARJETA: el subtítulo `admin-activos` se retiró porque
+    # repetía las cifras de las dos tarjetas del mismo bloque.
     assert 'label="Ingresos del día (bruto)"' in fuente
-    assert 'data-testid="admin-activos"' in fuente
+    assert 'label="Alumnos activos"' in fuente
 
 
 def test_g4_el_dashboard_abre_la_pantalla_y_la_ruta_existe():
-    # La tarjeta "Alumnos Nuevos" del Dashboard ya no manda a KPIs: abre la
-    # pantalla operativa con los dos listados.
+    # La tarjeta "Alumnos nuevos de este mes" del Dashboard se borró (repetía "Nuevos
+    # del mes"): la ruta `/admin/alumnos-prueba` sigue viva y la abre Reportes.
     dashboard = _fuente("frontend/src/pages/admin/Dashboard.jsx")
-    assert "navigate('/admin/alumnos-prueba')" in dashboard
+    assert "setDesgloseNuevos(true)" in dashboard
+    reportes = _fuente("frontend/src/pages/admin/Reportes.jsx")
+    assert "navigate('/admin/alumnos-prueba')" in reportes
 
     app = _fuente("frontend/src/App.jsx")
     assert "pages/admin/AlumnosPrueba" in app

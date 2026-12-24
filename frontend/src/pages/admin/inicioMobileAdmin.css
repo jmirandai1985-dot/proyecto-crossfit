@@ -428,6 +428,109 @@
     height: 18px;
 }
 
+/* ── "Requiere atención": filas de alerta tocables ───────────────────────── */
+/* Una fila = una decisión pendiente (texto corto + "Revisar"). Ámbar/naranja como
+   el aviso de coach del escritorio; el rojo queda para lo vencido o en riesgo. */
+.ub-admin .atencion {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ub-admin .atencion-fila {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: var(--ub-r-lg);
+    background: var(--ub-surface2);
+    border: 1px solid rgba(245, 165, 36, .35);
+    text-align: left;
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--ub-text);
+}
+
+.ub-admin .atencion-fila:active {
+    background: rgba(245, 165, 36, .12);
+}
+
+.ub-admin .atencion-fila .atencion-ir {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ub-amber);
+}
+
+.ub-admin .atencion-sub {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ub-muted);
+}
+
+.ub-admin .atencion-rojo {
+    color: var(--ub-red);
+    font-weight: 700;
+}
+
+/* ── Tarjeta doble "Asistencia y ocupación": DOS cifras, cada una tocable ─── */
+.ub-admin .doble {
+    gap: 8px;
+}
+
+.ub-admin .doble-titulo {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--ub-muted);
+}
+
+.ub-admin .doble-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.ub-admin .doble-cifra {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    min-height: 84px;
+    padding: 10px;
+    border-radius: var(--ub-r-md);
+    background: var(--ub-surface2);
+    text-align: left;
+}
+
+.ub-admin .doble-cifra:active {
+    background: rgba(255, 255, 255, .07);
+}
+
+.ub-admin .doble-label {
+    font-size: 12.5px;
+    color: var(--ub-muted);
+}
+
+.ub-admin .doble-cifra .num {
+    font-family: var(--ub-cond);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--ub-text);
+}
+
+.ub-admin .doble-cifra .kpi-sub {
+    margin-top: 2px;
+}
+
 /* ── Tarjeta "Asistencia de hoy" ────────────────────────────────────────── */
 .ub-admin .att {
     border-color: rgba(45, 212, 191, .35);

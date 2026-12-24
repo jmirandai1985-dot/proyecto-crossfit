@@ -1,13 +1,16 @@
-// Test aislado de la tarjeta "Ventas Bazar (mes)" del Dashboard admin y de su ruta.
+// Test aislado de la tarjeta "Ventas Bazar" del Dashboard admin y de su ruta.
 //   Ejecutar:  node scripts/test-ventas-bazar-dashboard.mjs
 //
 // POR QUÉ EXISTE: la tarjeta muestra el monto del mes (`ventasBazar` de
 // /reportes/), pero al hacer clic navegaba a `/admin/reportes?seccion=bazar`:
 // la pantalla de MÉTRICAS, con un scroll hasta la misma tarjeta. El admin nunca
-// llegaba a las ventas reales (los pedidos del Bazar). El destino correcto es
-// `/admin/pedidos`, la misma pantalla que ya abre la tarjeta equivalente de
-// Reportes. Este test fija lo que puede volver a romperse sin que nadie lo note:
-//   1. el onClick de la tarjeta va a `/admin/pedidos` y no a Reportes
+// llegaba a las ventas reales (los pedidos del Bazar). El destino correcto de las
+// ventas reales es `/admin/pedidos`. ESTE COMMIT reordenó el dashboard: la tarjeta
+// "Ventas Bazar (mes)" (la del bloque "Finanzas y negocio") se eliminó por repetir
+// "Ventas Bazar" y quedó UNA sola tarjeta, "Ventas Bazar", en "Plata del mes", que
+// abre su desglose (`/kpis/desglose/bazar`), igual que las otras tarjetas de plata.
+// Este test fija lo que puede volver a romperse sin que nadie lo note:
+//   1. hay UNA tarjeta "Ventas Bazar" que abre su desglose y NO manda a Reportes
 //   2. App.jsx declara la ruta `pedidos` con el componente Pedidos
 //   3. Pedidos.jsx es la pantalla de ventas reales (GET /pedidos + total por pedido)
 //   4. la lógica de MÉTRICAS (Reportes.jsx) queda intacta
@@ -32,16 +35,16 @@ const REPORTES = leer('../src/pages/admin/Reportes.jsx');
 
 const RUTA_VENTAS = '/admin/pedidos';
 
-// ── 1. La tarjeta "Ventas Bazar (mes)" abre las ventas reales ───────────────
-console.log('== 1. La tarjeta "Ventas Bazar (mes)" abre las ventas reales ==');
-// El onClick va ANTES del <p> con el título: se lee una ventana hacia atrás
-// desde el texto de la tarjeta (no se depende del orden de los atributos CSS).
-const idxTitulo = DASHBOARD.indexOf('Ventas Bazar (mes)');
-ok(idxTitulo !== -1, 'el Dashboard conserva la tarjeta "Ventas Bazar (mes)"');
-const ventana = idxTitulo === -1
-    ? '' : DASHBOARD.slice(Math.max(0, idxTitulo - 900), idxTitulo);
-const onClick = ventana.match(/onClick=\{\(\) => navigate\('([^']+)'\)\}/);
-eq(onClick?.[1], RUTA_VENTAS, `la tarjeta navega a ${RUTA_VENTAS} (ventas reales del Bazar)`);
+// ── 1. La tarjeta "Ventas Bazar" abre su desglose (y no Reportes) ────────────
+console.log('== 1. La tarjeta "Ventas Bazar" abre su desglose ==');
+const tarjetasBazar = DASHBOARD.match(/label="Ventas Bazar"/g) || [];
+eq(tarjetasBazar.length, 1, 'el Dashboard conserva UNA sola tarjeta "Ventas Bazar"');
+ok(!DASHBOARD.includes('Ventas Bazar (mes)'),
+    'se fue la tarjeta repetida "Ventas Bazar (mes)" del bloque "Finanzas y negocio"');
+ok(DASHBOARD.includes('endpoint="/api/v1/kpis/desglose/bazar"'),
+    'la tarjeta abre el desglose del Bazar (misma fuente que Kpis)');
+ok(/abierto=\{panelActivo === 'bazar'\}[\s\S]{0,400}?<KpiDesgloseModal/.test(DASHBOARD),
+    'el desglose se ancla a la tarjeta (panelActivo === bazar)');
 ok(!/navigate\('\/admin\/reportes\?seccion=bazar'\)/.test(DASHBOARD),
     'ningún botón del Dashboard navega a las métricas de Reportes por la tarjeta del Bazar');
 

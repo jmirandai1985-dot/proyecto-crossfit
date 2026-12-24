@@ -1901,6 +1901,11 @@ def desglose_alumnos(
     `excluir_migracion=true`, que deja fuera los traspasos del sistema viejo (lo
     usa la tarjeta "Nuevos del mes" del Dashboard y su desglose). Con `origen`
     filtra a uno de los 4 del KPI. NO expone correo, teléfono ni RUT.
+
+    `pagaron` / `en_prueba` (aditivos, subtítulo de "Nuevos del mes"): de los
+    NUEVOS del período, cuántos pagaron membresía/matrícula/membresía aprobada
+    y cuántos quedaron sólo en el plan Prueba. Los dos salen de la MISMA
+    definición de NUEVO (`services.alumnos_nuevos`) y suman `total_cuadre`.
     """
     tenant_id = current_user["tenant_id"]
     if periodo == "dia":
@@ -1918,7 +1923,8 @@ def desglose_alumnos(
         db, tenant_id, inicio, fin, origen,
         excluir_migracion=excluir_migracion)
     total = len(todas)
-    resumen = alumnos_svc.resumen_alumnos_nuevos(db, tenant_id, inicio, fin)
+    resumen = alumnos_svc.resumen_alumnos_nuevos(
+        db, tenant_id, inicio, fin, origen=origen)
     pg, pp, page_filas = _paginar_desglose(todas, pagina, por_pagina)
     return {
         "periodo": periodo, "desde": inicio.isoformat(),
@@ -1926,6 +1932,11 @@ def desglose_alumnos(
         "origen": origen, "excluir_migracion": excluir_migracion,
         "total_cuadre": total, "unidad": "alumnos",
         "migrados": resumen["migrados"], "total_creados": resumen["total"],
+        # Subtítulo de "Nuevos del mes" (misma definición de NUEVO, sin cambiarla):
+        # de los nuevos del período, cuántos PAGARON plan y cuántos quedaron sólo
+        # en el plan Prueba. Suman `total_cuadre` (el conjunto es el mismo).
+        "pagaron": resumen.get("pagaron", 0),
+        "en_prueba": resumen.get("en_prueba", 0),
         "total_filas": total, "pagina": pg, "por_pagina": pp,
         "filas": page_filas,
     }

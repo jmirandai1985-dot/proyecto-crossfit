@@ -61,9 +61,11 @@ coincide(dashboardSrc, /abierto=\{panelActivo === 'asistencia'\}/,
     'Dashboard abre el panel con panelActivo');
 coincide(dashboardSrc, /<PanelAsistenciaReal[\s\S]{0,220}?valor=\{resumenAdmin\.asistenciaReal\}[\s\S]{0,160}?detalle=\{resumenAdmin\.asistenciaDetalle\}/,
     'Dashboard pasa valor y base al panel');
-coincide(dashboardSrc, /label="Asistencia real"[\s\S]{0,420}?value=\{formatPorcentaje\(resumenAdmin\.asistenciaReal\)\}[\s\S]{0,500}?onDetalle=\{\(\) => alternarPanel\('asistencia'\)\}[\s\S]{0,40}?chevron/,
-    'tarjeta de escritorio clicable con chevron y mismo patrón que Ocupación');
-coincide(dashboardSrc, /textoOcupacion\(resumenAdmin\.asistenciaReal, resumenAdmin\.asistenciaDetalle\?\.clases_con_asistencia, resumenAdmin\.asistenciaDetalle\?\.clases_realizadas\)/,
+coincide(dashboardSrc, /onClick=\{\(\) => alternarPanel\('asistencia'\)\}[\s\S]{0,160}?data-testid="cifra-asistencia-real"/,
+    'la cifra de asistencia real es tocable y abre su panel');
+coincide(dashboardSrc, /data-testid="cifra-asistencia-real"[\s\S]{0,700}?\{formatPorcentaje\(resumenAdmin\.asistenciaReal\)\}/,
+    'la cifra de asistencia real pinta el porcentaje (o "Sin datos")');
+coincide(dashboardSrc, /textoOcupacion\(\s*resumenAdmin\.asistenciaReal,\s*resumenAdmin\.asistenciaDetalle\?\.clases_con_asistencia,\s*resumenAdmin\.asistenciaDetalle\?\.clases_realizadas,?\s*\)/,
     'subtexto de escritorio con la base (textoOcupacion)');
 ok(!/asistencias marcadas ÷ reservas confirmadas/.test(dashboardSrc),
     'ya no muestra el texto técnico viejo en la tarjeta');
@@ -74,9 +76,11 @@ coincide(movilSrc, /const \[mostrarAsistencia, setMostrarAsistencia\] = useState
     'estado propio para abrir el panel en celular');
 coincide(movilSrc, /<TarjetaMovilConPanel[\s\S]{0,160}?abierto=\{mostrarAsistencia\}[\s\S]{0,260}?<PanelAsistenciaReal[\s\S]{0,200}?valor=\{resumenAdmin\.asistenciaReal\}/,
     'celular usa TarjetaMovilConPanel con PanelAsistenciaReal');
-coincide(movilSrc, /label="Asistencia real"[\s\S]{0,420}?valor=\{formatPorcentaje\(resumenAdmin\.asistenciaReal\)\}[\s\S]{0,700}?chevron onClick=\{\(\) => setMostrarAsistencia\(\(v\) => !v\)\}/,
-    'tarjeta de celular clicable con chevron');
-coincide(movilSrc, /textoOcupacion\(resumenAdmin\.asistenciaReal, resumenAdmin\.asistenciaDetalle\?\.clases_con_asistencia, resumenAdmin\.asistenciaDetalle\?\.clases_realizadas\)/,
+coincide(movilSrc, /data-testid="cifra-asistencia-real"[\s\S]{0,260}?onClick=\{\(\) => setMostrarAsistencia\(\(v\) => !v\)\}/,
+    'la cifra de asistencia real del celular es tocable y abre su hoja');
+coincide(movilSrc, /data-testid="cifra-asistencia-real"[\s\S]{0,600}?cifraMes\(resumenAdmin\.errores\.mensual, resumenAdmin\.cargando, resumenAdmin\.asistenciaReal\)/,
+    'la cifra del celular usa la misma regla de error/carga que el resto de las tarjetas');
+coincide(movilSrc, /textoOcupacion\(\s*resumenAdmin\.asistenciaReal,\s*resumenAdmin\.asistenciaDetalle\?\.clases_con_asistencia,\s*resumenAdmin\.asistenciaDetalle\?\.clases_realizadas,?\s*\)/,
     'subtexto de celular con la base (textoOcupacion)');
 
 console.log('\n== 4. PanelAsistenciaReal: con datos y sin datos ==');
