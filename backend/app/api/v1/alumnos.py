@@ -58,7 +58,6 @@ from app.models.referidos import CodigoReferido, EstadoReferido, ReferidoAplicad
 # Reglas PURAS de origen de adquisición + límite por IP con código (anti adivinar).
 from app.services import origen_adquisicion as origen_adq
 from app.services.email_service import (
-    enviar_email_solicitud_admin,
     send_solicitud_prueba_clase, send_bienvenida_activacion,
     send_confirmacion_renovacion_plan, formatear_fecha_es
 )
@@ -504,26 +503,14 @@ def registrar_alumno_nuevo(
             usuario.correo)
 
     # ── Campana del ADMIN: el alta también avisa in-app ──
-    # El registro avisa por EMAIL más abajo (enviar_email_solicitud_admin), pero el
-    # correo no siempre es un canal disponible (con EMAIL_MODO=noop —TEST— no llega
-    # nada, y en prod puede fallar el SMTP). El aviso del panel deja el alta visible
-    # en la campana del box apenas el alumno se registra. Best-effort: si el aviso
-    # falla, el registro NO se cae (el alumno ya está creado).
+    # El alumno de prueba NO pasa por aprobación (su plan queda activo al
+    # registrarse), así que el aviso al admin es sólo la campana del panel: el
+    # correo "Nueva solicitud de registro" —que pedía aprobar o rechazar— era un
+    # resto del flujo antiguo y ya no se envía. Best-effort: si el aviso falla,
+    # el registro NO se cae (el alumno ya está creado).
     notificar_admins_del_tenant(
         db, datos.tenant_id, "alumno_nuevo",
         f"🆕 Nuevo alumno de prueba: {usuario.nombre} ({usuario.correo})")
-
-    try:
-        # Notifica al admin que ingresó un alumno de prueba hoy (tarjeta informativa)
-        enviar_email_solicitud_admin({
-            "nombre": usuario.nombre,
-            "correo": usuario.correo,
-            "id": usuario.id,
-        }, tenant_id=datos.tenant_id)
-    except Exception as e:
-        sentry_sdk.capture_exception(e)
-        logging.getLogger("uvicorn.alumnos").warning(
-            "Fallo al notificar al admin (email solicitud)")
 
     # RG-04: ⚠️ el servicio de correo NO levanta excepción cuando falla: devuelve False
     # (y guarda el detalle en ULTIMO_ERROR_SMTP). Antes el endpoint ignoraba el valor y
