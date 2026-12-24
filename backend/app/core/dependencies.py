@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 from app.db.database import get_db
 from app.core.security import verify_token
 from app.core.cookies import COOKIE_ACCESS, METODOS_MUTACION, validar_csrf
+from app.core.estados import plan_es_prueba
 from app.models.coach_disciplina import CoachDisciplina
 from app.models.suscripcion import Suscripcion
 from app.models.plan import Plan
@@ -331,7 +332,7 @@ def es_usuario_prueba(db: Session, usuario_id: int) -> bool:
     ).filter(
         Suscripcion.usuario_id == usuario_id,
         Suscripcion.estado == "activo",
-        Plan.nombre == "Prueba",
+        plan_es_prueba(Plan.nombre),
     ).first()
     return sus is not None
 

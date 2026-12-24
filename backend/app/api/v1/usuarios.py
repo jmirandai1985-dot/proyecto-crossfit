@@ -27,7 +27,8 @@ from app.schemas.usuario import (UsuarioCreate, UsuarioUpdate, UsuarioResponse,
                                 UsuarioListItem, nombre_mostrado)
 from app.core.dependencies import get_current_user, get_current_admin
 from app.core.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
-                              da_acceso_hoy, dia_chile, vigente_hoy)
+                              NOMBRE_PLAN_PRUEBA, da_acceso_hoy, dia_chile,
+                              plan_es_prueba, vigente_hoy)
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services.asignaciones_clases import (
     hay_que_liberar_coach,
@@ -546,11 +547,11 @@ def crear_usuario(
     if usuario_data.rol == RolUsuario.alumno:
         plan_prueba = db.query(Plan).filter(
             Plan.tenant_id == db_usuario.tenant_id,
-            Plan.nombre == "Prueba",
+            plan_es_prueba(Plan.nombre),
         ).first()
         if not plan_prueba:
             plan_prueba = Plan(
-                tenant_id=db_usuario.tenant_id, nombre="Prueba", creditos=1,
+                tenant_id=db_usuario.tenant_id, nombre=NOMBRE_PLAN_PRUEBA, creditos=1,
                 es_ilimitado=False, precio_clp=0, duracion_dias=7, activo=True,
             )
             db.add(plan_prueba)
@@ -679,7 +680,7 @@ def _suscripcion_prueba_vigente_existe(tenant_id: int, hoy: Optional[date] = Non
     hoy = hoy or hoy_santiago()
     planes_prueba = select(Plan.id).where(
         Plan.tenant_id == tenant_id,
-        Plan.nombre == "Prueba",
+        plan_es_prueba(Plan.nombre),
     )
     return exists().where(
         Suscripcion.tenant_id == tenant_id,

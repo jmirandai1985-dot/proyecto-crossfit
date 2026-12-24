@@ -94,18 +94,68 @@ def vigente_hoy(columna_expiracion, columna_inicio=None, hoy=None):
     return predicado
 
 
+# ── Plan de prueba gratuito: UNA sola definición, por NOMBRE ─────────────────
+# `planes.es_comercial` sigue en True para el plan "Prueba" (no hay un flag dedicado),
+# así que el plan de prueba gratuito se reconoce por NOMBRE. La comparación es de
+# IGUALDAD normalizada (sin distinguir mayúsculas ni espacios), NO de fragmento:
+# "Prueba concurrencia" (un plan de test) NO es el plan de prueba.
+# NO confundir con `metricas_service.es_plan_de_prueba` / `FRAGMENTOS_PLAN_PRUEBA`
+# (prueba / test / trial): esa es OTRA regla, la de las cifras de dinero (MRR,
+# membresías vendidas), donde cualquier plan con nombre de prueba queda fuera.
+NOMBRE_PLAN_PRUEBA = "Prueba"          # nombre canónico cuando hay que crearlo
+PLAN_PRUEBA_NORMALIZADO = NOMBRE_PLAN_PRUEBA.strip().lower()    # "prueba"
+
+
+def es_plan_prueba(nombre) -> bool:
+    """Regla PURA: ¿`nombre` es el plan de prueba gratuito ("Prueba")?
+
+    True para "Prueba", "prueba" y " PRUEBA "; False para "Prueba concurrencia",
+    "Plan Pago" o `None` (un plan sin nombre no es el de prueba).
+    """
+    if nombre is None:
+        return False
+    return str(nombre).strip().lower() == PLAN_PRUEBA_NORMALIZADO
+
+
+def plan_es_prueba(columna):
+    """Predicado ORM: la columna (`planes.nombre`) ES el plan de prueba gratuito.
+
+    El nombre lleva `plan_` adelante a propósito: en varios módulos hay una variable
+    local `plan_prueba` (el objeto `Plan`) que taparía la función.
+    """
+    return func.lower(func.trim(columna)) == PLAN_PRUEBA_NORMALIZADO
+
+
+def plan_no_es_prueba(columna):
+    """Predicado ORM negado: el plan NO es el de prueba gratuito.
+
+    Espejo de un `!=`: un `nombre` NULL queda fuera, igual que antes.
+    """
+    return func.lower(func.trim(columna)) != PLAN_PRUEBA_NORMALIZADO
+
+
+def sql_es_plan_prueba(alias_plan: str = "pl") -> str:
+    """`plan_es_prueba()` en SQL crudo: el MISMO predicado para las consultas con `text()`."""
+    return f"LOWER(TRIM({alias_plan}.nombre)) = '{PLAN_PRUEBA_NORMALIZADO}'"
+
+
+def sql_no_es_plan_prueba(alias_plan: str = "pl") -> str:
+    """`plan_no_es_prueba()` en SQL crudo (espejo del `!=`)."""
+    return f"LOWER(TRIM({alias_plan}.nombre)) <> '{PLAN_PRUEBA_NORMALIZADO}'"
+
+
 def es_suscripcion_prueba_vigente(estado, plan_nombre, fecha_expiracion, hoy=None) -> bool:
     """Regla PURA del chip "En prueba": suscripción ACTIVA del plan "Prueba" no vencida.
 
     Misma regla que `_suscripcion_prueba_vigente_existe` (SQL) y que la limpieza
     FIX 3 de `aprobacion_planes.py` (al aprobar un plan pago se expiran las
     suscripciones activas del plan "Prueba"): `estado == 'activo'`,
-    `Plan.nombre == 'Prueba'` y `fecha_expiracion` no vencida (día de Chile: el
+    `es_plan_prueba(plan_nombre)` y `fecha_expiracion` no vencida (día de Chile: el
     día de vencimiento vale completo). NO tiene relación con `usuarios.es_prueba`.
     """
     hoy = hoy or hoy_santiago()
     estado_valor = getattr(estado, "value", estado)
-    if estado_valor != "activo" or plan_nombre != "Prueba":
+    if estado_valor != "activo" or not es_plan_prueba(plan_nombre):
         return False
     if fecha_expiracion is None:
         return False

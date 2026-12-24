@@ -14,8 +14,12 @@ Qué fija este archivo (análisis estático, sin red y sin base):
      traduce el `?cola=` histórico a la pestaña equivalente.
   D. Los badges de menú lateral, Dashboard, campana y tabla de notificaciones
      apuntan TODOS a la pantalla nueva (un solo origen de números y de destinos).
-  E. El endpoint `GET /admin/pendientes/resumen` cuenta las TRES colas filtrando
-     por el tenant del token. Ya NO cuenta premios: se aplican solos.
+  E. El endpoint `GET /admin/pendientes/resumen` cuenta las DOS colas que son
+     trabajo del admin (solicitudes de plan y pedidos, ambas CON comprobante)
+     filtrando por el tenant del token: `registros` queda en 0 porque ningún flujo
+     deja a un alumno en `pendiente_activacion` (antes sumaba una fila por registro
+     y el badge del escritorio no cuadraba con el "En revisión" del móvil). Ya NO
+     cuenta premios: se aplican solos.
   F. La pestaña/panel de Premios se ELIMINÓ (los premios de referidos se aplican
      solos al cerrar el ciclo): `tramo_referido` navega al registro de
      Marketing → Referidos y la campana también; un `?tab=premios` viejo cae en
@@ -276,10 +280,12 @@ def test_e_el_endpoint_cuenta_las_tres_colas_del_tenant_del_token():
     # Cada cola con SU estado abierto y el filtro de tenant (nada de contar el box ajeno).
     assert 'SolicitudPlan.estado == "pending"' in fuente
     assert 'Pedido.estado == "pendiente"' in fuente
-    assert 'Usuario.estado == "pendiente_activacion"' in fuente
+    # `registros` ya NO se cuenta (ver tests/test_pendientes_resumen_conteo_unit.py).
+    assert 'Usuario.estado == "pendiente_activacion"' not in fuente, (
+        "el resumen dejó de contar los registros pendientes de activación")
+    assert "registros = 0" in fuente, "la clave se conserva en 0 (contrato con el front)"
     for tabla in ("SolicitudPlan.tenant_id == tenant_id",
-                  "Pedido.tenant_id == tenant_id",
-                  "Usuario.tenant_id == tenant_id"):
+                  "Pedido.tenant_id == tenant_id"):
         assert tabla in fuente, f"falta el filtro de tenant: {tabla}"
 
     # Los premios de referidos YA NO son un pendiente: se aplican solos al cerrar

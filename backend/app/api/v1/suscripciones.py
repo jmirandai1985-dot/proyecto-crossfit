@@ -10,7 +10,7 @@ from app.models.suscripcion import EstadoSuscripcion, Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import RolUsuario, Usuario
 from app.core.dependencies import get_current_admin
-from app.core.estados import da_acceso_hoy
+from app.core.estados import da_acceso_hoy, es_plan_prueba, plan_es_prueba
 from app.core.rate_limit import limiter, LIMIT_CRITICO
 from app.services import carga_con_cobro as carga_cobro
 from app.services import churn_service
@@ -292,13 +292,13 @@ def crear_suscripcion(
         # `Plan` una variable local de TODA la función y el primer uso
         # (línea del plan principal) explotaba con UnboundLocalError.
         plan_nuevo = db.query(Plan).filter(Plan.id == data.plan_id).first()
-        if plan_nuevo and plan_nuevo.nombre != "Prueba":
+        if plan_nuevo and not es_plan_prueba(plan_nuevo.nombre):
             sus_prueba = db.query(Suscripcion).join(
                 Plan, Suscripcion.plan_id == Plan.id
             ).filter(
                 Suscripcion.usuario_id == data.usuario_id,
                 Suscripcion.estado == "activo",
-                Plan.nombre == "Prueba",
+                plan_es_prueba(Plan.nombre),
             ).all()
             for sp in sus_prueba:
                 sp.estado = "vencido"

@@ -39,7 +39,7 @@ from app.models.suscripcion import Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
 from app.core.urls import url_frontend
-from app.core.estados import vigente_hoy
+from app.core.estados import plan_es_prueba, vigente_hoy
 from app.services import beneficios_service as beneficios  # noqa: F401
 from app.services import churn_service
 from app.services import matricula_service
@@ -315,7 +315,7 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
     ).filter(
         Suscripcion.usuario_id == solicitud.alumno_id,
         Suscripcion.estado == "activo",
-        Plan.nombre == "Prueba",
+        plan_es_prueba(Plan.nombre),
     ).all()
     for sp in sus_prueba:
         sp.estado = "vencido"

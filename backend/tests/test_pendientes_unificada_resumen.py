@@ -13,11 +13,13 @@ Marketing → Referidos. El resumen ya NO devuelve la clave `premios`.
 Este test llama a la FUNCIÓN del endpoint con una sesión real (sin HTTP, así corre
 sin uvicorn) y comprueba, en un box TEMPORAL que se borra al final:
 
-  A. El contrato exacto: 3 enteros + `total` = suma, con una fila ABIERTA y una
-     CERRADA de cada cola (sólo cuenta la abierta).
+  A. El contrato exacto: 3 enteros (`registros` en 0) + `total` = solicitudes +
+     pedidos, con una fila ABIERTA y una CERRADA de cada cola (sólo cuenta la abierta).
   B. Aislamiento: el resumen de OTRO tenant no ve nada del box (todo en 0).
-  C. El estado `pendiente_activacion` se cuenta sólo para ALUMNOS (un coach
-     pendiente no es "registro de alumno" en la pestaña).
+  C. Los registros en `pendiente_activacion` ya NO suman: ningún flujo deja a un
+     alumno en ese estado (son filas históricas). `registros` se conserva en 0 por
+     contrato con el front y el `total` es lo mismo que cuenta el "En revisión" del
+     Inicio móvil (solicitudes + pedidos con comprobante).
 
 Correr (aislado, sin uvicorn):
     cd backend && py -3.12 -m pytest tests/test_pendientes_unificada_resumen.py -q --noconftest
@@ -182,9 +184,11 @@ def box(db, request):
 def test_a_el_resumen_cuenta_solo_las_filas_abiertas_de_cada_cola(box):
     resumen = resumen_pendientes(box["db"], _contexto(box["tenant_id"]))
 
-    assert resumen == {"solicitudes": 1, "pedidos": 1, "registros": 1,
-                       "total": 3}, (
-        "el box tiene UNA fila abierta y UNA cerrada por cola: sólo cuenta la abierta")
+    assert resumen == {"solicitudes": 1, "pedidos": 1, "registros": 0,
+                       "total": 2}, (
+        "el box tiene UNA fila abierta y UNA cerrada por cola: sólo cuenta la abierta; "
+        "los registros en `pendiente_activacion` NO suman (el escritorio cuenta lo "
+        "mismo que el 'En revisión' del móvil)")
     assert all(isinstance(valor, int) for valor in resumen.values()), (
         "el front pinta estos valores directo en el badge: enteros, no Decimal")
     assert "premios" not in resumen, (
@@ -200,8 +204,13 @@ def test_b_otro_box_no_ve_los_pendientes_ajenos(box):
         "los tres COUNT filtran por el tenant del token: un box sin datos ve ceros")
 
 
-# ── C. Registros = ALUMNOS, no cualquier usuario pendiente ───────────────────
-def test_c_un_coach_pendiente_no_es_un_registro_de_alumno(box):
+# ── C. Los registros en `pendiente_activacion` YA NO son un pendiente ────────
+def test_c_los_registros_pendientes_de_activacion_no_suman(box):
+    """Ningún flujo deja a un alumno en `pendiente_activacion`: no es trabajo del admin.
+
+    El fixture deja un ALUMNO y un COACH por activar (fila histórica): el resumen
+    tiene que devolver `registros` en 0 y no sumarlos al total.
+    """
     pendientes = box["db"].execute(text(
         "SELECT count(*) FROM usuarios "
         "WHERE tenant_id = :t AND estado = 'pendiente_activacion'"),
@@ -209,8 +218,10 @@ def test_c_un_coach_pendiente_no_es_un_registro_de_alumno(box):
     assert pendientes == 2, "el fixture deja un ALUMNO y un COACH por activar"
 
     resumen = resumen_pendientes(box["db"], _contexto(box["tenant_id"]))
-    assert resumen["registros"] == 1, (
-        "la pestaña Registros es de alumnos: el coach pendiente no se cuenta")
+    assert resumen["registros"] == 0, (
+        "la clave se conserva (contrato con el front) pero siempre en 0")
+    assert resumen["total"] == resumen["solicitudes"] + resumen["pedidos"], (
+        "el total es lo mismo que cuenta el 'En revisión' del móvil")
 
 
 # ── D. Parte I: un `pendiente` SIN voucher (pago online) NO suma al badge ────

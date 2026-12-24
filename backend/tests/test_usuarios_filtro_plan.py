@@ -184,7 +184,8 @@ def test_a5_el_tenant_sale_del_token_y_no_del_query():
 def test_a6_la_vigencia_reutiliza_el_helper_compartido():
     fuente = (BACKEND / "app/api/v1/usuarios.py").read_text(encoding="utf-8")
     assert "from app.core.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES," in fuente
-    assert "da_acceso_hoy, dia_chile, vigente_hoy)" in fuente
+    assert "NOMBRE_PLAN_PRUEBA, da_acceso_hoy, dia_chile," in fuente
+    assert "plan_es_prueba, vigente_hoy)" in fuente
     assert "vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy=hoy)" in fuente, (
         "el chip Con plan tiene que usar la MISMA vigencia que Alumnos activos "
         "(expiración e inicio, con el hoy de Chile)")
@@ -308,7 +309,8 @@ def test_a9_plan_en_prueba_filtra_activo_plan_prueba_no_vencido_y_rol_alumno():
     assert "suscripciones.tenant_id = 1" in sql, "mismo box (tenant del token)"
     assert "suscripciones.usuario_id = usuarios.id" in sql
     assert "suscripciones.estado = 'activo'" in sql
-    assert "planes.nombre = 'Prueba'" in sql
+    assert "lower(trim(planes.nombre)) = 'prueba'" in sql, (
+        "el plan Prueba se nombra con el helper único (app.core.estados.plan_es_prueba)")
     assert "planes.tenant_id = 1" in sql, "el plan Prueba es del mismo box"
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql
     assert ">=" in sql, "fecha_expiracion no vencida (día chileno, último día completo)"
@@ -368,7 +370,7 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
     assert "CASE WHEN (EXISTS" in sql_en_prueba, (
         "'En prueba' es otro agregado condicional de la MISMA consulta")
     assert "suscripciones.estado = 'activo'" in sql_en_prueba
-    assert "planes.nombre = 'Prueba'" in sql_en_prueba
+    assert "lower(trim(planes.nombre)) = 'prueba'" in sql_en_prueba
     assert "planes.tenant_id = 1" in sql_en_prueba
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)" in sql_en_prueba
     assert "es_prueba" not in sql_en_prueba, (

@@ -68,6 +68,24 @@ def _sql_sin_plan_en_cola() -> str:
     )
 
 
+def sin_plan_en_cola(columna_usuario_id, columna_tenant_id):
+    """Predicado ORM espejo de `_sql_sin_plan_en_cola()`: el alumno NO tiene plan en cola.
+
+    La MISMA regla en los dos lenguajes: existe una `SolicitudPlan` del mismo box y del
+    mismo alumno en estado `en_cola` (el próximo plan ya está pagado y se activa solo).
+    Acá se devuelve la NEGACIÓN para poder usarla como filtro (`~exists()`); las alertas
+    por correo van en SQL crudo y usan el fragmento de arriba. Si el estado de la cola
+    cambia, cambian los dos.
+    """
+    from sqlalchemy import exists
+    from app.models.solicitud_plan import SolicitudPlan
+    return ~exists().where(
+        SolicitudPlan.tenant_id == columna_tenant_id,
+        SolicitudPlan.alumno_id == columna_usuario_id,
+        SolicitudPlan.estado == "en_cola",
+    )
+
+
 def _ya_enviado(db, alumno_id: int, tipo: str, dias: int = 7) -> bool:
     """True si este alumno ya recibió ESTE tipo en los últimos `dias` (dedupe por ventana).
 

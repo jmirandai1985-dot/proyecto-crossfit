@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.core.dependencies import get_current_admin, get_current_coach
-from app.core.estados import da_acceso_hoy, plan_comercial
+from app.core.estados import (NOMBRE_PLAN_PRUEBA, da_acceso_hoy, plan_comercial,
+                              plan_es_prueba, plan_no_es_prueba)
 from app.models.notificacion_enviada import NotificacionEnviada
 from app.models.usuario import Usuario, RolUsuario
 from app.models.suscripcion import Suscripcion
@@ -65,14 +66,23 @@ def resumen_pendientes(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Contadores de las TRES colas de `/admin/pendientes`.
+    """Contadores de las colas de `/admin/pendientes`.
 
     Es una sola llamada para los badges (pestañas, menú lateral, campana y
-    Dashboard): tres `COUNT` indexados en el box del token, sin traer filas.
+    Dashboard): dos `COUNT` indexados en el box del token, sin traer filas.
 
       * `solicitudes` → solicitudes de plan CON comprobante esperando revisión (`pending`);
       * `pedidos`     → pedidos del Bazar con comprobante sin validar;
-      * `registros`   → alumnos en `pendiente_activacion`.
+      * `registros`   → SIEMPRE 0 (ver abajo). Se conserva la clave para no romper el
+                        contrato con el front (que la lee) y porque la pestaña
+                        "Registros" sigue existiendo.
+
+    Cuenta lo MISMO que el "En revisión" del Inicio móvil (solicitudes + pedidos con
+    voucher): los alumnos en `pendiente_activacion` NO son trabajo del admin. Ningún
+    flujo de la app deja a un alumno en ese estado (el registro público y el alta del
+    admin crean la cuenta `activo`, y la activación de migrados de BoxMagic también,
+    ver `migracion_boxmagic.completar_activacion`); sólo quedan filas históricas de la
+    aprobación de registros, que se retiró.
 
     Ya NO hay contador de `premios`: los premios de referidos del invitador se
     aplican solos al cerrar su ciclo y el admin no confirma nada; su registro vive
@@ -104,11 +114,12 @@ def resumen_pendientes(
         Pedido.voucher_url.isnot(None),
     ).scalar() or 0
 
-    registros = db.query(func.count(Usuario.id)).filter(
-        Usuario.rol == RolUsuario.alumno,
-        Usuario.estado == "pendiente_activacion",
-        Usuario.tenant_id == tenant_id,
-    ).scalar() or 0
+    # `registros` = 0: los alumnos en `pendiente_activacion` NO se cuentan (son filas
+    # históricas del flujo de aprobación de registros, ya retirado: la app crea a
+    # todos los alumnos `activo`). Así el badge del escritorio cuenta lo mismo que el
+    # "En revisión" del Inicio móvil: solicitudes con voucher + pedidos con voucher.
+    # La clave se mantiene en la respuesta para no romper el contrato con el front.
+    registros = 0
 
     # La cola de PREMIOS se eliminó: los premios de referidos del invitador se
     # aplican solos al cerrar su ciclo y no hay nada que confirmar. El registro
@@ -152,7 +163,7 @@ def get_alumnos_prueba_hoy(
             Usuario.tenant_id == tenant_id,
             Usuario.rol == RolUsuario.alumno,
             Plan.tenant_id == tenant_id,
-            Plan.nombre == "Prueba",
+            plan_es_prueba(Plan.nombre),
             Usuario.created_at >= inicio_hoy,
         )
         .order_by(Usuario.created_at.desc())
@@ -171,7 +182,7 @@ def get_alumnos_prueba_hoy(
             "nombre": usuario.nombre,
             "correo": usuario.correo,
             "hora_registro": usuario.created_at.isoformat() if usuario.created_at else None,
-            "plan": "Prueba",
+            "plan": NOMBRE_PLAN_PRUEBA,
             "estado_suscripcion": sus.estado,
             "creditos_disponibles": sus.creditos_disponibles,
         })
@@ -270,7 +281,7 @@ def _suscripciones_prueba(db: Session, tenant_id: int):
             Usuario.tenant_id == tenant_id,
             Usuario.rol == RolUsuario.alumno,
             Plan.tenant_id == tenant_id,
-            Plan.nombre == "Prueba",
+            plan_es_prueba(Plan.nombre),
             da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion,
                           Suscripcion.fecha_inicio),
         )
@@ -327,7 +338,7 @@ def _planes_vigentes_por_alumno(db: Session, tenant_id: int, alumno_ids: list) -
         .filter(
             Suscripcion.tenant_id == tenant_id,
             Suscripcion.usuario_id.in_(alumno_ids),
-            Plan.nombre != "Prueba",
+            plan_no_es_prueba(Plan.nombre),
             plan_comercial(Plan.es_comercial),
             da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion,
                           Suscripcion.fecha_inicio),
@@ -664,7 +675,7 @@ def _alumno_prueba_para_invitar(db: Session, current_user: dict, alumno_id: int)
         .filter(
             Suscripcion.usuario_id == alumno.id,
             Suscripcion.tenant_id == tenant_id,
-            Plan.nombre == "Prueba",
+            plan_es_prueba(Plan.nombre),
             da_acceso_hoy(Suscripcion.estado, Suscripcion.fecha_expiracion,
                           Suscripcion.fecha_inicio),
         )

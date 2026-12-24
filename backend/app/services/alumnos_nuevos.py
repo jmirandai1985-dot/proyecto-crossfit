@@ -14,7 +14,7 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.estados import dia_chile
+from app.core.estados import dia_chile, sql_es_plan_prueba
 from app.models.usuario import RolUsuario, Usuario
 from app.services.metricas_service import sql_transaccion_real
 from shared.estados import sql_fecha_en_chile
@@ -22,7 +22,8 @@ from shared.estados import sql_fecha_en_chile
 ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
 
 ORIGEN_MIGRACION = "migracion"
-_PLAN_PRUEBA = "prueba"
+# El plan de prueba gratuito se nombra con `app.core.estados.sql_es_plan_prueba()`
+# (la ÚNICA definición: igualdad normalizada `LOWER(TRIM(nombre)) = 'prueba'`).
 
 
 def _sql_es_migrado(alias_u: str = "u") -> str:
@@ -77,7 +78,7 @@ def _sql_es_nuevo(alias_u: str = "u") -> str:
         f"   SELECT 1 FROM suscripciones sp"
         f"   JOIN planes pl ON pl.id = sp.plan_id AND pl.tenant_id = sp.tenant_id"
         f"   WHERE sp.tenant_id = {u}.tenant_id AND sp.usuario_id = {u}.id"
-        f"     AND LOWER(TRIM(pl.nombre)) = '{_PLAN_PRUEBA}'"
+        f"     AND {sql_es_plan_prueba('pl')}"
         f" )"
         f"))"
     )  # nosec B608  # SQL fijo: solo helpers/constantes, valores como parámetros

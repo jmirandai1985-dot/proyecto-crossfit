@@ -29,7 +29,8 @@ from app.core.dependencies import get_current_user, get_current_admin, es_usuari
 # Criterio ÚNICO de "da acceso hoy" (fechas en días de Chile, sin `inactiva`): el
 # mismo predicado que usan `POST /reservas` y el panel. `GET /me/acceso` NO inventa
 # otra regla: reusa ésta.
-from app.core.estados import ESTADOS_SUSCRIPCION_VIGENTES, da_acceso_hoy
+from app.core.estados import (ESTADOS_SUSCRIPCION_VIGENTES, NOMBRE_PLAN_PRUEBA,
+                              da_acceso_hoy, plan_es_prueba, plan_no_es_prueba)
 # El RUT chileno vive en `app/utils/rut.py` (módulo 11): lo comparten esta ruta y la
 # configuración bancaria del box (`api/v1/configuracion.py`, donde el RUT es del titular
 # de la cuenta). Se importa acá y se sigue exponiendo como `alumnos.validar_rut` porque
@@ -353,11 +354,11 @@ def registrar_alumno_nuevo(
 
     plan_prueba = db.query(Plan).filter(
         Plan.tenant_id == datos.tenant_id,
-        Plan.nombre == "Prueba"
+        plan_es_prueba(Plan.nombre)
     ).first()
     if not plan_prueba:
         plan_prueba = Plan(
-            tenant_id=datos.tenant_id, nombre="Prueba", creditos=1,
+            tenant_id=datos.tenant_id, nombre=NOMBRE_PLAN_PRUEBA, creditos=1,
             es_ilimitado=False, precio_clp=0, duracion_dias=7, activo=True,
         )
         db.add(plan_prueba)
@@ -652,7 +653,7 @@ def activar_alumno(
         Suscripcion.usuario_id == alumno_id,
         Suscripcion.tenant_id == tenant_id,
         Suscripcion.estado.in_(("activo", "vencido", "inactiva")),
-        Plan.nombre != "Prueba",
+        plan_no_es_prueba(Plan.nombre),
     ).count() > 0
 
     sus = db.query(Suscripcion).filter(
@@ -1431,7 +1432,7 @@ def marcar_primera_clase(
     ).filter(
         Suscripcion.usuario_id == uid,
         Suscripcion.estado == "activo",
-        Plan.nombre == "Prueba"
+        plan_es_prueba(Plan.nombre)
     ).first()
     if not sus:
         raise HTTPException(status_code=404, detail="No tienes plan de prueba activo")

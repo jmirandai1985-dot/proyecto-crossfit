@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.estados import (ESTADOS_CANCELADA, dia_chile,   # dia_chile = dia en hora de Chile
-                              plan_comercial)  # las MISMAS listas que el mantenimiento
+                              plan_comercial,   # las MISMAS listas que el mantenimiento
+                              plan_es_prueba)   # el plan "Prueba": UNA sola definición
 from app.db.database import get_db
 from app.services import metricas_service as metricas
 from app.services import dashboard_admin as dashboard_svc
@@ -51,7 +52,9 @@ router = APIRouter(prefix="/api/v1/kpis", tags=["KPIs - Populate"])
 logger = logging.getLogger(__name__)
 
 TENANT_ID = 1
-PLAN_PRUEBA = "Prueba"
+# El plan de prueba gratuito se reconoce con `app.core.estados.plan_es_prueba()`
+# (comparación de IGUALDAD normalizada, la única del backend). Antes había acá una
+# constante propia con el nombre exacto, que no veía "prueba" en minúscula.
 
 
 def _verificar_api_key_n8n(
@@ -423,7 +426,7 @@ def _ids_prueba_mes(db, tenant_id, inicio, fin) -> list:
         Usuario.es_prueba.is_(False),
         or_(Usuario.origen_adquisicion.is_(None),
             Usuario.origen_adquisicion != "migracion"),
-        Plan.nombre == PLAN_PRUEBA,
+        plan_es_prueba(Plan.nombre),
         dia_chile(Suscripcion.fecha_inicio) >= inicio,
         dia_chile(Suscripcion.fecha_inicio) <= fin,
     ).distinct().all()]
@@ -544,7 +547,7 @@ def calcular_embudo_conversion(db, tenant_id, inicio, fin) -> dict:
         Usuario.es_prueba.is_(False),
         or_(Usuario.origen_adquisicion.is_(None),
             Usuario.origen_adquisicion != "migracion"),
-        Plan.nombre == PLAN_PRUEBA,
+        plan_es_prueba(Plan.nombre),
     ).distinct().all()]
     con_asistencia = asistencias_entre_por_alumno(
         db, tenant_id, ids_prueba, inicio, fin)
@@ -643,7 +646,7 @@ def listar_cohorte_prueba(db, tenant_id, inicio, fin) -> dict:
     ).filter(
         Suscripcion.tenant_id == tenant_id,
         Usuario.tenant_id == tenant_id,
-        Plan.nombre == PLAN_PRUEBA,
+        plan_es_prueba(Plan.nombre),
         Suscripcion.usuario_id.in_(ids_mes),
         dia_chile(Suscripcion.fecha_inicio) >= inicio,
         dia_chile(Suscripcion.fecha_inicio) <= fin,

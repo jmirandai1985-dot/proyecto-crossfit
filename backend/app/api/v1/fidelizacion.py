@@ -16,7 +16,9 @@ from app.models.asistencia import Asistencia
 from app.core.dependencies import get_current_admin, get_current_coach
 # Vigencia de un plan y "hoy": SIEMPRE en hora de Chile (un plan vale hasta las 23:59:59 de su
 # último día; `date.today()` de noche en UTC ya es mañana). `dia_chile` es el cast SQL del día.
-from app.core.estados import dia_chile, vigente_hoy
+from app.core.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
+                              ESTADOS_SUSCRIPCION_SIN_ACCESO, dia_chile,
+                              vigente_hoy)
 from app.utils.santiago import dias_para_vencer, fecha_chile, hoy_santiago
 from app.services.auditoria_service import registrar_auditoria
 # D3: al cargar/corregir peso y género desde la ficha hay que recalcular el nivel persistido.
@@ -875,9 +877,25 @@ def vencimientos_inminentes(
     `NOT es_prueba`, usuario activo) que vencen entre HOY y HOY+7 días, con
     fechas calculadas en hora de Chile. El Dashboard, KPIs y Fidelización usan
     esta misma lista/regla.
+
+    Lo que NO es un vencimiento (se excluye, alineado con las alertas de renovación):
+      * (a) el alumno que YA tiene su siguiente plan en cola (`solicitudes_planes`
+            en `en_cola`: el próximo plan está pagado y se activa solo) — la MISMA
+            regla de `alertas_email_service._sql_sin_plan_en_cola()`;
+      * (b) el alumno que ya tiene OTRA suscripción futura cargada (mismo box y
+            usuario, otra fila, estado que llegó a existir, `fecha_inicio` posterior
+            a HOY en día de Chile);
+      * (c) la propia fila si es futura: un plan que todavía no parte no vence;
+      * (d) los planes Prueba (`plan_no_es_prueba(Plan.nombre)` los deja fuera): no son
+            una renovación.
     """
+    from sqlalchemy import exists, or_
+    from sqlalchemy.orm import aliased
     from app.models.suscripcion import Suscripcion
     from app.models.plan import Plan
+    from app.core.estados import plan_no_es_prueba
+    # `sin_plan_en_cola()` es el espejo ORM de `_sql_sin_plan_en_cola()` (misma regla).
+    from app.services.alertas_email_service import sin_plan_en_cola
     from datetime import timedelta
 
     # 🔒 SEGURIDAD: tenant_id del token; el path param se ignora.
@@ -885,6 +903,20 @@ def vencimientos_inminentes(
 
     hoy = hoy_santiago()
     fecha_limite = hoy + timedelta(days=dias_umbral)
+
+    # (b) "Otra suscripción futura del mismo alumno": la tabla exterior es
+    # `suscripciones`, así que la de adentro lleva alias propio. Los estados que no
+    # cuentan son los que NUNCA dieron acceso (`pendiente`, `rechazado`) más la baja
+    # del box (`inactiva`), las dos listas únicas de `shared.estados`.
+    otra = aliased(Suscripcion)
+    tiene_otra_futura = exists().where(
+        otra.tenant_id == Suscripcion.tenant_id,
+        otra.usuario_id == Suscripcion.usuario_id,
+        otra.id != Suscripcion.id,
+        otra.estado.notin_(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
+                           + ESTADOS_SUSCRIPCION_SIN_ACCESO),
+        dia_chile(otra.fecha_inicio) > hoy,
+    )
 
     suscripciones = db.query(Suscripcion, Usuario, Plan).join(
         Usuario, Suscripcion.usuario_id == Usuario.id
@@ -898,7 +930,17 @@ def vencimientos_inminentes(
         Usuario.es_prueba.is_(False),
         Suscripcion.estado == 'activo',
         dia_chile(Suscripcion.fecha_expiracion) >= hoy,
-        dia_chile(Suscripcion.fecha_expiracion) <= fecha_limite
+        dia_chile(Suscripcion.fecha_expiracion) <= fecha_limite,
+        # (a) ya tiene el siguiente plan en cola: no hay nada que renovar.
+        sin_plan_en_cola(Usuario.id, Usuario.tenant_id),
+        # (b) ya tiene otra suscripción futura cargada.
+        ~tiene_otra_futura,
+        # (c) la propia fila no puede ser futura. `fecha_inicio` es NULL-able en la
+        # BD real: sin fecha se conserva la fila (se trata como plan ya empezado).
+        or_(Suscripcion.fecha_inicio.is_(None),
+            dia_chile(Suscripcion.fecha_inicio) <= hoy),
+        # (d) el plan Prueba (gratuito) no es una renovación.
+        plan_no_es_prueba(Plan.nombre),
     ).all()
 
     resultado = []

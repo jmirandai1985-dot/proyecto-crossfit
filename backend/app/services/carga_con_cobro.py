@@ -44,6 +44,8 @@ from sqlalchemy.orm import Session
 from app.core.estados import (
     ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
     ESTADOS_SUSCRIPCION_SIN_ACCESO,
+    es_plan_prueba,
+    plan_es_prueba,
 )
 from app.models.pago import Pago
 from app.models.pago_diferido import (
@@ -654,14 +656,14 @@ def cargar_plan_con_cobro(
     # Al igual que los otros altas pagas, el plan Prueba activo se expira SOLO si
     # el nuevo plan empieza hoy. Si empieza al vencer el actual, el plan vigente
     # (incluido Prueba) NO se acorta.
-    if plan.nombre != "Prueba" and motivo_inicio == "hoy":
+    if not es_plan_prueba(plan.nombre) and motivo_inicio == "hoy":
         sus_prueba = db.query(Suscripcion).join(
             Plan, Suscripcion.plan_id == Plan.id
         ).filter(
             Suscripcion.tenant_id == tenant_id,
             Suscripcion.usuario_id == alumno_id,
             Suscripcion.estado == "activo",
-            Plan.nombre == "Prueba",
+            plan_es_prueba(Plan.nombre),
         ).all()
         for sp in sus_prueba:
             sp.estado = "vencido"

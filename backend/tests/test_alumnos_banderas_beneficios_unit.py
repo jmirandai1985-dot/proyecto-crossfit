@@ -304,7 +304,8 @@ def test_d1_conteo_agrega_con_beneficio_y_en_cola_en_la_misma_consulta():
     assert "solicitudes_planes.estado = 'en_cola'" in _sql(agregados[4])
     sql_en_prueba = _sql(agregados[5])
     assert "suscripciones.estado = 'activo'" in sql_en_prueba
-    assert "planes.nombre = 'Prueba'" in sql_en_prueba
+    assert "lower(trim(planes.nombre)) = 'prueba'" in sql_en_prueba, (
+        "el plan Prueba se nombra con el helper único (app.core.estados.plan_es_prueba)")
     assert "es_prueba" not in sql_en_prueba
 
 

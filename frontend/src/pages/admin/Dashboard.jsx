@@ -172,16 +172,19 @@ const AdminDashboard = () => {
             setRevisandoCertificado(false);
         }
     };
-    // ── Pendientes: DOS colas distintas, cada una con su propio error ──────────
-    // `countPendientes` = REGISTROS de alumnos nuevos (pendientes-activacion/count)
-    // `solicitudes`     = SOLICITUDES DE PLAN con comprobante (/solicitudes/pendientes)
-    // Antes la tarjeta del dashboard mostraba SOLO la primera: con 1 comprobante de
+    // ── Pendientes: cada cola con su propio error ──────────────────────────────
+    // `solicitudes` = SOLICITUDES DE PLAN con comprobante (/solicitudes/pendientes)
+    // `registrosQ`  = conteo de alumnos en `pendiente_activacion`
+    //                 (pendientes-activacion/count). Ya NO se suma al total de
+    //                 pendientes: ningún flujo deja a un alumno en ese estado y el
+    //                 resumen lo manda en 0. Se conserva su carga porque sostiene el
+    //                 estado de carga y el motivo de error de la tarjeta.
+    // Antes la tarjeta del dashboard mostraba SOLO los registros: con 1 comprobante de
     // plan esperando revisión, el contador decía "0". Y si un endpoint fallaba, se
     // pintaba un 0 falso; ahora se muestra "s/d" + el motivo.
     // Derivados de las consultas de arriba: MISMOS nombres y MISMOS textos de error que
     // antes, así el JSX de la pantalla no cambia.
     const solicitudes = solicitudesQ.data || [];
-    const countPendientes = registrosQ.data || 0;
     const stats = statsQ.data ?? null;
     const resumenAdmin = useResumenAdmin();
     const registrosError = registrosQ.error
@@ -351,24 +354,25 @@ const AdminDashboard = () => {
         setTimeout(() => setMsg(''), 4000);
     };
 
-    // Pendientes por revisar = los CUATRO contadores del resumen (solicitudes de plan
-    // con comprobante, pedidos del Bazar sin validar, registros de alumno nuevo y
-    // premios de referidos). Si falló el resumen se cae al cálculo viejo (las dos
-    // colas que la pantalla ya tenía cargadas) y, si también falló alguna de esas,
-    // se devuelve null y la tarjeta muestra "s/d" en vez de un total incompleto.
+    // Pendientes por revisar = los contadores del resumen que son trabajo del admin:
+    // solicitudes de plan con comprobante y pedidos del Bazar sin validar. Es lo MISMO
+    // que cuenta el "En revisión" del Inicio móvil: los registros de alumno
+    // (`pendiente_activacion`) ya NO suman (ningún flujo deja a un alumno en ese estado
+    // y el backend manda `registros: 0`). Si falló el resumen se cae al cálculo viejo
+    // (las solicitudes que la pantalla ya tenía cargadas) y, si también falló, se
+    // devuelve null y la tarjeta muestra "s/d" en vez de un total incompleto.
     const resumen = normalizarResumen(resumenQ.data);
     const resumenError = resumenQ.error
         ? mensajeError(resumenQ.error, 'No se pudieron contar los pendientes') : '';
     const hayResumen = !!resumenQ.data && !resumenError;
     const totalPendientes = hayResumen
         ? resumen.total
-        : (registrosError || solicitudesError)
+        : solicitudesError
             ? null
-            : (countPendientes || 0) + solicitudes.length;
-    // Desglose de la tarjeta: se muestra sólo lo que tiene algo (o el resumen completo
-    // cuando está en cero, para que la tarjeta no quede muda).
+            : solicitudes.length;
+    // Desglose de la tarjeta: las dos colas que el admin trabaja. `registros` se quitó
+    // porque el backend lo manda en 0: no es un pendiente.
     const desglosePendientes = [
-        { clave: 'registros', label: 'registro', plural: 'registros' },
         { clave: 'solicitudes', label: 'solicitud de plan', plural: 'solicitudes de plan' },
         { clave: 'pedidos', label: 'pedido', plural: 'pedidos' },
     ].map(({ clave, label, plural }) => ({
@@ -377,11 +381,20 @@ const AdminDashboard = () => {
     }));
 
     // "Alumnos nuevos de este mes": número y listado salen del MISMO endpoint que
-    // abre la tarjeta (`/admin/alumnos-nuevos`). `convertidos` viene resuelto por
-    // el backend (plan comercial vigente), no se recalcula en el cliente.
+    // abre la tarjeta (`/admin/alumnos-nuevos`). El SUBTÍTULO, en cambio, sale del
+    // embudo de Conversión (`/kpis/mes-en-curso` vía useResumenAdmin): los alumnos
+    // en prueba del mes (`alumnos_prueba` = `baseConversion`) y los que ya pagaron
+    // (`alumnos_plan_comprado` = `planComprado`) son los MISMOS números de la
+    // tarjeta "Conversión". Antes se derivaba del flag `convertido` de
+    // /admin/alumnos-nuevos, que usa otra regla (plan comercial vigente HOY, sin
+    // exigir pago ni plan Prueba).
     const nuevosMes = nuevosMesQ.data?.alumnos || [];
     const totalNuevosMes = nuevosMesQ.data?.total ?? nuevosMes.length;
-    const convertidosNuevosMes = nuevosMes.filter((a) => a.convertido).length;
+    const enPruebaMes = resumenAdmin.baseConversion;
+    const pagaronMes = resumenAdmin.planComprado;
+    const subtituloNuevosMes = enPruebaMes === null || pagaronMes === null
+        ? 'Sin datos del mes en curso'
+        : `${enPruebaMes} en prueba · ${pagaronMes} ya pagaron`;
 
     // Clases realizadas + total del día: alimentan la línea de apoyo de "Asistencia de hoy".
     const clasesDiaRealizadas = clasesDia.filter(c => c.estado === 'realizada').length;
@@ -862,7 +875,7 @@ const AdminDashboard = () => {
                             className="shrink-0 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold transition-colors"
                             title="Ver los registros de alumnos nuevos pendientes en la pantalla unificada"
                         >
-                            Ver registros pendientes ({resumen.registros})
+                            Ver registros pendientes
                         </button>
                     </div>
                     {solicitudesError ? (
@@ -1175,7 +1188,7 @@ const AdminDashboard = () => {
                                             ? 'Consultando las altas del mes…'
                                             : nuevosMesQ.isError
                                                 ? 'No se pudieron cargar las altas del mes'
-                                                : `${convertidosNuevosMes} ya compraron plan · ${totalNuevosMes - convertidosNuevosMes} aún sin plan`}
+                                                : subtituloNuevosMes}
                                         {!nuevosMesQ.isError && ' — Clic para ver el detalle'}
                                     </p>
                                     {!nuevosMesQ.isPending && !nuevosMesQ.isError && (
