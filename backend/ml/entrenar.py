@@ -21,7 +21,7 @@ import pandas as pd
 from sqlalchemy import func, text
 
 import ml.features as features
-from app.core.estados import dia_chile, plan_comercial   # el MISMO criterio que los features y el BI
+from app.core.estados import dia_chile, plan_no_es_pase   # el MISMO criterio que los features y el BI
 from app.models.plan import Plan
 from app.models.suscripcion import Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
@@ -116,8 +116,8 @@ def entrenar_churn(db, tenant_id, fecha_ref=None,
 
     # 2) sin suscripción activa a HOY. Acá SÍ se usa el estado actual de
     #    `suscripciones.estado`: fecha_ref es hoy, no una fecha pasada.
-    #    Sólo planes COMERCIALES: el "Pase de regreso" no es un plan vigente
-    #    (mismo criterio que los features del ML, `plan_comercial`).
+    #    Cualquier plan EXCEPTO el "Pase de regreso" (`plan_no_es_pase`, por nombre):
+    #    mismo criterio que los features del ML.
     con_suscripcion_hoy = {uid for (uid,) in db.query(
         Suscripcion.usuario_id
     ).join(
@@ -127,7 +127,7 @@ def entrenar_churn(db, tenant_id, fecha_ref=None,
         Suscripcion.usuario_id.in_(ids),
         Suscripcion.estado == "activo",
         dia_chile(Suscripcion.fecha_expiracion) >= fecha_ref,
-        plan_comercial(Plan.es_comercial),
+        plan_no_es_pase(Plan.nombre),
     ).distinct().all()}
 
     df["abandonado"] = [

@@ -39,10 +39,12 @@ Reglas (una definición por criterio)
  7. Un envío NUNCA es automático acá: lo dispara una persona. La automatización no es parte
     de este diseño (ver `docs/DISENO_FIDELIZACION.md`).
  8. **El catálogo es por SITUACIÓN, con rangos declarados.** Cada tramo de inactividad dice a
-    qué días corresponde y RECHAZA lo que no le toca (`PlantillaSinDatos`, con el id de la
-    que sí corresponde en el mensaje): tres plantillas que rinden el mismo correo con distinta
-    etiqueta son una lista que le miente al admin, y mandar el mensaje de "7 a 14 días" a
-    alguien que lleva 90 días es peor que no mandar nada.
+    qué días corresponde y RECHAZA lo que no le toca (`PlantillaSinDatos`, con el LABEL de la
+    plantilla que sí corresponde en el mensaje): tres plantillas que rinden el mismo correo con
+    distinta etiqueta son una lista que le miente al admin, y mandar el mensaje de "7 a 14 días"
+    a alguien que lleva 90 días es peor que no mandar nada. Los contextos de cada plantilla
+    reflejan EXACTAMENTE las reglas de `_sugerir_con`: `aplicables()` es la lista de las que
+    hoy se le pueden mandar a un alumno.
  9. **Los números del modelo son del ADMIN.** La plantilla `riesgo_alto` usa la predicción
     para elegir el mensaje y la devuelve en el `contexto` (la ve el admin en el preview), pero
     el correo del alumno NO menciona probabilidades ni el motivo técnico: al alumno se le
@@ -86,6 +88,8 @@ GRUPOS_RESERVADOS: Final[tuple] = (GRUPO_BENEFICIOS,)
 # ── Ids de plantilla (uno por SITUACIÓN, no uno genérico) ─────────────────────
 P_INACTIVIDAD_7_14: Final[str] = "inactividad_7_14"
 P_INACTIVIDAD_15_30: Final[str] = "inactividad_15_30"
+# Sin plan vigente y menos de 30 días sin entrenar (o sin asistencias registradas).
+P_SIN_PLAN_RECIENTE: Final[str] = "sin_plan_reciente"
 P_INACTIVIDAD_MAS_30: Final[str] = "inactividad_mas_30"
 P_RIESGO_ALTO: Final[str] = "riesgo_alto"
 P_VENCIMIENTO: Final[str] = "vencimiento"
@@ -137,8 +141,40 @@ class PlantillaSinDatos(ValueError):
     """La plantilla existe, pero a ESTE alumno no se le puede mandar (el router: 400)."""
 
 
+def _sin_datos(db: Session, alumno, razon: str) -> PlantillaSinDatos:
+    """Error con el LABEL de la plantilla que SÍ le corresponde (o el motivo de que ninguna).
+
+    Usa `sugerir()` (la ÚNICA regla de qué correo le corresponde): el mensaje nunca nombra un
+    id interno, siempre el label del catálogo.
+    """
+    sugerencia = sugerir(db, alumno)
+    if sugerencia.get("plantilla"):
+        return PlantillaSinDatos(f"{razon} Le corresponde «{sugerencia['label']}».")
+    return PlantillaSinDatos(
+        f"{razon} Hoy no le corresponde ninguna plantilla: {sugerencia.get('motivo')}")
+
+
 
 # ── Datos reales que alimentan cada plantilla ─────────────────────────────────
+def _ultima_asistencia(db: Session, alumno):
+    """Fecha de la última asistencia REAL del alumno (o `None` si nunca asistió).
+
+    La MISMA fuente que el resto del sistema (`asistencia_real`: `reservas.asistio` sobre la
+    fecha de la clase).
+    """
+    return ultima_asistencia_por_alumno(
+        db, alumno.tenant_id, [alumno.id]).get(alumno.id)
+
+
+def tiene_historial(db: Session, alumno) -> bool:
+    """¿El alumno tiene al menos una asistencia REAL registrada?
+
+    Distingue los días "sin asistir" reales de los días desde el alta de un alumno migrado que
+    nunca tuvo asistencias registradas.
+    """
+    return _ultima_asistencia(db, alumno) is not None
+
+
 def _referencia_actividad(db: Session, alumno) -> date | None:
     """Desde cuándo se cuentan los días sin entrenar (ÚNICA definición).
 
@@ -177,18 +213,29 @@ def dias_inactividad(db: Session, alumno) -> int:
 
 
 def _contexto_vencimiento(db: Session, alumno) -> dict:
-    """Plan y vencimiento REALES de la membresía vigente (o error claro si no hay)."""
+    """Plan y vencimiento REALES de la membresía vigente (o error claro si no aplica).
+
+    Refleja la regla 1 de `_sugerir_con`: el aviso de renovación es para un plan vigente que
+    vence en `DIAS_RENOVACION_SUGERIDA` días o menos.
+    """
     fila = suscripcion_vigente(db, alumno)
     if fila is None:
-        raise PlantillaSinDatos(
+        raise _sin_datos(
+            db, alumno,
             "Este alumno no tiene una membresía vigente: el aviso de renovación es para un "
             "plan que sigue activo.")
     suscripcion, plan = fila
+    dias_restantes = dias_hasta(suscripcion.fecha_expiracion)
+    if dias_restantes is None or dias_restantes > DIAS_RENOVACION_SUGERIDA:
+        raise _sin_datos(
+            db, alumno,
+            f"Esta plantilla es para un plan que vence en {DIAS_RENOVACION_SUGERIDA} días o "
+            f"menos y este alumno tiene un plan que vence en {dias_restantes} días.")
     vence = fecha_chile(suscripcion.fecha_expiracion)
     return {
         "plan": plan.nombre,
         "fecha_expiracion": vence,
-        "dias_restantes": dias_hasta(suscripcion.fecha_expiracion),
+        "dias_restantes": dias_restantes,
         "suscripcion_id": suscripcion.id,
     }
 
@@ -196,18 +243,21 @@ def _contexto_vencimiento(db: Session, alumno) -> dict:
 def _contexto_plan_sin_usar(db: Session, alumno) -> dict:
     """Plan vigente que el alumno COMPRÓ y todavía no estrenó (o error claro si no).
 
-    Criterio 5 (sin filtrar por comercial) + ninguna asistencia DESDE que arrancó el plan + el
-    margen mínimo ya cumplido: la MISMA definición que la categoría `plan_sin_usar` de la
+    Criterio 5 (sin excluir el Pase de regreso) + ninguna asistencia DESDE que arrancó el plan +
+    el margen mínimo ya cumplido: la MISMA definición que la categoría `plan_sin_usar` de la
     recomendación del churn (`churn_service.es_plan_sin_usar`). Si el alumno ya estrenó el plan
-    (o lo activó hace muy poco), el envío se rechaza y el error dice por qué.
+    (o lo activó hace muy poco), el envío se rechaza y el error dice qué plantilla sí le
+    corresponde.
     """
-    fila = churn_service.plan_sin_usar(db, alumno, solo_comercial=False)
+    fila = churn_service.plan_sin_usar(db, alumno, sin_pase=False)
     if fila is None:
         if not tiene_membresia_vigente(db, alumno):
-            raise PlantillaSinDatos(
+            raise _sin_datos(
+                db, alumno,
                 "Este alumno no tiene una membresía vigente: el aviso de \"plan sin usar\" es "
                 "para un plan que sigue activo y todavía no se estrenó.")
-        raise PlantillaSinDatos(
+        raise _sin_datos(
+            db, alumno,
             "Este alumno ya estrenó su plan (o lo activó hace muy poco): el aviso de \"plan "
             "sin usar\" es para un plan vigente que nunca se usó.")
     suscripcion, plan = fila
@@ -243,78 +293,106 @@ def prediccion_riesgo(db: Session, alumno):
     )
 
 
-def _tramo_que_corresponde(db: Session, alumno) -> str | None:
-    """El id de la plantilla de inactividad que le toca a sus días reales (o `None`).
-
-    Es la sugerencia aplicada a los tramos de inactividad: sirve para que el error de un tramo
-    mal elegido diga cuál SÍ corresponde, en vez de dejar al admin adivinando.
-    """
-    dias = dias_inactividad(db, alumno)
-    if dias > DIAS_INACTIVIDAD_LARGA:
-        return P_INACTIVIDAD_MAS_30
-    if dias > DIAS_TEMPRANA_MAX:
-        return P_INACTIVIDAD_15_30
-    if dias >= DIAS_TEMPRANA_MIN:
-        return P_INACTIVIDAD_7_14
-    return None
+def _exigir_plan_y_historial(db: Session, alumno) -> None:
+    """Los tramos con plan (7-14, 15-30, riesgo alto) exigen plan vigente Y historial real."""
+    if not tiene_membresia_vigente(db, alumno):
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos con plan vigente y este alumno no tiene uno.")
+    if not tiene_historial(db, alumno):
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos con plan vigente y asistencias registradas, y este "
+            "alumno no tiene asistencias registradas.")
 
 
 def _contexto_tramo(db: Session, alumno, minimo: int, maximo: int) -> dict:
     """Contexto del tramo de inactividad que SÍ le corresponde a este alumno (regla 8).
 
-    Rechaza el tramo cuando los días reales no caen en su rango: mandar el mensaje de "hace unos
-    días" a alguien que no viene desde hace tres meses no es un mensaje, es un error del admin.
-    El error dice qué plantilla SÍ corresponde.
+    Aplica SOLO con plan vigente Y con historial (los días son reales, desde la última
+    asistencia). Rechaza el tramo cuando los días reales no caen en su rango: mandar el mensaje
+    de "hace unos días" a alguien que no viene desde hace tres meses no es un mensaje, es un error
+    del admin. El error dice el LABEL de la plantilla que SÍ corresponde.
     """
+    _exigir_plan_y_historial(db, alumno)
     datos = _contexto_inactividad(db, alumno)
     dias = datos["dias_inactividad"]
     if not minimo <= dias <= maximo:
-        otra = _tramo_que_corresponde(db, alumno)
-        raise PlantillaSinDatos(
-            f"Esta plantilla es para {minimo} a {maximo} días sin entrenar y este alumno lleva "
-            f"{dias}." + (f" Le corresponde `{otra}`." if otra else " Hoy no le corresponde "
-                          "ninguna: entrenó hace muy pocos días."))
+        raise _sin_datos(
+            db, alumno,
+            f"Esta plantilla es para {minimo} a {maximo} días sin entrenar y este alumno no "
+            f"está en ese tramo.")
     return datos
 
 
 def _contexto_inactividad_7_14(db: Session, alumno) -> dict:
-    """Alumno que recién se está desenganchando (7 a 14 días)."""
+    """Alumno que recién se está desenganchando (7 a 14 días), con plan vigente e historial."""
     return _contexto_tramo(db, alumno, DIAS_TEMPRANA_MIN, DIAS_TEMPRANA_MAX)
 
 
 def _contexto_inactividad_15_30(db: Session, alumno) -> dict:
-    """Alumno que ya lleva la mitad de un mes sin venir (15 a 30 días)."""
+    """Alumno que ya lleva la mitad de un mes sin venir (15 a 30 días), con plan e historial."""
     return _contexto_tramo(db, alumno, DIAS_TEMPRANA_MAX + 1, DIAS_INACTIVIDAD_LARGA)
 
 
-def _contexto_inactividad_mas_30(db: Session, alumno) -> dict:
-    """El mensaje de fondo: el alumno YA NO tiene un plan vigente (su membresía venció).
+def _contexto_sin_plan_reciente(db: Session, alumno) -> dict:
+    """Alumno que HOY no tiene plan vigente y lleva menos de 30 días sin entrenar (o sin
+    asistencias registradas).
 
-    Con un plan vigente este correo NUNCA aplica: su copy habla de "no tienes un plan vigente" y de
-    coordinar la vuelta con el coach. Los días sin entrenar los cubren los tramos 7-14/15-30 y, por
-    encima de 30, el modelo de riesgo; acá sólo se admite "sin plan". El correo cambia la frase del
-    plan según `plan_vencido` (que ahora es siempre verdadero).
+    Su correo NO menciona un número de días. Refleja la regla 3 de `_sugerir_con`: con plan
+    vigente o con más de `DIAS_INACTIVIDAD_LARGA` días e historial, el correo es otro.
     """
+    if tiene_membresia_vigente(db, alumno):
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos sin plan vigente y este alumno tiene un plan activo.")
     datos = _contexto_inactividad(db, alumno)
-    datos["plan_vencido"] = not tiene_membresia_vigente(db, alumno)
-    if not datos["plan_vencido"]:
-        otra = _tramo_que_corresponde(db, alumno)
-        raise PlantillaSinDatos(
-            "Esta plantilla es para un alumno SIN plan vigente (su membresía ya venció), y este "
-            f"alumno todavía tiene un plan activo y lleva {datos['dias_inactividad']} días sin "
-            "entrenar." + (f" Le corresponde `{otra}`." if otra else ""))
+    if tiene_historial(db, alumno) and datos["dias_inactividad"] > DIAS_INACTIVIDAD_LARGA:
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos sin plan vigente y con menos de 30 días sin entrenar "
+            "y este alumno lleva más de 30 días.")
+    return datos
+
+
+def _contexto_inactividad_mas_30(db: Session, alumno) -> dict:
+    """El mensaje de fondo: el alumno YA NO tiene un plan vigente y lleva más de 30 días.
+
+    Con un plan vigente este correo NUNCA aplica: su copy habla de "no tienes un plan vigente".
+    Sin historial tampoco (no hay días reales que contar). El correo cambia la frase del plan
+    según `plan_vencido` (que acá es siempre verdadero).
+    """
+    if tiene_membresia_vigente(db, alumno):
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos sin plan vigente y este alumno tiene un plan activo.")
+    if not tiene_historial(db, alumno):
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos sin plan vigente y con más de 30 días sin entrenar y "
+            "este alumno no tiene asistencias registradas.")
+    datos = _contexto_inactividad(db, alumno)
+    if datos["dias_inactividad"] <= DIAS_INACTIVIDAD_LARGA:
+        raise _sin_datos(
+            db, alumno,
+            "Esta plantilla es para alumnos sin plan vigente y con más de 30 días sin entrenar y "
+            f"este alumno lleva {datos['dias_inactividad']} días.")
+    datos["plan_vencido"] = True
     return datos
 
 
 def _contexto_riesgo_alto(db: Session, alumno) -> dict:
     """Datos del alumno + la predicción REAL que justifica el mensaje (regla 9).
 
-    El `contexto` lo ve el ADMIN en el preview: el correo que recibe el alumno no menciona ni la
-    probabilidad ni el motivo del modelo.
+    Exige plan vigente e historial (como los tramos). El `contexto` lo ve el ADMIN en el
+    preview: el correo que recibe el alumno no menciona ni la probabilidad ni el motivo del
+    modelo.
     """
+    _exigir_plan_y_historial(db, alumno)
     prediccion = prediccion_riesgo(db, alumno)
     if prediccion is None:
-        raise PlantillaSinDatos(
+        raise _sin_datos(
+            db, alumno,
             "El modelo no marca a este alumno con riesgo alto (o todavía no tiene predicción): "
             "el mensaje de acompañamiento necesita un riesgo alto real.")
     datos = dict(_contexto_inactividad(db, alumno))
@@ -356,8 +434,11 @@ def _render_vencimiento(alumno, contexto) -> tuple:
 
 
 def _render_plan_sin_usar(alumno, contexto) -> tuple:
-    return email_service.render_email_plan_sin_usar(
-        alumno.nombre, contexto["plan"], contexto["dias_desde_inicio"])
+    return email_service.render_email_plan_sin_usar(alumno.nombre, contexto["plan"])
+
+
+def _render_sin_plan_reciente(alumno, contexto) -> tuple:
+    return email_service.render_email_sin_plan_reciente(alumno.nombre)
 
 
 # ── Los correos del grupo `beneficios` (Fase 2) ───────────────────────────────
@@ -460,13 +541,28 @@ PLANTILLAS: Final[tuple] = (
         "_render": _render_inactividad,
     },
     {
-        "id": P_INACTIVIDAD_MAS_30,
-        "label": "Recuperación (sin plan vigente)",
-        "descripcion": "El mensaje de fondo para quien dejó de pagar: propone coordinar la vuelta "
-                       "con el coach y lo dice sin mezclarlo con la inactividad.",
+        "id": P_SIN_PLAN_RECIENTE,
+        "label": "Recuperación (sin plan, menos de 30 días)",
+        "descripcion": "El recordatorio para el alumno que hoy no tiene un plan vigente y todavía "
+                       "no lleva un mes afuera: lo invita a activar uno nuevo (sin mencionar "
+                       "días).",
         "grupo": GRUPO_GESTION,
         "tipo_envio": TIPO_INACTIVIDAD,
-        "requiere": "No tener un plan vigente (su membresía ya venció).",
+        "requiere": "No tener un plan vigente y menos de 30 días sin entrenar, o sin asistencias "
+                    "registradas.",
+        "_contexto": _contexto_sin_plan_reciente,
+        "_render": _render_sin_plan_reciente,
+    },
+    {
+        "id": P_INACTIVIDAD_MAS_30,
+        "label": "Recuperación (sin plan, más de 30 días)",
+        "descripcion": "El mensaje de fondo para quien dejó de pagar hace más de un mes: propone "
+                       "coordinar la vuelta con el coach y lo dice sin mezclarlo con la "
+                       "inactividad.",
+        "grupo": GRUPO_GESTION,
+        "tipo_envio": TIPO_INACTIVIDAD,
+        "requiere": "No tener un plan vigente y más de 30 días sin entrenar (con asistencias "
+                    "registradas).",
         "_contexto": _contexto_inactividad_mas_30,
         "_render": _render_inactividad_mas_30,
     },
@@ -629,14 +725,16 @@ def _sugerir_con(datos: dict) -> dict:
                                único caso con fecha límite y el alumno todavía está pagando.
       2. `plan_sin_usar`       plan vigente que todavía no estrenó ninguna clase: un plan pago
                                esperando (la MISMA definición que la recomendación del churn).
-      3. `inactividad_mas_30`  SIN plan vigente (su plan ya venció): el mensaje de fondo. Con un
-                               plan vigente NUNCA aplica (su copy habla de "no tienes un plan").
-      4. `riesgo_alto`         el modelo lo marca ALTO/CRÍTICO y ya pasó `DIAS_TEMPRANA_MIN` días:
-                               paga hoy, pero se va.
-      5. `inactividad_15_30`   entre 15 y 30 días sin entrenar.
-      6. `inactividad_7_14`    entre 7 y 14 días sin entrenar.
-      7. (ninguna)             menos de `DIAS_TEMPRANA_MIN` días (o más de 30 con plan vigente):
-                               no se inventa un correo.
+      3. SIN plan vigente:     con historial y más de `DIAS_INACTIVIDAD_LARGA` días sin entrenar
+                               -> `inactividad_mas_30`; en cualquier otro caso ->
+                               `sin_plan_reciente`. Con un plan vigente NUNCA aplica.
+      4. `riesgo_alto`         con plan vigente e historial, el modelo lo marca ALTO/CRÍTICO y ya
+                               pasó `DIAS_TEMPRANA_MIN` días: paga hoy, pero se va.
+      5. `inactividad_15_30`   con plan vigente e historial, entre 15 y 30 días sin entrenar.
+      6. `inactividad_7_14`    con plan vigente e historial, entre 7 y 14 días sin entrenar.
+      7. (ninguna)             menos de `DIAS_TEMPRANA_MIN` días (o más de 30 con plan vigente),
+                               o sin historial y con plan (sólo el vencimiento, plan_sin_usar o
+                               la nada): no se inventa un correo.
 
     "Días sin entrenar" se cuentan desde la última asistencia; si el alumno NUNCA asistió, desde el
     INICIO de su plan vigente (compró un plan y todavía no lo estrenó); y sin plan vigente, desde su
@@ -675,20 +773,27 @@ def _sugerir_con(datos: dict) -> dict:
     #    esperando es lo más concreto que hay para ofrecer. Misma definición que el churn.
     if fila is not None and churn_service.es_plan_sin_usar(True, inicio, ultima):
         contexto["plan_sin_usar"] = True
-        dias_plan = (hoy_santiago() - inicio).days if inicio else dias
         return _sugerida(
             P_PLAN_SIN_USAR,
-            f"Activó el plan {fila[1].nombre} hace {dias_plan} día(s) y no registra asistencias.",
+            f"Tiene el plan {fila[1].nombre} vigente y no registra asistencias.",
             contexto)
-    # 3. `inactividad_mas_30` — el mensaje de fondo: SOLO para quien YA no tiene plan vigente. Su
-    #    copy habla de "no tienes un plan vigente", así que con un plan activo nunca aplica.
+    # 3. SIN plan vigente: el mensaje de fondo es para quien lleva más de 30 días sin entrenar (con
+    #    historial real); si no hay historial o son 30 días o menos, va el correo suave (sin nº de
+    #    días). Con un plan activo este bloque NUNCA aplica.
     if fila is None:
-        return _sugerida(P_INACTIVIDAD_MAS_30, "No tiene un plan vigente.", contexto)
+        if ultima is not None and dias > DIAS_INACTIVIDAD_LARGA:
+            return _sugerida(
+                P_INACTIVIDAD_MAS_30,
+                f"No tiene un plan vigente y lleva {dias} días sin entrenar.", contexto)
+        motivo = ("No tiene un plan vigente." if ultima is None
+                  else f"No tiene un plan vigente y lleva {dias} días sin entrenar.")
+        return _sugerida(P_SIN_PLAN_RECIENTE, motivo, contexto)
 
-    # 4. CON plan vigente: el modelo de riesgo sólo cuenta como situación cuando ya hay una señal
-    #    de tiempo (≥ DIAS_TEMPRANA_MIN días). A quien compró el plan esta semana no se le manda un
-    #    "estamos preocupados": todavía no hay nada que interpretar.
-    if dias >= DIAS_TEMPRANA_MIN:
+    # 4. CON plan vigente: el modelo de riesgo y los tramos exigen HISTORIAL (los días son los
+    #    reales desde la última asistencia) y el modelo sólo cuenta como situación cuando ya hay
+    #    una señal de tiempo (≥ DIAS_TEMPRANA_MIN días). A quien compró el plan esta semana no se
+    #    le manda un "estamos preocupados": todavía no hay nada que interpretar.
+    if ultima is not None and dias >= DIAS_TEMPRANA_MIN:
         prediccion = datos["prediccion"]
         if prediccion is not None:
             contexto["riesgo_nivel"] = prediccion.riesgo_nivel
@@ -739,6 +844,33 @@ def sugerir_lote(db: Session, alumnos) -> dict:
     """
     return {aid: _sugerir_con(uno)
             for aid, uno in _datos_sugerencia(db, list(alumnos)).items()}
+
+
+def aplicables(db: Session, alumno) -> dict:
+    """Plantillas del grupo `gestion` que HOY se le pueden mandar a ESTE alumno.
+
+    Recorre el catálogo (en su orden y SÓLO grupos disponibles: los reservados nunca) y prueba
+    el `_contexto` de cada plantilla capturando `PlantillaSinDatos`. Devuelve la sugerida (id o
+    `None`) y las aplicables con `id`, `label`, `descripcion` y `requiere`.
+
+    Los contextos reflejan las mismas reglas que `_sugerir_con`, así que si hay sugerida, está
+    en aplicables (el modal no puede ofrecer una lista que contradiga la sugerencia).
+    """
+    disponibles = []
+    for p in PLANTILLAS:
+        if p["grupo"] != GRUPO_GESTION or not grupo_disponible(p["grupo"]):
+            continue
+        try:
+            _contexto_de(p, db, alumno)
+        except PlantillaSinDatos:
+            continue
+        disponibles.append({
+            "id": p["id"],
+            "label": p["label"],
+            "descripcion": p["descripcion"],
+            "requiere": p["requiere"],
+        })
+    return {"sugerida": sugerir(db, alumno).get("plantilla"), "aplicables": disponibles}
 
 
 # ── Render y envío ───────────────────────────────────────────────────────────

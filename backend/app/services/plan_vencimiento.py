@@ -25,16 +25,17 @@ REGLAS
 * Suscripción VIGENTE = `estado = 'activo'` y `vigente_hoy(fecha_expiracion)` (el día
   de vencimiento COMPLETO, en hora de Chile); si hay varias, gana la que vence MÁS
   TARDE (la que el alumno va a renovar).
-* `solo_comercial=True` excluye el "Pase de regreso" (un plan NO comercial da acceso
-  sin ser un cliente): lo usa el churn/BI para no contar un pase gratis como plan
-  vigente. La Fidelización (criterio 5 de sus plantillas) NO filtra por comercial.
+* `sin_pase=True` excluye el "Pase de regreso" (por NOMBRE exacto, `plan_no_es_pase`): lo
+  usa el churn/BI para no contar un pase regalado como plan vigente. Cuenta CUALQUIER otro
+  plan con acceso (también los planes especiales de migración con `es_comercial=false`). La
+  Fidelización (criterio 5 de sus plantillas) NO excluye el Pase (`sin_pase=False`).
 """
 from datetime import date, timedelta
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.estados import plan_comercial, vigente_hoy
+from app.core.estados import plan_no_es_pase, vigente_hoy
 from app.models.plan import Plan
 from app.models.suscripcion import Suscripcion
 from app.utils.santiago import fecha_chile, hoy_santiago
@@ -53,13 +54,17 @@ def plural_dias(n: int) -> str:
     return "día" if n == 1 else "días"
 
 
-def motivo_situacion(dias_sin_asistir, dias_para_vencer) -> str:
+def motivo_situacion(dias_sin_asistir, dias_para_vencer, tiene_historial: bool = True) -> str:
     """El `motivo` (columna "Motivo" del panel de Fidelización) armado 100% EN VIVO.
 
     Texto ÚNICO para las dos ramas del BI (heurística y ML) y para el servido en vivo del panel:
     `dias_sin_asistir` (días desde la última asistencia, o desde el alta) + qué pasa con el plan
     vigente. Es la SITUACIÓN actual del alumno: del snapshot del modelo sólo quedan el riesgo, la
     probabilidad y el arquetipo (números del modelo), nunca esta frase.
+
+    `tiene_historial=False` (nunca asistió, p. ej. un alumno migrado) cambia la base del texto a
+    "Sin asistencias registradas": los días que se cuentan son desde su alta y no son días "sin
+    asistir" reales.
 
     La frase del plan dice la FECHA (`plan vigente hasta DD/MM`), no el nº de días: una fecha
     no envejece. `dias_para_vencer` (los días de Chile que le quedan al plan, tal como los
@@ -68,8 +73,11 @@ def motivo_situacion(dias_sin_asistir, dias_para_vencer) -> str:
     quedaba viejo al día siguiente y había que refrescarlo con un regex frágil (que este diseño
     elimina). `dias_para_vencer = None` -> HOY no tiene un plan usable: "sin plan vigente".
     """
-    dias_sin_asistir = int(dias_sin_asistir or 0)
-    base = f"{dias_sin_asistir} {plural_dias(dias_sin_asistir)} sin asistir"
+    if tiene_historial is False:
+        base = "Sin asistencias registradas"
+    else:
+        dias_sin_asistir = int(dias_sin_asistir or 0)
+        base = f"{dias_sin_asistir} {plural_dias(dias_sin_asistir)} sin asistir"
     if dias_para_vencer is None:
         return f"{base} · sin plan vigente"
     vence = hoy_santiago() + timedelta(days=int(dias_para_vencer))
@@ -89,11 +97,11 @@ def dias_hasta(fecha_expiracion, hoy: date | None = None) -> int | None:
 
 
 def suscripcion_vigente(db: Session, alumno, hoy: date | None = None,
-                        solo_comercial: bool = False):
+                        sin_pase: bool = False):
     """`(Suscripcion, Plan)` de la membresía que HOY da acceso, o `None`.
 
-    Si hay más de una, gana la que vence MÁS TARDE. `solo_comercial=True` excluye el
-    "Pase de regreso" (ver el docstring del módulo).
+    Si hay más de una, gana la que vence MÁS TARDE. `sin_pase=True` excluye el
+    "Pase de regreso" (por nombre exacto, ver el docstring del módulo).
     """
     hoy = hoy or hoy_santiago()
     consulta = (
@@ -107,20 +115,20 @@ def suscripcion_vigente(db: Session, alumno, hoy: date | None = None,
             vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy),
         )
     )
-    if solo_comercial:
-        consulta = consulta.filter(plan_comercial(Plan.es_comercial))
+    if sin_pase:
+        consulta = consulta.filter(plan_no_es_pase(Plan.nombre))
     return consulta.order_by(
         Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc()).first()
 
 
 def dias_para_vencer_plan(db: Session, alumno, hoy: date | None = None,
-                          solo_comercial: bool = False) -> int | None:
+                          sin_pase: bool = False) -> int | None:
     """Días para vencer el plan VIGENTE del alumno (o `None` si no tiene uno usable hoy).
 
     LA función: la llaman la situación (`kpis_populate`) y la recomendación
     (`fidelizacion_plantillas`). Una sola definición => un solo número.
     """
-    fila = suscripcion_vigente(db, alumno, hoy, solo_comercial)
+    fila = suscripcion_vigente(db, alumno, hoy, sin_pase)
     if fila is None:
         return None
     suscripcion, _plan = fila
@@ -129,11 +137,11 @@ def dias_para_vencer_plan(db: Session, alumno, hoy: date | None = None,
 
 def dias_para_vencer_lote(db: Session, tenant_id: int, ids: list,
                           hoy: date | None = None,
-                          solo_comercial: bool = True) -> dict:
+                          sin_pase: bool = True) -> dict:
     """`{usuario_id: días_para_vencer}` para TODA una lista, en UNA query (sin N+1).
 
-    Mismo criterio que `dias_para_vencer_plan` (vigente, vence más tarde, comercial
-    opcional). Lo usa `GET /kpis/churn` para refrescar la situación en vivo.
+    Mismo criterio que `dias_para_vencer_plan` (vigente, vence más tarde, excepción del
+    Pase opcional). Lo usa `GET /kpis/churn` para refrescar la situación en vivo.
     """
     if not ids:
         return {}
@@ -148,8 +156,8 @@ def dias_para_vencer_lote(db: Session, tenant_id: int, ids: list,
             vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy),
         )
     )
-    if solo_comercial:
-        consulta = consulta.filter(plan_comercial(Plan.es_comercial))
+    if sin_pase:
+        consulta = consulta.filter(plan_no_es_pase(Plan.nombre))
     filas = consulta.group_by(Suscripcion.usuario_id).all()
     return {uid: dias_hasta(vence, hoy) for uid, vence in filas}
 

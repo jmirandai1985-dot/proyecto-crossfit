@@ -66,6 +66,7 @@ RENDERS_AL_ALUMNO = (
     ("inactividad_larga_sin_plan", lambda: email_service.render_email_fidelizacion_larga(
         NOMBRE, 40, True)),
     ("riesgo_alto", lambda: email_service.render_email_riesgo_alto(NOMBRE, 45)),
+    ("sin_plan_reciente", lambda: email_service.render_email_sin_plan_reciente(NOMBRE)),
     ("beneficio_descuento", lambda: email_service.render_email_beneficio(
         NOMBRE, "descuento", 25, VIGENTE_HASTA, "Plan 12")),
     ("beneficio_clases", lambda: email_service.render_email_beneficio(

@@ -55,14 +55,13 @@ from types import SimpleNamespace
 from sqlalchemy import and_, func, literal_column, or_, text
 from sqlalchemy.orm import Session, aliased
 
-from app.core.estados import vigente_hoy
+from app.core.estados import NOMBRE_PLAN_PASE, plan_no_es_pase, vigente_hoy
 from app.models.pago import Pago
 from app.models.pago_diferido import PagoDiferido
 from app.models.plan import Plan
 from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
 from app.models.usuario import Usuario
-from app.services.beneficios_service import NOMBRE_PLAN_PASE
 from app.services.clases_service import sql_clase_realizada
 from shared.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
                             ESTADOS_USUARIO_SIN_MRR)
@@ -574,13 +573,11 @@ def mrr_por_plan(db: Session, tenant_id: int,
 def _no_es_plan_del_pase(columna_nombre):
     """Predicado ORM: el plan NO es el "Pase de regreso" (`NOMBRE_PLAN_PASE`).
 
-    Se permite el plan ausente (`NULL`, p. ej. un plan borrado): un alumno con
-    una suscripción vigente no desaparece del padrón activo por eso. La
-    exclusión es por NOMBRE exacto, la misma regla con la que
-    `beneficios_service` identifica el plan del pase. Los planes especiales de
-    migración (precio 0, `es_comercial=false`) SÍ cuentan.
+    Delega en la definición ÚNICA de `app.core.estados.plan_no_es_pase` (permite `NULL`,
+    exclusión por NOMBRE exacto, los planes especiales de migración SÍ cuentan). Se mantiene
+    el nombre local para los llamadores de este módulo.
     """
-    return or_(columna_nombre.is_(None), columna_nombre != NOMBRE_PLAN_PASE)
+    return plan_no_es_pase(columna_nombre)
 
 
 def ids_alumnos_activos(db: Session, tenant_id: int,

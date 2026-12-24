@@ -890,7 +890,7 @@ def enviar_email_vencimiento_plan(alumno: dict, fecha_vencimiento) -> bool:
     return _enviar(correo, asunto, html, alumno.get("id"), tipo="vencimiento")
 
 
-def render_email_plan_sin_usar(nombre: str, plan: str, dias_desde_inicio: int) -> tuple:
+def render_email_plan_sin_usar(nombre: str, plan: str) -> tuple:
     """Renderiza (asunto, html) del correo del alumno que activó su plan y no vino nunca.
 
     Fuente ÚNICA del copy: la usan el envío real y el preview del panel de Fidelización, así el
@@ -898,19 +898,41 @@ def render_email_plan_sin_usar(nombre: str, plan: str, dias_desde_inicio: int) -
 
     El tono es de AYUDA, no de reclamo: el alumno ya pagó y todavía no arrancó, así que el mensaje
     ofrece agendar la primera sesión (nunca "te extrañamos", que daría por hecho que ya vino).
+    No menciona cuántos días lleva: ese número puede no ser real (alumnos migrados sin
+    asistencias registradas).
     """
     primer_nombre = nombre.split()[0]
     plan = plan or "tu plan"
     titulo = "Tu plan ya está activo"
-    saludo = (f"Hola {_escape_html(primer_nombre)}, activaste el plan <strong>{_escape_html(str(plan or ''))}</strong> hace "
-              f"<strong>{dias_desde_inicio} días</strong> y todavía no reservaste tu primera "
-              "clase.")
+    saludo = (f"Hola {_escape_html(primer_nombre)}, tienes el plan "
+              f"<strong>{_escape_html(str(plan or ''))}</strong> activo y todavía no reservaste "
+              "tu primera clase.")
     cuerpo = ("Tu plan ya está corriendo, así que no dejes pasar los días sin estrenarlo: la "
               "primera clase es la que rompe la inercia. Elige el horario que mejor te acomode y "
               "reserva ahora —el equipo te espera para arrancar con el pie derecho.")
     url = url_frontend("/alumno/mis-reservas")
     html = _template(titulo, saludo, cuerpo, "Reservar mi primera clase", url)
     asunto = f"Tu plan {plan} te está esperando, {primer_nombre} 🏋️"
+    return asunto, html
+
+
+def render_email_sin_plan_reciente(nombre: str) -> tuple:
+    """Renderiza (asunto, html) del correo del alumno SIN plan vigente y con menos de 30 días
+    sin entrenar (o sin asistencias registradas).
+
+    Fuente ÚNICA del copy: la usan el envío real y el preview del panel de Fidelización, así el
+    correo que ve el admin es EXACTAMENTE el que se manda. No menciona un número de días: sin
+    asistencias registradas (alumnos migrados) ese número sería inventado.
+    """
+    primer_nombre = nombre.split()[0]
+    titulo = "Tu plan terminó, tu lugar sigue acá"
+    saludo = (f"Hola {_escape_html(primer_nombre)}, tu plan terminó y hoy no tienes un plan "
+              "vigente.")
+    cuerpo = ("Si quieres seguir entrenando, puedes activar uno nuevo en pocos minutos y retomar "
+              "tus clases donde las dejaste. Tu lugar, tu gente y tu entrenador siguen acá.")
+    url = url_frontend("/alumno/solicitar-plan")
+    html = _template(titulo, saludo, cuerpo, "Activar mi plan", url)
+    asunto = f"Tu plan terminó, {primer_nombre}: sigue entrenando con nosotros"
     return asunto, html
 
 

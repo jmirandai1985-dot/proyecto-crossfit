@@ -255,7 +255,8 @@ def test_a1_el_catalogo_cubre_las_seis_situaciones():
     ids = [p["id"] for p in svc.PLANTILLAS]
 
     assert ids == [svc.P_VENCIMIENTO, svc.P_PLAN_SIN_USAR, svc.P_INACTIVIDAD_7_14,
-                   svc.P_INACTIVIDAD_15_30, svc.P_INACTIVIDAD_MAS_30, svc.P_RIESGO_ALTO,
+                   svc.P_INACTIVIDAD_15_30, svc.P_SIN_PLAN_RECIENTE, svc.P_INACTIVIDAD_MAS_30,
+                   svc.P_RIESGO_ALTO,
                    # Fase 2: los dos correos del grupo `beneficios` (uno por tipo de regalo).
                    svc.P_BENEFICIO_DESCUENTO, svc.P_BENEFICIO_CLASES_GRATIS]
     assert len(ids) == len(set(ids)), "dos plantillas con el mismo id"
@@ -344,6 +345,7 @@ def test_a6_cada_plantilla_manda_un_correo_distinto():
         email_service.render_email_vencimiento_plan("Ana Pérez", "Plan 12", date(2026, 10, 5)),
         email_service.render_email_fidelizacion_temprana("Ana Pérez", 10),
         email_service.render_email_fidelizacion("Ana Pérez", 20),
+        email_service.render_email_sin_plan_reciente("Ana Pérez"),
         email_service.render_email_fidelizacion_larga("Ana Pérez", 40),
         email_service.render_email_riesgo_alto("Ana Pérez", 40),
     ]
@@ -412,8 +414,10 @@ def test_b3_sin_membresia_vigente_la_renovacion_se_rechaza(db, escenario):
         svc.render(db, _alumno(db, escenario), svc.P_VENCIMIENTO)
     assert "membresía vigente" in str(error.value)
     assert svc.suscripcion_vigente(db, _alumno(db, escenario)) is None
-    # La de inactividad NO depende de la membresía: sigue disponible.
-    assert svc.render(db, _alumno(db, escenario), P_TRAMO)["asunto"]
+    # Sin plan vigente, los tramos con plan (7-14) ya no aplican: le corresponde el correo suave.
+    with pytest.raises(svc.PlantillaSinDatos):
+        svc.render(db, _alumno(db, escenario), P_TRAMO)
+    assert svc.render(db, _alumno(db, escenario), svc.P_SIN_PLAN_RECIENTE)["asunto"]
 
 
 def test_b4_un_alumno_sin_correo_no_tiene_plantilla(db, escenario):
@@ -494,15 +498,23 @@ def test_b7_la_sugerencia_es_la_de_la_situacion_real(db, escenario):
     assert sugerencia["label"] and sugerencia["tipo_envio"] == svc.TIPO_VENCIMIENTO
 
 
-def test_b8_sin_plan_vigente_la_sugerencia_es_el_mensaje_de_fondo(db, escenario):
-    """Regla 2: si dejó de pagar, el mensaje de fondo (aunque lleve pocos días sin venir)."""
+def test_b8_sin_plan_vigente_y_pocos_dias_es_sin_plan_reciente(db, escenario):
+    """Regla 3: si dejó de pagar y lleva ≤30 días, el correo suave (sin nº de días); con más de
+    30 días sin entrenar es el mensaje de fondo."""
     _fijar_vencimiento(db, escenario, -10)   # su membresía venció hace 10 días
 
     sugerencia = svc.sugerir(db, _alumno(db, escenario))
 
-    assert sugerencia["plantilla"] == svc.P_INACTIVIDAD_MAS_30
-    assert sugerencia["motivo"] == "No tiene un plan vigente."
+    assert sugerencia["plantilla"] == svc.P_SIN_PLAN_RECIENTE
+    assert sugerencia["motivo"] == (
+        f"No tiene un plan vigente y lleva {DIAS_ASISTENCIA} días sin entrenar.")
     assert svc.tiene_membresia_vigente(db, _alumno(db, escenario)) is False
+
+    _fijar_dias(db, escenario, DIAS_TRAMO_LARGO)
+    sugerencia_larga = svc.sugerir(db, _alumno(db, escenario))
+    assert sugerencia_larga["plantilla"] == svc.P_INACTIVIDAD_MAS_30
+    assert sugerencia_larga["motivo"] == (
+        f"No tiene un plan vigente y lleva {DIAS_TRAMO_LARGO} días sin entrenar.")
 
 
 def test_b9_cada_tramo_le_corresponde_a_sus_dias(db, escenario):
@@ -556,37 +568,45 @@ def test_b11_un_alumno_al_dia_no_tiene_plantilla_sugerida(db, escenario):
 
 
 def test_b12_cada_tramo_rechaza_los_dias_que_no_le_tocan(db, escenario):
-    """Regla 8: un tramo mal elegido se rechaza Y el error dice cuál corresponde."""
+    """Regla 8: un tramo mal elegido se rechaza Y el error dice (por LABEL) cuál corresponde."""
     _fijar_vencimiento(db, escenario, 60)
     _fijar_dias(db, escenario, DIAS_TRAMO_LARGO)
 
     with pytest.raises(svc.PlantillaSinDatos) as error:
         svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_7_14)
-    assert str(DIAS_TRAMO_LARGO) in str(error.value)
-    assert svc.P_INACTIVIDAD_MAS_30 in str(error.value), "el error tiene que decir cuál sí"
+    etiqueta_psu = svc.plantilla(svc.P_PLAN_SIN_USAR)["label"]
+    assert etiqueta_psu in str(error.value), "el error tiene que decir cuál sí (por label)"
+    assert svc.P_PLAN_SIN_USAR not in str(error.value), "el error no muestra el id interno"
 
     _fijar_dias(db, escenario, DIAS_ASISTENCIA)
     with pytest.raises(svc.PlantillaSinDatos) as error2:
         svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_15_30)
-    assert svc.P_INACTIVIDAD_7_14 in str(error2.value)
+    etiqueta_714 = svc.plantilla(svc.P_INACTIVIDAD_7_14)["label"]
+    assert etiqueta_714 in str(error2.value)
+    assert svc.P_INACTIVIDAD_7_14 not in str(error2.value)
 
     # Y el tramo que SÍ corresponde a esos días se puede mandar.
     assert svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_7_14)["asunto"]
 
 
-def test_b13_el_mensaje_de_fondo_es_solo_sin_plan_vigente(db, escenario):
-    """El tramo de fondo aplica SOLO sin plan vigente: con plan activo se rechaza SIEMPRE."""
+def test_b13_el_mensaje_de_fondo_es_solo_sin_plan_y_mas_de_30_dias(db, escenario):
+    """El mensaje de fondo aplica SOLO sin plan vigente, con historial y más de 30 días."""
     with pytest.raises(svc.PlantillaSinDatos):
         svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_MAS_30)  # 10 días, plan vigente
 
+    # Sin plan pero con pocos días: le corresponde el correo suave, no el de fondo.
     _fijar_vencimiento(db, escenario, -10)
+    with pytest.raises(svc.PlantillaSinDatos) as error:
+        svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_MAS_30)
+    assert svc.plantilla(svc.P_SIN_PLAN_RECIENTE)["label"] in str(error.value)
+
+    _fijar_dias(db, escenario, DIAS_TRAMO_LARGO)
     preview = svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_MAS_30)
     assert preview["contexto"]["plan_vencido"] is True
     assert "no tienes un plan vigente" in preview["html"]
 
     # Con plan vigente (aunque lleve más de 30 días) el mismo tramo NO se puede mandar.
     _fijar_vencimiento(db, escenario, 60)
-    _fijar_dias(db, escenario, DIAS_TRAMO_LARGO)
     with pytest.raises(svc.PlantillaSinDatos):
         svc.render(db, _alumno(db, escenario), svc.P_INACTIVIDAD_MAS_30)
 
@@ -622,7 +642,7 @@ def test_c0_las_cuatro_rutas_estan_en_el_router():
     misma regla, así que se piden por el mismo router.
     """
     assert [r.path for r in api.router.routes] == ["/plantillas", "/sugerir", "/sugerencias",
-                                                  "/preview", "/enviar"]
+                                                  "/aplicables", "/preview", "/enviar"]
 
 
 def test_c1_el_catalogo_es_del_box_y_no_anuncia_beneficios(cliente, tokens):
@@ -691,12 +711,13 @@ def test_c3_los_errores_son_claros(cliente, tokens, db, escenario):
     assert desconocida.status_code == 422, "el patrón del catálogo tiene que rechazarla"
 
     # Un tramo que NO corresponde a sus días (10 días con la plantilla de 15 a 30): 400 y el
-    # detalle dice cuál sí corresponde.
+    # detalle dice cuál sí corresponde. El escenario tiene el plan por vencer (5 días), así que
+    # la plantilla que le corresponde es la de renovación/vencimiento (se nombra su label).
     mal_tramo = cliente.post(f"{BASE}/preview",
                              json={"plantilla": svc.P_INACTIVIDAD_15_30, "alumno_id": alumno_id},
                              headers=tokens["admin"])
     assert mal_tramo.status_code == 400, mal_tramo.text
-    assert svc.P_INACTIVIDAD_7_14 in mal_tramo.json()["detail"]
+    assert svc.plantilla(svc.P_VENCIMIENTO)["label"] in mal_tramo.json()["detail"]
 
     # Sin membresía vigente, la renovación se rechaza ANTES de intentar enviar.
     db.execute(text("UPDATE suscripciones SET estado = CAST('vencido' AS estado_suscripcion) "

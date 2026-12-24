@@ -31,7 +31,7 @@ plan": es un plan pago esperando. Es una categoria propia de `recomendacion_chur
 import logging
 from datetime import timedelta
 
-from app.core.estados import plan_comercial, vigente_hoy
+from app.core.estados import plan_no_es_pase, vigente_hoy
 from app.db.database import SessionLocal
 from app.models.plan import Plan
 from app.models.predictions_churn import PredictionsChurn
@@ -242,16 +242,17 @@ def es_plan_sin_usar(tiene_suscripcion: bool, fecha_inicio, ultima_asistencia,
     return ultima_asistencia is None or ultima_asistencia < fecha_inicio
 
 
-def plan_sin_usar(db, alumno, hoy=None, solo_comercial: bool = True):
+def plan_sin_usar(db, alumno, hoy=None, sin_pase: bool = True):
     """`(Suscripcion, Plan)` del plan vigente SIN USAR del alumno, o `None`.
 
     Reusa la vigencia de `plan_vencimiento.suscripcion_vigente` (vence mas tarde primero) y
-    la MISMA definicion de "sin usar" (`es_plan_sin_usar`). `solo_comercial=True` por defecto
-    (BI/churn); las plantillas de Fidelizacion pasan `False` (su criterio 5).
+    la MISMA definicion de "sin usar" (`es_plan_sin_usar`). `sin_pase=True` por defecto
+    (BI/churn: excluye el "Pase de regreso" por nombre); las plantillas de Fidelizacion
+    pasan `False` (su criterio 5).
     """
     hoy = hoy or hoy_santiago()
     fila = plan_vencimiento.suscripcion_vigente(
-        db, alumno, hoy, solo_comercial=solo_comercial)
+        db, alumno, hoy, sin_pase=sin_pase)
     if fila is None:
         return None
     suscripcion, plan = fila
@@ -262,7 +263,7 @@ def plan_sin_usar(db, alumno, hoy=None, solo_comercial: bool = True):
 
 
 def plan_sin_usar_lote(db, tenant_id: int, ids, hoy=None,
-                       solo_comercial: bool = True) -> set:
+                       sin_pase: bool = True) -> set:
     """IDs (de `ids`) con plan vigente SIN USAR, en pocas queries para todo el box.
 
     Mismo criterio que `plan_sin_usar` pero batcheado (sin N+1): lo usan el populate y el
@@ -285,8 +286,8 @@ def plan_sin_usar_lote(db, tenant_id: int, ids, hoy=None,
             vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy),
         )
     )
-    if solo_comercial:
-        consulta = consulta.filter(plan_comercial(Plan.es_comercial))
+    if sin_pase:
+        consulta = consulta.filter(plan_no_es_pase(Plan.nombre))
     consulta = consulta.order_by(
         Suscripcion.usuario_id, Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc())
 
@@ -311,7 +312,8 @@ def recalcular_alumno(tenant_id: int, usuario_id: int) -> None:
             return
         hoy = hoy_santiago()
         dias_inactivo = _dias_inactividad(db, tenant_id, usuario_id, alumno.created_at, hoy)
-        fila_plan = plan_vencimiento.suscripcion_vigente(db, alumno, hoy, solo_comercial=True)
+        tiene_historial = _ultima_asistencia(db, tenant_id, usuario_id) is not None
+        fila_plan = plan_vencimiento.suscripcion_vigente(db, alumno, hoy, sin_pase=True)
         proxima = fila_plan[0].fecha_expiracion if fila_plan else None
         proxima_date = fecha_chile(proxima) if proxima else None
         dias_para_vencer = plan_vencimiento.dias_hasta(proxima, hoy)
@@ -319,11 +321,12 @@ def recalcular_alumno(tenant_id: int, usuario_id: int) -> None:
         asis_90 = _conteos(db, tenant_id, usuario_id, 90, hoy)
         # "Plan sin usar": compro un plan vigente y no lo estreno (MISMA definicion que el
         # populate y el servido en vivo). Sólo consulta si tiene plan vigente.
-        es_psu = (plan_sin_usar(db, alumno, hoy, solo_comercial=True) is not None)
+        es_psu = (plan_sin_usar(db, alumno, hoy, sin_pase=True) is not None)
 
         prob = probabilidad_heuristica(dias_inactivo, dias_para_vencer)
         nivel = nivel_de_riesgo(prob)
-        motivo = plan_vencimiento.motivo_situacion(dias_inactivo, dias_para_vencer)
+        motivo = plan_vencimiento.motivo_situacion(
+            dias_inactivo, dias_para_vencer, tiene_historial=tiene_historial)
         # La recomendacion es la MISMA funcion que el populate y el servido en vivo (vive aca).
         recomendacion, reco_codigo = recomendacion_churn(
             nivel, dias_para_vencer is not None, dias_para_vencer, asis_30, asis_90,

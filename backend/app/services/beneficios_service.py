@@ -60,7 +60,7 @@ from typing import Final
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.core.estados import plan_comercial, vigente_hoy
+from app.core.estados import NOMBRE_PLAN_PASE, plan_comercial, vigente_hoy
 from app.models.beneficio import Beneficio, EstadoBeneficio, TipoBeneficio
 from app.models.configuracion import ConfiguracionNegocio
 from app.models.plan import Plan
@@ -82,8 +82,9 @@ CLASES_MAX: Final[int] = 15
 CLASES_VALIDAS: Final[range] = range(CLASES_MIN, CLASES_MAX + 1)
 # El plan que lleva el pase: NO es un plan del catálogo (no se vende, se regala), es el soporte de la
 # suscripción que materializa el acceso. Uno por box, con este nombre exacto: los regalos siguientes
-# lo REUSAN, así que el admin nunca tiene que crearlo ni elegirlo.
-NOMBRE_PLAN_PASE: Final[str] = "Pase de regreso"
+# lo REUSAN, así que el admin nunca tiene que crearlo ni elegirlo. El nombre vive en
+# `app.core.estados` (`NOMBRE_PLAN_PASE`) para que el churn/BI y esta pantalla usen el mismo.
+# (Se re-exporta acá: `beneficios_service.NOMBRE_PLAN_PASE` sigue existiendo.)
 
 # ── El catálogo de regalos (una entrada por TIPO) ─────────────────────────────
 # `id` es el label del enum `tipo_beneficio` y lo que agrupa la "tasa por beneficio" de la F4.

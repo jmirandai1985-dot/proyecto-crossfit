@@ -7,17 +7,20 @@ reservar sin pagar. Si contara como membresía inflaría: el MRR (y el ARPU/LTV 
 la retención y la cohorte de 30 días (un alumno "vuelve" gratis), la cuenta de "alumnos vigentes"
 de Reportes y del reporte de mantenimiento, el churn del BI y el dataset del ML.
 
-La exclusión la decide la **COLUMNA** `planes.es_comercial` (migración 037), no el nombre del
-plan, a través de UN helper: `shared.estados.sql_plan_comercial()` en SQL y
-`app.core.estados.plan_comercial()` en ORM. **El plan "Prueba" sigue con `es_comercial = true`**:
+Las métricas de DINERO (MRR, retención, "vigentes") excluyen el pase por la **COLUMNA**
+`planes.es_comercial` (migración 037), a través de UN helper: `shared.estados.sql_plan_comercial()`
+en SQL y `app.core.estados.plan_comercial()` en ORM. El "plan vigente" del churn/BI y de los
+features del ML usa la regla de `app.core.estados.plan_no_es_pase()` (cualquier plan excepto el
+llamado exactamente "Pase de regreso"). **El plan "Prueba" sigue con `es_comercial = true`**:
 esta corrección no movió ninguna métrica existente (se decidió así a propósito).
 
-  A. PURAS (sin BD): el helper, que el criterio no dependa del NOMBRE del plan, y que los cinco
-     consumidores lo usen de verdad (los predicados de `metricas_service` capturando el SQL y las
-     consultas de `SQL_REPORTE` del mantenimiento).
-  B. CONTRA TEST (escribe y RESTAURA): un alumno con un pase VIGENTE no cambia MRR, retención,
-     "vigentes" ni sus features del ML; y el MISMO escenario con `es_comercial = true` SÍ cambia
-     (lo que deja afuera al pase es la columna, no su precio).
+  A. PURAS (sin BD): el helper, que el criterio del dinero no dependa del NOMBRE del plan, y que
+     los consumidores del dinero lo usen de verdad (los predicados de `metricas_service`
+     capturando el SQL y las consultas de `SQL_REPORTE` del mantenimiento).
+  B. CONTRA TEST (escribe y RESTAURA): un alumno con un pase VIGENTE no cambia MRR,
+     retención ni "vigentes"; y el MISMO escenario con `es_comercial = true` SÍ cambia (lo que
+     deja afuera al pase del dinero es la columna, no su precio). En los features del ML lo deja
+     afuera su NOMBRE exacto (`NOMBRE_PLAN_PASE`).
 
 Correr:
     ENVIRONMENT=test py -3.12 -m pytest tests/test_pase_regreso_no_es_membresia.py -q
@@ -35,6 +38,7 @@ if str(BACKEND) not in sys.path:
 
 from app.core import estados as app_estados                                # noqa: E402
 from app.core.config import settings                                       # noqa: E402
+from app.core.estados import NOMBRE_PLAN_PASE                               # noqa: E402
 from app.models.plan import Plan                                           # noqa: E402
 from app.models.usuario import Usuario                                     # noqa: E402
 from app.services import metricas_service as metricas                      # noqa: E402
@@ -161,7 +165,9 @@ def escenario(db):
     """Alumno INACTIVO con un "Pase de regreso" VIGENTE (es_comercial=false, precio > 0).
 
     El precio es > 0 a propósito: así la contraprueba (marcar el plan como comercial) mueve el
-    MRR y se ve que lo que excluía al pase era la COLUMNA, no su precio.
+    MRR y se ve que lo que excluía al pase era la COLUMNA, no su precio. El nombre NO lleva
+    marcas de plan de prueba (`prueba`/`test`/`trial`): si las llevara, `sql_plan_no_prueba` lo
+    dejaría fuera de TODO MRR (confirmado y estimado) aunque fuera comercial.
     """
     hoy = date.today()
     sufijo = f"{datetime.now():%Y%m%d%H%M%S%f}"
@@ -190,7 +196,7 @@ def escenario(db):
             INSERT INTO planes (tenant_id, nombre, creditos, es_ilimitado, precio_clp,
                                 duracion_dias, activo, es_comercial)
             VALUES (:t, :n, 3, false, :p, 7, true, false) RETURNING id"""),
-            {"t": TENANT_ID, "n": f"Pase de regreso TEST {sufijo}", "p": PRECIO_PASE}).scalar()
+            {"t": TENANT_ID, "n": f"Pase de regreso {sufijo}", "p": PRECIO_PASE}).scalar()
 
         db.execute(text("""
             INSERT INTO suscripciones (tenant_id, usuario_id, plan_id, estado,
@@ -202,7 +208,8 @@ def escenario(db):
              "f": datetime.combine(hoy + timedelta(days=6), _time(12, 0), tzinfo=SANTIAGO)})
 
         db.commit()
-        yield {"alumno_id": alumno_id, "plan_id": plan_id, "correo": correo}
+        yield {"alumno_id": alumno_id, "plan_id": plan_id, "correo": correo,
+               "plan_nombre": f"Pase de regreso {sufijo}"}
     finally:
         db.rollback()
         try:
@@ -233,10 +240,29 @@ def _base_cohorte(db) -> int:
     return metricas.retencion_cohorte(db, TENANT_ID, hoy - timedelta(days=30), hoy)[1]
 
 
+def _mrr_total(db, hoy) -> float:
+    """MRR CONFIRMADO + ESTIMADO (`metricas.mrr_desglose`), que es lo que hay que medir acá.
+
+    `metricas.mrr()` es solo el confirmado: suscripciones comerciales con pago o transacción
+    asociada. El pase del escenario se carga SIN cobro, así que —cuando su plan es comercial—
+    su precio entra en `metricas.mrr_estimado()` (a precio de lista) y no en el confirmado.
+    Sumar los dos buckets (sin alterar `mrr_confirmado` ni `mrr_estimado` por separado en el
+    código de la app) permite ver que la columna `es_comercial` es la que decide si el pase
+    aporta o no, y en cuál de los dos se informa.
+    """
+    desglose = metricas.mrr_desglose(db, TENANT_ID, hoy)
+    return desglose["confirmado"] + desglose["estimado"]
+
+
 def test_b1_un_pase_vigente_no_mueve_el_mrr_ni_los_vigentes(db, escenario):
-    """Antes/después con el pase YA vigente: ninguna métrica de dinero o de clientes se mueve."""
+    """Antes/después con el pase YA vigente: ninguna métrica de dinero o de clientes se mueve.
+
+    Se miden el MRR confirmado y el estimado (además de su total): con `es_comercial = false`
+    el pase no puede aparecer en ninguno de los dos.
+    """
     hoy = date.today()
-    antes = (metricas.mrr(db, TENANT_ID, hoy), _vigentes(db), _base_cohorte(db))
+    desglose_antes = metricas.mrr_desglose(db, TENANT_ID, hoy)
+    antes = (_mrr_total(db, hoy), _vigentes(db), _base_cohorte(db))
 
     # El escenario es el que dice el nombre: existe, está VIGENTE y su plan NO es comercial.
     vigente, comercial = db.execute(text(
@@ -248,7 +274,10 @@ def test_b1_un_pase_vigente_no_mueve_el_mrr_ni_los_vigentes(db, escenario):
         "WHERE s.usuario_id = :a"), {"a": escenario["alumno_id"]}).first()
     assert (vigente, comercial) == (True, False)
 
-    assert metricas.mrr(db, TENANT_ID, hoy) == antes[0]
+    desglose = metricas.mrr_desglose(db, TENANT_ID, hoy)
+    assert desglose["confirmado"] == pytest.approx(desglose_antes["confirmado"])
+    assert desglose["estimado"] == pytest.approx(desglose_antes["estimado"])
+    assert _mrr_total(db, hoy) == pytest.approx(antes[0])
     assert _vigentes(db) == antes[1]
     assert _base_cohorte(db) == antes[2]
 
@@ -258,47 +287,66 @@ def test_b2_la_contraprueba_es_la_columna_y_no_el_precio(db, escenario):
 
     Es la contraprueba del test B1: si el pase quedara afuera por su precio, marcar el plan como
     comercial no cambiaría nada. Lo que lo excluye es la columna.
+
+    Se mide el TOTAL del MRR (`mrr_desglose`: confirmado + estimado) porque el pase es una carga
+    SIN cobro: al marcarlo comercial su precio de lista entra en el ESTIMADO (no en el
+    confirmado), y al volver a no comercial sale de ambos.
     """
     hoy = date.today()
-    mrr_antes = metricas.mrr(db, TENANT_ID, hoy)
+    desglose_antes = metricas.mrr_desglose(db, TENANT_ID, hoy)
+    mrr_antes = desglose_antes["confirmado"] + desglose_antes["estimado"]
     vigentes_antes = _vigentes(db)
 
     db.execute(text("UPDATE planes SET es_comercial = true WHERE id = :p"),
                {"p": escenario["plan_id"]})
     db.commit()
-    assert metricas.mrr(db, TENANT_ID, hoy) == mrr_antes + PRECIO_PASE
+    desglose_comercial = metricas.mrr_desglose(db, TENANT_ID, hoy)
+    assert desglose_comercial["confirmado"] == pytest.approx(desglose_antes["confirmado"]), \
+        "una carga sin cobro no entra al MRR confirmado"
+    assert desglose_comercial["estimado"] == pytest.approx(
+        desglose_antes["estimado"] + PRECIO_PASE)
+    assert _mrr_total(db, hoy) == pytest.approx(mrr_antes + PRECIO_PASE)
     assert _vigentes(db) == vigentes_antes + 1
 
     db.execute(text("UPDATE planes SET es_comercial = false WHERE id = :p"),
                {"p": escenario["plan_id"]})
     db.commit()
-    assert metricas.mrr(db, TENANT_ID, hoy) == mrr_antes, "volver a marcarlo lo saca otra vez"
+    assert _mrr_total(db, hoy) == pytest.approx(mrr_antes), \
+        "volver a marcarlo lo saca otra vez"
     assert _vigentes(db) == vigentes_antes
 
 
-def test_b3_los_features_del_ml_no_lo_ven_como_cliente(db, escenario):
-    """Su `tiene_suscripcion_activa` es False: el modelo no puede aprender un pase como cliente."""
+def test_b3_los_features_del_ml_excluyen_el_pase_por_su_nombre(db, escenario):
+    """El "plan vigente" del ML excluye el pase por su NOMBRE exacto (`NOMBRE_PLAN_PASE`).
+
+    El escenario se llama "Pase de regreso <sufijo>" (no es el nombre exacto), así que SÍ
+    cuenta; al renombrarlo al nombre exacto del pase deja de contar.
+    """
     hoy = date.today()
     alumno = db.query(Usuario).filter(Usuario.id == escenario["alumno_id"]).first()
 
     fila = ml_features.features_alumno(db, TENANT_ID, alumno, hoy)
-    assert fila["tiene_suscripcion_activa"] is False
-    assert fila["dias_para_vencer_plan"] is None
+    assert fila["tiene_suscripcion_activa"] is True, (
+        "un plan con otro nombre (aunque sea no comercial) cuenta como plan vigente")
 
     # La versión AGREGADA (la que alimenta el churn del BI) dice lo mismo.
     df = ml_features.build_features(db, TENANT_ID, hoy)
     mia = df[df["usuario_id"] == escenario["alumno_id"]]
     assert len(mia) == 1
-    assert not bool(mia.iloc[0]["tiene_suscripcion_activa"])
+    assert bool(mia.iloc[0]["tiene_suscripcion_activa"])
 
-    # Y con el plan marcado como comercial sí lo ve (la misma contraprueba que en B2).
-    db.execute(text("UPDATE planes SET es_comercial = true WHERE id = :p"),
-               {"p": escenario["plan_id"]})
-    db.commit()
-    fila2 = ml_features.features_alumno(db, TENANT_ID, alumno, hoy)
-    assert fila2["tiene_suscripcion_activa"] is True
-    assert fila2["dias_para_vencer_plan"] is not None
-    db.execute(text("UPDATE planes SET es_comercial = false WHERE id = :p"),
-               {"p": escenario["plan_id"]})
-    db.commit()
+    try:
+        db.execute(text("UPDATE planes SET nombre = :n WHERE id = :p"),
+                   {"n": NOMBRE_PLAN_PASE, "p": escenario["plan_id"]})
+        db.commit()
+        fila2 = ml_features.features_alumno(db, TENANT_ID, alumno, hoy)
+        assert fila2["tiene_suscripcion_activa"] is False
+        assert fila2["dias_para_vencer_plan"] is None
+        df2 = ml_features.build_features(db, TENANT_ID, hoy)
+        mia2 = df2[df2["usuario_id"] == escenario["alumno_id"]]
+        assert not bool(mia2.iloc[0]["tiene_suscripcion_activa"])
+    finally:
+        db.execute(text("UPDATE planes SET nombre = :n WHERE id = :p"),
+                   {"n": escenario["plan_nombre"], "p": escenario["plan_id"]})
+        db.commit()
 

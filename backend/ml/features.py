@@ -22,7 +22,7 @@ from sqlalchemy import func
 from app.models.suscripcion import Suscripcion
 from app.core.estados import (   # los MISMOS criterios que el mantenimiento
     dia_chile,
-    plan_comercial,
+    plan_no_es_pase,
 )
 from shared.estados import ESTADOS_USUARIO_SIN_MRR
 from app.models.plan import Plan
@@ -108,9 +108,11 @@ def _suscripcion_activa(db, tenant_id, usuario_id, fecha_ref):
         como activa para fechas anteriores a su `fecha_expiracion`.
       - `dias_para_vencer` nunca es negativo (a lo sumo 0 = vence ese día).
 
-    Y el plan tiene que ser COMERCIAL (`plan_comercial`): el "Pase de regreso"
-    da acceso sin ser un cliente, así que NO cuenta como plan vigente. Si contara,
-    el modelo aprendería que un alumno con un pase gratis "sigue siendo cliente".
+    Y el plan tiene que ser un plan vigente de verdad: CUALQUIER plan con acceso
+    EXCEPTO el "Pase de regreso" (`plan_no_es_pase`, por NOMBRE exacto). El pase da
+    acceso sin ser un cliente, así que NO cuenta como plan vigente; si contara, el
+    modelo aprendería que un alumno con un pase gratis "sigue siendo cliente". Los
+    planes especiales de migración (`es_comercial=false`) SÍ cuentan.
     """
     vence = db.query(func.max(Suscripcion.fecha_expiracion)).join(
         Plan, Suscripcion.plan_id == Plan.id
@@ -119,7 +121,7 @@ def _suscripcion_activa(db, tenant_id, usuario_id, fecha_ref):
         Suscripcion.usuario_id == usuario_id,
         dia_chile(Suscripcion.fecha_inicio) <= fecha_ref,
         dia_chile(Suscripcion.fecha_expiracion) >= fecha_ref,
-        plan_comercial(Plan.es_comercial),
+        plan_no_es_pase(Plan.nombre),
     ).scalar()
     if not vence:
         return False, None
@@ -196,8 +198,8 @@ def build_features(db, tenant_id, fecha_ref=None) -> pd.DataFrame:
 
     # 3) vencimiento MÁS LEJANO entre las suscripciones VIGENTES a fecha_ref.
     #    AS-OF con FECHAS (no con `estado`, que es un snapshot mutable): ver el
-    #    detalle/limitación en `_suscripcion_activa`. Sólo planes COMERCIALES:
-    #    un pase de regreso no es un plan vigente (mismo criterio que `_suscripcion_activa`).
+    #    detalle/limitación en `_suscripcion_activa`. Cualquier plan EXCEPTO el
+    #    "Pase de regreso" (`plan_no_es_pase`): mismo criterio que `_suscripcion_activa`.
     vencimientos = dict(db.query(
         Suscripcion.usuario_id, func.max(Suscripcion.fecha_expiracion)
     ).join(
@@ -207,7 +209,7 @@ def build_features(db, tenant_id, fecha_ref=None) -> pd.DataFrame:
         Suscripcion.usuario_id.in_(ids),
         dia_chile(Suscripcion.fecha_inicio) <= fecha_ref,
         dia_chile(Suscripcion.fecha_expiracion) >= fecha_ref,
-        plan_comercial(Plan.es_comercial),
+        plan_no_es_pase(Plan.nombre),
     ).group_by(Suscripcion.usuario_id).all())
 
     filas = []

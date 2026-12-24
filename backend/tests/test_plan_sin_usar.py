@@ -175,4 +175,6 @@ def test_b2_sugerir_propone_la_plantilla_plan_sin_usar(db, escenario):
     sug = svc.sugerir(db, alumno)
     assert sug["plantilla"] == svc.P_PLAN_SIN_USAR
     assert sug["contexto"].get("plan_sin_usar") is True
+    # El motivo ya no muestra un número de días (puede ser inventado en alumnos migrados).
+    assert "días" not in sug["motivo"] and "día" not in sug["motivo"]
 

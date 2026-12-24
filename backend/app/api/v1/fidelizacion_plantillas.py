@@ -1,11 +1,13 @@
-"""Router de las plantillas de Fidelización: catálogo, sugerencia, preview y envío.
+"""Router de las plantillas de Fidelización: catálogo, sugerencia, aplicables, preview y envío.
 
-Cuatro endpoints y UN servicio (`fidelizacion_plantillas`), que es donde viven el copy, los
+Cinco endpoints y UN servicio (`fidelizacion_plantillas`), que es donde viven el copy, los
 datos reales del alumno, la sugerencia y el envío. Acá sólo se elige, se valida el ACL/tenant y se
 devuelve.
 
   * `GET  /fidelizacion/plantillas` → lo que el modal puede mostrar (grupos reservados NO viajan).
   * `POST /fidelizacion/sugerir`    → qué plantilla le corresponde al alumno y por qué regla.
+  * `POST /fidelizacion/sugerencias`→ la misma sugerencia en lote (columna "Recomendación").
+  * `POST /fidelizacion/aplicables` → las plantillas que HOY se le pueden mandar a ese alumno.
   * `POST /fidelizacion/preview`    → el correo EXACTO que se va a mandar, sin mandarlo.
   * `POST /fidelizacion/enviar`     → lo manda y reporta `enviado` / `simulado` / `fallido`.
 
@@ -122,6 +124,22 @@ def sugerir_varios_alumnos(
     ).all()
     return {"sugerencias": {str(alumno_id): sugerencia
                             for alumno_id, sugerencia in svc.sugerir_lote(db, alumnos).items()}}
+
+
+@router.post("/aplicables")
+def plantillas_aplicables(
+    datos: ConsultaAlumno,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Plantillas que HOY se le pueden mandar a este alumno (sólo las aplicables, no el catálogo).
+
+    Las arma el servicio (`svc.aplicables`): prueba el `_contexto` de cada plantilla del grupo
+    `gestion` (los grupos reservados nunca viajan) y devuelve la sugerida + las aplicables con su
+    label, descripción y requisito. El modal dibuja sólo estas.
+    """
+    alumno = _alumno_del_box(db, current_user, datos.alumno_id)
+    return svc.aplicables(db, alumno)
 
 
 @router.post("/preview")

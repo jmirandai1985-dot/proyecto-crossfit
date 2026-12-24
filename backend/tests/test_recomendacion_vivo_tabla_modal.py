@@ -84,8 +84,15 @@ def test_a2_fanny_dia5_es_plan_sin_usar():
     assert _regla(_datos(ultima_hace=None, inicio_hace=5, vence_en=26)) == svc.P_PLAN_SIN_USAR
 
 
-def test_a3_sin_plan_vigente_es_el_mensaje_de_fondo():
-    assert _regla(_datos(ultima_hace=None, created_hace=79)) == svc.P_INACTIVIDAD_MAS_30
+def test_a3_sin_plan_y_sin_historial_es_sin_plan_reciente():
+    """Sin plan y sin asistencias nunca: el correo suave (sin número de días)."""
+    sug = svc._sugerir_con(_datos(ultima_hace=None, created_hace=79))
+    assert sug["regla"] == svc.P_SIN_PLAN_RECIENTE
+    assert sug["motivo"] == "No tiene un plan vigente."
+
+
+def test_a3b_sin_plan_y_mas_de_30_dias_es_el_mensaje_de_fondo():
+    assert _regla(_datos(ultima_hace=45, created_hace=120)) == svc.P_INACTIVIDAD_MAS_30
 
 
 def test_a4_con_plan_vigente_el_fondo_nunca_aplica():

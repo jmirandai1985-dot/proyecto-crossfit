@@ -297,9 +297,13 @@ def test_activos_deduplica_por_alumno(motor_activos):
 
 def test_la_regla_de_activos_reutiliza_el_nombre_del_pase():
     assert NOMBRE_PLAN_PASE == "Pase de regreso"
+    fuente_estados = (BACKEND / "app" / "core" / "estados.py").read_text(encoding="utf-8")
+    assert 'NOMBRE_PLAN_PASE: Final[str] = "Pase de regreso"' in fuente_estados
+    assert "def plan_no_es_pase(" in fuente_estados
+    assert "!= NOMBRE_PLAN_PASE" in fuente_estados
     fuente = (BACKEND / "app" / "services" / "dashboard_admin.py").read_text(
         encoding="utf-8")
-    assert "from app.services.beneficios_service import NOMBRE_PLAN_PASE" in fuente
+    assert "from app.core.estados import NOMBRE_PLAN_PASE, plan_no_es_pase" in fuente
     assert "def _no_es_plan_del_pase(" in fuente
-    assert "!= NOMBRE_PLAN_PASE" in fuente
+    assert "return plan_no_es_pase(columna_nombre)" in fuente
     assert "== NOMBRE_PLAN_PASE" in fuente

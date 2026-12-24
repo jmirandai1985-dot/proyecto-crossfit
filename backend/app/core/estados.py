@@ -6,8 +6,9 @@ mantenimiento, que **no** tiene SQLAlchemy instalada). Acá se re-exporta —par
 `da_acceso_hoy()` / `vigente_hoy()` / `dia_chile()` (suscripciones: quién da acceso hoy, con el día
 de vencimiento COMPLETO y en días de Chile).
 """
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from datetime import datetime
+from typing import Final
 
 from app.utils.santiago import fecha_chile, hoy_santiago
 from shared import estados
@@ -44,11 +45,33 @@ def plan_comercial(columna):
     """`columna.is_(True)`: "el plan es una membresía de cliente", en una consulta ORM.
 
     Espejo ORM de `shared.estados.sql_plan_comercial()` (la MISMA columna,
-    `planes.es_comercial`): lo usan el churn del BI y los features del ML para que el
-    "Pase de regreso" no cuente como plan vigente. Un `NULL` (imposible hoy: la columna es
-    NOT NULL) NO pasaría el filtro, que es el lado seguro.
+    `planes.es_comercial`): lo usan las métricas de DINERO (MRR, membresías vendidas,
+    retención, reportes) para que el "Pase de regreso" no cuente como membresía. Un `NULL`
+    (imposible hoy: la columna es NOT NULL) NO pasaría el filtro, que es el lado seguro.
+
+    Para "plan vigente" del churn/BI/lista de Fidelización la regla es OTRA: cuenta
+    CUALQUIER plan con acceso EXCEPTO el "Pase de regreso" (por NOMBRE exacto), así que
+    esos consumidores usan `plan_no_es_pase()`.
     """
     return columna.is_(True)
+
+
+# ── "Plan vigente" del churn/BI: CUALQUIER plan EXCEPTO el "Pase de regreso" ──
+# El "Pase de regreso" es un regalo que da acceso sin ser una membresía comprada: no puede
+# contar como plan vigente en el churn/BI/lista de Fidelización. La regla es por NOMBRE
+# exacto (el mismo con el que `beneficios_service` identifica el plan del pase). Los planes
+# especiales de migración (precio 0, `es_comercial=false`) SÍ cuentan como plan vigente.
+NOMBRE_PLAN_PASE: Final[str] = "Pase de regreso"
+
+
+def plan_no_es_pase(columna_nombre):
+    """Predicado ORM: el plan NO es el "Pase de regreso" (`NOMBRE_PLAN_PASE`).
+
+    Permite el plan ausente (`NULL`, p. ej. un plan borrado): un alumno con una suscripción
+    vigente no deja de tener plan por eso. La exclusión es por NOMBRE exacto: un plan
+    "Pase de regreso TEST" o "Especial full trimestral" NO se excluye.
+    """
+    return or_(columna_nombre.is_(None), columna_nombre != NOMBRE_PLAN_PASE)
 
 
 def pago_bazar(columna):

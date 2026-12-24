@@ -220,7 +220,8 @@ def _situacion_en_vivo(db: Session, predicciones: list, dias_plan: dict,
             or p.fecha_proxima_renovacion != fecha_renov)
         salida[uid] = {
             "motivo": plan_vencimiento.motivo_situacion(
-                dias_inactivo.get(uid), dias_para_vencer),
+                dias_inactivo.get(uid), dias_para_vencer,
+                tiene_historial=(historial or {}).get(uid, True)),
             # Días sin asistir de HOY: la pantalla de Fidelización filtra por este
             # número (p. ej. `?filtro=sin_actividad`) sin tener que parsear el motivo.
             "dias_inactivo": dias_inactivo.get(uid),

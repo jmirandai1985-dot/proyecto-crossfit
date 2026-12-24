@@ -1083,6 +1083,10 @@ def populate_predictions(
     # UNA definición (`churn_service`), en 2 queries para todo el box (sin N+1).
     plan_sin_usar_ids = churn_service.plan_sin_usar_lote(db, tenant_id, ids_alumnos, hoy)
 
+    # Quiénes tienen historial REAL de asistencia (para que el motivo no invente días
+    # "sin asistir" a quien nunca asistió). Una sola query agregada.
+    con_historial = set(ultima_asistencia_por_alumno(db, tenant_id, ids_alumnos)) if alumnos else set()
+
     # Ventanas de asistencia para la recomendación en la rama heurística: la
     # rama ML ya las trae gratis en `contexto_ml` (build_features las calcula),
     # pero la heurística no. Son 2 queries agregadas CONSTANTES (no por alumno).
@@ -1110,7 +1114,9 @@ def populate_predictions(
             else:
                 proxima_date = None
             # SITUACIÓN EN VIVO (una sola definición): el mismo texto que sirve el panel.
-            motivo = plan_vencimiento.motivo_situacion(dias_inactivo, dias_para_vencer)
+            motivo = plan_vencimiento.motivo_situacion(
+                dias_inactivo, dias_para_vencer,
+                tiene_historial=alumno.id in con_historial)
         else:
             # ── Fallback: heurística original (no hay modelo entrenado) ──
             ultima = _ultima_asistencia(db, tenant_id, alumno.id)
@@ -1128,7 +1134,7 @@ def populate_predictions(
             # TODO esto (vigencia + comercial + días de Chile) vive en UNA sola
             # función compartida con la recomendación: `plan_vencimiento`.
             fila_plan = plan_vencimiento.suscripcion_vigente(
-                db, alumno, hoy, solo_comercial=True)
+                db, alumno, hoy, sin_pase=True)
             proxima = fila_plan[0].fecha_expiracion if fila_plan else None
             proxima_date = fecha_chile(proxima) if proxima else None
             dias_para_vencer = plan_vencimiento.dias_hasta(proxima, hoy)
@@ -1140,7 +1146,8 @@ def populate_predictions(
             # UNA definición (`churn_service`): la comparte el recalculo en segundo plano.
             prob = churn_service.probabilidad_heuristica(dias_inactivo, dias_para_vencer)
             # SITUACIÓN EN VIVO (una sola definición): el mismo texto que sirve el panel.
-            motivo = plan_vencimiento.motivo_situacion(dias_inactivo, dias_para_vencer)
+            motivo = plan_vencimiento.motivo_situacion(
+                dias_inactivo, dias_para_vencer, tiene_historial=ultima is not None)
 
         # ── Mapeo común de nivel de riesgo (mismos umbrales en ambos métodos) ──
         nivel = churn_service.nivel_de_riesgo(prob)

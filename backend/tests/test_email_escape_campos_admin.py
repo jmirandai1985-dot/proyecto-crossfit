@@ -73,7 +73,7 @@ CASOS = (
     ("vencimiento_plan/plan", lambda: email_service.render_email_vencimiento_plan(
         "Ana", MALO, date(2026, 12, 2))),
     ("plan_sin_usar/plan", lambda: email_service.render_email_plan_sin_usar(
-        "Ana", MALO, 10)),
+        "Ana", MALO)),
     ("beneficio/plan", lambda: email_service.render_email_beneficio(
         "Ana", "clases_gratis", 2,
         datetime(2026, 12, 2, 23, 59, tzinfo=SANTIAGO), MALO)),

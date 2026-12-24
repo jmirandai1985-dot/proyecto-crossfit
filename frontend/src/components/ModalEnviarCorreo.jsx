@@ -5,34 +5,33 @@
  * (`POST /fidelizacion/preview`, el mismo render que usa el envío), así que lo que el admin
  * aprueba es literalmente lo que recibe el alumno.
  *
- * El catálogo viene de `GET /fidelizacion/plantillas` y el frontend dibuja SOLO lo que recibe:
- * el grupo `beneficios` (Fase 2) queda oculto porque el backend no lo manda, no por un flag
- * escondido acá.
+ * Al abrir se pide `POST /fidelizacion/aplicables`: el backend devuelve SÓLO las plantillas que
+ * HOY se le pueden mandar a ese alumno (las demás se rechazarían) y la sugerida. El modal dibuja
+ * esas como chips y nunca el catálogo completo. Si no hay ninguna aplicable, lo dice y deshabilita
+ * el envío. El grupo `beneficios` (Fase 2) no viaja porque los grupos reservados no se anuncian.
  *
  * Props:
  *   - alumno:           fila del BI (usa `usuario_id`, `alumno_nombre` y `alumno_correo`).
- *   - sugerencia:       la sugerencia que YA trajo la tabla (opcional): si viene, no se vuelve a
- *                       pedir al backend, así la columna "Recomendación" y esta propuesta son la
- *                       MISMA (`sugerir()` en lote y de a uno dan lo mismo — está probado).
+ *   - sugerencia:       la sugerencia que YA trajo la tabla (opcional): si viene, se usa ESA
+ *                       (columna "Recomendación" y esta propuesta son la MISMA regla).
  *   - onClose():        cerrar.
  *   - onEnviado(resultado): el correo SALIÓ de verdad (no en modo prueba) y quedó registrado.
  *
- * La plantilla con la que arranca la elige el BACKEND (`POST /fidelizacion/sugerir`): la pantalla
- * no tiene su propia heurística (con 5 plantillas, "si vence en ≤5 días → vencimiento, si no →
- * inactividad" nunca podría sugerir las otras tres). El modal muestra la regla y el motivo para
- * que el admin sepa POR QUÉ se sugirió esa.
+ * La sugerencia y la lista de aplicables las define el backend: la pantalla no tiene su propia
+ * heurística. El modal muestra la regla y el motivo para que el admin sepa POR QUÉ se sugirió esa.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import api from '../services/api';
 
 const ETIQUETA_ESTADO = {
-    enviado: '✅ Correo enviado',
-    simulado: '🧪 Modo prueba: el correo NO se envió (quedó registrado como simulado)',
-    fallido: '❌ No se pudo enviar el correo',
+    enviado: 'Correo enviado',
+    simulado: 'Modo prueba: el correo NO se envió (quedó registrado como simulado)',
+    fallido: 'No se pudo enviar el correo',
 };
 
 const ModalEnviarCorreo = ({ alumno, sugerencia: sugerenciaPrevia = null, onClose, onEnviado }) => {
-    const [catalogo, setCatalogo] = useState(null);
+    const [aplicables, setAplicables] = useState(null);
+    const [modoEnvio, setModoEnvio] = useState(null);
     const [sugerencia, setSugerencia] = useState(null);
     const [plantilla, setPlantilla] = useState(null);
     const [preview, setPreview] = useState(null);
@@ -44,48 +43,55 @@ const ModalEnviarCorreo = ({ alumno, sugerencia: sugerenciaPrevia = null, onClos
 
     const alumnoId = alumno?.usuario_id;
 
-    // ── Catálogo + sugerencia ──
-    const cargarCatalogo = useCallback(async () => {
+    // ── Aplicables + sugerencia ──
+    const cargarAplicables = useCallback(async () => {
         setCargando(true);
         setError('');
         try {
-            const { data } = await api.get('/api/v1/fidelizacion/plantillas');
-            setCatalogo(data);
-            const disponibles = (data?.plantillas || []).map((p) => p.id);
+            const { data } = await api.post(
+                '/api/v1/fidelizacion/aplicables', { alumno_id: alumnoId });
+            const lista = data?.aplicables || [];
+            setAplicables(lista);
             // La sugerencia la define el backend. Si la pantalla YA la trajo (columna
-            // "Recomendación"), se usa ESA: pedirla otra vez podría mostrar dos distintas.
+            // "Recomendación"), se usa ESA; si no, la `sugerida` de la respuesta.
             let propuesta = sugerenciaPrevia;
-            setSugerencia(sugerenciaPrevia);
-            if (!sugerenciaPrevia) {
-                try {
-                    const r = await api.post('/api/v1/fidelizacion/sugerir', { alumno_id: alumnoId });
-                    propuesta = r.data;
-                    setSugerencia(r.data);
-                } catch {
-                    // Si el pedido de la sugerencia falla, el modal sigue sirviendo (se elige a mano):
-                    // el envío no se cae por una comodidad.
-                    setSugerencia(null);
-                }
+            if (!propuesta?.plantilla && data?.sugerida) {
+                const encontrada = lista.find((p) => p.id === data.sugerida) || null;
+                propuesta = {
+                    plantilla: data.sugerida,
+                    label: encontrada?.label || null,
+                    motivo: '',
+                };
             }
-            // La sugerencia manda sólo si existe en el catálogo (el backend es el dueño de qué
-            // se puede mandar): si no, se usa la primera disponible.
+            setSugerencia(propuesta || null);
+            // La sugerencia manda sólo si está entre las aplicables: si no, la primera aplicable.
+            const ids = lista.map((p) => p.id);
             const inicial = propuesta?.plantilla;
-            setPlantilla(
-                inicial && disponibles.includes(inicial) ? inicial : (disponibles[0] || null)
-            );
+            setPlantilla(inicial && ids.includes(inicial) ? inicial : (lista[0]?.id || null));
+            // El aviso de modo prueba sale de `/plantillas` (sólo `modo_envio`; las opciones ya
+            // no se dibujan). Si falla, el modal sigue sirviendo sin el aviso.
+            try {
+                const { data: catalogo } = await api.get('/api/v1/fidelizacion/plantillas');
+                setModoEnvio(catalogo?.modo_envio || null);
+            } catch {
+                setModoEnvio(null);
+            }
         } catch (e) {
-            setCatalogo(null);
-            setError(e.response?.data?.detail || 'No se pudo cargar el catálogo de plantillas.');
+            setAplicables(null);
+            setError(e.response?.data?.detail || 'No se pudieron cargar las plantillas aplicables.');
         } finally {
             setCargando(false);
         }
     }, [alumnoId, sugerenciaPrevia]);
 
-    useEffect(() => { cargarCatalogo(); }, [cargarCatalogo]);
+    useEffect(() => { cargarAplicables(); }, [cargarAplicables]);
 
     // ── Preview (se rehace al cambiar de plantilla: el texto usa datos reales) ──
     const verPreview = useCallback(async () => {
-        if (!plantilla || !alumnoId) return;
+        if (!plantilla || !alumnoId) {
+            setPreview(null);
+            return;
+        }
         setPreviewando(true);
         setError('');
         setResultado(null);
@@ -125,9 +131,11 @@ const ModalEnviarCorreo = ({ alumno, sugerencia: sugerenciaPrevia = null, onClos
         }
     };
 
-    const plantillas = catalogo?.plantillas || [];
-    const seleccionada = plantillas.find((p) => p.id === plantilla) || null;
-    const enModoPrueba = catalogo?.modo_envio === 'noop';
+    const listaAplicables = aplicables || [];
+    const hayAplicables = listaAplicables.length > 0;
+    const seleccionada = listaAplicables.find((p) => p.id === plantilla) || null;
+    const motivoSinPlantilla = sugerencia && !sugerencia.plantilla ? sugerencia.motivo : '';
+    const enModoPrueba = modoEnvio === 'noop';
     const yaEnviado = resultado?.ok === true;
 
 
@@ -160,8 +168,9 @@ const ModalEnviarCorreo = ({ alumno, sugerencia: sugerenciaPrevia = null, onClos
                     {!cargando && error && (
                         <div className="bg-red-500/10 border-l-4 border-red-500 rounded p-3 text-sm text-red-300"
                             data-testid="modal-correo-error">
-                            <p className="font-medium">⚠️ {error}</p>
-                            <button type="button" onClick={verPreview}
+                            <p className="font-medium">{error}</p>
+                            <button type="button"
+                                onClick={() => (aplicables === null ? cargarAplicables() : verPreview())}
                                 className="mt-2 px-3 py-1 bg-red-600 text-white rounded text-xs font-bold hover:bg-red-700">
                                 Reintentar
                             </button>
@@ -177,55 +186,56 @@ const ModalEnviarCorreo = ({ alumno, sugerencia: sugerenciaPrevia = null, onClos
 
                     {!cargando && !error && (
                         <>
-                            <div>
-                                <p className="text-xs font-bold uppercase tracking-wide text-zinc-400 mb-2">
-                                    Plantilla
+                            {!hayAplicables ? (
+                                <p className="text-sm text-zinc-300"
+                                    data-testid="modal-correo-sin-plantillas">
+                                    Hoy no le corresponde ninguna plantilla
+                                    {motivoSinPlantilla ? `: ${motivoSinPlantilla}` : '.'}
                                 </p>
-                                <div className="flex flex-wrap gap-2" data-testid="modal-correo-plantillas">
-                                    {plantillas.map((p) => (
-                                        <button
-                                            key={p.id}
-                                            type="button"
-                                            data-testid={`plantilla-${p.id}`}
-                                            onClick={() => setPlantilla(p.id)}
-                                            disabled={enviando}
-                                            title={p.descripcion}
-                                            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${
-                                                plantilla === p.id
-                                                    ? 'bg-orange-500/20 text-orange-300 ring-1 ring-orange-500/40'
-                                                    : 'text-zinc-300 hover:bg-zinc-800'
-                                            } disabled:opacity-50`}
-                                        >
-                                            {p.label}
-                                        </button>
-                                    ))}
-                                </div>
-                                {/* Por qué esta plantilla: la eligió el backend con los datos
-                                    del alumno (y si no hay situación, lo dice). */}
-                                {sugerencia && (
-                                    <p className="text-xs mt-2" data-testid="modal-correo-sugerencia">
-                                        {sugerencia.plantilla ? (
-                                            <>
-                                                <span className="text-zinc-500">Sugerida por el sistema:</span>{' '}
-                                                <span className="text-orange-300 font-medium">
-                                                    {sugerencia.label}
-                                                </span>
+                            ) : (
+                                <div>
+                                    <p className="text-xs font-bold uppercase tracking-wide text-zinc-400 mb-2">
+                                        Plantilla
+                                    </p>
+                                    <div className="flex flex-wrap gap-2" data-testid="modal-correo-plantillas">
+                                        {listaAplicables.map((p) => (
+                                            <button
+                                                key={p.id}
+                                                type="button"
+                                                data-testid={`plantilla-${p.id}`}
+                                                onClick={() => setPlantilla(p.id)}
+                                                disabled={enviando}
+                                                title={p.descripcion}
+                                                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${
+                                                    plantilla === p.id
+                                                        ? 'bg-orange-500/20 text-orange-300 ring-1 ring-orange-500/40'
+                                                        : 'text-zinc-300 hover:bg-zinc-800'
+                                                } disabled:opacity-50`}
+                                            >
+                                                {p.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                    {/* Por qué esta plantilla: la eligió el backend con los datos
+                                        del alumno. */}
+                                    {sugerencia?.plantilla && (
+                                        <p className="text-xs mt-2" data-testid="modal-correo-sugerencia">
+                                            <span className="text-zinc-500">Sugerida por el sistema:</span>{' '}
+                                            <span className="text-orange-300 font-medium">
+                                                {sugerencia.label}
+                                            </span>
+                                            {sugerencia.motivo && (
                                                 <span className="text-zinc-500"> · {sugerencia.motivo}</span>
-                                            </>
-                                        ) : (
-                                            <>
-                                                <span className="text-zinc-500">Hoy no le corresponde ninguna plantilla:</span>{' '}
-                                                <span className="text-zinc-300">{sugerencia.motivo}</span>
-                                            </>
-                                        )}
-                                    </p>
-                                )}
-                                {seleccionada && (
-                                    <p className="text-xs text-zinc-500 mt-2">
-                                        {seleccionada.descripcion} <em>{seleccionada.requiere}</em>
-                                    </p>
-                                )}
-                            </div>
+                                            )}
+                                        </p>
+                                    )}
+                                    {seleccionada && (
+                                        <p className="text-xs text-zinc-500 mt-2">
+                                            {seleccionada.descripcion} <em>{seleccionada.requiere}</em>
+                                        </p>
+                                    )}
+                                </div>
+                            )}
 
                             {previewando && (
                                 <div className="flex justify-center py-10">
