@@ -141,14 +141,22 @@ ok(hook.includes("qc.invalidateQueries({ queryKey: ['clases'] })"),
 ok(hook.includes("qc.invalidateQueries({ queryKey: ['asistencia'] })"),
     'invalida la asistencia del día (tarjeta, Dashboard e Inicio móvil)');
 
-// ── 6. El destino del aviso del Dashboard no cambió ──────────────────────────
-console.log('\n6. Avatares del Dashboard: mismo destino /admin/asistencia');
+// ── 6. El aviso del Dashboard abre el panel (ya no navega a Asistencia) ──────
+console.log('\n6. Avatares del Dashboard: el aviso abre el panel de clases sin coach');
 const DASH = leer('../src/pages/admin/Dashboard.jsx');
 const MOVIL = leer('../src/pages/admin/InicioMobileAdmin.jsx');
-ok(entre(DASH, 'testid="aviso-clases-sin-coach"', '</FilaAtencion>')
-    .includes("navigate('/admin/asistencia')"), 'aviso escritorio navega a /admin/asistencia');
-ok(entre(MOVIL, 'data-testid="aviso-clases-sin-coach-movil"', '</button>')
-    .includes("navigate('/admin/asistencia')"), 'aviso móvil navega a /admin/asistencia');
+const avisoEscritorio = entre(DASH, 'testid="aviso-clases-sin-coach"', '</FilaAtencion>');
+const avisoMovil = entre(MOVIL, 'data-testid="aviso-clases-sin-coach-movil"', '</button>');
+ok(avisoEscritorio.includes('onClick={() => setPanelSinCoach(true)}'),
+    'aviso escritorio abre el panel de clases sin coach');
+ok(!avisoEscritorio.includes('/admin/asistencia'),
+    'aviso escritorio ya no navega a /admin/asistencia');
+ok(avisoMovil.includes('onClick={() => setPanelSinCoach(true)}'),
+    'aviso móvil abre el panel de clases sin coach');
+ok(!avisoMovil.includes('/admin/asistencia'),
+    'aviso móvil ya no navega a /admin/asistencia');
+ok(DASH.includes('<PanelClasesSinCoach') && MOVIL.includes('<PanelClasesSinCoach'),
+    'las dos pantallas montan el panel (el aviso tiene a dónde abrir)');
 
 // ── 7. Sin emojis en lo nuevo ────────────────────────────────────────────────
 console.log('\n7. Sin emojis en la UI nueva');

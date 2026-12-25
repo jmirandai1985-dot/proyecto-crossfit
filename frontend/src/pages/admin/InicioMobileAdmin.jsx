@@ -21,7 +21,7 @@ import {
 } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
-import { contadoresDeClases, sinCoach } from '../../utils/asistenciaDia';
+import { contadoresDeClases, sinCoachPorCubrir } from '../../utils/asistenciaDia';
 // Cupo de créditos del alumno: la MISMA regla que el resto del panel (ilimitado -> ∞,
 // cupo sin cargar -> —, número -> el número).
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
@@ -53,6 +53,9 @@ import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaR
 // `resumenTarjeta` decide los textos ("3 alumnos" / "1 vencido") y cuándo NO se
 // dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
 import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
+// Aviso "N clases de hoy sin coach": abre el panel con esas clases y los coaches LIBRES a
+// su hora (hoja inferior). Es el MISMO componente y la MISMA regla del Dashboard.
+import PanelClasesSinCoach from '../../components/dashboard/PanelClasesSinCoach';
 import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
 // "Planes vencidos" (tarjeta de la sección "Alumnos"): MISMO hook y MISMA caché
 // que el chip "Vencidos (N)" de Fidelización y la tarjeta del Dashboard de
@@ -457,7 +460,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         : '';
     const contadoresAsistencia = contadoresDeClases(clases);
     const asistenciaHoy = clasesQ.data ? contadoresAsistencia.asistieron : null;
-    const clasesSinCoach = clases.filter(sinCoach).length;
+    // Clases sin coach que todavía se pueden cubrir (las terminadas no cuentan): la MISMA
+    // regla (`sinCoachPorCubrir`) que las filas del panel que abre este aviso.
+    const clasesSinCoach = clases.filter(sinCoachPorCubrir).length;
     // Fecha del día chileno para el panel de Ocupación (mes en curso).
     const hoy = hoyChileStr();
 
@@ -634,6 +639,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
     const [mostrarAsistencia, setMostrarAsistencia] = useState(false);
     const [mostrarAlumnosActivos, setMostrarAlumnosActivos] = useState(false);
     const [mostrarNuevosMes, setMostrarNuevosMes] = useState(false);
+    // Panel del aviso "N clases de hoy sin coach" (en vez de navegar a Asistencia, que sólo
+    // lista clases con reservas).
+    const [panelSinCoach, setPanelSinCoach] = useState(false);
 
     const [tarjeta, setTarjeta] = useState(false);       // pantalla abierta
 
@@ -782,7 +790,8 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             {clasesSinCoach > 0 && (
                                 <button type="button" className="atencion-fila"
                                     data-testid="aviso-clases-sin-coach-movil"
-                                    onClick={() => navigate('/admin/asistencia')}>
+                                    aria-label={`${clasesSinCoach} ${clasesSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach, ver las clases y asignar coach`}
+                                    onClick={() => setPanelSinCoach(true)}>
                                     <span>
                                         {clasesSinCoach} {clasesSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach
                                     </span>
@@ -1784,6 +1793,22 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                         etiquetaAccion="Validar y entregar"
                         onCerrar={() => setEntregaAbierta(false)}
                         onEntregado={alEntregar}
+                    />
+                </div>,
+                document.body,
+            )}
+
+            {/* Panel del aviso "N clases de hoy sin coach": hoja inferior en el celular.
+                Va por PORTAL a <body> y FUERA de `.ub-admin` por lo mismo que el modal de
+                entrega: el reset de `button` de ese panel (sin capa) le borraría los colores
+                a los botones. `ub-capa-entrega` es la capa de z-index 55 (por encima de la
+                capa móvil, 50) y `md:hidden` evita que se filtre al escritorio, donde el
+                Dashboard monta el suyo. Lee las clases del día que ya trajo este inicio. */}
+            {panelSinCoach && createPortal(
+                <div className="ub-capa-entrega md:hidden">
+                    <PanelClasesSinCoach
+                        clases={clases}
+                        onCerrar={() => setPanelSinCoach(false)}
                     />
                 </div>,
                 document.body,

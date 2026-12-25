@@ -26,6 +26,11 @@ import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaR
 // `resumenTarjeta` decide los textos ("3 alumnos" / "1 vencido") y cuándo NO se
 // dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
 import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
+// "N clases de hoy sin coach": el aviso abre ESTE panel (hoja inferior en celular / modal
+// centrado en escritorio) con esas clases y los coaches LIBRES a su hora. Usa la MISMA
+// regla del contador (`sinCoachPorCubrir`) y el MISMO PUT parcial de Asistencia.
+import PanelClasesSinCoach from '../../components/dashboard/PanelClasesSinCoach';
+import { sinCoachPorCubrir } from '../../utils/asistenciaDia';
 import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
 // Anclaje del panel de una tarjeta: se MIDE contra el área de contenido para que un
 // panel de 44rem nunca quede fuera (bug del recuadro cortado). Lógica pura, probada
@@ -302,6 +307,9 @@ const AdminDashboard = () => {
     // | 'asistencia' | 'diferidos' | 'diferidos-vencidos' | null.
     // Abrir otro cierra el anterior (no se superponen) y un segundo clic cierra.
     const [panelActivo, setPanelActivo] = useState(null);
+    // Panel "Clases de hoy sin coach" (el aviso de "Requiere atención" lo abre en vez de
+    // navegar a Asistencia, que sólo lista clases con reservas).
+    const [panelSinCoach, setPanelSinCoach] = useState(false);
     const alternarPanel = (clave) => setPanelActivo(
         (actual) => (actual === clave ? null : clave));
     const cerrarPanel = () => setPanelActivo(null);
@@ -451,8 +459,10 @@ const AdminDashboard = () => {
     // Clases realizadas + total del día: alimentan la línea de apoyo de "Asistencia de hoy".
     const clasesDiaRealizadas = clasesDia.filter(c => c.estado === 'realizada').length;
     const clasesDiaTotal = clasesDia.length;
-    // Alerta de coach: clases que EXIGEN coach y no lo tienen asignado.
-    const clasesDiaSinCoach = clasesDia.filter(c => c.requiere_coach && !c.coach).length;
+    // Alerta de coach: clases que EXIGEN coach, no lo tienen y TODAVÍA se pueden cubrir
+    // (las terminadas no cuentan). La MISMA regla (`sinCoachPorCubrir`) que lista el panel
+    // que abre el aviso, así el número y las filas coinciden.
+    const clasesDiaSinCoach = clasesDia.filter(sinCoachPorCubrir).length;
     // "Requiere atención": sólo se pinta la fila que tiene algo que hacer. El riesgo
     // sale del contador de activos de `useResumenAdmin`; con el modelo sin reentrenar
     // (`riesgoPendiente`) NO se pinta un 0 que parezca "nadie en riesgo".
@@ -540,8 +550,8 @@ const AdminDashboard = () => {
                                 <FilaAtencion
                                     tono="amber"
                                     testid="aviso-clases-sin-coach"
-                                    etiqueta={`${clasesDiaSinCoach} ${clasesDiaSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach, ir a Asistencia`}
-                                    onClick={() => navigate('/admin/asistencia')}
+                                    etiqueta={`${clasesDiaSinCoach} ${clasesDiaSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach, ver las clases y asignar coach`}
+                                    onClick={() => setPanelSinCoach(true)}
                                 >
                                     {clasesDiaSinCoach} {clasesDiaSinCoach === 1 ? 'clase' : 'clases'} de hoy sin coach
                                 </FilaAtencion>
@@ -1321,6 +1331,17 @@ const AdminDashboard = () => {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* Panel del aviso "N clases de hoy sin coach": hoja inferior en celular y modal
+                centrado en escritorio. Se monta acá (fuera del `clasesDiaSinCoach > 0`) para
+                que quede abierto al asignar la última clase y muestre "Todas las clases de
+                hoy tienen coach". Lee las clases del día que ya trajo el Dashboard. */}
+            {panelSinCoach && (
+                <PanelClasesSinCoach
+                    clases={clasesDia}
+                    onCerrar={() => setPanelSinCoach(false)}
+                />
             )}
 
         </Layout>

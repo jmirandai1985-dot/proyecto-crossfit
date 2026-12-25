@@ -75,9 +75,19 @@ const bloqueAtencion = entre(
     '{hayAtencion && (', 'aria-labelledby="dashboard-hoy"');
 ok(bloqueAtencion.includes('aria-labelledby="dashboard-requiere-atencion"'),
     'el bloque entero se oculta si no hay nada pendiente ({hayAtencion && ...})');
+// La fila del aviso, recortada de su testid a su `</FilaAtencion>`: así se exige su
+// testid, su etiqueta y que ABRA el panel (ya no navega a /admin/asistencia).
+const desdeAvisoSinCoach = dashboard.indexOf('testid="aviso-clases-sin-coach"');
+const finAvisoSinCoach = dashboard.indexOf('</FilaAtencion>', desdeAvisoSinCoach);
+const filaSinCoach = desdeAvisoSinCoach >= 0 && finAvisoSinCoach > desdeAvisoSinCoach
+    ? dashboard.slice(desdeAvisoSinCoach, finAvisoSinCoach) : '';
 ok(bloqueAtencion.includes('testid="aviso-clases-sin-coach"')
-    && bloqueAtencion.includes("navigate('/admin/asistencia')"),
-    'fila "N clases de hoy sin coach" con su testid y su destino');
+    && filaSinCoach.includes('etiqueta={`${clasesDiaSinCoach}')
+    && filaSinCoach.includes('de hoy sin coach'),
+    'fila "N clases de hoy sin coach": testid, etiqueta y texto de siempre');
+ok(filaSinCoach.includes('onClick={() => setPanelSinCoach(true)}')
+    && !filaSinCoach.includes('/admin/asistencia'),
+    'fila "N clases de hoy sin coach": abre el panel de clases sin coach (ya no navega a Asistencia)');
 ok(bloqueAtencion.includes('testid="aviso-vencimientos"')
     && bloqueAtencion.includes("navigate('/admin/fidelizacion?filtro=plan_urgente')"),
     'fila "planes vencen en los próximos 7 días" con su destino');
@@ -240,4 +250,7 @@ ok(dashboard.includes('<div className="md:hidden">')
     && dashboard.includes('<InicioMobileAdmin'),
     'la vista móvil (<768px) sigue montando InicioMobileAdmin');
 ok(dashboard.includes('useResumenAdmin('), 'el resumen compartido sigue en el escritorio');
+
+console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
+process.exit(fallos === 0 ? 0 : 1);
 

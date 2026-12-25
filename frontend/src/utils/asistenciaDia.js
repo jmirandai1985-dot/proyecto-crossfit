@@ -325,6 +325,130 @@ export const proximasClases = (clases = [], max = 3) => {
     return clasesActivas(clases).slice(0, limite);
 };
 
+// ── Clases de hoy SIN COACH: quién está libre a esa hora ──────────────────────
+// El aviso "N clases de hoy sin coach" del Dashboard y del Inicio móvil abre un panel con
+// ESAS clases (misma regla: `sinCoach`) y, por clase, los coaches que pueden tomarla.
+// "Libre" = coach activo del box que no tiene otra clase de HOY cuyo horario se solape con
+// la de esta clase. Todo se calcula con las clases del día que la pantalla ya cargó
+// (`GET /asistencia/clases-hoy`): no hay endpoint nuevo ni consulta extra.
+// Probado en `scripts/test-clases-sin-coach.mjs`.
+
+/** Minutos desde las 00:00 de una hora 'HH:MM' (o 'HH:MM:SS'); NaN si no sirve. */
+const minutosDeTramo = (valor) => {
+    if (valor === null || valor === undefined || valor === '') return Number.NaN;
+    const partes = String(valor).split(':');
+    const horas = Number(partes[0]);
+    const minutos = partes.length > 1 ? Number(partes[1]) : 0;
+    if (!Number.isFinite(horas)) return Number.NaN;
+    return horas * 60 + (Number.isFinite(minutos) ? minutos : 0);
+};
+
+/** Tramo [inicio, fin) en minutos. Sin `hora_fin` válida se toma 1 minuto de ocupación. */
+const tramoDeClase = (clase) => {
+    const inicio = minutosDeTramo(clase?.hora_inicio);
+    if (!Number.isFinite(inicio)) return null;
+    const fin = minutosDeTramo(clase?.hora_fin);
+    return { inicio, fin: Number.isFinite(fin) && fin > inicio ? fin : inicio + 1 };
+};
+
+/**
+ * ¿Los horarios de las dos clases se solapan? Las CONTIGUAS no: una clase de 09:00 a 10:00
+ * y la siguiente de 10:00 a 11:00 las puede dictar el mismo coach.
+ */
+export const horariosSeSolapan = (claseA, claseB) => {
+    const a = tramoDeClase(claseA);
+    const b = tramoDeClase(claseB);
+    if (!a || !b) return false;
+    return a.inicio < b.fin && b.inicio < a.fin;
+};
+
+/**
+ * Identidad del coach que la clase ya tiene asignado. La fuente es `coach_id` (que
+ * `GET /asistencia/clases-hoy` manda desde que se agregó, junto al nombre `coach`). El
+ * respaldo por NOMBRE queda sólo para cuando `coach_id` no viene (un backend viejo durante
+ * el despliegue): ahí se busca ese nombre en el padrón de coaches y, si no está (coach dado
+ * de baja), se compara por nombre igual, así esa clase sigue ocupando a quien corresponda.
+ */
+const identidadCoachDeClase = (clase, coaches = []) => {
+    const id = clase?.coach_id;
+    if (id !== null && id !== undefined && id !== '') return `id:${id}`;
+    const nombre = String(clase?.coach || '').trim().toLowerCase();
+    if (!nombre) return null;
+    const enPadron = (coaches || []).find(
+        (coach) => String(coach?.nombre || '').trim().toLowerCase() === nombre,
+    );
+    return enPadron ? `id:${enPadron.id}` : `nombre:${nombre}`;
+};
+
+/** ¿El coach ya tiene otra clase de hoy que se solapa con esta? La propia clase no cuenta. */
+export const coachOcupadoEnClase = (clase, coach, clasesDelDia = [], coaches = []) => {
+    if (!clase || !coach) return false;
+    const suya = `id:${coach.id}`;
+    const suNombre = `nombre:${String(coach.nombre || '').trim().toLowerCase()}`;
+    return (clasesDelDia || []).some((otra) => {
+        if (!otra || String(otra.id) === String(clase.id)) return false;
+        const deOtra = identidadCoachDeClase(otra, coaches);
+        if (deOtra === null) return false;
+        return (deOtra === suya || deOtra === suNombre) && horariosSeSolapan(clase, otra);
+    });
+};
+
+/**
+ * Clase sin coach que TODAVÍA se puede cubrir: exige coach, no lo tiene y no está terminada
+ * (`realizada`). Es la regla del aviso "N clases de hoy sin coach" (Dashboard e Inicio
+ * móvil) y de las filas de su panel: las dos cosas leen esto, así el número del aviso y la
+ * cantidad de filas coinciden siempre. Una clase que ya terminó sin coach no es trabajo
+ * pendiente de hoy.
+ *
+ * DIFERENCIA con `sinCoach`: esa NO mira el estado y es la que usa la tarjeta de la pantalla
+ * Asistencia (`TarjetaClaseAsistencia.jsx`), donde sí se puede asignar coach a una clase
+ * terminada (el admin corrige el registro después). Por eso son dos funciones y no una.
+ */
+export const sinCoachPorCubrir = (clase) => sinCoach(clase) && !esClaseTerminada(clase);
+
+/**
+ * Clases del día sin coach que todavía se pueden cubrir (misma regla: `sinCoachPorCubrir`),
+ * por hora de inicio. Es EXACTAMENTE el número del aviso del Dashboard y del Inicio móvil,
+ * así la cantidad de filas del panel no puede discrepar del contador.
+ */
+export const clasesSinCoach = (clases = []) => [...(clases || [])]
+    .filter(sinCoachPorCubrir)
+    .sort(compararPorHora);
+
+/**
+ * Coaches que pueden tomar la clase: activos, LIBRES a su hora y con los de la disciplina
+ * de la clase PRIMERO (`relaciones` = coach↔disciplina, la misma consulta del modal de
+ * Asignar coach). Los demás quedan al final: el panel los muestra bajo "Otros coaches" y
+ * se asignan como cobertura (`modo_emergencia`), igual que ese modal.
+ */
+export const coachesLibresParaClase = (
+    clase, clasesDelDia = [], coaches = [], relaciones = [],
+) => {
+    if (!clase) return [];
+    const libres = coachesActivos(coaches).filter(
+        (coach) => !coachOcupadoEnClase(clase, coach, clasesDelDia, coaches),
+    );
+    const deLaDisciplina = new Set(
+        coachesDeDisciplina(coaches, relaciones, clase?.disciplina_id)
+            .map((coach) => String(coach.id)),
+    );
+    return [
+        ...libres.filter((coach) => deLaDisciplina.has(String(coach.id))),
+        ...libres.filter((coach) => !deLaDisciplina.has(String(coach.id))),
+    ];
+};
+
+/** "09:00 – 10:00" (inicio a fin tal como los manda el backend); vacío si no hay hora. */
+export const rangoHorario = (clase) => {
+    const inicio = String(clase?.hora_inicio || '').slice(0, 5);
+    const fin = String(clase?.hora_fin || '').slice(0, 5);
+    if (!inicio) return '';
+    return fin ? `${inicio} – ${fin}` : inicio;
+};
+
+/** "09:00" (hora de inicio, para el texto de confirmación). */
+export const horaInicioCorta = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
+
 /**
  * Para el filtro "Sin marcar": deja PRIMERO los alumnos pendientes (sin asistencia) y
  * después los que ya tienen asistencia. No muta la lista original.

@@ -218,6 +218,10 @@ def clases_hoy(
             "disciplina_tipo_formulario": disc_tipo.get(c.disciplina_id),
             "requiere_coach": disc_req.get(c.disciplina_id, False),
             "coach": coach_map.get(c.coach_id) if c.coach_id else None,
+            # Id del coach asignado (None = sin coach). Va junto al NOMBRE (`coach`): el
+            # panel "Clases de hoy sin coach" del Dashboard resuelve por id quién está
+            # libre a esa hora; antes sólo podía emparejar por nombre.
+            "coach_id": c.coach_id,
             "cupo_maximo": c.cupo_maximo,
             "cupo_original": c.cupo_original,
             "asistentes_confirmados": c.asistentes_confirmados,
