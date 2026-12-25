@@ -44,7 +44,7 @@ from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            membresias_vendidas,
                                            mrr as mrr_metrica,
                                            mrr_estimado as mrr_estimado_metrica,
-                                           ocupacion_cumple_umbral,
+                                           asistencia_real_detalle,
                                            ocupacion_detalle,
                                            ocupacion_promedio,
                                            redondear_monto_clp,
@@ -527,7 +527,7 @@ def get_kpis_diario(
         # Histórico: valor guardado en `daily_kpis` (no se recalcula ni reescribe).
         "clases_ejecutadas": kpi.clases_ejecutadas,
         "asistentes_totales": kpi.asistentes_totales,
-        # Umbral de cobertura: NULL = "Sin datos"; la base viaja siempre.
+        # NULL = "Sin datos" (no hay clases con asistencia marcada); la base viaja siempre.
         "ocupacion_promedio": ocupacion,
         "ocupacion_detalle": oc_detalle,
         "clases_realizadas": oc_detalle["clases"],
@@ -599,7 +599,7 @@ def get_kpis_mensual(
         "asistencia_promedio": (float(kpi.asistencia_promedio)
                                 if kpi.asistencia_promedio is not None else None),
         "frecuencia_semanal": float(kpi.frecuencia_semanal),
-        # Umbral de cobertura: NULL = "Sin datos"; la base viaja siempre.
+        # NULL = "Sin datos" (no hay clases con asistencia marcada); la base viaja siempre.
         "ocupacion_promedio": ocupacion,
         "ocupacion_detalle": oc_detalle,
         "clases_realizadas": oc_detalle["clases"],
@@ -693,8 +693,8 @@ def get_kpis_mes_en_curso(
     `metricas_service.ocupacion_promedio`). Es un GET: no escribe nada.
 
     Ventana: del día 1 del mes al DÍA DE HOY en America/Santiago. `asistencia_promedio`
-    son las reservas confirmadas CON asistencia marcada sobre las reservas confirmadas
-    de las clases realizadas del mes (misma definición del BI).
+    son las asistencias marcadas sobre las reservas confirmadas de las clases CON
+    asistencia marcada del mes (misma definición del BI, sin umbral de cobertura).
     """
     tenant_id = current_user["tenant_id"]
     hoy = hoy_santiago()
@@ -726,6 +726,8 @@ def get_kpis_mes_en_curso(
             db, tenant_id, inicio, hoy + timedelta(days=1)),
         "asistentes": asistencia["asistentes"],
         "reservas_confirmadas": asistencia["reservas"],
+        # Reservas confirmadas de las clases CON asistencia marcada (base de la tasa).
+        "reservas_marcadas": asistencia["reservas_marcadas"],
         "clases_realizadas": oc_detalle["clases"],
         "clases_con_asistencia": oc_detalle["clases_con_asistencia"],
         "asistencia_promedio": asistencia["asistencia_promedio"],
@@ -2087,12 +2089,14 @@ def desglose_ocupacion(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """OCUPACIÓN por clase (asistentes reales / cupo). total_cuadre = % agregado
-    (misma fórmula que `metricas_service.ocupacion_promedio`). Las filas listan
-    solo clases con asistencia confirmada; los totales y el umbral se calculan
-    sobre todas las clases realizadas."""
+    """OCUPACIÓN por clase (asistentes marcados / cupo). `total_cuadre` = % agregado
+    de las clases CON asistencia marcada (definición única
+    `metricas_service.ocupacion_detalle`, el mismo número que la tarjeta; sin umbral
+    de cobertura). Las filas listan solo clases con asistencia marcada; `clases_realizadas`
+    y `clases_con_asistencia` son información de la base."""
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    detalle = ocupacion_detalle(db, tenant_id, inicio, fin)
     sql = f"""
         SELECT c.fecha, d.nombre AS disciplina, c.cupo_maximo,
                COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND NOT ua.es_prueba)
@@ -2117,25 +2121,14 @@ def desglose_ocupacion(
             "disciplina": r.disciplina, "asistentes": asis, "cupo": cupo,
             "pct": round(asis / cupo * 100, 2) if (cupo and asis) else None,
         })
-    tot_asis = sum(f["asistentes"] for f in filas)
-    tot_cupo = sum(f["cupo"] for f in filas)
     # Más reciente primero (la consulta ya ordena, se asegura también acá).
     filas.sort(key=lambda f: f["fecha"] or "", reverse=True)
-    clases_realizadas = len(filas)
-    clases_con_asistencia = sum(1 for f in filas if f["asistentes"] > 0)
-    total = None
-    if (tot_cupo and tot_asis
-            and ocupacion_cumple_umbral(clases_con_asistencia,
-                                        clases_realizadas)):
-        total = round(tot_asis / tot_cupo * 100, 2)
-    # Solo se listan clases con asistencia confirmada; los totales y el
-    # porcentaje agregado se calculan sobre todas las clases realizadas.
     filas = [f for f in filas if f["asistentes"] > 0]
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "unidad": "porcentaje", "total_cuadre": total,
-            "clases_realizadas": clases_realizadas,
-            "clases_con_asistencia": clases_con_asistencia,
+            "unidad": "porcentaje", "total_cuadre": detalle["pct"],
+            "clases_realizadas": detalle["clases"],
+            "clases_con_asistencia": detalle["clases_con_asistencia"],
             "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 
@@ -2151,12 +2144,13 @@ def desglose_asistencia(
     current_user: dict = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ):
-    """ASISTENCIA REAL por clase (asistencias / reservas confirmadas).
-    total_cuadre = % agregado (misma fórmula y mismo umbral de cobertura que
-    `calcular_asistencia_mes`: si la asistencia marcada no cubre al menos el 50%
-    de las clases realizadas, el total es None = "Sin datos")."""
+    """ASISTENCIA REAL por clase (asistencias marcadas / reservas confirmadas).
+    `total_cuadre` = % agregado sobre las clases CON asistencia marcada (definición
+    única `metricas_service.asistencia_real_detalle`, el mismo número que la tarjeta;
+    sin umbral de cobertura: None = "Sin datos" solo si no hay ninguna marcada)."""
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
+    detalle = asistencia_real_detalle(db, tenant_id, inicio, fin)
     sql = f"""
         SELECT c.fecha, d.nombre AS disciplina,
                COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND ua.rol = 'alumno'
@@ -2183,20 +2177,11 @@ def desglose_asistencia(
             "disciplina": r.disciplina, "asistentes": asis, "confirmadas": conf,
             "pct": round(asis / conf * 100, 2) if (conf and asis) else None,
         })
-    tot_asis = sum(f["asistentes"] for f in filas)
-    tot_conf = sum(f["confirmadas"] for f in filas)
-    clases_realizadas = len(filas)
-    clases_con_asistencia = sum(1 for f in filas if f["asistentes"] > 0)
-    total = None
-    if (tot_conf and tot_asis
-            and ocupacion_cumple_umbral(clases_con_asistencia,
-                                        clases_realizadas)):
-        total = round(tot_asis / tot_conf * 100, 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)
     return {"periodo": periodo, "desde": inicio.isoformat(), "hasta": fin.isoformat(),
-            "unidad": "porcentaje", "total_cuadre": total,
-            "clases_realizadas": clases_realizadas,
-            "clases_con_asistencia": clases_con_asistencia,
+            "unidad": "porcentaje", "total_cuadre": detalle["pct"],
+            "clases_realizadas": detalle["clases"],
+            "clases_con_asistencia": detalle["clases_con_asistencia"],
             "total_filas": len(filas), "pagina": pg,
             "por_pagina": pp, "filas": page_filas}
 

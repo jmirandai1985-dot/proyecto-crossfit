@@ -41,7 +41,8 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
 
     def falso_asistencia(db, tenant_id, inicio, fin):
         llamadas["asistencia"] = (tenant_id, inicio, fin)
-        return {"asistentes": 80, "reservas": 100, "asistencia_promedio": 80.0}
+        return {"asistentes": 80, "reservas": 100, "reservas_marcadas": 60,
+                "asistencia_promedio": 80.0}
 
     def falso_ocupacion(db, tenant_id, inicio, fin):
         llamadas["ocupacion"] = (tenant_id, inicio, fin)
@@ -91,6 +92,8 @@ def test_usa_el_mes_en_curso_hasta_hoy_y_devuelve_los_conteos(monkeypatch):
     assert datos["conversion_rate"] == 66.67
     assert datos["asistentes"] == 80
     assert datos["reservas_confirmadas"] == 100
+    # Base de la tasa: reservas confirmadas de las clases CON asistencia marcada.
+    assert datos["reservas_marcadas"] == 60
     assert datos["asistencia_promedio"] == 80.0
     assert datos["ocupacion_promedio"] == 62.5
     assert datos["clases_ejecutadas"] == 5

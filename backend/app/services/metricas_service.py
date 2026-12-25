@@ -793,26 +793,6 @@ def ventas_bazar(db: Session, tenant_id: int, inicio: date, fin: date) -> float:
     return ventas_bazar_detalle(db, tenant_id, inicio, fin)["monto"]
 
 
-UMBRAL_OCUPACION_COBERTURA = 0.5
-
-
-def ocupacion_cumple_umbral(clases_con_asistencia, clases_realizadas) -> bool:
-    """True si hay asistencia marcada en al menos el 50% de las clases realizadas.
-
-    El umbral es único (`UMBRAL_OCUPACION_COBERTURA`) y lo usan todos los
-    lugares que calculan/muestran ocupación. Cero clases realizadas no cumple:
-    no hay base para publicar un porcentaje.
-    """
-    try:
-        total = int(clases_realizadas or 0)
-        con_asistencia = int(clases_con_asistencia or 0)
-    except (TypeError, ValueError):
-        return False
-    if total <= 0:
-        return False
-    return (con_asistencia / total) >= UMBRAL_OCUPACION_COBERTURA
-
-
 def _porcentaje_o_sin_datos(numerador, denominador):
     """Porcentaje con 2 decimales; None (\"Sin datos\") si falta base o asistencia."""
     if not denominador or not numerador:
@@ -821,26 +801,43 @@ def _porcentaje_o_sin_datos(numerador, denominador):
 
 
 def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> dict:
-    """Detalle de ocupación/asistencia del período para las tarjetas y desgloses.
+    """Detalle de ocupación/asistencia del período (definición ÚNICA, sin umbral).
 
-    - `asistentes` / `cupo` / `pct`: asistencia CONFIRMADA (`reservas.asistio=true`)
-      sobre cupo de clases realizadas con tope. `pct` es None si no hay cupo,
-      asistencia confirmada o si la asistencia marcada no cubre al menos el 50%
-      de las clases realizadas (`UMBRAL_OCUPACION_COBERTURA`): en esos casos la
-      UI muestra \"Sin datos\", no un 0%/0.1% falso.
-    - `reservas` / `pct_reservas`: reservas confirmadas sobre cupo. Es el
-      indicador independiente \"Reservas sobre cupo\" y NO es asistencia real;
-      no depende del umbral de cobertura.
-    - `clases` / `clases_con_asistencia`: base de cobertura para mostrar el
-      porcentaje con su base (p. ej. \"en 4 de 9 clases\").
+    Una clase "con asistencia marcada" es una clase realizada (`sql_clase_realizada`)
+    con al menos un asistente marcado (`reservas.asistio = true`, alumno real: sin
+    cuentas `es_prueba`). Sobre ESE conjunto de clases:
+
+    - `pct` (ocupación) = asistentes marcados de las clases con cupo / `cupo_marcadas`
+      (cupo máximo de las clases con asistencia marcada y con tope). Las clases de
+      acceso libre (Musculación / Open Box, `cupo_maximo NULL`) siguen fuera del
+      denominador y del numerador de ocupación.
+    - Asistencia real (`asistencia_real_detalle`): asistentes marcados /
+      `reservas_marcadas` (reservas confirmadas de las clases con asistencia marcada,
+      incluidas las de acceso libre).
+    - `pct` es None ("Sin datos") SOLO si no hay ninguna clase con asistencia marcada
+      (o si las marcadas no tienen cupo, para la ocupación). Nunca por un umbral.
+    - `reservas` / `cupo` / `pct_reservas`: indicador independiente "Reservas sobre
+      cupo" sobre TODAS las clases realizadas con tope. No es asistencia real.
+    - `clases` y `clases_con_asistencia`: información de la base (clases realizadas y
+      cuántas tienen asistencia marcada).
+    - `cupo_marcadas` / `reservas_marcadas`: los denominadores nuevos (cupo y reservas
+      confirmadas de las clases con asistencia marcada).
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     fila = db.execute(text(f"""
         SELECT COALESCE(SUM(asis.asistentes), 0) AS asistentes,
-               COALESCE(SUM(asis.cupo), 0) AS cupo,
-               COALESCE(SUM(asis.reservas), 0) AS reservas,
+               COALESCE(SUM(asis.asistentes) FILTER (WHERE asis.cupo IS NOT NULL), 0)
+                   AS asistentes_cupo,
+               COALESCE(SUM(asis.cupo) FILTER (WHERE asis.cupo IS NOT NULL), 0) AS cupo,
+               COALESCE(SUM(asis.reservas) FILTER (WHERE asis.cupo IS NOT NULL), 0)
+                   AS reservas,
+               COALESCE(SUM(asis.reservas), 0) AS reservas_todas,
                COUNT(*) AS clases,
-               COUNT(*) FILTER (WHERE asis.asistentes > 0) AS clases_con_asistencia
+               COUNT(*) FILTER (WHERE asis.asistentes > 0) AS clases_con_asistencia,
+               COALESCE(SUM(asis.cupo) FILTER (
+                   WHERE asis.asistentes > 0 AND asis.cupo IS NOT NULL), 0) AS cupo_marcadas,
+               COALESCE(SUM(asis.reservas) FILTER (WHERE asis.asistentes > 0), 0)
+                   AS reservas_marcadas
         FROM (
             SELECT c.id,
                    c.cupo_maximo AS cupo,
@@ -860,41 +857,57 @@ def ocupacion_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> d
                   AND u.tenant_id = c.tenant_id
             WHERE c.tenant_id = :tid
               AND c.fecha >= :ini AND c.fecha <= :fin
-              AND c.cupo_maximo IS NOT NULL
               AND {sql_clase_realizada("c")}
             GROUP BY c.id, c.cupo_maximo
         ) AS asis
     """), {"tid": tenant_id, "ini": inicio, "fin": fin}).first()  # nosec B608
-    asistentes = int(fila[0] or 0) if fila else 0
-    cupo = int(fila[1] or 0) if fila else 0
-    reservas = int(fila[2] or 0) if fila else 0
-    clases = int(fila[3] or 0) if fila else 0
-    clases_con_asistencia = int(fila[4] or 0) if fila else 0
-    cobertura_suficiente = ocupacion_cumple_umbral(
-        clases_con_asistencia, clases)
-    pct = None
-    if cobertura_suficiente:
-        pct = _porcentaje_o_sin_datos(asistentes, cupo)
+    valores = tuple(fila) if fila else (0,) * 9
+    (asistentes, asistentes_cupo, cupo, reservas, reservas_todas, clases,
+     clases_con_asistencia, cupo_marcadas, reservas_marcadas) = (
+        int(valor or 0) for valor in valores)
     return {
         "asistentes": asistentes,
         "cupo": cupo,
         "reservas": reservas,
+        "reservas_marcadas": reservas_marcadas,
+        "reservas_todas": reservas_todas,
+        "cupo_marcadas": cupo_marcadas,
         "clases": clases,
         "clases_con_asistencia": clases_con_asistencia,
-        "cobertura_suficiente": cobertura_suficiente,
-        "pct": pct,
+        # Ocupación: asistentes de las clases con cupo / cupo de las clases marcadas.
+        "pct": _porcentaje_o_sin_datos(asistentes_cupo, cupo_marcadas),
         "pct_reservas": round(reservas / cupo * 100, 2) if cupo > 0 else None,
     }
 
 
 def ocupacion_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
-    """Ocupación del período: asistencias REALES sobre cupos disponibles.
-
-    Devuelve `None` si no hay cupo, si no hay asistencia confirmada o si la
-    cobertura de asistencia marcada es menor al 50% de las clases realizadas
-    (`UMBRAL_OCUPACION_COBERTURA`): la UI muestra \"Sin datos\".
-    """
+    """Ocupación del período: asistentes marcados / cupo de las clases con asistencia
+    marcada (y con tope). `None` ("Sin datos") solo si no hay ninguna clase marcada."""
     return ocupacion_detalle(db, tenant_id, inicio, fin)["pct"]
+
+
+def asistencia_real_detalle(db: Session, tenant_id: int, inicio: date, fin: date) -> dict:
+    """Asistencia REAL del período sobre las clases con asistencia marcada.
+
+    `pct` = asistentes marcados / reservas confirmadas de las clases con asistencia
+    marcada (incluye las clases sin tope). `None` ("Sin datos") solo si no hay
+    ninguna clase con asistencia marcada. `reservas_confirmadas` sigue siendo el total
+    de reservas confirmadas de TODAS las clases realizadas (conteo de actividad).
+    """
+    det = ocupacion_detalle(db, tenant_id, inicio, fin)
+    return {
+        "asistentes": det["asistentes"],
+        "reservas_marcadas": det["reservas_marcadas"],
+        "reservas_confirmadas": det["reservas_todas"],
+        "pct": _porcentaje_o_sin_datos(det["asistentes"], det["reservas_marcadas"]),
+        "clases": det["clases"],
+        "clases_con_asistencia": det["clases_con_asistencia"],
+    }
+
+
+def asistencia_promedio(db: Session, tenant_id: int, inicio: date, fin: date):
+    """Asistencia REAL del período (misma definición que `asistencia_real_detalle`)."""
+    return asistencia_real_detalle(db, tenant_id, inicio, fin)["pct"]
 
 
 def reservas_sobre_cupo(db: Session, tenant_id: int, inicio: date, fin: date):

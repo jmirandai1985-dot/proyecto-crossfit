@@ -20,10 +20,11 @@
  *  - Conversión: SIN mínimo de base. Se publica el porcentaje y el conteo
  *    ("2 de 3 pagaron") con los alumnos que empezaron prueba este mes. Con 0
  *    alumnos en prueba se publica 0% y el hint lo explica.
- *  - OCUPACIÓN = asistencias marcadas / CUPO de las clases realizadas
- *    (`metricas_service.ocupacion_promedio`). ASISTENCIA REAL = asistencias
+ *  - OCUPACIÓN = asistencias marcadas / CUPO MÁXIMO de las clases CON ASISTENCIA
+ *    MARCADA (`metricas_service.ocupacion_promedio`). ASISTENCIA REAL = asistencias
  *    marcadas / RESERVAS CONFIRMADAS de esas mismas clases
- *    (`kpis_populate.calcular_asistencia_mes`). Son dos denominadores distintos:
+ *    (`metricas_service.asistencia_real_detalle`). Sin umbral de cobertura: se
+ *    publica desde la primera clase marcada. Son dos denominadores distintos:
  *    ocupación mide uso del cupo; asistencia real mide cumplimiento de reservas.
  *    El panel de ocupación usa exactamente la misma fórmula que la tarjeta.
  *  - Negocio del mes: MISMA fuente que Kpis (`/kpis/desglose/*`).
@@ -150,25 +151,24 @@ export function useResumenAdmin() {
             : `${planComprado ?? 0} de ${baseConversion} pagaron plan`
                 + ` · ${clasePrueba ?? 0} hicieron clase de prueba`;
 
-    // Asistencia real del mes: reservas confirmadas de clases realizadas CON
-    // asistencia marcada / reservas confirmadas de esas mismas clases
-    // (`kpis_populate.calcular_asistencia_mes`, la MISMA definición del BI).
-    // Si la asistencia marcada no cubre al menos el 50% de las clases realizadas,
-    // el backend manda null y la tarjeta/panel muestran "Sin datos".
+    // Asistencia real del mes: asistencias marcadas / reservas confirmadas de las
+    // clases realizadas CON asistencia marcada (`kpis_populate.calcular_asistencia_mes`,
+    // la MISMA definición del BI). Sin umbral: null ("Sin datos") solo si no hay
+    // ninguna clase con asistencia marcada.
     const asistenciaReal = numOrNull(datos.mesCurso?.asistencia_promedio);
     // Base de la asistencia real (viaja siempre, también cuando el % es null):
-    // clases con asistencia marcada / clases realizadas y asistencias / reservas.
+    // clases con asistencia marcada / clases realizadas y asistencias / reservas
+    // confirmadas de esas clases marcadas.
     const asistenciaDetalle = datos.mesCurso ? {
         asistentes: numOrNull(datos.mesCurso.asistentes),
         reservas_confirmadas: numOrNull(datos.mesCurso.reservas_confirmadas),
+        reservas_marcadas: numOrNull(datos.mesCurso.reservas_marcadas),
         clases_realizadas: numOrNull(datos.mesCurso.clases_realizadas),
         clases_con_asistencia: numOrNull(datos.mesCurso.clases_con_asistencia),
     } : null;
-    // Ocupación del mes: asistencias REALES / cupos de las clases realizadas
-    // (`metricas_service.ocupacion_promedio`). Antes se multiplicaba por la tasa
-    // de asistencia y el número quedaba compuesto (marcado como pendiente en el
-    // docstring). Ahora la tarjeta y el panel por clase miden lo mismo:
-    // asistencia real sobre cupo.
+    // Ocupación del mes: asistencias marcadas / cupo de las clases CON asistencia
+    // marcada (`metricas_service.ocupacion_promedio`). La tarjeta y el panel por
+    // clase miden lo mismo: asistencia marcada sobre cupo de las clases marcadas.
     const ocupacionReal = numOrNull(datos.mesCurso?.ocupacion_promedio);
 
     // Período de las tarjetas: el MES EN CURSO en Chile (no el último mes cerrado).

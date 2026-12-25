@@ -2,13 +2,13 @@
 //   Ejecutar: node scripts/test-asistencia-real.mjs
 //
 // Fija:
-//   1. Textos puros (`utils/formato`): null -> "Sin datos" y la base
-//      "Asistencia marcada en X de Y clases".
+//   1. Textos puros (`utils/formato`): null -> "Sin datos" y la nota
+//      "Calculado con las N clases con asistencia marcada de M realizadas".
 //   2. `useResumenAdmin`: asistenciaReal null-able y la base que expone.
 //   3. Tarjeta clicable en escritorio (Dashboard + TarjetaConPanel +
 //      alternarPanel) y en celular (InicioMobileAdmin + TarjetaMovilConPanel).
 //   4. Panel único `PanelAsistenciaReal.jsx`: valor o "Sin datos", base,
-//      definición simple y aviso del umbral SOLO cuando es "Sin datos".
+//      definición simple y nota de cálculo (sin aviso de umbral de cobertura).
 //   5. Kpis.jsx: las tarjetas "Asistencia real" muestran "Sin datos" con null.
 import { readFileSync, existsSync } from 'node:fs';
 import { formatPorcentaje, textoOcupacion } from '../src/utils/formato.js';
@@ -36,16 +36,18 @@ const panelRel = '../src/components/dashboard/PanelAsistenciaReal.jsx';
 
 console.log('== 1. Formato: Sin datos y base ==');
 eq(formatPorcentaje(null), 'Sin datos', 'formatPorcentaje(null) = "Sin datos"');
-eq(textoOcupacion(null, 5, 20), 'Asistencia marcada en 5 de 20 clases',
-    'sin datos: "Asistencia marcada en X de Y clases"');
-eq(textoOcupacion(60, 5, 20), '60% (en 5 de 20 clases)',
-    'con datos: porcentaje y base aclarada');
+eq(textoOcupacion(null, 5, 20),
+    'Calculado con las 5 clases con asistencia marcada de 20 realizadas',
+    'sin datos: nota de cálculo (sin aviso de umbral)');
+eq(textoOcupacion(60, 5, 20),
+    '60% · Calculado con las 5 clases con asistencia marcada de 20 realizadas',
+    'con datos: porcentaje y nota de cálculo');
 
 console.log('\n== 2. useResumenAdmin: null y base ==');
 coincide(resumenSrc, /const asistenciaReal = numOrNull\(datos\.mesCurso\?\.asistencia_promedio\)/,
     'asistenciaReal pasa a null cuando el backend manda None');
-for (const campo of ['asistentes', 'reservas_confirmadas', 'clases_realizadas',
-    'clases_con_asistencia']) {
+for (const campo of ['asistentes', 'reservas_confirmadas', 'reservas_marcadas',
+    'clases_realizadas', 'clases_con_asistencia']) {
     coincide(resumenSrc, new RegExp(`datos\\.mesCurso\\.${campo}`),
         `expone la base: ${campo}`);
 }
@@ -82,6 +84,10 @@ coincide(movilSrc, /data-testid="cifra-asistencia-real"[\s\S]{0,600}?cifraMes\(r
     'la cifra del celular usa la misma regla de error/carga que el resto de las tarjetas');
 coincide(movilSrc, /textoOcupacion\(\s*resumenAdmin\.asistenciaReal,\s*resumenAdmin\.asistenciaDetalle\?\.clases_con_asistencia,\s*resumenAdmin\.asistenciaDetalle\?\.clases_realizadas,?\s*\)/,
     'subtexto de celular con la base (textoOcupacion)');
+ok(dashboardSrc.includes('asistencia real sobre cupo de las clases con asistencia marcada'),
+    'subtítulo de escritorio: asistencia real sobre cupo de las clases con asistencia marcada');
+ok(movilSrc.includes('Asistencia real sobre cupo de las clases con asistencia marcada (mes en curso)'),
+    'subtítulo de celular: mismo texto que escritorio');
 
 console.log('\n== 4. PanelAsistenciaReal: con datos y sin datos ==');
 const panelSrc = leer(panelRel);
@@ -93,12 +99,14 @@ coincide(panelSrc, /\{formatPorcentaje\(sinDatos \? null : valor\)\}/,
     'muestra el porcentaje o "Sin datos" con formatPorcentaje');
 coincide(panelSrc, /Asistencia marcada en \{clasesConAsistencia\} de \{clasesRealizadas\} clases;[\s\S]{0,120}?\{asistentes\} asistencias marcadas de \{reservasConfirmadas\} reservas confirmadas/,
     'base: "Asistencia marcada en X de Y clases; Z asistencias marcadas de W reservas confirmadas"');
-coincide(panelSrc, /Mide cuántos de los que reservaron realmente asistieron, solo en las clases ya realizadas del mes\. No es la ocupación\./,
+coincide(panelSrc, /Mide cuántos de los que reservaron realmente asistieron, solo en las clases ya realizadas con asistencia marcada del mes\. No es la ocupación\./,
     'definición en lenguaje simple (no es la ocupación)');
-coincide(panelSrc, /\{sinDatos && \([\s\S]{0,260}?\{TEXTO_UMBRAL_ASISTENCIA_REAL\}/,
-    'el aviso del umbral aparece SOLO cuando es "Sin datos"');
-coincide(panelSrc, /export const TEXTO_UMBRAL_ASISTENCIA_REAL =\s*'Para que se calcule, hay que marcar la asistencia en al menos la mitad de las clases realizadas del mes\.'/,
-    'texto del umbral pedido');
+coincide(panelSrc, /data-testid="panel-asistencia-real-nota"[\s\S]{0,220}?textoOcupacion\(/,
+    'nota de cálculo visible (Calculado con las N clases...)');
+ok(!panelSrc.includes('TEXTO_UMBRAL_ASISTENCIA_REAL') && !panelSrc.includes('mitad de las clases'),
+    'se fue el aviso de umbral de cobertura');
+coincide(panelSrc, /detalle\?\.reservas_marcadas \?\? detalle\?\.reservas_confirmadas/,
+    'la base usa las reservas confirmadas de las clases marcadas');
 ok(!/\/api\/|asistencia_promedio|endpoint/i.test(panelSrc),
     'el panel no muestra endpoints ni nombres técnicos');
 ok(!/[\u{1F300}-\u{1FAFF}]/u.test(panelSrc), 'sin emojis en el panel');

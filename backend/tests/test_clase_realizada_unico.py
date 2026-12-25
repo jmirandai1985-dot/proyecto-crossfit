@@ -145,12 +145,11 @@ def test_b2_un_mes_cerrado_no_cambia_de_numero(db):
 
 
 def test_b3_ocupacion_promedio_del_mes_en_curso_solo_cuenta_realizadas(db):
-    """`metricas_service.ocupacion_promedio` aplica la definición: descarta las clases futuras.
+    """`metricas_service.ocupacion_promedio`: clases realizadas CON asistencia marcada.
 
-    El numerador son las asistencias REALES (`reservas.asistio = true` de usuarios
-    que no son `es_prueba`), no el contador `clases.asistentes_confirmados`; el
-    denominador es la suma de `cupo_maximo` de esas clases (las de cupo NULL no
-    tienen denominador).
+    El numerador son las asistencias marcadas de las clases con cupo y el denominador
+    es la suma de `cupo_maximo` de esas MISMAS clases (sin umbral de cobertura). Las
+    clases sin tope (Musculación / Open Box) no tienen denominador de ocupación.
     """
     from app.services import metricas_service as metricas
 
@@ -158,11 +157,9 @@ def test_b3_ocupacion_promedio_del_mes_en_curso_solo_cuenta_realizadas(db):
     ini = hoy.replace(day=1)
     params = {"t": TENANT_ID, "a": ini, "b": hoy}
 
-    # Migración 066: sólo las clases CON cupo entran al cociente (Musculación y
-    # Open Box tienen cupo NULL = sin tope y sus reservas no tienen denominador).
     fila = db.execute(text(
-        "SELECT COALESCE(SUM(asis.asistentes), 0), COALESCE(SUM(asis.cupo), 0), "
-        "       COUNT(*), COUNT(*) FILTER (WHERE asis.asistentes > 0) "
+        "SELECT COALESCE(SUM(asis.asistentes), 0), "
+        "       COALESCE(SUM(CASE WHEN asis.asistentes > 0 THEN asis.cupo ELSE 0 END), 0) "
         "FROM ("
         "  SELECT c.id, c.cupo_maximo AS cupo, "
         "         COUNT(r.id) FILTER (WHERE r.asistio IS TRUE AND NOT u.es_prueba) "
@@ -174,13 +171,10 @@ def test_b3_ocupacion_promedio_del_mes_en_curso_solo_cuenta_realizadas(db):
         "     AND c.cupo_maximo IS NOT NULL AND "
         + cs.sql_clase_realizada("c") +
         "   GROUP BY c.id, c.cupo_maximo) AS asis"), params).first()
-    asistentes, cupo = int(fila[0]), int(fila[1])
-    clases, clases_con_asistencia = int(fila[2]), int(fila[3])
+    asistentes, cupo_marcadas = int(fila[0]), int(fila[1])
     esperado = None
-    if (cupo > 0 and asistentes > 0
-            and metricas.ocupacion_cumple_umbral(
-                clases_con_asistencia, clases)):
-        esperado = round(asistentes / cupo * 100, 2)
+    if cupo_marcadas > 0 and asistentes > 0:
+        esperado = round(asistentes / cupo_marcadas * 100, 2)
     assert metricas.ocupacion_promedio(db, TENANT_ID, ini, hoy) == esperado
 
 

@@ -88,7 +88,8 @@ export const DETALLES_KPI = {
         'Ocupación promedio',
         'Lugares usados sobre los ofrecidos',
         'Qué porcentaje de los lugares que se ofrecieron ese día se usó.',
-        'Asistentes del día dividido por el cupo total de las clases dictadas ese día, en porcentaje.',
+        'Asistentes marcados del día dividido por el cupo de las clases con asistencia marcada ese día, '
+        + 'en porcentaje. Se calcula desde la primera clase marcada; si no hay ninguna, Sin datos.',
         'Arriba de 80 % el box está lleno (y conviene abrir cupos u horarios). Abajo de 40 % hay lugares '
         + 'ofrecidos que nadie usa (se pueden juntar clases). En el medio, sano.',
         'Si un horario está alto de forma sostenida, es la señal para sumar una clase en ese bloque; si '
@@ -208,8 +209,9 @@ export const DETALLES_KPI = {
         'Asistencia promedio',
         'Reservas que terminan en clase',
         'De las reservas que se hicieron en el mes, qué porcentaje terminó entrenando.',
-        'Asistentes del mes dividido por las reservas confirmadas de las clases que YA se '
-        + 'realizaron, en porcentaje. En el mes en curso cuenta sólo lo transcurrido hasta hoy.',
+        'Asistencias marcadas del mes dividido por las reservas confirmadas de las clases que YA se '
+        + 'realizaron y que tienen asistencia marcada, en porcentaje. En el mes en curso cuenta sólo lo '
+        + 'transcurrido hasta hoy; se calcula desde la primera clase marcada.',
         'Es el "no-show" del box: 90 % o más es excelente; abajo de 70 % hay muchas reservas que no se '
         + 'usan, y son lugares que quedaron tomados sin que nadie los aprovechara.',
         'Si está baja, recordar la reserva (notificaciones) y revisar la política de cancelación: liberar '
@@ -230,7 +232,8 @@ export const DETALLES_KPI = {
         'Ocupación promedio',
         'Lugares usados sobre los ofrecidos',
         'Qué porcentaje de los lugares ofrecidos en el mes se usó.',
-        'Asistentes confirmados del mes dividido por el cupo total de las clases del mes, en porcentaje.',
+        'Asistentes marcados del mes dividido por el cupo de las clases con asistencia marcada del mes, '
+        + 'en porcentaje. Se calcula desde la primera clase marcada; si no hay ninguna, Sin datos.',
         'Alta = clases llenas (se puede abrir cupo o ajustar el precio). Baja = mucha oferta para la '
         + 'gente que hay. Es el número que se mira antes de tocar horarios.',
         'Si está baja, o se sube la gente o se baja la oferta: el detalle de concurrencia por bloque '
@@ -368,9 +371,9 @@ export const DETALLES_KPI = {
         'Mes cerrado',
         'Qué porcentaje de las reservas confirmadas de las clases realizadas terminó con asistencia '
         + 'marcada por el coach.',
-        'Se cuentan las reservas con asistencia real marcada sobre las reservas confirmadas de las '
-        + 'clases ya realizadas del mes. No se usa el contador de cupos reservados. Las cuentas de '
-        + 'prueba quedan fuera.',
+        'Se cuentan las asistencias reales marcadas sobre las reservas confirmadas de las clases ya '
+        + 'realizadas CON asistencia marcada del mes. No se usa el contador de cupos reservados. Las '
+        + 'cuentas de prueba quedan fuera; se calcula desde la primera clase marcada.',
         'Mide si los alumnos que reservan realmente vienen. Una asistencia baja con ocupación alta '
         + 'puede indicar reservas que no se usan.',
         'Si baja, revisar recordatorios de reserva, horarios y cancelaciones. Si la ocupación es alta '
@@ -379,9 +382,10 @@ export const DETALLES_KPI = {
     'bi:ocupacion': kpi(
         'Ocupación',
         'Mes cerrado',
-        'Qué porcentaje del cupo ofrecido en las clases del mes quedó ocupado por reservas.',
-        'Se comparan las reservas contra el cupo ofrecido en las clases realizadas del mes. Es una '
-        + 'medida de ocupación, no de asistencia real: una reserva puede ocupar cupo y no asistir.',
+        'Qué porcentaje del cupo ofrecido en las clases del mes quedó ocupado por asistentes marcados.',
+        'Se comparan los asistentes marcados (sin cuentas de prueba) contra el cupo de las clases '
+        + 'realizadas con asistencia marcada del mes. Se calcula desde la primera clase marcada. '
+        + '"Reservas sobre cupo" es el otro indicador (reservas confirmadas, no asistencia).',
         'Más alto es mejor para aprovechar la grilla, pero no debe confundirse con asistencia. Una '
         + 'ocupación muy alta puede dejar gente afuera; una muy baja puede indicar horarios flojos.',
         'Si baja, revisar horarios y disciplinas con poca demanda; si sube demasiado, evaluar abrir '

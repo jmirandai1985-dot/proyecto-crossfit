@@ -219,9 +219,9 @@ def populate_daily_kpis(
     ).scalar() or 0
 
     # Ocupación del día = asistentes REALES (alumnos, sin `es_prueba`) sobre el cupo
-    # ofrecido por las clases dictadas. `metricas.ocupacion_promedio` aplica la
-    # definición única (incluido el umbral de cobertura >= 50% de clases con
-    # asistencia marcada): si no se cumple, se guarda NULL ("Sin datos").
+    # de las clases con asistencia marcada. `metricas.ocupacion_promedio` aplica la
+    # definición única (sin umbral de cobertura): NULL ("Sin datos") solo si no hay
+    # ninguna clase con asistencia marcada.
     ocupacion = metricas.ocupacion_promedio(db, tenant_id, objetivo, objetivo)
 
     # ⚠️ Criterio PROPIO del KPI diario: la ventana es la FECHA DE LA RESERVA
@@ -329,87 +329,31 @@ def _calcular_conversion_rate(plan_comprado: int, alumnos_prueba: int):
 
 
 def calcular_asistencia_mes(db, tenant_id, inicio, fin) -> dict:
-    """Asistencia REAL del período: reservas con `asistio=true` / confirmadas.
+    """Asistencia REAL del período (definición ÚNICA en `metricas_service`).
 
-    El numerador NO es `clases.asistentes_confirmados` (ese contador mide
-    reservas/cupos, no asistencia): es la asistencia real que marca el coach en
-    `reservas.asistio`, la MISMA fuente de `services/asistencia_real.py` y del
-    panel. El denominador son las reservas `confirmada` de las clases
-    REALIZADAS del período.
+    Numerador: asistentes marcados (`reservas.asistio = true` de alumnos reales, sin
+    cuentas `es_prueba`), la MISMA fuente de `services/asistencia_real.py` y del panel.
+    Denominador: reservas confirmadas de las clases realizadas CON asistencia marcada
+    (`metricas_service.asistencia_real_detalle`). Así una sola clase marcada ya
+    publica un porcentaje honesto (antes se dividía por las reservas de TODAS las
+    clases realizadas y se exigía un 50% de cobertura, lo que daba "Sin datos").
 
-    Si la asistencia marcada NO cubre al menos el 50% de las clases realizadas
-    (`metricas_service.ocupacion_cumple_umbral`, el MISMO umbral de la
-    ocupación), el porcentaje es None ("Sin datos"). Los conteos de la base
-    (clases con asistencia, clases realizadas, asistentes y reservas) viajan
-    SIEMPRE en la respuesta para que la UI explique la base.
+    `asistencia_promedio` es None ("Sin datos") SOLO si no hay ninguna clase con
+    asistencia marcada. Los conteos de la base (`asistentes`, `reservas` = total de
+    reservas confirmadas de las clases realizadas, `reservas_marcadas`,
+    `clases_realizadas`, `clases_con_asistencia`) viajan SIEMPRE en la respuesta.
 
     Se extrajo del populate para que la prueba de integración pueda verificar
     el valor sin escribir `monthly_kpis` (que haría commit).
     """
-    asistentes_mes = db.query(func.count(Reserva.id)).join(
-        Clase, Reserva.clase_id == Clase.id
-    ).join(
-        Usuario, Usuario.id == Reserva.alumno_id
-    ).filter(
-        Reserva.tenant_id == tenant_id,
-        Usuario.tenant_id == tenant_id,
-        Usuario.rol == RolUsuario.alumno,
-        Usuario.es_prueba.is_(False),
-        Clase.fecha >= inicio, Clase.fecha <= fin,
-        Reserva.asistio.is_(True),
-        text(sql_clase_realizada("clases")),
-    ).scalar() or 0
-
-    reservas_mes = db.query(func.count(Reserva.id)).join(
-        Clase, Reserva.clase_id == Clase.id
-    ).join(
-        Usuario, Usuario.id == Reserva.alumno_id
-    ).filter(
-        Reserva.tenant_id == tenant_id,
-        Usuario.tenant_id == tenant_id,
-        Usuario.rol == RolUsuario.alumno,
-        Usuario.es_prueba.is_(False),
-        Clase.fecha >= inicio, Clase.fecha <= fin,
-        Reserva.estado == "confirmada",
-        text(sql_clase_realizada("clases")),
-    ).scalar() or 0
-
-    # Cobertura para mostrar el % con su base ("en N de M clases") y "Sin datos"
-    # cuando no hay asistencia confirmada (decisión 5): si no hay asistentes o
-    # reservas confirmadas, el porcentaje es None y NO un 0% falso.
-    clases_rows = db.query(Clase.id, Clase.cupo_maximo).filter(
-        Clase.tenant_id == tenant_id,
-        Clase.fecha >= inicio, Clase.fecha <= fin,
-        text(sql_clase_realizada("clases")),
-    ).all()
-    clases_realizadas = len(clases_rows)
-    clases_con_asistencia = 0
-    if clases_rows:
-        clase_ids = [c[0] for c in clases_rows]
-        con_asis = db.query(Reserva.clase_id).join(
-            Usuario, Usuario.id == Reserva.alumno_id
-        ).filter(
-            Reserva.tenant_id == tenant_id,
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.alumno,
-            Usuario.es_prueba.is_(False),
-            Reserva.clase_id.in_(clase_ids),
-            Reserva.asistio.is_(True),
-        ).distinct().all()
-        clases_con_asistencia = len(con_asis)
-
-    cobertura_suficiente = metricas.ocupacion_cumple_umbral(
-        clases_con_asistencia, clases_realizadas)
-    asistencia_promedio = None
-    if cobertura_suficiente and asistentes_mes and reservas_mes:
-        asistencia_promedio = round(asistentes_mes / reservas_mes * 100, 2)
-
+    detalle = metricas.asistencia_real_detalle(db, tenant_id, inicio, fin)
     return {
-        "asistentes": int(asistentes_mes),
-        "reservas": int(reservas_mes),
-        "asistencia_promedio": asistencia_promedio,
-        "clases_realizadas": clases_realizadas,
-        "clases_con_asistencia": clases_con_asistencia,
+        "asistentes": int(detalle["asistentes"]),
+        "reservas": int(detalle["reservas_confirmadas"]),
+        "reservas_marcadas": int(detalle["reservas_marcadas"]),
+        "asistencia_promedio": detalle["pct"],
+        "clases_realizadas": int(detalle["clases"]),
+        "clases_con_asistencia": int(detalle["clases_con_asistencia"]),
     }
 
 
@@ -751,7 +695,8 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
     reservas_mes = asistencia["reservas"]
 
     # Definicion COMPARTIDA con Reportes (metricas_service.ocupacion_promedio).
-    ocupacion_promedio = metricas.ocupacion_promedio(db, tenant_id, inicio, fin)
+    oc_detalle = metricas.ocupacion_detalle(db, tenant_id, inicio, fin)
+    ocupacion_promedio = oc_detalle["pct"]
     asistencia_promedio = asistencia["asistencia_promedio"]
     # `frecuencia_semanal` = asistentes por semana por alumno activo. El divisor son las
     # semanas TRANSCURRIDAS del período, NO las del mes completo: en el mes EN CURSO el
@@ -783,9 +728,9 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
     row.ingresos_bazar = ingresos_bazar
     row.asistencia_promedio = asistencia_promedio
     row.frecuencia_semanal = frecuencia_semanal
-    # Migración 105: las columnas aceptan NULL. Sin asistencia confirmada o con
-    # cobertura menor al 50% de las clases realizadas se guarda NULL ("Sin datos"),
-    # no 0 (decisión 5). No se recalculan snapshots históricos ya guardados.
+    # Migración 105: las columnas aceptan NULL. Se guarda NULL ("Sin datos") SOLO si
+    # no hay ninguna clase con asistencia marcada (sin umbral de cobertura), no 0.
+    # No se recalculan snapshots históricos ya guardados.
     row.ocupacion_promedio = ocupacion_promedio
     db.commit()
 
@@ -804,7 +749,8 @@ def _upsert_mes_monthly(db: Session, tenant_id: int, year: int, month: int) -> d
             "asistencia_promedio": asistencia_promedio,
             "frecuencia_semanal": frecuencia_semanal,
             "ocupacion_promedio": ocupacion_promedio,
-            "ocupacion_suficiente": ocupacion_promedio is not None,
+            # Ahora significa "hay al menos una clase con asistencia marcada".
+            "ocupacion_suficiente": int(oc_detalle["clases_con_asistencia"]) > 0,
         },
     }
 

@@ -41,7 +41,8 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   solo para dinero/retención: "alumnos con plan comercial").
 * **Ocupación por clase** (`ocupacion_mes_por_clase`) repite EXACTAMENTE los
   predicados de `metricas_service.ocupacion_promedio`, para que el panel y la
-  tarjeta den el mismo porcentaje.
+  tarjeta den el mismo porcentaje (asistentes marcados / cupo de las clases con
+  asistencia marcada; sin umbral de cobertura).
 
 Los cálculos puros (`dias_del_mes`, `agrupar_por_dia`, `_ranking_desde_ventas`,
 `agrupar_mrr_por_plan`, `resumir_ingreso_mes`) no tocan la base: se prueban
@@ -73,7 +74,6 @@ from app.services.metricas_service import (FRAGMENTOS_PLAN_PRUEBA,
                                            cargas_sin_cobro,
                                            es_plan_de_prueba,
                                            membresias_vendidas,
-                                           ocupacion_cumple_umbral,
                                            redondear_monto_clp,
                                            sql_mrr_confirmada)
 from app.services.pagos_del_dia import (
@@ -698,25 +698,23 @@ def listar_alumnos_activos(db: Session, tenant_id: int,
 def ocupacion_mes_por_clase(db: Session, tenant_id: int,
                             anio: int | None = None,
                             mes: int | None = None) -> dict:
-    """`GET /admin/ocupacion-mes`: asistencias reales / cupo, por clase realizada.
+    """`GET /admin/ocupacion-mes`: asistentes marcados / cupo, por clase realizada.
 
     Usa EXACTAMENTE los mismos predicados que
     `metricas_service.ocupacion_promedio` (la fuente del número de la tarjeta):
     clases con `cupo_maximo` no nulo, `sql_clase_realizada("c")` y asistencias
-    `reservas.asistio = true` de usuarios que NO son `es_prueba`. Por eso el
-    total de este panel (suma de asistentes / suma de cupos) coincide con el
-    porcentaje de la tarjeta.
+    `reservas.asistio = true` de usuarios que NO son `es_prueba`. El total del
+    panel (suma de asistentes / suma de cupos de las clases CON asistencia
+    marcada) coincide con el porcentaje de la tarjeta. No hay umbral de cobertura:
+    con UNA sola clase marcada ya se publica el porcentaje.
 
     Las clases sin tope (Musculación / Open Box) no tienen denominador: se
     informan como conteo (`clases_sin_cupo`) y quedan fuera del porcentaje.
-    El total aplica el MISMO umbral de cobertura que la tarjeta
-    (`UMBRAL_OCUPACION_COBERTURA`: asistencia marcada en >= 50% de las clases
-    realizadas); si no se cumple, `total_pct` es None ("Sin datos"). La base
-    (`clases_realizadas`, `clases_con_asistencia`) viaja siempre para la UI.
-
-    La lista `clases` incluye SOLO las clases con asistencia confirmada
-    (`asistentes > 0`), de la más reciente a la más antigua. Los totales y el
-    umbral se calculan sobre TODAS las clases realizadas con cupo.
+    Cada clase se lee sola: 20 cupos con 20 asistentes = 100 %. `cuenta` marca
+    si la clase entra en el total (tiene asistencia marcada). La lista `clases`
+    incluye TODAS las clases realizadas con cupo, de la más reciente a la más
+    antigua; la UI muestra solo las marcadas. `total_pct` es None ("Sin datos")
+    SOLO si ninguna clase tiene asistencia marcada.
     """
     primer_dia, ultimo_dia, _, _ = rango_del_mes(anio, mes)
 
@@ -762,30 +760,25 @@ def ocupacion_mes_por_clase(db: Session, tenant_id: int,
             "coach": fila.coach,
             "cupo": cupo_clase,
             "asistentes": asistentes_clase,
+            # `cuenta` = la clase tiene asistencia marcada y entra en el total.
+            "cuenta": tiene_asistencia,
             # Per-class: una clase sin asistencia confirmada es "Sin datos".
             "pct": (round(asistentes_clase / cupo_clase * 100, 2)
-                    if (cupo_clase > 0 and tiene_asistencia
-                        and ocupacion_cumple_umbral(1 if tiene_asistencia else 0, 1))
-                    else None),
+                    if (cupo_clase > 0 and tiene_asistencia) else None),
         })
 
     # Más reciente primero (independiente del ORDER BY de la consulta).
     clases.sort(key=lambda c: (c["fecha"] or "", c["hora_inicio"] or ""),
                 reverse=True)
-    asistentes = sum(clase["asistentes"] for clase in clases)
-    cupo = sum(clase["cupo"] for clase in clases)
+    marcadas = [clase for clase in clases if clase["cuenta"]]
+    asistentes = sum(clase["asistentes"] for clase in marcadas)
+    cupo = sum(clase["cupo"] for clase in marcadas)
     clases_realizadas = len(clases)
-    clases_con_asistencia = sum(
-        1 for clase in clases if clase["asistentes"] > 0)
+    clases_con_asistencia = len(marcadas)
     total_pct = (
         round(asistentes / cupo * 100, 2)
-        if (cupo > 0 and asistentes > 0
-            and ocupacion_cumple_umbral(clases_con_asistencia, clases_realizadas))
-        else None
+        if (cupo > 0 and asistentes > 0) else None
     )
-    # La lista visible solo incluye clases con asistencia confirmada; los
-    # totales y la regla del umbral se conservan sobre todas las realizadas.
-    clases = [clase for clase in clases if clase["asistentes"] > 0]
 
     # Clases realizadas SIN tope: no entran al %, pero el panel las informa.
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros

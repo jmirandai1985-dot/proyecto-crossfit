@@ -374,7 +374,7 @@ const Reportes = () => {
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-zinc-400 text-sm font-medium"
-                                    title="Asistencia confirmada (reservas con asistencia marcada) sobre el cupo de las clases realizadas del mes. Si no hay asistencia confirmada se muestra Sin datos.">Asistencia real</p>
+                                    title="Asistencia marcada sobre el cupo de las clases con asistencia marcada del mes. Se calcula desde la primera clase marcada; si no hay ninguna se muestra Sin datos.">Asistencia real</p>
                                 <p className="text-2xl font-bold text-zinc-100 mt-1">
                                     {formatPorcentaje(reportData?.asistenciaPromedio)}
                                 </p>
@@ -840,7 +840,7 @@ const Reportes = () => {
                                                             </span>
                                                         )}
                                                         <span className="text-[11px] text-zinc-500">
-                                                            {textoOcupacion(d.ocupacion_pct, d.clases_con_asistencia, d.clases_con_cupo ?? d.clases)}
+                                                            {textoOcupacion(d.ocupacion_pct, d.clases_con_asistencia, d.clases)}
                                                         </span>
                                                     </span>
                                                 )}

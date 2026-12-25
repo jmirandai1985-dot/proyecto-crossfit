@@ -137,22 +137,25 @@ def test_mensual_diario_y_desglose_usan_el_mismo_helper():
     assert "sql_clase_ejecutada('c')" in inspect.getsource(kpis.desglose_clases)
 
 
-def test_ocupacion_y_asistencia_no_cambian_su_formula():
+def test_ocupacion_y_asistencia_usan_la_definicion_unica_sin_umbral():
     # La ocupación diaria sigue calculando el cupo de TODAS las clases realizadas.
     diario = inspect.getsource(kpis_populate.populate_daily_kpis)
     assert "clases_realizadas = db.query(Clase)" in diario
     assert 'text(sql_clase_realizada("clases"))' in diario
     assert "cupo_total = sum((c.cupo_maximo or 0) for c in clases_realizadas)" in diario
-    # Asistencia mensual y ocupación promedio mantienen su base de siempre.
+    # Asistencia mensual y ocupación promedio: UNA definición en metricas_service
+    # (clases con asistencia marcada), sin umbral de cobertura.
     asistencia = inspect.getsource(kpis_populate.calcular_asistencia_mes)
-    assert 'Reserva.estado == "confirmada"' in asistencia
-    assert "Usuario.es_prueba.is_(False)" in asistencia
-    # La definición de clases realizadas vive en `ocupacion_detalle`; el
-    # promedio delega ahí para aplicar también el umbral de cobertura.
+    assert "metricas.asistencia_real_detalle(" in asistencia
+    assert "ocupacion_cumple_umbral" not in asistencia
+    assert not hasattr(metricas_service, "ocupacion_cumple_umbral")
     assert "ocupacion_detalle(" in inspect.getsource(
         metricas_service.ocupacion_promedio)
-    assert "sql_clase_realizada(" in inspect.getsource(
-        metricas_service.ocupacion_detalle)
+    assert "ocupacion_detalle(" in inspect.getsource(
+        metricas_service.asistencia_real_detalle)
+    detalle = inspect.getsource(metricas_service.ocupacion_detalle)
+    assert "sql_clase_realizada(" in detalle
+    assert "cupo_marcadas" in detalle and "reservas_marcadas" in detalle
 
 
 def test_reportes_usa_el_mismo_helper_para_clases_impartidas_y_por_coach():

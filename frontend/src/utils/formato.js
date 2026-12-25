@@ -59,18 +59,28 @@ export const porcentajeConBase = (pct, conDato, total) => {
 };
 
 /**
- * Texto de ocupación con su base de cobertura:
- *  - con datos: "62% (en 4 de 9 clases)"
- *  - sin datos (None por umbral o falta de asistencia): "Asistencia marcada en 4 de 9 clases"
- *  - `incluirPorcentaje: false` devuelve solo la base ("Asistencia marcada en X de Y clases").
+ * Nota informativa del cálculo de ocupación / asistencia real:
+ * "Calculado con las 5 clases con asistencia marcada de 20 realizadas".
+ * No es un aviso de umbral: el porcentaje se calcula desde la primera clase marcada.
+ */
+export const notaOcupacion = (conAsistencia, totalClases) => {
+    const con = Number(conAsistencia || 0);
+    const total = Number(totalClases || 0);
+    return `Calculado con las ${con} clases con asistencia marcada de ${total} realizadas`;
+};
+
+/**
+ * Texto de ocupación con su nota de cálculo:
+ *  - con datos: "62% · Calculado con las 5 clases con asistencia marcada de 20 realizadas"
+ *  - sin datos (None = no hay ninguna clase con asistencia marcada): solo la nota
+ *  - `incluirPorcentaje: false` devuelve solo la nota.
  */
 export const textoOcupacion = (pct, conAsistencia, totalClases,
     { incluirPorcentaje = true } = {}) => {
-    const con = Number(conAsistencia || 0);
-    const total = Number(totalClases || 0);
+    const nota = notaOcupacion(conAsistencia, totalClases);
     if (!incluirPorcentaje || pct === null || pct === undefined
         || !Number.isFinite(Number(pct))) {
-        return `Asistencia marcada en ${con} de ${total} clases`;
+        return nota;
     }
-    return `${formatPorcentaje(pct)} (en ${con} de ${total} clases)`;
+    return `${formatPorcentaje(pct)} · ${nota}`;
 };

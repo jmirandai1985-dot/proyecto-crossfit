@@ -132,9 +132,10 @@ export function PanelMembresiasMes({ ranking, cargando, error, onCerrar }) {
 // ── Ocupación del mes por clase ────────────────────────────────────────────
 /**
  * `data` = respuesta de `GET /admin/ocupacion-mes`: total + una fila por clase
- * realizada CON cupo. El backend usa la MISMA fórmula de la tarjeta
- * (`metricas_service.ocupacion_promedio`): asistencias reales (sin cuentas
- * `es_prueba`) / cupo. Las clases sin tope se informan aparte.
+ * realizada CON cupo (`cuenta` = tiene asistencia marcada). El backend usa la MISMA
+ * fórmula de la tarjeta (`metricas_service.ocupacion_promedio`): asistentes marcados
+ * (sin cuentas `es_prueba`) / cupo de las clases con asistencia marcada, sin umbral
+ * de cobertura. Las clases sin tope se informan aparte.
  */
 const CLASES_VISIBLES = 10;
 
@@ -161,7 +162,7 @@ export function PanelOcupacionMes({ data, cargando, error, onCerrar }) {
         <PanelDetalle
             id="dashboard-ocupacion-mes"
             titulo="Ocupación del mes · por clase"
-            subtitulo="Asistencias reales (marcadas, sin cuentas de prueba) sobre el cupo de cada clase realizada. Porcentaje solo si hay asistencia marcada en al menos el 50% de las clases realizadas. Las clases sin tope no tienen porcentaje."
+            subtitulo="Asistencias marcadas (sin cuentas de prueba) sobre el cupo de las clases con asistencia marcada. Se calcula desde la primera clase marcada. Las clases sin tope no tienen porcentaje."
             onCerrar={onCerrar}>
             <EstadoCarga cargando={cargando} error={error}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

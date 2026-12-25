@@ -147,10 +147,12 @@ def test_el_kpi_por_disciplina_separa_los_dos_universos():
 
 def test_la_ocupacion_promedio_no_mezcla_reservas_sin_cupo():
     texto = fuente("app", "services", "metricas_service.py")
-    # La exclusión de las salas libres vive en el WHERE (antes era un FILTER):
-    # el denominador sólo suma clases con `cupo_maximo` no nulo.
-    assert "AND c.cupo_maximo IS NOT NULL" in texto
+    # El denominador de ocupación sólo suma cupo de clases marcadas CON cupo
+    # (`cupo_marcadas` / `asistentes_cupo` con FILTER `cupo IS NOT NULL`): las
+    # salas libres quedan fuera de la ocupación aunque sí cuenten en asistencia real.
+    assert "FILTER (WHERE asis.cupo IS NOT NULL)" in texto
     assert "c.cupo_maximo AS cupo" in texto
+    assert "cupo_marcadas" in texto and "reservas_marcadas" in texto
     assert "def reservas_sin_tope(" in texto
     assert "c.cupo_maximo IS NULL" in texto
     # El endpoint de Reportes expone el conteo aparte.

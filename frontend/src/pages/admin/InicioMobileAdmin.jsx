@@ -1170,6 +1170,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                     </div>
                     <div className="kpi wide doble">
                         <span className="doble-titulo">Asistencia y ocupación</span>
+                        <p className="kpi-sub">
+                            Asistencia real sobre cupo de las clases con asistencia marcada (mes en curso)
+                        </p>
                         <div className="doble-grid">
                         <TarjetaMovilConPanel
                             abierto={mostrarOcupacion}

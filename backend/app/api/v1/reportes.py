@@ -86,10 +86,10 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
     un solo viaje.
 
     ── Migración 066: hay dos clases de disciplina ──────────────────────────────
-      * CON tope (`cupo_maximo` numérico): se calcula el % de ocupación como
-        siempre (`asistentes / cupo`). El denominador es SOLO el de estas clases
-        (`SUM(cupo_maximo) FILTER (WHERE cupo_maximo IS NOT NULL)`); antes el
-        `COALESCE(cupo_maximo, 1)` le sumaba 1 por clase sin cupo, un invento.
+      * CON tope (`cupo_maximo` numérico): el % de ocupación es asistentes marcados /
+        cupo máximo de las clases CON asistencia marcada (`cupo_marcadas`). Misma
+        definición que `metricas_service.ocupacion_promedio` (sin umbral de cobertura:
+        con una sola clase marcada ya hay porcentaje).
       * SIN tope (`cupo_maximo IS NULL`, Musculación / Open Box): no hay
         denominador posible, así que `ocupacion_pct` viaja en `None` y la
         pantalla muestra el CONTEO DE RESERVAS (`reservas`) en su lugar.
@@ -103,7 +103,19 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
                    COUNT(c.id) as total_clases,
                    COUNT(c.id) FILTER (WHERE c.cupo_maximo IS NULL) as clases_sin_tope,
                    COALESCE(SUM(c.cupo_maximo)
-                            FILTER (WHERE c.cupo_maximo IS NOT NULL), 0) as cupo
+                            FILTER (WHERE c.cupo_maximo IS NOT NULL), 0) as cupo,
+                   COALESCE(SUM(c.cupo_maximo) FILTER (
+                       WHERE c.cupo_maximo IS NOT NULL
+                         AND EXISTS (
+                             SELECT 1 FROM reservas rm
+                             JOIN usuarios um ON um.id = rm.alumno_id
+                             WHERE rm.clase_id = c.id
+                               AND rm.tenant_id = c.tenant_id
+                               AND rm.asistio = true
+                               AND um.tenant_id = c.tenant_id
+                               AND NOT um.es_prueba
+                         )
+                   ), 0) as cupo_marcadas
             FROM clases c
             JOIN disciplinas d ON c.disciplina_id = d.id
             WHERE c.tenant_id = :tid
@@ -163,7 +175,7 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
                COALESCE(ad.asistentes, 0) as asistentes,
                COALESCE(ad.asistentes_con_tope, 0) as asistentes_con_tope,
                COALESCE(ad.clases_con_asistencia, 0) as clases_con_asistencia,
-               cd.cupo,
+               cd.cupo, cd.cupo_marcadas,
                COALESCE(al.alumnos_unicos, 0) as alumnos_unicos,
                COALESCE(rd.reservas, 0) as reservas
         FROM clases_disc cd
@@ -186,12 +198,11 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
         clases_con_asistencia = int(getattr(r, "clases_con_asistencia", 0) or 0)
         # Sin tope = sin denominador: % None (el front pinta las reservas).
         sin_tope = total_clases > 0 and clases_sin_tope == total_clases
-        cumple_umbral = metricas.ocupacion_cumple_umbral(
-            clases_con_asistencia, clases_con_cupo)
+        cupo_marcadas = int(getattr(r, "cupo_marcadas", 0) or 0)
         pct = None
-        if (not sin_tope and cupo > 0 and cumple_umbral
+        if (not sin_tope and cupo_marcadas > 0
                 and (r.asistentes_con_tope or 0) > 0):
-            pct = round(r.asistentes_con_tope / cupo * 100)
+            pct = round(r.asistentes_con_tope / cupo_marcadas * 100)
         resultado.append({
             "id": r.id,
             "nombre": r.nombre.strip() if r.nombre else "—",
@@ -203,6 +214,7 @@ def _ocupacion_por_disciplina(db: Session, tenant_id: int, inicio_mes, fin_mes):
             "asistentes": r.asistentes,
             "reservas": r.reservas,
             "cupo_total": cupo,
+            "cupo_marcadas": cupo_marcadas,
             "alumnos_unicos": r.alumnos_unicos,
             "ocupacion_pct": pct,
         })
@@ -651,12 +663,9 @@ def obtener_reportes_analytics(
             "ocupacionDetalle": {
                 **ocupacion_detalle,
                 "etiqueta_base": (
-                    f"Asistencia marcada en "
-                    f"{ocupacion_detalle['clases_con_asistencia']} de "
-                    f"{ocupacion_detalle['clases']} clases"
-                    if ocupacion_promedio is None else
-                    f"en {ocupacion_detalle['clases_con_asistencia']} de "
-                    f"{ocupacion_detalle['clases']} clases"
+                    f"Calculado con las {ocupacion_detalle['clases_con_asistencia']} "
+                    f"clases con asistencia marcada de {ocupacion_detalle['clases']} "
+                    "realizadas"
                 ),
             },
             "ocupacionPorDisciplina": ocupacion_por_disciplina,

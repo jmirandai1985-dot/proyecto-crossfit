@@ -121,8 +121,8 @@ def test_ocupacion_por_disciplina_es_una_consulta_y_conserva_los_calculos():
     reportes = _reportes()
     fila = SimpleNamespace(
         id=1, nombre=" CrossFit ", total_clases=10, clases_sin_tope=0,
-        asistentes=50, asistentes_con_tope=50, cupo=100, alumnos_unicos=7,
-        reservas=52, clases_con_asistencia=5,
+        asistentes=50, asistentes_con_tope=50, cupo=100, cupo_marcadas=100,
+        alumnos_unicos=7, reservas=52, clases_con_asistencia=5,
     )
     db = _DbFalsa(_ResultadoFalso(filas=[fila]))
 
@@ -141,8 +141,9 @@ def test_ocupacion_por_disciplina_es_una_consulta_y_conserva_los_calculos():
         "asistentes": 50,
         "reservas": 52,
         "cupo_total": 100,
+        "cupo_marcadas": 100,
         "alumnos_unicos": 7,
-        "ocupacion_pct": 50,        # 5 de 10 clases con asistencia = cumple 50%
+        "ocupacion_pct": 50,        # 50 asistentes / 100 cupos de las clases marcadas
     }]
 
 
@@ -319,14 +320,15 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
 
     Actualizada a la regla de la migración 066 (Musculación / Open Box sin
     tope): el cupo suma sólo las clases CON cupo, el % es `None` cuando la
-    disciplina no tiene denominador y `reservas` se cuenta aparte. La forma de
-    calcular sigue siendo la vieja (1 consulta + 1 por disciplina), así que el
-    test sigue probando que el CTE y la N+1 dan lo MISMO.
+    disciplina no tiene denominador y `reservas` se cuenta aparte. Desde la
+    definición sin umbral, el denominador de ocupación es el cupo de las clases
+    CON asistencia marcada (`cupo_marcadas`). La forma de calcular sigue siendo
+    la vieja (1 consulta + 1 por disciplina), así que el test sigue probando que
+    el CTE y la N+1 dan lo MISMO.
     """
     from sqlalchemy import text
 
     from app.core.estados import lista_sql
-    from app.services import metricas_service as metricas
     from app.services.clases_service import sql_clase_realizada
 
     parametros = {
@@ -360,7 +362,10 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
                COALESCE(SUM(cp.asistentes)
                         FILTER (WHERE cp.cupo_maximo IS NOT NULL), 0) as asistentes_con_tope,
                COALESCE(SUM(cp.cupo_maximo)
-                        FILTER (WHERE cp.cupo_maximo IS NOT NULL), 0) as cupo
+                        FILTER (WHERE cp.cupo_maximo IS NOT NULL), 0) as cupo,
+               COALESCE(SUM(cp.cupo_maximo) FILTER (
+                   WHERE cp.cupo_maximo IS NOT NULL AND cp.asistentes > 0
+               ), 0) as cupo_marcadas
         FROM clases_del_periodo cp
         JOIN disciplinas d ON cp.disciplina_id = d.id
         GROUP BY d.id, d.nombre
@@ -393,17 +398,16 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
             "  AND r.estado NOT IN (" + lista_sql() + ")"
         ), {**parametros, "did": r.id}).scalar() or 0
         cupo = r.cupo or 0
+        cupo_marcadas = int(r.cupo_marcadas or 0)
         total_clases = int(r.total_clases or 0)
         clases_sin_tope = int(r.clases_sin_tope or 0)
         clases_con_cupo = max(0, total_clases - clases_sin_tope)
         clases_con_asistencia = int(r.clases_con_asistencia or 0)
         sin_tope = total_clases > 0 and clases_sin_tope == total_clases
-        cumple = metricas.ocupacion_cumple_umbral(
-            clases_con_asistencia, clases_con_cupo)
         pct = None
-        if (not sin_tope and cupo > 0 and cumple
+        if (not sin_tope and cupo_marcadas > 0
                 and (r.asistentes_con_tope or 0) > 0):
-            pct = round(r.asistentes_con_tope / cupo * 100)
+            pct = round(r.asistentes_con_tope / cupo_marcadas * 100)
         resultado.append({
             "id": r.id,
             "nombre": r.nombre.strip() if r.nombre else "—",
@@ -415,6 +419,7 @@ def _legacy_ocupacion(db, tenant_id, inicio_mes, fin_mes):
             "asistentes": r.asistentes,
             "reservas": reservas,
             "cupo_total": cupo,
+            "cupo_marcadas": cupo_marcadas,
             "alumnos_unicos": alumnos,
             "ocupacion_pct": pct,
         })

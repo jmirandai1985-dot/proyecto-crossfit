@@ -188,124 +188,119 @@ def test_sin_asistencia_confirmada_es_sin_datos_y_con_datos_es_porcentaje():
     assert metricas._porcentaje_o_sin_datos(62, 100) == 62.0
 
 
+# Columnas del SELECT de `ocupacion_detalle`:
+# (asistentes, asistentes_cupo, cupo, reservas, reservas_todas, clases,
+#  clases_con_asistencia, cupo_marcadas, reservas_marcadas)
 def test_ocupacion_detalle_separa_asistencia_de_reservas_sobre_cupo():
-    db = _SesionSql([_Res((0, 100, 40, 9, 0))])
+    db = _SesionSql([_Res((0, 0, 100, 40, 40, 9, 0, 0, 0))])
     det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
                                      date(2026, 12, 19))
-    assert det["pct"] is None, "sin asistencia confirmada -> Sin datos"
+    assert det["pct"] is None, "sin ninguna clase marcada -> Sin datos"
     assert det["pct_reservas"] == 40.0, "reservas/cupo es el indicador independiente"
     assert det["clases"] == 9 and det["clases_con_asistencia"] == 0
-    assert det["cobertura_suficiente"] is False
+    assert det["cupo_marcadas"] == 0 and det["reservas_marcadas"] == 0
+    assert "cobertura_suficiente" not in det
+    assert not hasattr(metricas, "ocupacion_cumple_umbral")
+    assert not hasattr(metricas, "UMBRAL_OCUPACION_COBERTURA")
 
 
-def test_umbral_ocupacion_justo_bajo_50_da_none_y_50_o_mas_da_porcentaje():
-    assert metricas.UMBRAL_OCUPACION_COBERTURA == 0.5
-    # 4 de 9 = 44.44% -> justo bajo el 50%, no se publica porcentaje.
-    assert metricas.ocupacion_cumple_umbral(4, 9) is False
-    db = _SesionSql([_Res((70, 1000, 100, 9, 4))])
+def test_ocupacion_clase_20_cupos_con_20_asistentes_es_100_por_ciento():
+    # Una clase de 20 cupos con 20 asistentes marcados y 20 reservas confirmadas.
+    db = _SesionSql([_Res((20, 20, 20, 20, 20, 1, 1, 20, 20))])
     det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
                                      date(2026, 12, 19))
-    assert det["pct"] is None
-    assert det["pct_reservas"] == 10.0, "Reservas sobre cupo no cambia por el umbral"
-    assert det["clases"] == 9 and det["clases_con_asistencia"] == 4
+    assert det["pct"] == 100.0
+    assert det["pct_reservas"] == 100.0
 
-    # 5 de 10 = 50% -> cumple (inclusive).
-    assert metricas.ocupacion_cumple_umbral(5, 10) is True
-    db = _SesionSql([_Res((62, 100, 50, 10, 5))])
+
+def test_una_sola_clase_marcada_de_10_ya_publica_numero():
+    """Sin umbral de cobertura: 1 de 10 clases marcada ya tiene porcentaje."""
+    # 10 clases realizadas con cupo (200 cupos); 1 marcada con 20 de 20 asistentes.
+    # Reservas confirmadas: 150 en todas las clases con cupo; 20 en la marcada.
+    db = _SesionSql([_Res((20, 20, 200, 150, 180, 10, 1, 20, 20))])
     det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
                                      date(2026, 12, 19))
-    assert det["pct"] == 62.0
-    assert det["pct_reservas"] == 50.0
-    assert det["cobertura_suficiente"] is True
+    assert det["pct"] == 100.0, "ocupación = 20 asistentes / 20 cupos marcados"
+    assert det["cupo_marcadas"] == 20 and det["reservas_marcadas"] == 20
+    assert det["clases"] == 10 and det["clases_con_asistencia"] == 1
+    # Reservas sobre cupo NO cambia: sigue sobre todas las clases realizadas.
+    assert det["pct_reservas"] == 75.0
+    # Asistencia real usa el MISMO conjunto de clases: 20 / 20 = 100 %.
+    db_asistencia = _SesionSql([_Res((20, 20, 200, 150, 180, 10, 1, 20, 20))])
+    assert metricas.asistencia_promedio(db_asistencia, 7, date(2026, 12, 1),
+                                        date(2026, 12, 19)) == 100.0
 
 
-def test_umbral_ocupacion_cero_clases_da_none():
-    assert metricas.ocupacion_cumple_umbral(0, 0) is False
-    assert metricas.ocupacion_cumple_umbral(0, 10) is False
-    db = _SesionSql([_Res((0, 0, 0, 0, 0))])
+def test_sin_ninguna_clase_marcada_ocupacion_y_asistencia_son_none():
+    db = _SesionSql([_Res((0, 0, 100, 40, 40, 9, 0, 0, 0))])
+    assert metricas.ocupacion_promedio(db, 7, date(2026, 12, 1),
+                                       date(2026, 12, 19)) is None
+    db = _SesionSql([_Res((0, 0, 0, 0, 0, 0, 0, 0, 0))])
     det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
                                      date(2026, 12, 19))
     assert det["pct"] is None
     assert det["clases"] == 0 and det["clases_con_asistencia"] == 0
 
 
-# ── Asistencia REAL con el mismo umbral de cobertura que la ocupación ────────
-class _QueryAsistencia:
-    """Query ORM falsa para `calcular_asistencia_mes` (sin BD)."""
-
-    def __init__(self, escalar=None, filas=None):
-        self._escalar = escalar
-        self._filas = filas
-
-    def join(self, *args, **kwargs):
-        return self
-
-    def filter(self, *args, **kwargs):
-        return self
-
-    def distinct(self):
-        return self
-
-    def scalar(self):
-        return self._escalar
-
-    def all(self):
-        return list(self._filas or [])
+def test_ocupacion_excluye_sin_tope_y_asistencia_real_los_incluye():
+    # 2 clases marcadas: una con cupo 20 (10 asistentes) y una Open Box sin cupo
+    # (5 asistentes, 7 reservas confirmadas). Totales del período: 4 clases.
+    db = _SesionSql([_Res((15, 10, 50, 30, 35, 4, 2, 20, 25))])
+    det = metricas.ocupacion_detalle(db, 7, date(2026, 12, 1),
+                                     date(2026, 12, 19))
+    assert det["pct"] == 50.0, "ocupación = 10 asistentes con cupo / 20 cupos"
+    assert det["cupo_marcadas"] == 20
+    # Asistencia real = 15 asistentes marcados / 25 reservas de las marcadas.
+    assert det["reservas_marcadas"] == 25
+    db = _SesionSql([_Res((15, 10, 50, 30, 35, 4, 2, 20, 25))])
+    assert metricas.asistencia_promedio(db, 7, date(2026, 12, 1),
+                                        date(2026, 12, 19)) == 60.0
 
 
-class _DbAsistencia:
-    def __init__(self, respuestas):
-        self.respuestas = list(respuestas)
-
-    def query(self, *args, **kwargs):
-        return self.respuestas.pop(0)
-
-
-def _asistencia_mes(con_asistencia, realizadas, asistentes=6, reservas=10):
+# ── Asistencia REAL: definición única en metricas_service (sin umbral) ───────
+def _asistencia_mes(asistentes=6, asistentes_cupo=6, cupo=100, reservas_cupo=30,
+                    reservas_todas=40, realizadas=10, con_asistencia=1,
+                    cupo_marcadas=10, reservas_marcadas=8):
     from app.api.v1 import kpis_populate
 
-    clases = [(i + 1, 10) for i in range(realizadas)]
-    con_asis = [(i + 1,) for i in range(con_asistencia)]
-    db = _DbAsistencia([
-        _QueryAsistencia(escalar=asistentes),
-        _QueryAsistencia(escalar=reservas),
-        _QueryAsistencia(filas=clases),
-        _QueryAsistencia(filas=con_asis),
-    ])
+    db = _SesionSql([_Res((asistentes, asistentes_cupo, cupo, reservas_cupo,
+                           reservas_todas, realizadas, con_asistencia,
+                           cupo_marcadas, reservas_marcadas))])
     return kpis_populate.calcular_asistencia_mes(
         db, 7, date(2026, 12, 1), date(2026, 12, 19))
 
 
-def test_asistencia_real_bajo_el_umbral_es_none_con_la_base_presente():
-    datos = _asistencia_mes(con_asistencia=4, realizadas=9)
-    assert datos["asistencia_promedio"] is None, (
-        "4 de 9 clases (44,4%) no cubre el 50%: Sin datos, no un % falso")
-    assert datos["clases_realizadas"] == 9
-    assert datos["clases_con_asistencia"] == 4
+def test_asistencia_real_una_sola_clase_marcada_de_10_ya_publica_numero():
+    """1 de 10 clases marcada (6 asistentes de 8 reservas) -> 75 %, sin umbral."""
+    datos = _asistencia_mes()
+    assert datos["asistencia_promedio"] == 75.0
     assert datos["asistentes"] == 6
-    assert datos["reservas"] == 10
-
-
-def test_asistencia_real_justo_en_el_umbral_publica_el_porcentaje():
-    datos = _asistencia_mes(con_asistencia=5, realizadas=10)
-    assert datos["asistencia_promedio"] == 60.0
+    assert datos["reservas"] == 40, "reservas_confirmadas sigue siendo el total del mes"
+    assert datos["reservas_marcadas"] == 8, "denominador de la tasa: reservas de las marcadas"
     assert datos["clases_realizadas"] == 10
-    assert datos["clases_con_asistencia"] == 5
-    # 1 de 2 clases (50% exacto, inclusive) también publica.
-    datos_borde = _asistencia_mes(con_asistencia=1, realizadas=2)
-    assert datos_borde["asistencia_promedio"] == 60.0
+    assert datos["clases_con_asistencia"] == 1
+
+
+def test_asistencia_real_sin_ninguna_clase_marcada_es_none():
+    datos = _asistencia_mes(asistentes=0, asistentes_cupo=0, reservas_todas=40,
+                            con_asistencia=0, cupo_marcadas=0, reservas_marcadas=0)
+    assert datos["asistencia_promedio"] is None
+    assert datos["clases_realizadas"] == 10
+    assert datos["clases_con_asistencia"] == 0
+    assert datos["reservas_marcadas"] == 0
 
 
 def test_asistencia_real_sin_clases_realizadas_es_none():
-    datos = _asistencia_mes(con_asistencia=0, realizadas=0, asistentes=0,
-                            reservas=0)
+    datos = _asistencia_mes(asistentes=0, asistentes_cupo=0, cupo=0,
+                            reservas_cupo=0, reservas_todas=0, realizadas=0,
+                            con_asistencia=0, cupo_marcadas=0, reservas_marcadas=0)
     assert datos["asistencia_promedio"] is None
     assert datos["clases_realizadas"] == 0
     assert datos["clases_con_asistencia"] == 0
     assert datos["asistentes"] == 0 and datos["reservas"] == 0
 
 
-def test_snapshot_mensual_guarda_null_de_asistencia_bajo_el_umbral(monkeypatch):
+def _snapshot_mensual(monkeypatch, *, marcadas, ocupacion):
     from app.api.v1 import kpis_populate
 
     class _Q:
@@ -341,28 +336,43 @@ def test_snapshot_mensual_guarda_null_de_asistencia_bajo_el_umbral(monkeypatch):
         "alumnos_prueba": 0, "alumnos_clase_prueba_ejecutada": 0,
         "alumnos_plan_comprado": 0, "conversion_rate": None})
     monkeypatch.setattr(kpis_populate, "calcular_asistencia_mes", lambda *a, **k: {
-        "asistentes": 6, "reservas": 10, "asistencia_promedio": None,
-        "clases_realizadas": 9, "clases_con_asistencia": 4})
+        "asistentes": 20, "reservas": 40, "reservas_marcadas": 20,
+        "asistencia_promedio": ocupacion,
+        "clases_realizadas": 10, "clases_con_asistencia": marcadas})
     monkeypatch.setattr(kpis_populate.metricas, "alumnos_vigentes", lambda *a, **k: 10)
     monkeypatch.setattr(kpis_populate.metricas, "retencion_cohorte", lambda *a, **k: (None, 0))
     monkeypatch.setattr(kpis_populate.metricas, "churn_desde_retencion", lambda *a, **k: None)
     monkeypatch.setattr(kpis_populate.metricas, "mrr", lambda *a, **k: 0)
     monkeypatch.setattr(kpis_populate.metricas, "ingresos_netos", lambda *a, **k: 0)
     monkeypatch.setattr(kpis_populate.metricas, "ventas_bazar", lambda *a, **k: 0)
-    monkeypatch.setattr(kpis_populate.metricas, "ocupacion_promedio", lambda *a, **k: None)
+    monkeypatch.setattr(kpis_populate.metricas, "ocupacion_detalle", lambda *a, **k: {
+        "pct": ocupacion, "clases_con_asistencia": marcadas, "clases": 10,
+        "cupo_marcadas": 20 if marcadas else 0, "reservas_marcadas": 20 if marcadas else 0})
     monkeypatch.setattr(kpis_populate, "hoy_santiago", lambda: date(2026, 12, 31))
 
     db = _DbMonthly()
     resultado = kpis_populate._upsert_mes_monthly(db, 7, 2026, 12)
-
     assert db.commits == 1 and len(db.agregados) == 1
-    fila = db.agregados[0]
+    return db.agregados[0], resultado
+
+
+def test_snapshot_mensual_guarda_null_solo_sin_clases_marcadas(monkeypatch):
+    fila, resultado = _snapshot_mensual(monkeypatch, marcadas=0, ocupacion=None)
     assert fila.asistencia_promedio is None
     assert fila.ocupacion_promedio is None
     assert resultado["valores"]["asistencia_promedio"] is None
+    assert resultado["valores"]["ocupacion_suficiente"] is False
 
 
-def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
+def test_snapshot_mensual_con_una_clase_marcada_publica_numero(monkeypatch):
+    fila, resultado = _snapshot_mensual(monkeypatch, marcadas=1, ocupacion=100.0)
+    assert fila.ocupacion_promedio == 100.0
+    assert fila.asistencia_promedio == 100.0
+    # `ocupacion_suficiente` ahora significa "hay al menos una clase marcada".
+    assert resultado["valores"]["ocupacion_suficiente"] is True
+
+
+def test_ocupacion_mes_por_clase_y_desglose_con_definicion_nueva():
     from app.services import dashboard_admin as svc
     from app.api.v1 import kpis
 
@@ -388,95 +398,151 @@ def test_umbral_se_aplica_en_dashboard_y_desglose_de_ocupacion():
                 return _ResFila(filas=self.filas)
             return _ResFila(scalar=0)
 
-    def _clase(idx, asistentes):
+    def _clase(idx, asistentes, cupo=10):
         return SimpleNamespace(
             id=idx, fecha=date(2026, 12, idx), hora_inicio=None,
-            disciplina="CrossFit", coach=None, cupo_maximo=10,
+            disciplina="CrossFit", coach=None, cupo_maximo=cupo,
             asistentes=asistentes)
 
-    # 9 clases, asistencia marcada en 4 (44.4%) -> total None, base visible.
+    # 9 clases: 4 marcadas con 1 asistente de 10 cupos -> 4 / 40 = 10 % (sin umbral).
     filas = [_clase(i + 1, 1 if i < 4 else 0) for i in range(9)]
     res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
-    assert res["total_pct"] is None
+    assert res["total_pct"] == 10.0
     assert res["clases_realizadas"] == 9
     assert res["clases_con_asistencia"] == 4
-    # La lista solo trae clases con asistencia confirmada, más reciente primero.
-    assert len(res["clases"]) == 4
-    assert all(c["asistentes"] > 0 for c in res["clases"])
-    assert [c["fecha"] for c in res["clases"]] == [
+    assert res["asistentes"] == 4 and res["cupo"] == 40  # cupo de las marcadas
+    # El detalle lista cada clase y marca cuáles cuentan, más reciente primero.
+    assert len(res["clases"]) == 9
+    assert [c["cuenta"] for c in res["clases"]] == [False] * 5 + [True] * 4
+    assert [c["fecha"] for c in res["clases"] if c["cuenta"]] == [
         "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
-
-    # 10 clases, asistencia en 5 (50%) -> publica porcentaje.
-    filas = [_clase(i + 1, 1 if i < 5 else 0) for i in range(10)]
-    res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
-    assert res["total_pct"] == 5.0  # 5 asistentes / 100 cupos
-    assert res["clases_realizadas"] == 10
-    assert res["clases_con_asistencia"] == 5
-    assert len(res["clases"]) == 5
-
-    # Clases realizadas sin ninguna asistencia marcada: lista vacía y totales
-    # completos (el cupo y las clases realizadas se conservan).
+    # Cada clase se lee sola: 20 cupos con 20 asistentes = 100 %.
+    res = svc.ocupacion_mes_por_clase(
+        _DbOc([_clase(1, 20, cupo=20)]), 7, anio=2026, mes=12)
+    assert res["total_pct"] == 100.0
+    assert res["clases"][0]["pct"] == 100.0 and res["clases"][0]["cuenta"] is True
+    # Sin ninguna clase marcada: total None; la lista trae todas con cuenta=False.
     filas = [_clase(i + 1, 0) for i in range(3)]
     res = svc.ocupacion_mes_por_clase(_DbOc(filas), 7, anio=2026, mes=12)
-    assert res["clases"] == []
+    assert res["total_pct"] is None
     assert res["clases_realizadas"] == 3
     assert res["clases_con_asistencia"] == 0
-    assert res["asistentes"] == 0
-    assert res["cupo"] == 30
-    assert res["total_pct"] is None
-
+    assert len(res["clases"]) == 3 and not any(c["cuenta"] for c in res["clases"])
+    assert res["asistentes"] == 0 and res["cupo"] == 0
     # Cero clases -> None.
     res = svc.ocupacion_mes_por_clase(_DbOc([]), 7, anio=2026, mes=12)
     assert res["total_pct"] is None
-    assert res["clases_realizadas"] == 0
-    assert res["clases"] == []
+    assert res["clases_realizadas"] == 0 and res["clases"] == []
 
-    # Desglose /kpis/desglose/ocupacion: 4 de 9 clases -> total None.
+    # Desglose /kpis/desglose/ocupacion: mismos totales (de metricas_service).
     class _ResDesglose:
-        def __init__(self, filas):
-            self._filas = filas
+        def __init__(self, filas=None, tuple_first=None):
+            self._filas = filas or []
+            self._tuple = tuple_first
 
         def fetchall(self):
             return self._filas
 
+        def first(self):
+            return self._tuple
+
     class _DbDesglose:
-        def __init__(self, filas):
+        def __init__(self, filas, detalle):
             self._filas = filas
+            self._detalle = detalle
+            self.llamadas = 0
 
         def execute(self, *args, **kwargs):
-            return _ResDesglose(self._filas)
+            self.llamadas += 1
+            if self.llamadas == 1:
+                return _ResDesglose(tuple_first=self._detalle)
+            return _ResDesglose(filas=self._filas)
 
     raw = [SimpleNamespace(fecha=date(2026, 12, i + 1), disciplina="CrossFit",
                            cupo_maximo=10, asistentes=1 if i < 4 else 0)
            for i in range(9)]
+    # (asistentes, asistentes_cupo, cupo, reservas, reservas_todas, clases,
+    #  clases_con_asistencia, cupo_marcadas, reservas_marcadas)
     datos = kpis.desglose_ocupacion(
         periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
-        current_user={"tenant_id": 7}, db=_DbDesglose(raw))
-    assert datos["total_cuadre"] is None
+        current_user={"tenant_id": 7},
+        db=_DbDesglose(raw, (4, 4, 90, 36, 36, 9, 4, 40, 4)))
+    assert datos["total_cuadre"] == 10.0
     assert datos["clases_realizadas"] == 9
     assert datos["clases_con_asistencia"] == 4
-    # Solo filas con asistencia confirmada, ordenadas de más reciente a más antigua.
-    assert len(datos["filas"]) == 4
-    assert datos["total_filas"] == 4
-    assert all(f["asistentes"] > 0 for f in datos["filas"])
+    assert len(datos["filas"]) == 4 and datos["total_filas"] == 4
     assert [f["fecha"] for f in datos["filas"]] == [
         "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"]
-
-    # Sin asistencia confirmada: filas vacías, totales y base intactos.
+    # Sin ninguna marcada: total None y filas vacías.
     raw_sin = [SimpleNamespace(fecha=date(2026, 12, i + 1), disciplina="CrossFit",
                                cupo_maximo=10, asistentes=0)
                for i in range(3)]
     datos = kpis.desglose_ocupacion(
         periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
-        current_user={"tenant_id": 7}, db=_DbDesglose(raw_sin))
-    assert datos["filas"] == []
-    assert datos["total_filas"] == 0
-    assert datos["clases_realizadas"] == 3
-    assert datos["clases_con_asistencia"] == 0
+        current_user={"tenant_id": 7},
+        db=_DbDesglose(raw_sin, (0, 0, 30, 10, 10, 3, 0, 0, 0)))
+    assert datos["total_cuadre"] is None and datos["filas"] == []
+    assert datos["clases_realizadas"] == 3 and datos["clases_con_asistencia"] == 0
+
+
+def test_desglose_asistencia_usa_el_mismo_conjunto_de_clases_marcadas():
+    from app.api.v1 import kpis
+
+    class _ResAsis:
+        def __init__(self, filas=None, tuple_first=None):
+            self._filas = filas or []
+            self._tuple = tuple_first
+
+        def fetchall(self):
+            return self._filas
+
+        def first(self):
+            return self._tuple
+
+    class _DbAsis:
+        def __init__(self, filas, detalle):
+            self._filas = filas
+            self._detalle = detalle
+            self.llamadas = 0
+
+        def execute(self, *args, **kwargs):
+            self.llamadas += 1
+            if self.llamadas == 1:
+                return _ResAsis(tuple_first=self._detalle)
+            return _ResAsis(filas=self._filas)
+
+    # 3 clases realizadas; 1 marcada con 4 asistentes de 5 reservas confirmadas.
+    # Las otras dos tienen reservas confirmadas (6 cada una) sin asistencia marcada.
+    raw = [
+        SimpleNamespace(fecha=date(2026, 12, 3), disciplina="CrossFit",
+                        asistentes=4, confirmadas=5),
+        SimpleNamespace(fecha=date(2026, 12, 2), disciplina="CrossFit",
+                        asistentes=0, confirmadas=6),
+        SimpleNamespace(fecha=date(2026, 12, 1), disciplina="CrossFit",
+                        asistentes=0, confirmadas=6),
+    ]
+    # (asistentes, asistentes_cupo, cupo, reservas, reservas_todas, clases,
+    #  clases_con_asistencia, cupo_marcadas, reservas_marcadas)
+    datos = kpis.desglose_asistencia(
+        periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
+        current_user={"tenant_id": 7},
+        db=_DbAsis(raw, (4, 4, 30, 17, 17, 3, 1, 10, 5)))
+    assert datos["total_cuadre"] == 80.0, "4 asistentes / 5 reservas de la clase marcada"
+    assert datos["clases_realizadas"] == 3 and datos["clases_con_asistencia"] == 1
+    assert datos["total_filas"] == 3
+
+    # Sin ninguna clase marcada -> None ("Sin datos").
+    datos = kpis.desglose_asistencia(
+        periodo="mes", year=2026, month=12, pagina=1, por_pagina=50,
+        current_user={"tenant_id": 7},
+        db=_DbAsis([SimpleNamespace(fecha=date(2026, 12, 1), disciplina="CrossFit",
+                                    asistentes=0, confirmadas=6)],
+                   (0, 0, 30, 17, 17, 3, 0, 0, 0)))
     assert datos["total_cuadre"] is None
+    assert datos["clases_realizadas"] == 3 and datos["clases_con_asistencia"] == 0
 
 
-def test_umbral_ocupacion_en_reportes_por_disciplina_y_ui():
+def test_ocupacion_por_disciplina_usa_cupo_de_las_clases_marcadas():
     from app.api.v1 import reportes
 
     class _Res:
@@ -493,27 +559,36 @@ def test_umbral_ocupacion_en_reportes_por_disciplina_y_ui():
         def execute(self, *args, **kwargs):
             return _Res([self._fila])
 
-    # 4 de 9 clases con asistencia (44.4%): sin porcentaje.
+    # 4 de 9 clases marcadas: 70 asistentes sobre 100 cupos de las marcadas -> 70 %.
     fila = SimpleNamespace(
         id=1, nombre="CrossFit", total_clases=9, clases_sin_tope=0,
-        asistentes=70, asistentes_con_tope=70, cupo=1000,
+        asistentes=70, asistentes_con_tope=70, cupo=1000, cupo_marcadas=100,
         alumnos_unicos=5, reservas=80, clases_con_asistencia=4)
     res = reportes._ocupacion_por_disciplina(
         _Db(fila), 7, datetime(2026, 12, 1), datetime(2026, 12, 19))
-    assert res[0]["ocupacion_pct"] is None
+    assert res[0]["ocupacion_pct"] == 70
+    assert res[0]["cupo_marcadas"] == 100 and res[0]["cupo_total"] == 1000
     assert res[0]["clases_con_asistencia"] == 4
     assert res[0]["clases_con_cupo"] == 9
 
-    # 5 de 10 (50%): porcentaje.
-    fila.clases, fila.clases_con_asistencia = 10, 5
-    fila.cupo, fila.asistentes_con_tope = 100, 50
+    # 1 de 10 clases marcada: ya publica (20 asistentes / 20 cupos = 100 %).
+    fila.clases, fila.clases_con_asistencia = 10, 1
+    fila.asistentes_con_tope, fila.cupo_marcadas = 20, 20
     res = reportes._ocupacion_por_disciplina(
         _Db(fila), 7, datetime(2026, 12, 1), datetime(2026, 12, 19))
-    assert res[0]["ocupacion_pct"] == 50
+    assert res[0]["ocupacion_pct"] == 100
+
+    # Sin clases marcadas -> None ("Sin datos").
+    fila.asistentes_con_tope, fila.cupo_marcadas = 0, 0
+    fila.clases_con_asistencia = 0
+    res = reportes._ocupacion_por_disciplina(
+        _Db(fila), 7, datetime(2026, 12, 1), datetime(2026, 12, 19))
+    assert res[0]["ocupacion_pct"] is None
 
     formato = (RAIZ / "frontend/src/utils/formato.js").read_text(
         encoding="utf-8")
-    assert "Asistencia marcada en ${con} de ${total} clases" in formato
+    assert ("Calculado con las ${con} clases con asistencia marcada de "
+            "${total} realizadas") in formato
     for rel in (
         "frontend/src/pages/admin/Dashboard.jsx",
         "frontend/src/pages/admin/Reportes.jsx",
@@ -522,6 +597,10 @@ def test_umbral_ocupacion_en_reportes_por_disciplina_y_ui():
         "frontend/src/components/dashboard/PanelesNegocio.jsx",
     ):
         assert "textoOcupacion" in (RAIZ / rel).read_text(encoding="utf-8"), rel
+    panel = (RAIZ / "frontend/src/components/dashboard/PanelAsistenciaReal.jsx"
+             ).read_text(encoding="utf-8")
+    assert "TEXTO_UMBRAL_ASISTENCIA_REAL" not in panel
+    assert "mitad de las clases" not in panel
 
 
 def test_migracion_105_hace_nullable_ocupacion_y_asistencia():

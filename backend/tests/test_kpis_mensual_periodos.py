@@ -119,9 +119,10 @@ class _SesionFalsa:
     def execute(self, sentencia, params=None):
         sql = str(sentencia)
         if "clases_con_asistencia" in sql:
-            # (asistentes, cupo, reservas, clases, clases_con_asistencia):
-            # 5 de 10 clases con asistencia => cumple el umbral y conserva 64.30.
-            return _ResultadoFalso(first=(643, 1000, 0, 10, 5))
+            # (asistentes, asistentes_cupo, cupo, reservas, reservas_todas, clases,
+            #  clases_con_asistencia, cupo_marcadas, reservas_marcadas):
+            # 5 de 10 clases marcadas => hay porcentaje (sin umbral); conserva 64.30.
+            return _ResultadoFalso(first=(250, 250, 1000, 0, 1000, 10, 5, 500, 400))
         return _ResultadoFalso(first=(0, 0, 0))
 
 

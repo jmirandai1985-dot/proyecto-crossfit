@@ -951,12 +951,12 @@ const AdminKpis = () => {
                                         unit={numOrNull(mesEnCurso.ocupacion_promedio) === null ? '' : '%'}
                                         nota={textoOcupacion(numOrNull(mesEnCurso.ocupacion_promedio), mesEnCurso.ocupacion_detalle?.clases_con_asistencia, mesEnCurso.ocupacion_detalle?.clases)}
                                         icon={Target} color="border-amber-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistencias confirmadas sobre el cupo de las clases realizadas. Solo hay porcentaje si hay asistencia marcada en al menos el 50% de las clases realizadas; si no, Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/ocupacion', COLS_OCUPACION, 'Ocupación promedio', 'Asistencias marcadas sobre el cupo de las clases con asistencia marcada. Se calcula desde la primera clase marcada; si no hay ninguna, Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
                                     <KpiCard label="Asistencia promedio"
                                         value={numOrNull(mesEnCurso.asistencia_promedio) === null ? 'Sin datos' : numOrNull(mesEnCurso.asistencia_promedio)}
                                         unit={numOrNull(mesEnCurso.asistencia_promedio) === null ? '' : '%'}
                                         icon={Activity} color="border-purple-500"
-                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencia', COLS_ASISTENCIA, 'Asistencia promedio', 'Asistencias confirmadas sobre las reservas confirmadas de las clases realizadas. Solo hay porcentaje si hay asistencia marcada en al menos el 50% de las clases realizadas; si no, Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
+                                        onDetalle={() => desgloseMes('/api/v1/kpis/desglose/asistencia', COLS_ASISTENCIA, 'Asistencia promedio', 'Asistencias marcadas sobre las reservas confirmadas de las clases con asistencia marcada. Se calcula desde la primera clase marcada; si no hay ninguna, Sin datos.', { esDinero: false, sufijoTotal: '%', unidadFilas: { singular: 'clase', plural: 'clases' } })} />
                                     <KpiCard label="Reservas sobre cupo"
                                         value={numOrNull(mesEnCurso.reservas_sobre_cupo) === null ? 'Sin datos' : numOrNull(mesEnCurso.reservas_sobre_cupo)}
                                         unit={numOrNull(mesEnCurso.reservas_sobre_cupo) === null ? '' : '%'}

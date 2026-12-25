@@ -846,7 +846,7 @@ const AdminDashboard = () => {
                     <div>
                         <h2 id="dashboard-operacion" className="text-lg font-bold text-zinc-100">Operación del mes</h2>
                         <p className="text-xs text-zinc-500">
-                            Mes en curso · asistencia real sobre cupo de las clases realizadas
+                            Mes en curso · asistencia real sobre cupo de las clases con asistencia marcada
                             {resumenAdmin.periodoTexto ? ` (${resumenAdmin.periodoTexto})` : ''}
                         </p>
                     </div>
