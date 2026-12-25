@@ -18,9 +18,18 @@ import {
     MARCA_CONSIDERAR_BENEFICIO, TEXTO_VACIO_VENCIDOS,
     mostrarMarcaBeneficio, textoDiasVencido, textoUltimaAsistencia,
 } from '../utils/fidelizacionVencidos';
+// Margen superior de la lista (scroll-margin-top): el mismo que la tabla del churn, para
+// que el encabezado del Layout no tape el inicio cuando la pantalla baja sola al entrar
+// con `?filtro=vencidos`. El `refLista` lo pone `Fidelizacion.jsx` (su ref de la lista de
+// escritorio; el scroll de una sola vez lo hace el hook de la pantalla).
+import { MARGEN_LISTA_PX } from '../utils/scrollAlFiltro';
 
-const FidelizacionVencidosTabla = ({ alumnos, onEnviarCorreo, onDarBeneficio }) => (
+const FidelizacionVencidosTabla = ({
+    alumnos, onEnviarCorreo, onDarBeneficio, refLista = null,
+}) => (
     <div data-testid="panel-vencidos-escritorio"
+        ref={refLista}
+        style={{ scrollMarginTop: MARGEN_LISTA_PX }}
         className="hidden md:block bg-zinc-900 rounded-lg shadow overflow-hidden">
         <div className="px-6 py-4 border-b border-zinc-800">
             <h2 className="text-lg font-bold text-zinc-100">

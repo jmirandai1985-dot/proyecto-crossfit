@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import Layout from '../../components/Layout';
@@ -34,6 +34,11 @@ import {
 import {
     FILTRO_VENCIDOS, TITULO_TARJETA_VENCIDOS, coincideVencido, resumenPlanesVencidos,
 } from '../../utils/fidelizacionVencidos';
+// Scroll inicial hasta la lista cuando se ENTRA con un filtro en la URL (los enlaces del
+// Dashboard y de KPIs ya traen `?filtro=` o `?arquetipo=`): la pantalla bajaba abierta
+// arriba y la lista filtrada quedaba fuera de la vista. Ver `utils/scrollAlFiltro`.
+import { MARGEN_LISTA_PX, hayFiltroEnUrl } from '../../utils/scrollAlFiltro';
+import { useScrollUnaVezAlFiltro } from '../../hooks/useScrollUnaVezAlFiltro';
 import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail, X } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
@@ -148,6 +153,11 @@ const Fidelizacion = () => {
     // (consulta propia, no sale del churn). Se declara ANTES de los hooks y de `loading`
     // por la misma razón que `buscar`: leer un `const` antes de su línea rompe el render.
     const verVencidos = filtroSolicitado === FILTRO_VENCIDOS;
+    // Scroll inicial hasta la lista filtrada: se decide UNA vez, al montar, con la URL de
+    // entrada (`?filtro=` de cualquier filtro o `?arquetipo=`). Congelado en estado: cambiar
+    // filtros dentro de la pantalla (chips, tarjetas, "Limpiar filtros") no vuelve a
+    // scrollear, y entrar sin filtro no scrollea nunca.
+    const [scrollAlEntrar] = useState(() => hayFiltroEnUrl(searchParams.toString()));
     // Decisión 6: la pantalla de Fidelización trabaja sobre la base de activos
     // (misma de la tarjeta Alumnos activos), así el número y la lista coinciden.
     const soloActivos = true;
@@ -182,6 +192,11 @@ const Fidelizacion = () => {
     // Con el chip "Vencidos" activo lo que se espera es la lista de vencidos (el churn y la
     // segmentación siguen cargando para los contadores, que no cambian).
     const loading = verVencidos ? vencidosQ.isLoading : (churnQ.isLoading || segQ.isLoading);
+    // Lista de ESCRITORIO (la tabla): su ref + el scroll de UNA sola vez, cuando ya llegaron
+    // los datos. En <768px esta vista está oculta (`hidden md:block`), así que el hook no
+    // gasta el guard: ahí scrollea la lista de `FidelizacionMovil`, con su propio ref.
+    const listaEscritorioRef = useRef(null);
+    useScrollUnaVezAlFiltro(listaEscritorioRef, { activo: scrollAlEntrar, listo: !loading });
     const marcarGestion = useMarcarGestionChurn();
     const [confirmarSegmentacion, setConfirmarSegmentacion] = useState(false);
     const [generandoSegmentacion, setGenerandoSegmentacion] = useState(false);
@@ -814,6 +829,7 @@ const Fidelizacion = () => {
                                         alumnos={vencidosFiltrados}
                                         sugerencias={sugerencias}
                                         haySegmentacion={haySegmentacion}
+                                        scrollAlEntrar={scrollAlEntrar}
                                         onVerFicha={verDetalleAlumno}
                                         onVerRecomendacion={setDetalleReco}
                                         onEnviarCorreo={enviarCorreoManual}
@@ -823,6 +839,7 @@ const Fidelizacion = () => {
                                 {/* Vista de ESCRITORIO (>=768px): tabla propia de vencidos (en su
                                     componente: la pantalla conserva UNA sola tabla, la del churn). */}
                                 <FidelizacionVencidosTabla
+                                    refLista={listaEscritorioRef}
                                     alumnos={vencidosFiltrados}
                                     onEnviarCorreo={enviarCorreoManual}
                                     onDarBeneficio={darBeneficio}
@@ -849,6 +866,7 @@ const Fidelizacion = () => {
                                 alumnos={prediccionesFiltradas}
                                 sugerencias={sugerencias}
                                 haySegmentacion={haySegmentacion}
+                                scrollAlEntrar={scrollAlEntrar}
                                 onVerFicha={verDetalleAlumno}
                                 onVerRecomendacion={setDetalleReco}
                                 onEnviarCorreo={enviarCorreoManual}
@@ -859,6 +877,8 @@ const Fidelizacion = () => {
                         {/* Vista de ESCRITORIO (>=768px): la tabla de siempre, sin cambios. */}
                         {/* Tabla de acción y fidelización */}
                         <div data-testid="panel-accion-escritorio"
+                            ref={listaEscritorioRef}
+                            style={{ scrollMarginTop: MARGEN_LISTA_PX }}
                             className="hidden md:block bg-zinc-900 rounded-lg shadow overflow-hidden">
                             <div className="px-6 py-4 border-b border-zinc-800">
                                 <h2 className="text-lg font-bold text-zinc-100">

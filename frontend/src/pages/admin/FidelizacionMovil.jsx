@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ChevronRight, Eye, Gift, Mail, UserRound } from 'lucide-react';
 import { RiskBadge } from '../../components/kpis/RiskBadge';
 import { ArquetipoBadge } from '../../components/kpis/ArquetipoBadge';
@@ -14,6 +14,11 @@ import {
 // Estilos de la tarjeta (reutiliza el lenguaje visual de las KPI del dashboard móvil).
 // Va scopeado bajo `.ub-fid`, así que NO toca la tabla de escritorio (>=768px).
 import './fidelizacionMovil.css';
+// Scroll inicial hasta la lista cuando se entra con `?filtro=` / `?arquetipo=` en la URL.
+// Acá va la versión MÓVIL (su propio ref y su propio guard); la de escritorio vive en
+// `Fidelizacion.jsx`. La regla de "una sola vez" está en el hook.
+import { useScrollUnaVezAlFiltro } from '../../hooks/useScrollUnaVezAlFiltro';
+import { MARGEN_LISTA_PX } from '../../utils/scrollAlFiltro';
 
 /**
  * Lista de alumnos de Fidelización como TARJETAS COMPACTAS con acordeón (móvil <768px).
@@ -44,9 +49,19 @@ const nivelClase = (nivel) => String(nivel || '').toLowerCase().replace(/[^a-z]/
 const FidelizacionMovil = ({
     alumnos, sugerencias, haySegmentacion = true,
     vencidos = false,
+    // La pantalla avisa si se ENTRÓ con `?filtro=` / `?arquetipo=` en la URL (lo congela
+    // al montar). Con eso la lista baja una sola vez hasta acá; sin filtro, no se mueve.
+    scrollAlEntrar = false,
     onVerFicha, onVerRecomendacion, onEnviarCorreo, onDarBeneficio,
 }) => {
     const [abierta, setAbierta] = useState(null);
+    // Scroll inicial de la LISTA MÓVIL (su ref; el hook trae su propio guard de una vez).
+    // `listo` exige filas: con la lista vacía no hay nada que mostrar más abajo.
+    const listaRef = useRef(null);
+    useScrollUnaVezAlFiltro(listaRef, {
+        activo: scrollAlEntrar,
+        listo: Boolean(alumnos?.length),
+    });
 
     // ── Chip "Vencidos" (móvil) ───────────────────────────────────────────────
     // La tarjeta muestra el plan que venció, "Vencido hace N días", la última asistencia y
@@ -64,7 +79,8 @@ const FidelizacionMovil = ({
         }
         return (
             <div className="ub-fid">
-                <ul className="ub-fid-lista" data-testid="lista-vencidos-movil">
+                <ul className="ub-fid-lista" data-testid="lista-vencidos-movil"
+                    ref={listaRef} style={{ scrollMarginTop: MARGEN_LISTA_PX }}>
                     {alumnos.map((v) => {
                         const resumen = resumenVencido(v);
                         return (
@@ -138,7 +154,8 @@ const FidelizacionMovil = ({
 
     return (
         <div className="ub-fid">
-        <ul className="ub-fid-lista" data-testid="lista-fidelizacion-movil">
+        <ul className="ub-fid-lista" data-testid="lista-fidelizacion-movil"
+            ref={listaRef} style={{ scrollMarginTop: MARGEN_LISTA_PX }}>
             {alumnos.map((p) => {
                 const cerrado = resumenCerrado(p);
                 const abierto = estaAbierta(abierta, p.usuario_id);
