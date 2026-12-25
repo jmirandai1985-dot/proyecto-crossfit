@@ -2,12 +2,30 @@
 Servicio de scheduler para generación automática de clases
 Ejecuta la lógica de generar-clases-dia a las 00:05 CLT (Chile)
 
-Además de las clases, agenda (sólo en la instancia LÍDER, con lock por job/día):
+Además de las clases, agenda los 9 jobs de negocio (con lock por job/día):
   · las 5 alertas de email (06:00 a 10:00 CLT),
   · el cierre de mes (día 1, 00:05 CLT),
   · el REENTRENAMIENTO SEMANAL del churn (lunes 04:30 CLT, ver `job_reentrenar_churn`),
   · y la EVALUACIÓN DIARIA de los tramos de referidos (00:20 CLT, ver
     `job_evaluar_tramos_referidos`).
+
+SIN LATIDO (2026-12, ahorro de Neon)
+------------------------------------
+Antes había un job `interval` cada 5 min (`job_vigilar_liderazgo`) que verificaba el
+lock de líder contra Postgres: entre jobs la base recibía una consulta cada 5 min y
+Neon (que suspende el compute a los 5 min de inactividad) nunca llegaba a dormir.
+Ahora:
+
+  · TODAS las instancias agendan los 9 jobs (también la standby: sin latido, una
+    instancia que quedó standby en un deploy con solape nunca volvería a liderar);
+  · cada job va envuelto por `_con_liderazgo`: antes de ejecutar su lógica llama a
+    `asegurar_liderazgo()`, que verifica el lock si esta instancia cree ser líder y,
+    si no lo es o la verificación falla, lo suelta y lo intenta retomar; si no lo
+    logra, el job se OMITE con un log claro (sin error);
+  · entre jobs el scheduler NO consulta la base. La única consulta fuera de un job es
+    la del arranque: `iniciar_scheduler` intenta tomar el lock UNA vez (igual que
+    antes).
+Segunda línea de defensa, intacta: `lock_de_job` (job, día) de `scheduler_lock.py`.
 
 El job VIEJO de promociones por mes calendario (23:55 CLT) se retiró el
 13/12/2026: el motor de premios del producto es el de TRAMOS por ciclo de
@@ -17,6 +35,7 @@ ni servicio que las detecte.
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from anyio import to_thread   # mismo threadpool que usa Starlette (ver _enviar_alerta)
+import functools
 import pytz
 import logging
 from datetime import datetime
@@ -123,6 +142,9 @@ def _programar(func, trigger, job_id, name, ahora):
     · `max_instances=1`    → dos disparos solapados no corren a la vez en el proceso.
     · `misfire_grace_time` → sigue valiendo correrlo hasta 1h tarde.
     · catch-up de arranque → ver `_proximo_disparo_con_catchup`.
+    · liderazgo            → el job agendado es `_con_liderazgo(job_id, func)`: en cada
+                             disparo asegura el lock de líder antes de correr (no hay
+                             latido periódico). El original queda en `__wrapped__`.
     """
     kwargs = dict(id=job_id, name=name, replace_existing=True,
                   coalesce=True, max_instances=1, misfire_grace_time=GRACIA_SEG)
@@ -132,13 +154,15 @@ def _programar(func, trigger, job_id, name, ahora):
         logger.warning(
             f"⏪ [Scheduler] {job_id}: el disparo de hoy ({catchup.isoformat()}) "
             "quedó pendiente por un reinicio; se recupera ahora")
-    scheduler.add_job(func, trigger, **kwargs)
+    scheduler.add_job(_con_liderazgo(job_id, func), trigger, **kwargs)
 
 
-LATIDO_MIN = 5
-
-# Los jobs de negocio: los programa SÓLO la líder. El latido (abajo) va aparte y se
-# agenda SIEMPRE, también en standby.
+# SIN LATIDO (2026-12): no hay ningún job `interval` en el scheduler. El liderazgo se
+# asegura en cada disparo (`_con_liderazgo` → `asegurar_liderazgo`), así que entre
+# jobs no hay ninguna consulta a la base y Neon puede suspender el compute de noche.
+#
+# Los 9 jobs de negocio los agenda TODAS las instancias (no sólo la líder): sin latido,
+# una instancia que quedó standby durante un deploy con solape nunca volvería a liderar.
 # Son 9: los 8 de siempre (el último, `reentrenar_churn`, desde el 2026-10-16) más
 # `evaluar_tramos_referidos`, que corre todos los días a las 00:20 CLT y aplica los
 # premios de los ciclos cerrados. Es el ÚNICO motor de referidos: el job viejo de
@@ -154,10 +178,11 @@ TENANT_ML = 1
 
 
 def _programar_jobs_de_negocio():
-    """Agenda los 9 jobs de negocio (sólo la líder). Idempotente: `replace_existing`.
+    """Agenda los 9 jobs de negocio en ESTA instancia (sea líder o standby).
 
-    Se vuelve a llamar cuando la instancia recupera el liderazgo. El catch-up de
-    `_programar` + el lock (job, día) cubren el hueco de los minutos sin líder.
+    Idempotente: `replace_existing`. Cada job va envuelto por `_con_liderazgo`, que
+    asegura el lock de líder en cada disparo; el catch-up de `_programar` y el lock
+    (job, día) cubren el hueco de un reinicio o de un deploy con dos instancias.
     """
     ahora = datetime.now(pytz.timezone("America/Santiago"))
     tz = pytz.timezone("America/Santiago")
@@ -212,125 +237,101 @@ def _programar_jobs_de_negocio():
     return list(IDS_NEGOCIO)
 
 
-def _quitar_jobs_de_negocio():
-    """Saca los jobs de negocio de ESTA instancia (dejó de ser líder).
+def asegurar_liderazgo() -> str:
+    """Deja a ESTA instancia lista para correr un job: verifica o toma el lock de líder.
 
-    El latido NO se toca: sigue agendado para poder recuperar el liderazgo después.
-    `remove_job` levanta JobLookupError si el job no estaba agendado (caso normal de
-    la standby que nunca fue líder), así que va por job y a prueba de fallos.
-    """
-    quitados = []
-    for job_id in IDS_NEGOCIO:
-        try:
-            scheduler.remove_job(job_id)
-            quitados.append(job_id)
-        except Exception as _exc:
-            logger.debug("[Scheduler] no se pudo quitar el job %s: %s", job_id, _exc)
-    return quitados
+    Reemplaza al latido de 5 minutos: se llama UNA vez por disparo (lo hace
+    `_con_liderazgo`, en un hilo aparte) y es el ÚNICO punto de contacto con Postgres
+    del scheduler cuando no hay un job corriendo. Devuelve:
 
+      · "lider_ok"         — ya era líder y `verificar_lock_lider()` confirmó que el
+                             lock sigue en su sesión (advisory lock de Postgres);
+      · "lider_recuperado" — era líder pero la verificación falló (la sesión murió:
+                             Neon suspendió el compute, o la tomó otra instancia): se
+                             suelta la conexión muerta y se retoma el lock;
+      · "lider_nuevo"      — no era líder (arrancó en standby, o lo perdió en un
+                             deploy con solape) y el lock estaba libre: pasa a liderar;
+      · "standby"          — otra instancia tiene el lock: el job se OMITE.
 
-def sincronizar_liderazgo() -> str:
-    """Un latido: comprueba el lock de VERDAD en Postgres y reacciona.
-
-    Devuelve "lider_ok" | "lider_recuperado" | "lider_nuevo" | "standby".
-
-    Por qué existe: el lock de líder se perdía sin que nadie lo notara. La conexión
-    del líder quedaba `idle in transaction` y Neon mataba la sesión a los 5 minutos
-    exactos (`idle_in_transaction_session_timeout`), liberando el lock; como
-    `es_lider()` sólo miraba la variable local, la instancia seguía disparando jobs
-    creyéndose líder, la standby nunca reintentaba y la conexión muerta no volvía al
-    pool. Ahora `tomar_lock_lider()` cierra la transacción, este latido verifica
-    contra Postgres y, si el lock se perdió, suelta los jobs y trata de recuperarlo.
+    `lock_de_job` (job, día) sigue siendo la segunda línea de defensa, intacta.
     """
     from app.services.scheduler_lock import (es_lider, olvidar_lock_lider,
                                              tomar_lock_lider, verificar_lock_lider)
 
     era_lider = es_lider()
-    recuperando = False
     if era_lider:
         if verificar_lock_lider():
             return "lider_ok"
         logger.warning(
-            "⚠️ [Scheduler] esta instancia PERDIÓ el lock de líder (sesión matada "
-            "por el server, p. ej. idle_in_transaction_session_timeout); se sueltan "
-            "los jobs y se intenta recuperar")
+            "[Scheduler] esta instancia PERDIÓ el lock de líder (sesión matada por "
+            "el server, p. ej. al suspender Neon, o tomada por otra instancia); se "
+            "suelta la conexión y se intenta retomar el lock")
         olvidar_lock_lider()
-        _quitar_jobs_de_negocio()
-        recuperando = True
-
     if not tomar_lock_lider():
-        # Standby (o se perdió el lock y otra instancia se adelantó): sin jobs.
-        if recuperando:
-            logger.warning(
-                "🟡 [Scheduler] otra instancia tomó el liderazgo; esta queda en "
-                f"standby y reintenta en el próximo latido ({LATIDO_MIN} min)")
         return "standby"
-
-    _programar_jobs_de_negocio()
-    if recuperando:
-        logger.warning("✅ [Scheduler] liderazgo RECUPERADO: jobs re-programados")
+    if era_lider:
+        logger.warning("[Scheduler] liderazgo RECUPERADO: el lock se retomó")
         return "lider_recuperado"
-    if not era_lider:
-        logger.warning(
-            "✅ [Scheduler] esta instancia pasa a liderar (la anterior soltó el "
-            "lock); jobs programados")
-        return "lider_nuevo"
-    return "lider_ok"
+    logger.warning(
+        "[Scheduler] esta instancia pasa a liderar (el lock estaba libre); los jobs "
+        "ya estaban agendados")
+    return "lider_nuevo"
 
 
-async def job_vigilar_liderazgo():
-    """Latido del lock de líder (cada `LATIDO_MIN` min), fuera del event loop.
+def _con_liderazgo(job_id: str, func):
+    """Envuelve un job: antes de ejecutar su lógica asegura el liderazgo.
 
-    `verificar_lock_lider()` y `tomar_lock_lider()` son llamadas SÍNCRONAS a Neon:
-    van a un hilo con `to_thread.run_sync` (el mismo threadpool que dimensiona
-    main.py) para no congelar a los usuarios, igual que las alertas y el cierre de mes.
+    `asegurar_liderazgo()` es síncrona (habla con Neon) y va a un hilo con
+    `to_thread.run_sync`, igual que las alertas y el cierre de mes: no puede congelar
+    el event loop. Si otra instancia tiene el lock, el job se OMITE con un WARNING
+    (sin error y sin ejecutar nada de su lógica). `functools.wraps` deja `__wrapped__`
+    apuntando al job original (los tests lo usan para identificar el job agendado).
     """
-    try:
-        return await to_thread.run_sync(sincronizar_liderazgo)
-    except Exception as e:
-        logger.error(f"❌ [Scheduler] el latido del líder falló: {e}", exc_info=True)
-        return "error"
-
-
-def _programar_latido():
-    """Agenda el latido del lock. Va SIEMPRE, también en standby (es su única salida)."""
-    scheduler.add_job(job_vigilar_liderazgo, "interval", minutes=LATIDO_MIN,
-                      id="vigilar_liderazgo", name="Latido del lock de líder",
-                      replace_existing=True, coalesce=True, max_instances=1,
-                      misfire_grace_time=GRACIA_SEG)
+    @functools.wraps(func)
+    async def _job_con_liderazgo():
+        try:
+            estado = await to_thread.run_sync(asegurar_liderazgo)
+        except Exception as e:              # la BD del lock no respondió
+            logger.error(
+                f"[Scheduler] job {job_id} OMITIDO: no se pudo asegurar el liderazgo: {e}",
+                exc_info=True)
+            return None
+        if estado == "standby":
+            logger.warning(
+                f"[Scheduler] job {job_id} OMITIDO: otra instancia tiene el lock de "
+                "líder (se reintenta en su próximo disparo)")
+            return None
+        return await func()
+    return _job_con_liderazgo
 
 
 def iniciar_scheduler():
-    """Inicia el scheduler con el job diario a las 00:05 CLT + alertas de email.
+    """Inicia el scheduler: TODAS las instancias agendan los 9 jobs de negocio.
 
-    Sólo la INSTANCIA LÍDER programa los jobs de negocio (lock de sesión en Postgres):
-    con dos réplicas en Render, las dos arrancaban su propio APScheduler y los correos
-    salían DUPLICADOS (08:00:09 y 08:00:10 el 26/09).
-
-    La standby NO agenda jobs de negocio, pero SÍ arranca su APScheduler con el latido
-    (`job_vigilar_liderazgo`): sin el latido no podría notar que perdió el liderazgo
-    (pasaba: a los 5 min se caía la conexión del lock y nadie se enteraba) ni tomar el
-    relevo si la líder muere (antes sólo se intentaba ser líder UNA vez, al arrancar).
+    Ya no hay latido: entre jobs el scheduler NO consulta la base. El lock de líder se
+    intenta tomar UNA vez acá (como siempre) y se vuelve a verificar/retomar en cada
+    disparo (`asegurar_liderazgo`). Si el arranque no lo obtiene (otra instancia es la
+    líder, p. ej. un deploy con solape), los jobs quedan agendados igual y se omiten
+    hasta que el lock se libere: sin el latido, una standby nunca volvería a liderar.
     """
     from app.services.scheduler_lock import tomar_lock_lider
 
     if tomar_lock_lider():
-        _programar_jobs_de_negocio()
+        logger.info("[Scheduler] lock de líder obtenido en el arranque")
     else:
         logger.warning(
-            "🟡 [Scheduler] Otra instancia ya es la líder (advisory lock). "
-            f"Esta instancia queda en standby: sin jobs de negocio y reintentando "
-            f"cada {LATIDO_MIN} min.")
-    # El latido va SIEMPRE (también en standby): es lo que detecta que perdimos el
-    # liderazgo y lo que permite tomar el relevo si la líder muere.
-    _programar_latido()
+            "[Scheduler] Otra instancia ya es la líder (advisory lock). Esta "
+            "instancia agenda los mismos jobs y los OMITE en cada disparo hasta que "
+            "el lock se libere (se verifica en cada job, sin latido).")
+    _programar_jobs_de_negocio()
     scheduler.start()
     logger.info(
-        "🚀 Scheduler iniciado - generación de clases 00:05, "
+        "Scheduler iniciado - generación de clases 00:05, "
         "alertas de email 06:00 / 07:00 / 08:00 / 09:00 / 10:00 CLT, "
-        "cierre de mes día 1 00:05 CLT, tramos de referidos 00:20 CLT "
-        f"(latido del lock de líder cada {LATIDO_MIN} min; "
-        "mantenimiento diario/mensual movido al contenedor de mantenimiento)")
+        "cierre de mes día 1 00:05 CLT, tramos de referidos 00:20 CLT, "
+        "churn lunes 04:30 CLT; liderazgo verificado en cada disparo, sin latido "
+        "periódico (mantenimiento diario/mensual movido al contenedor de "
+        "mantenimiento)")
 
 
 async def _ejecutar_alertas(tipo: str):

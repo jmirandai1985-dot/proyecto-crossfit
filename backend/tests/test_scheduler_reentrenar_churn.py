@@ -137,7 +137,8 @@ def test_se_agenda_semanal_lunes_0430(monkeypatch):
 
     jobs = {kw.get("id"): (func, trig) for func, trig, kw in falso.jobs}
     func, trig = jobs["reentrenar_churn"]
-    assert func is sch.job_reentrenar_churn
+    # El job agendado va envuelto por `_con_liderazgo`; el original queda en __wrapped__.
+    assert func.__wrapped__ is sch.job_reentrenar_churn
     assert "day_of_week='mon'" in str(trig)
     assert "hour='4'" in str(trig)
     assert "minute='30'" in str(trig)

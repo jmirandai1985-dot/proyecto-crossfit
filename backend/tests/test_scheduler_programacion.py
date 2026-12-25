@@ -1,4 +1,4 @@
-"""Tests de la programación de jobs del scheduler: coalesce + catch-up.
+"""Tests de la programación de jobs del scheduler: coalesce + catch-up + sin latido.
 
 Qué fija este archivo
 ---------------------
@@ -10,10 +10,16 @@ Dos fallas reales en producción:
      alerta NUNCA saliera. `_proximo_disparo_con_catchup` + `_programar` lo
      recuperan si el disparo de hoy cayó dentro de la ventana de gracia.
 
+Y el diseño sin latido (2026-12, ahorro de Neon): NO existe ningún job `interval`
+en el scheduler, y TODAS las instancias (líder y standby) agendan los 9 jobs de
+negocio. El liderazgo se asegura en cada disparo (`_con_liderazgo`), no con un
+latido que consultaba la base cada 5 minutos.
+
 Sin BD: el lock de líder está doblado para que `iniciar_scheduler()` corra.
 
     py -3.12 -m pytest tests/test_scheduler_programacion.py -q --noconftest
 """
+import ast
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +28,6 @@ BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-import pytest  # noqa: E402
 import pytz  # noqa: E402
 from apscheduler.schedulers.background import BackgroundScheduler  # noqa: E402
 from apscheduler.triggers.cron import CronTrigger  # noqa: E402
@@ -179,35 +184,53 @@ IDS_ESPERADOS = ["generar_clases_diarias", "alerta_urgencia_renovacion",
 
 
 def test_iniciar_scheduler_lider_programa_los_9_jobs(monkeypatch):
+    """El arranque intenta tomar el lock y agenda los 9 jobs (sin latido)."""
     falso = _SchedulerFalso()
     programados = []
+    intentos = []
     monkeypatch.setattr(sch, "scheduler", falso)
     monkeypatch.setattr(sch, "_programar",
                         lambda f, t, i, n, a: programados.append(i))
+    monkeypatch.setattr(sl, "tomar_lock_lider", lambda: intentos.append(True) or True)
+
+    sch.iniciar_scheduler()
+
+    assert intentos == [True], "el arranque sigue intentando tomar el lock una vez"
+    assert programados == IDS_ESPERADOS
+    assert falso.iniciado is True
+    assert falso.ids() == [], "ya no se agenda ningún latido del lock"
+
+
+def test_no_existe_ningun_job_de_intervalo_en_el_scheduler(monkeypatch):
+    """Con `iniciar_scheduler()` real: los 9 jobs son CronTrigger y no hay `interval`."""
+    falso = _SchedulerFalso()
+    monkeypatch.setattr(sch, "scheduler", falso)
     monkeypatch.setattr(sl, "tomar_lock_lider", lambda: True)
 
     sch.iniciar_scheduler()
 
-    assert programados == IDS_ESPERADOS
-    assert falso.iniciado is True
-    # Además de los 9 de negocio, la líder agenda su latido del lock.
-    assert falso.ids() == ["vigilar_liderazgo"]
+    assert sorted(falso.ids()) == sorted(IDS_ESPERADOS)
+    for _, trigger, kw in falso.jobs:
+        assert isinstance(trigger, CronTrigger), f"{kw.get('id')} no es CronTrigger"
+    assert "vigilar_liderazgo" not in falso.ids()
+    # El latido del lock ya no existe en el módulo.
+    assert not hasattr(sch, "LATIDO_MIN")
+    assert not hasattr(sch, "job_vigilar_liderazgo")
+    assert not hasattr(sch, "_programar_latido")
+    assert not hasattr(sch, "sincronizar_liderazgo")
 
 
-def test_el_latido_del_lider_es_interval_de_latido_min(monkeypatch):
-    """El latido va con `interval` de `LATIDO_MIN` y sin solaparse consigo mismo."""
-    falso = _SchedulerFalso()
-    monkeypatch.setattr(sch, "scheduler", falso)
-
-    sch._programar_latido()
-
-    func, trigger, kw = falso.jobs[0]
-    assert func is sch.job_vigilar_liderazgo
-    assert trigger == "interval"
-    assert kw["minutes"] == sch.LATIDO_MIN == 5
-    assert kw["id"] == "vigilar_liderazgo"
-    assert kw["coalesce"] is True and kw["max_instances"] == 1
-    assert kw["replace_existing"] is True
+def test_el_unico_add_job_del_scheduler_no_es_de_intervalo():
+    """`_programar` es el ÚNICO `add_job` del módulo y su trigger no es "interval"."""
+    fuente = (BACKEND / "app" / "services" / "scheduler.py").read_text(encoding="utf-8")
+    llamadas = [n for n in ast.walk(ast.parse(fuente))
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "add_job"]
+    assert len(llamadas) == 1, "tiene que haber UN solo add_job (en _programar)"
+    argumentos = llamadas[0].args
+    assert not (len(argumentos) >= 2 and isinstance(argumentos[1], ast.Constant)
+                and argumentos[1].value == "interval"), (
+        "volvió a aparecer un job de intervalo (el latido que despertaba a Neon)")
 
 
 def test_tramos_de_referidos_se_agendan_0020(monkeypatch):
@@ -219,27 +242,28 @@ def test_tramos_de_referidos_se_agendan_0020(monkeypatch):
 
     jobs = {kw.get("id"): (func, trigger) for func, trigger, kw in falso.jobs}
     func, trigger = jobs["evaluar_tramos_referidos"]
-    assert func is sch.job_evaluar_tramos_referidos
+    # El job agendado va envuelto por `_con_liderazgo`; el original queda en __wrapped__.
+    assert func.__wrapped__ is sch.job_evaluar_tramos_referidos
     assert "hour='0'" in str(trigger)
     assert "minute='20'" in str(trigger)
 
 
-def test_iniciar_scheduler_standby_no_programa_jobs_de_negocio(monkeypatch):
-    """La standby ya NO sale sin arrancar: arranca para poder LATIR.
+def test_iniciar_scheduler_standby_tambien_programa_los_9_jobs(monkeypatch):
+    """La standby agenda los MISMOS 9 jobs: sin latido, si no nunca volvería a liderar.
 
-    Antes la standby salía con `return` sin arrancar su APScheduler, así que no podía
-    enterarse de que la líder murió (no reintentaba el lock nunca). Ahora arranca y
-    agenda SÓLO el latido; los 9 jobs de negocio siguen siendo exclusivos de la líder.
+    Cada disparo pasa por `_con_liderazgo` → `asegurar_liderazgo`: mientras otra
+    instancia tenga el lock el job se omite; cuando lo libere, esta instancia lo toma.
     """
     falso = _SchedulerFalso()
+    programados = []
     monkeypatch.setattr(sch, "scheduler", falso)
     monkeypatch.setattr(sch, "_programar",
-                        lambda *a, **k: pytest.fail("la standby no programa jobs de negocio"))
+                        lambda f, t, i, n, a: programados.append(i))
     monkeypatch.setattr(sl, "tomar_lock_lider", lambda: False)
 
     sch.iniciar_scheduler()
 
-    assert falso.ids() == ["vigilar_liderazgo"]
+    assert programados == IDS_ESPERADOS
     assert falso.iniciado is True
-    assert not any(i in falso.ids() for i in IDS_ESPERADOS)
+    assert falso.ids() == []
 

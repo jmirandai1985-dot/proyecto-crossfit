@@ -42,8 +42,9 @@ Tres defensas (2026-10), medidas en `test_scheduler_lock_integracion.py`:
   · `verificar_lock_lider()` responde por Postgres (`SELECT 1` + `pg_locks`) y no por la
     variable local. Ojo: `pg_try_advisory_lock` NO sirve para verificar — en la MISMA
     sesión es re-entrante (incrementa un contador) y devolvería True con el lock perdido.
-  · el latido de `scheduler.py` (cada 5 min) verifica, re-toma el lock si puede, y si no
-    suelta los jobs de negocio de esta instancia.
+  · `asegurar_liderazgo()` de `scheduler.py` (una vez por disparo de cada job, sin
+    latido periódico desde 2026-12) verifica, re-toma el lock si puede y, si no, omite
+    el job con un log claro. Entre jobs no se consulta la base, así Neon puede dormir.
 
 Sin Postgres (tests con `--noconftest`) todo esto se puede doblar: el único punto
 de contacto con la BD es `_nueva_conexion()`.
@@ -136,8 +137,9 @@ def es_lider() -> bool:
 
     A propósito NO consulta Postgres: lo usan caminos calientes. La VERDAD medida
     (¿el lock sigue en mi sesión?) la da `verificar_lock_lider()`, que es el que usa
-    el latido. Antes del fix esta respuesta mentía: seguía diciendo True con la
-    conexión ya matada por el server (ver docstring del módulo).
+    `asegurar_liderazgo()` de `scheduler.py` antes de cada job. Antes del fix esta
+    respuesta mentía: seguía diciendo True con la conexión ya matada por el server
+    (ver docstring del módulo).
     """
     return _conexion_lider is not None
 
