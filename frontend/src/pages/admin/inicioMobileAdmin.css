@@ -211,6 +211,17 @@
     border-color: rgba(249, 115, 22, .55);
 }
 
+/* "Planes vencidos": alumnos que quedaron sin plan vigente. Tinte de la familia
+   de las tarjetas de personas (el mismo teal de "Alumnos activos", nada de rojo
+   agresivo) y, si hay vencidos de más de 30 días (`considerar_beneficio`), el
+   ámbar de "Requiere atención" con su borde. */
+.ub-admin .k-vencidos { --tint: var(--ub-teal); }
+
+.ub-admin .k-vencidos.beneficio {
+    --tint: var(--ub-amber);
+    border-color: rgba(245, 165, 36, .55);
+}
+
 .ub-admin .kpi.alive {
     border-color: rgba(59, 114, 246, .6);
 }

@@ -10,10 +10,14 @@
 //      FidelizacionMovil.jsx, la tabla de escritorio en FidelizacionVencidosTabla.jsx, el
 //      estado vacío, que la fila abra el modal de correo de siempre y que no haya voseo ni
 //      emojis en los textos nuevos.
+//   4. La TARJETA "Planes vencidos" (junto a "Vencimientos Inminentes"): mismo patrón
+//      (`alternarFiltro` + `aria-pressed`), el MISMO número del chip y la grilla ajustada
+//      para cinco tarjetas (ya no fija en 4 columnas).
 import { readFileSync } from 'node:fs';
 import {
     FILTRO_VENCIDOS, MARCA_CONSIDERAR_BENEFICIO, TEXTO_SIN_ASISTENCIAS,
-    TEXTO_VACIO_VENCIDOS, coincideVencido, mostrarMarcaBeneficio, resumenVencido,
+    TEXTO_VACIO_VENCIDOS, TITULO_TARJETA_VENCIDOS, coincideVencido, mostrarMarcaBeneficio,
+    resumenPlanesVencidos, resumenVencido,
     textoDiasVencido, textoPlanVencido, textoUltimaAsistencia,
 } from '../src/utils/fidelizacionVencidos.js';
 
@@ -141,6 +145,51 @@ for (const [nombre, fuente] of [['util', util], ['Fidelizacion.jsx', fid],
     ok(!EMOJI.test(fuente) && !VARIATION_SELECTOR.test(fuente), `${nombre} sin emojis`);
     ok(!VOSEO.test(fuente), `${nombre} sin voseo`);
 }
+
+console.log('\n5. Tarjeta "Planes vencidos" junto a "Vencimientos Inminentes"');
+// El botón de la tarjeta, recortado de su `<button ...>` a su `</button>`: se revisa
+// SÓLO la tarjeta (el archivo tiene otros botones con su propio aria/title).
+const iTarjeta = fid.indexOf('data-testid="tarjeta-vencidos"');
+const iBoton = fid.lastIndexOf('<button', iTarjeta);
+const fBoton = fid.indexOf('</button>', iTarjeta) + '</button>'.length;
+const tarjetaVencidos = iTarjeta >= 0 && iBoton >= 0 && fBoton > iBoton
+    ? fid.slice(iBoton, fBoton) : '';
+ok(tarjetaVencidos.length > 0, 'existe la tarjeta con data-testid="tarjeta-vencidos"');
+eq(TITULO_TARJETA_VENCIDOS, 'Planes vencidos', 'el título es "Planes vencidos"');
+ok(tarjetaVencidos.includes('{TITULO_TARJETA_VENCIDOS}'),
+    'el título sale del util compartido (el mismo del Dashboard)');
+ok(tarjetaVencidos.includes('alternarFiltro(FILTRO_VENCIDOS)'),
+    'llama a alternarFiltro con el MISMO filtro del chip (vencidos)');
+ok(tarjetaVencidos.includes('aria-pressed={verVencidos}'),
+    'usa aria-pressed, igual que el chip "Vencidos"');
+ok(tarjetaVencidos.includes('aria-label="Filtrar la tabla por planes vencidos"'),
+    'aria-label propio de la tarjeta');
+ok(tarjetaVencidos.includes('title={verVencidos'),
+    'title para activar/quitar el filtro (como las otras tarjetas)');
+ok(tarjetaVencidos.includes('{planesVencidos.total}'),
+    'el número grande es el total de useVencidos (el mismo del chip)');
+ok(tarjetaVencidos.includes('{planesVencidos.subtexto}'),
+    'el texto secundario sale del util ("Sin plan vigente, para recuperar" · "N con más de 30 días")');
+ok(tarjetaVencidos.includes('border-l-4 border-amber-500'),
+    'borde izquierdo propio (ámbar, distinto del naranja de Vencimientos Inminentes)');
+ok(!tarjetaVencidos.includes('planesVencidos.visible'),
+    'en esta pantalla la tarjeta NO se oculta con 0 (las demás tampoco)');
+ok(fid.includes('const planesVencidos = resumenPlanesVencidos(vencidosQ.data);'),
+    'el número sale del MISMO hook/consulta de vencidos');
+eq(resumenPlanesVencidos({ total: 6, alumnos: [] }).total, 6,
+    'la tarjeta y el chip pintan el mismo `total` (no se recalcula)');
+ok(fid.includes('Vencidos{vencidosQ.data?.total != null')
+    && fid.includes('(${vencidosQ.data.total})'),
+'el chip sigue mostrando el total de useVencidos');
+ok(fid.indexOf('data-testid="tarjeta-vencimientos"') < iTarjeta,
+    'la tarjeta va junto a "Vencimientos Inminentes" (después, en la misma grilla)');
+ok(!fid.includes('lg:grid-cols-4'),
+    'la grilla de tarjetas ya no está fija en 4 columnas');
+ok(fid.includes('grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4'),
+    'la grilla acomoda las 5 tarjetas (3 columnas en lg, 5 en xl)');
+ok(!EMOJI.test(tarjetaVencidos) && !VARIATION_SELECTOR.test(tarjetaVencidos),
+    'la tarjeta nueva no tiene emojis');
+ok(!VOSEO.test(tarjetaVencidos), 'la tarjeta nueva no usa voseo');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

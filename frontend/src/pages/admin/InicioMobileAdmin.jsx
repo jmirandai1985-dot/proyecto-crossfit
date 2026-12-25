@@ -17,7 +17,7 @@ import { fechaSolaAInstante, hoyChileStr } from '../../utils/fecha';
 import { formatPorcentaje, textoOcupacion } from '../../utils/formato';
 import {
     useClasesAsistenciaHoy, useDesgloseAlumnos, useResumenPagosDiferidos,
-    useVencimientosInminentes,
+    useVencidos, useVencimientosInminentes,
 } from '../../hooks/queries';
 // Contadores de la tarjeta única de Asistencia (misma lógica pura que /admin/asistencia
 // y el Dashboard de escritorio; no se duplica el cálculo en esta pantalla).
@@ -54,6 +54,10 @@ import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaR
 // dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
 import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
 import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
+// "Planes vencidos" (tarjeta de la sección "Alumnos"): MISMO hook y MISMA caché
+// que el chip "Vencidos (N)" de Fidelización y la tarjeta del Dashboard de
+// escritorio (`useVencidos`). Los textos y el "se oculta con 0" salen del util.
+import { TITULO_TARJETA_VENCIDOS, resumenPlanesVencidos } from '../../utils/fidelizacionVencidos';
 import { iniciales } from '../../utils/iniciales';
 // Pedidos listos para entrega (Bazar): qué fila se lista y qué dice cada una.
 // OJO: el CÓDIGO DE RETIRO no se muestra en la tarjeta —es la prueba de que el pedido
@@ -416,6 +420,12 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         : '';
     const planesPorVencer = vencimientosQ.data
         ? (Number(vencimientosQ.data.total_vencimientos) || 0) : null;
+    // "Planes vencidos" (los que YA vencieron, distinto de los inminentes de arriba):
+    // MISMO hook y MISMA caché que el chip "Vencidos (N)" de Fidelización y la tarjeta
+    // del Dashboard. Total 0 -> no se dibuja; si el endpoint falla, se omite la tarjeta
+    // y el resto del inicio sigue igual (no se bloquea ninguna otra).
+    const vencidosQ = useVencidos(tenant_id);
+    const planesVencidos = resumenPlanesVencidos(vencidosQ.data);
 
     const hayVouchers = vouchers.length > 0;
     // "En revisión" = todo lo que espera una DECISIÓN del admin: el voucher de un plan y el
@@ -1156,6 +1166,24 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             chevron onClick={() => navigate(
                                 `/admin/alumnos-convertidos?anio=${resumenAdmin.periodoAnio}&mes=${resumenAdmin.periodoMes}`)}
                         />
+                        {/* "Planes vencidos": los que YA vencieron (los "Vencen en los
+                            próximos 7 días" de "Requiere atención" son los que VAN a
+                            vencer). La cifra es el `total` de `useVencidos`, el MISMO
+                            número del chip "Vencidos (N)" de Fidelización; tocar la
+                            tarjeta abre esa pantalla con ese filtro. Se oculta con 0 y,
+                            si la consulta falla, no se dibuja. Va ancha (`wide`) porque
+                            la grilla es de 2 columnas y la de Conversión ya ocupa la fila
+                            entera: una media tarjeta dejaría un hueco al lado. */}
+                        {planesVencidos.visible && (
+                            <Kpi
+                                clase={`k-vencidos wide${planesVencidos.conBeneficio > 0 ? ' beneficio' : ''}`}
+                                icono="clock" label={TITULO_TARJETA_VENCIDOS}
+                                testid="kpi-planes-vencidos"
+                                valor={planesVencidos.total}
+                                sub={planesVencidos.subtexto}
+                                chevron onClick={() => navigate('/admin/fidelizacion?filtro=vencidos')}
+                            />
+                        )}
                     </div>
                 </section>
 

@@ -26,6 +26,53 @@ export const TEXTO_VACIO_VENCIDOS = 'No hay alumnos con plan vencido.';
 /** Marca de texto para quien ya pasó el umbral de días vencido (sin emoji). */
 export const MARCA_CONSIDERAR_BENEFICIO = 'Considerar beneficio';
 
+/**
+ * Umbral de días vencido con el que el backend marca `considerar_beneficio`
+ * (`UMBRAL_BENEFICIO_DIAS` de `app/services/alumnos_vencidos.py`: 30 días = no,
+ * 31 días = sí). Acá NO se recalcula la regla: el front sólo lee la marca que ya
+ * trae cada fila y usa este número para REDACTAR el texto ("más de 30 días").
+ */
+export const UMBRAL_BENEFICIO_DIAS = 30;
+
+/** Título de la tarjeta KPI "Planes vencidos" (Dashboard, celular y Fidelización). */
+export const TITULO_TARJETA_VENCIDOS = 'Planes vencidos';
+
+/** Texto secundario de la tarjeta cuando hay alumnos vencidos. */
+export const TEXTO_RECUPERAR = 'Sin plan vigente, para recuperar';
+
+/** Texto secundario cuando no hay ninguno (la tarjeta de Fidelización no se oculta). */
+export const TEXTO_NINGUNO_RECUPERAR = 'Ninguno por recuperar';
+
+/** "3 con más de 30 días" (vacío si no hay ninguno: no se agrega nada al texto). */
+export const textoConBeneficio = (cantidad) => {
+    const n = Number(cantidad) || 0;
+    if (n <= 0) return '';
+    return `${n} con más de ${UMBRAL_BENEFICIO_DIAS} días`;
+};
+
+/**
+ * Lo que muestra la tarjeta KPI "Planes vencidos" (Dashboard, celular y
+ * Fidelización): el `total` del endpoint de vencidos —el MISMO número del chip
+ * "Vencidos (N)", sin recalcular— más la marca de los que ya pasaron el umbral.
+ *
+ * `visible: false` cuando no hay ninguno: el Dashboard y el celular ocultan la
+ * tarjeta (igual que "Pagos diferidos por cobrar"); Fidelización la pinta igual
+ * con 0 y el texto "Ninguno por recuperar".
+ */
+export const resumenPlanesVencidos = (data) => {
+    const total = Number(data?.total);
+    const hayVencidos = Number.isFinite(total) && total > 0;
+    const conBeneficio = contarConBeneficio(data?.alumnos);
+    return {
+        total: hayVencidos ? total : 0,
+        conBeneficio,
+        visible: hayVencidos,
+        subtexto: hayVencidos
+            ? [TEXTO_RECUPERAR, textoConBeneficio(conBeneficio)].filter(Boolean).join(' · ')
+            : TEXTO_NINGUNO_RECUPERAR,
+    };
+};
+
 /** Última asistencia cuando el alumno nunca registró una. */
 export const TEXTO_SIN_ASISTENCIAS = 'Sin asistencias registradas';
 
@@ -53,6 +100,13 @@ export const textoUltimaAsistencia = (fila) => (
 
 /** La marca se pinta sólo si el backend la marcó (`considerar_beneficio === true`). */
 export const mostrarMarcaBeneficio = (fila) => fila?.considerar_beneficio === true;
+
+/**
+ * Cuántos vencidos ya pasaron el umbral: se CUENTA la marca del backend
+ * (`considerar_beneficio`), no se comparan días en el navegador.
+ */
+export const contarConBeneficio = (filas) => (Array.isArray(filas) ? filas : [])
+    .filter(mostrarMarcaBeneficio).length;
 
 /** Todo lo que muestra la tarjeta móvil de un vencido, derivado de la fila del backend. */
 export const resumenVencido = (fila) => ({

@@ -29,7 +29,11 @@ import {
 } from '../../utils/fidelizacionSegmentacion';
 // Chip "Vencidos": el valor del query param y la búsqueda por nombre/correo de esa lista
 // viven en el util compartido (mismas reglas para móvil, escritorio y los scripts de test).
-import { FILTRO_VENCIDOS, coincideVencido } from '../../utils/fidelizacionVencidos';
+// La tarjeta "Planes vencidos" (junto a "Vencimientos Inminentes") lee de acá el título, el
+// número y el texto secundario: la MISMA definición que la tarjeta del Dashboard.
+import {
+    FILTRO_VENCIDOS, TITULO_TARJETA_VENCIDOS, coincideVencido, resumenPlanesVencidos,
+} from '../../utils/fidelizacionVencidos';
 import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail, X } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
@@ -167,6 +171,10 @@ const Fidelizacion = () => {
     // número del chip y, si el chip está activo, la tabla que reemplaza a la de activos.
     const vencidosQ = useVencidos(tenant_id);
     const vencidos = vencidosQ.data?.alumnos || [];
+    // Tarjeta "Planes vencidos": el `total` del MISMO endpoint que el chip "Vencidos (N)"
+    // (no se recalcula) y la marca de los que ya pasaron los 30 días. Con 0 la tarjeta se
+    // pinta igual (en esta pantalla las tarjetas siempre se ven) con "Ninguno por recuperar".
+    const planesVencidos = resumenPlanesVencidos(vencidosQ.data);
     // "Falló el fetch" se sigue distinguiendo de "respondió pero todavía no hay nada
     // generado" (total 0): son dos avisos distintos en pantalla.
     const segError = segQ.isError;
@@ -446,8 +454,12 @@ const Fidelizacion = () => {
                             Acá NO navegan: filtran la tabla de abajo en el acto (el
                             filtro vive en la URL, igual que el link que llega de KPIs).
                             La ex "Alumnos en Riesgo" se reemplaza por la de riesgo
-                            total: era el mismo número. */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                            total: era el mismo número.
+                            Son CINCO tarjetas (las tres de riesgo + "Vencimientos
+                            Inminentes" + "Planes vencidos"): la grilla pasa a 3 columnas
+                            en `lg` (dos filas) y a 5 en `xl` (una sola fila), así ninguna
+                            queda deformada por el ancho. */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
                             {[
                                 // Decisión 6: En riesgo = CRÍTICO + ALTO de alumnos
                                 // activos (regla de los 64). Los números y la lista
@@ -504,6 +516,39 @@ const Fidelizacion = () => {
                                     <p className="text-sm mt-2 text-zinc-500">
                                         Próximos 7 días · planes que vencen en ≤ 7 días
                                         {hayFiltros && ` · ${porVencer.filter((p) => !filtroArquetipoActivo || arquetipoDe(p) === filtroArquetipoActivo).length} con el filtro activo`}
+                                    </p>
+                                </div>
+                            </button>
+                            {/* "Planes vencidos": los que YA vencieron (la tarjeta de al lado
+                                muestra los que VAN a vencer). Aplica el MISMO filtro del chip "Vencidos"
+                                (`alternarFiltro(FILTRO_VENCIDOS)`), así tarjeta y chip se marcan
+                                juntos y el número grande es el mismo `total` de `useVencidos`
+                                que el del chip y el de la tarjeta del Dashboard. Acá la tarjeta
+                                NO se oculta con 0: en esta pantalla todas se ven. */}
+                            <button
+                                type="button"
+                                onClick={() => alternarFiltro(FILTRO_VENCIDOS)}
+                                aria-pressed={verVencidos}
+                                aria-label="Filtrar la tabla por planes vencidos"
+                                title={verVencidos
+                                    ? 'Quitar este filtro'
+                                    : 'Filtrar la tabla por los alumnos sin plan vigente'}
+                                data-testid="tarjeta-vencidos"
+                                className={`w-full text-left rounded-lg transition ${verVencidos
+                                    ? 'ring-2 ring-orange-500'
+                                    : 'hover:ring-1 hover:ring-zinc-600'}`}
+                            >
+                                <div className="bg-zinc-900 rounded-lg shadow p-6 border-l-4 border-amber-500">
+                                    <p className="text-sm text-gray-400 uppercase tracking-wide">
+                                        {TITULO_TARJETA_VENCIDOS}
+                                    </p>
+                                    <p className="text-3xl font-bold text-white mt-2"
+                                        data-testid="tarjeta-vencidos-total">
+                                        {planesVencidos.total}
+                                    </p>
+                                    <p className="text-sm mt-2 text-zinc-500"
+                                        data-testid="tarjeta-vencidos-texto">
+                                        {planesVencidos.subtexto}
                                     </p>
                                 </div>
                             </button>

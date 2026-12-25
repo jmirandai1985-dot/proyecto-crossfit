@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Activity, Banknote, Clock, DollarSign, ShoppingCart,
@@ -27,6 +27,16 @@ import { PanelAsistenciaReal } from '../../components/dashboard/PanelAsistenciaR
 // dibuja la tarjeta (cantidad 0): lógica pura, probada en node.
 import PanelPagosDiferidos from '../../components/dashboard/PanelPagosDiferidos';
 import { resumenTarjeta } from '../../utils/pagoDiferidoAdmin';
+// Anclaje del panel de una tarjeta: se MIDE contra el área de contenido para que un
+// panel de 44rem nunca quede fuera (bug del recuadro cortado). Lógica pura, probada
+// en node (`scripts/test-planes-vencidos.mjs`).
+import { anclarPanel } from '../../utils/panelAnclado';
+// "Planes vencidos" (tarjeta de la sección "Alumnos"): el MISMO endpoint y la
+// MISMA caché que el chip "Vencidos (N)" de Fidelización (`useVencidos`), así el
+// número no se recalcula ni se pide dos veces. `resumenPlanesVencidos` decide los
+// textos ("Sin plan vigente, para recuperar" · "N con más de 30 días") y cuándo
+// NO se dibuja la tarjeta (total 0): lógica pura, probada en node.
+import { TITULO_TARJETA_VENCIDOS, resumenPlanesVencidos } from '../../utils/fidelizacionVencidos';
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
     COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
@@ -52,7 +62,7 @@ import {
     useClasesAsistenciaHoy, useDesgloseAlumnos,
     useRechazarCertificado, useRechazarSolicitud, useResumenPagosDiferidos,
     useResumenPendientes,
-    useSolicitudesPendientes, useVencimientosInminentes,
+    useSolicitudesPendientes, useVencidos, useVencimientosInminentes,
 } from '../../hooks/queries';
 // Contadores de la pantalla unificada "Pendientes" (Tanda 4): la fila de "Requiere
 // atención", el badge del menú, la campana y la pantalla leen el MISMO resumen.
@@ -84,17 +94,78 @@ const COLOR_CERTIFICADO = {
  * ESA tarjeta (no después de toda la fila), así abrir uno no empuja ni mueve
  * las demás tarjetas. El ancho se limita al viewport y el alto a 75vh con
  * scroll propio para paneles largos (Ingreso del mes, Ocupación).
+ *
+ * ANCLAJE MEDIDO (bug del recuadro cortado): antes el lado se elegía con
+ * `align` fijo (`right-0` en la última columna, `left-0` en la primera). Un panel
+ * de 44rem anclado a la DERECHA de una tarjeta de la PRIMERA columna crece hacia
+ * la izquierda: se mete debajo del menú lateral y se sale del área de contenido
+ * (le pasaba a "Pagos diferidos por cobrar", que quedó sola al inicio de la
+ * segunda fila de "Plata del mes"). La grilla cambia de columnas por breakpoint,
+ * así que un `align` escrito a mano no puede saber su lugar real: ahora, al abrir
+ * (y al redimensionar o hacer scroll), se mide la tarjeta contra el área visible
+ * de contenido (`<main>` del Layout) y el panel se corre lo justo para quedar
+ * SIEMPRE adentro; `align` sólo es el lado PREFERIDO cuando los dos caben. La
+ * cuenta vive en `utils/panelAnclado` (pura, probada en node).
  */
-const TarjetaConPanel = ({ abierto, panel, children, align = 'left' }) => (
-    <div className="relative">
-        {children}
-        {abierto && panel ? (
-            <div className={`absolute top-full z-50 mt-2 max-h-[75vh] w-[min(44rem,calc(100vw-2rem))] overflow-auto rounded-lg bg-zinc-900 shadow-2xl ring-1 ring-zinc-700 ${align === 'right' ? 'right-0' : 'left-0'}`}>
-                {panel}
-            </div>
-        ) : null}
-    </div>
-);
+const TarjetaConPanel = ({ abierto, panel, children, align = 'left' }) => {
+    const cajaRef = useRef(null);
+    const panelRef = useRef(null);
+    // `{ left, width }` en px, relativos al borde izquierdo de la tarjeta.
+    // `null` = todavía no se midió (el primer render usa `align` y el ancho del CSS).
+    const [ajuste, setAjuste] = useState(null);
+    const hayPanel = Boolean(panel);
+
+    useLayoutEffect(() => {
+        if (!abierto || !hayPanel) return undefined;
+        const main = cajaRef.current?.closest('main') || null;
+        const medir = () => {
+            const caja = cajaRef.current;
+            const panelEl = panelRef.current;
+            if (!caja || !panelEl) return;
+            const nuevo = anclarPanel({
+                caja: caja.getBoundingClientRect(),
+                // Área visible de contenido: el <main> con scroll del Layout.
+                limite: main
+                    ? main.getBoundingClientRect()
+                    : { left: 0, right: window.innerWidth },
+                ancho: panelEl.offsetWidth,
+                align,
+            });
+            // Sin cambio no se re-renderiza (el scroll del <main> dispara muchas medidas).
+            setAjuste((anterior) => (anterior
+                && anterior.left === nuevo.left && anterior.width === nuevo.width
+                ? anterior : nuevo));
+        };
+        medir();
+        window.addEventListener('resize', medir);
+        main?.addEventListener('scroll', medir, { passive: true });
+        return () => {
+            window.removeEventListener('resize', medir);
+            main?.removeEventListener('scroll', medir);
+        };
+    }, [abierto, hayPanel, align]);
+
+    // La medida de la apertura ANTERIOR no se usa: al abrir, el efecto de arriba mide
+    // de nuevo antes de que el navegador pinte, así que el panel nunca aparece corrido.
+    const ajusteActivo = abierto ? ajuste : null;
+
+    return (
+        <div className="relative" ref={cajaRef}>
+            {children}
+            {abierto && panel ? (
+                <div
+                    ref={panelRef}
+                    style={ajusteActivo
+                        ? { left: `${ajusteActivo.left}px`, width: `${ajusteActivo.width}px` }
+                        : undefined}
+                    className={`absolute top-full z-50 mt-2 max-h-[75vh] w-[min(44rem,calc(100vw-2rem))] overflow-auto rounded-lg bg-zinc-900 shadow-2xl ring-1 ring-zinc-700 ${ajusteActivo ? '' : (align === 'right' ? 'right-0' : 'left-0')}`}
+                >
+                    {panel}
+                </div>
+            ) : null}
+        </div>
+    );
+};
 
 /**
  * Fila de "Requiere atención": UNA alerta tocable de cuerpo entero (texto corto +
@@ -248,6 +319,13 @@ const AdminDashboard = () => {
         ? mensajeError(vencimientosQ.error, 'No se pudo cargar el dato') : '';
     const planesPorVencer = vencimientosQ.data
         ? (Number(vencimientosQ.data.total_vencimientos) || 0) : null;
+    // "Planes vencidos" (los que YA vencieron, distinto de los inminentes de arriba):
+    // MISMO hook que el chip "Vencidos (N)" de Fidelización —misma queryKey, misma
+    // caché— así las dos pantallas muestran el mismo número sin pedirlo dos veces.
+    // Total 0 -> la tarjeta no se dibuja; si el endpoint falla, se omite la tarjeta y
+    // el resto del dashboard sigue funcionando (no se bloquea ninguna otra).
+    const vencidosQ = useVencidos(tenant_id);
+    const planesVencidos = resumenPlanesVencidos(vencidosQ.data);
 
     // Botón "Recargar" del dashboard: refresca TODO lo que se pinta acá. Lo que vive
     // en React Query se re-pide con `refetch()` (y comparte caché con las otras
@@ -259,6 +337,7 @@ const AdminDashboard = () => {
         resumenDiferidosQ.refetch();
         clasesDiaQ.refetch();
         vencimientosQ.refetch();
+        vencidosQ.refetch();
         resumenAdmin.recargar();
     };
 
@@ -825,6 +904,28 @@ const AdminDashboard = () => {
                             chevron
                             mostrarVerDetalle={false}
                         />
+                        {/* "Planes vencidos": los que YA vencieron (los "Vencimientos
+                            inminentes" de "Requiere atención" son los que VAN a vencer).
+                            La cifra es el `total` de `useVencidos`, el MISMO número del
+                            chip "Vencidos (N)" de Fidelización, y tocar la tarjeta abre
+                            esa pantalla con el mismo filtro. Se oculta con 0 (igual que
+                            "Pagos diferidos por cobrar") y, si la consulta falla, se omite
+                            sin romper las demás tarjetas. Borde azul (familia de las
+                            tarjetas de personas) y ámbar cuando hay vencidos de más de 30
+                            días (`considerar_beneficio` del backend). */}
+                        {planesVencidos.visible && (
+                            <KpiCard
+                                label={TITULO_TARJETA_VENCIDOS}
+                                value={planesVencidos.total}
+                                icon={Clock}
+                                color={planesVencidos.conBeneficio > 0
+                                    ? 'border-amber-500' : 'border-sky-500'}
+                                hint={planesVencidos.subtexto}
+                                onDetalle={() => navigate('/admin/fidelizacion?filtro=vencidos')}
+                                chevron
+                                mostrarVerDetalle={false}
+                            />
+                        )}
                         {desgloseNuevos && (
                             <KpiDesgloseModal
                                 titulo="Alumnos nuevos"
