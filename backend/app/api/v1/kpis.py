@@ -33,6 +33,9 @@ from app.services.clases_service import (sql_clase_ejecutada,
 from app.services import churn_service
 from app.services import plan_vencimiento
 from app.services import alumnos_nuevos as alumnos_svc
+# Regla ÚNICA de "alumno con plan de prueba vigente" (la misma del chip "En prueba" del
+# padrón de Alumnos): marca `en_prueba` en cada fila del churn en UNA consulta por lote.
+from app.services.prueba_vigente import ids_con_prueba_vigente
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_activos
@@ -246,6 +249,24 @@ def _marcar_activos(predicciones: list, ids_activos: set) -> list:
     """
     for fila in predicciones:
         fila["activo"] = fila.get("usuario_id") in ids_activos
+    return predicciones
+
+
+def _marcar_en_prueba(db: Session, tenant_id: int, predicciones: list) -> list:
+    """Agrega `en_prueba=True/False` a cada fila del churn (UNA consulta por lote).
+
+    La regla es la MISMA del chip "En prueba" del padrón de Alumnos
+    (`services.prueba_vigente.ids_con_prueba_vigente`): suscripción activa de un plan de
+    prueba (`Plan.nombre == "Prueba"`) no vencida en día de Chile, filtrada por el tenant
+    del token. NO usa `usuarios.es_prueba` (eso marca cuentas del equipo).
+
+    El front la usa en la columna "Arquetipo": un alumno sin arquetipo del modelo que está
+    en prueba se muestra como "En prueba" en vez de "Sin segmentar".
+    """
+    ids = [fila.get("usuario_id") for fila in predicciones]
+    con_prueba = ids_con_prueba_vigente(db, tenant_id, ids)
+    for fila in predicciones:
+        fila["en_prueba"] = fila.get("usuario_id") in con_prueba
     return predicciones
 
 
@@ -959,6 +980,9 @@ def get_predictions_churn(
       el plan vigente, sus asistencias y los días sin asistir de HOY; no usan el snapshot del BI.
     - `desactualizada`: True si la recomendación guardada en el snapshot ya no es la de HOY (el
       GET encola el recálculo de ese alumno en segundo plano).
+    - `en_prueba`: True si el alumno tiene una suscripción de prueba vigente (la MISMA regla
+      del chip "En prueba" de Alumnos, `services.prueba_vigente`). Fidelización lo usa para
+      mostrar "En prueba" en la columna Arquetipo cuando el modelo no le asignó arquetipo.
     """
     tenant_id = current_user["tenant_id"]
 
@@ -1035,6 +1059,9 @@ def get_predictions_churn(
     # `activo` en cada fila: el filtro "Solo activos" de Fidelización lo usa
     # junto con el riesgo, así el número de la tarjeta y las filas coinciden.
     _marcar_activos(predicciones, ids_activos)
+    # `en_prueba` en cada fila (una sola consulta por lote, con el tenant del token y el día
+    # de Chile): la columna "Arquetipo" muestra "En prueba" si el modelo no le asignó uno.
+    _marcar_en_prueba(db, tenant_id, predicciones)
 
     # Snapshot VIEJO: la recomendación guardada ya no es la de HOY. Se marca la fila
     # (`desactualizada`, que ya devuelve `_fila_churn`) y se ENCOLA el recálculo de ese alumno

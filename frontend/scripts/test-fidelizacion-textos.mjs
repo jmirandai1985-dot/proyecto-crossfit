@@ -150,9 +150,9 @@ ok(fid.includes('const haySegmentacion = Number(segmentacion?.total || 0) > 0;')
 ok(fid.includes('{haySegmentacion && (')
     && /<label[^>]*>\s*Arquetipo/.test(fid),
     'selector Arquetipo oculto sin segmentación');
-ok(fid.includes('? <ArquetipoBadge arquetipo={p.arquetipo} />')
+ok(fid.includes('? <ArquetipoBadge arquetipo={p.arquetipo} enPrueba={Boolean(p.en_prueba)} />')
     && fid.includes(': <span className="text-zinc-500">—</span>}'),
-    'columna Arquetipo muestra — en gris sin segmentación');
+    'columna Arquetipo muestra — en gris sin segmentación (y pasa en_prueba al badge)');
 ok(movil.includes('haySegmentacion') && movil.includes('—'),
     'tarjeta móvil también muestra — sin segmentación');
 

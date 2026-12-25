@@ -936,7 +936,7 @@ const Fidelizacion = () => {
                                                 </td>
                                                 <td className="px-6 py-4">
                                                     {haySegmentacion
-                                                        ? <ArquetipoBadge arquetipo={p.arquetipo} />
+                                                        ? <ArquetipoBadge arquetipo={p.arquetipo} enPrueba={Boolean(p.en_prueba)} />
                                                         : <span className="text-zinc-500">—</span>}
                                                     {p.arquetipo_calculado_en && (
                                                         <p className="text-[10px] text-zinc-600 mt-0.5"

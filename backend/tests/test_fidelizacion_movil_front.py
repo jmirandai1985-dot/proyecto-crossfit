@@ -70,7 +70,7 @@ def test_b_la_fila_cerrada_muestra_el_motivo_corto_y_el_completo_aparece_al_abri
     assert "detalle.motivo" not in fila, "la fila cerrada ya no puede mostrar el motivo completo"
     # El PANEL abierto trae todo lo que la fila cerrada no muestra.
     assert "{detalle.motivo}" in tarjeta
-    assert "<ArquetipoBadge arquetipo={detalle.arquetipo} />" in tarjeta
+    assert "<ArquetipoBadge arquetipo={detalle.arquetipo} enPrueba={Boolean(detalle.enPrueba)} />" in tarjeta
     assert "{detalle.gestion}" in tarjeta
     assert "detalle.recomendacion.encabezado" in tarjeta
     assert "{detalle.recomendacion.principal}" in tarjeta

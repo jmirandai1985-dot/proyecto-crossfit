@@ -38,6 +38,9 @@ from app.services.asistencia_real import ultima_asistencia_por_alumno
 # Último correo manual de invitación de prueba por alumno (columna "Correo" del
 # padrón con plan=en_prueba): misma consulta en lote que usa el panel de prueba.
 from app.services.alertas_email_service import ultimos_envios_invitacion
+# Regla ÚNICA de "alumno con plan de prueba vigente": la comparten el filtro/conteo
+# `en_prueba` de este padrón y el campo `en_prueba` que marca `GET /kpis/churn`.
+from app.services.prueba_vigente import condicion_prueba_vigente
 from app.services import descuento_convenio
 from app.services.auditoria_service import registrar_auditoria
 # Regla ÚNICA de "plan de prueba" por nombre (prueba/test/trial): la misma que usa
@@ -676,19 +679,12 @@ def _suscripcion_prueba_vigente_existe(tenant_id: int, hoy: Optional[date] = Non
     NO usa `usuarios.es_prueba` (eso marca cuentas de prueba del equipo): la
     casilla "Excluir cuentas de prueba" se aplica aparte sobre la consulta base.
     Se correlaciona con `Usuario.id` y filtra por el tenant del token.
+
+    La condición vive en `app/services/prueba_vigente.py` (`condicion_prueba_vigente`)
+    porque `GET /kpis/churn` marca el mismo `en_prueba` en cada fila: acá queda sólo el
+    nombre histórico que usan el filtro y el conteo de este router.
     """
-    hoy = hoy or hoy_santiago()
-    planes_prueba = select(Plan.id).where(
-        Plan.tenant_id == tenant_id,
-        plan_es_prueba(Plan.nombre),
-    )
-    return exists().where(
-        Suscripcion.tenant_id == tenant_id,
-        Suscripcion.usuario_id == Usuario.id,
-        Suscripcion.plan_id.in_(planes_prueba),
-        Suscripcion.estado == "activo",
-        vigente_hoy(Suscripcion.fecha_expiracion, hoy=hoy),
-    )
+    return condicion_prueba_vigente(tenant_id, hoy=hoy)
 
 
 def _suscripcion_pasada_real_existe(tenant_id: int, hoy: date):

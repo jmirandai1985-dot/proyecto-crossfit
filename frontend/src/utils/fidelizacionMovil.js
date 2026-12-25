@@ -104,6 +104,9 @@ export const textoRecomendacion = (sugerencia) => {
  */
 export const detalleAbierto = (alumno, sugerencia) => ({
     arquetipo: alumno?.arquetipo ?? null,
+    // `en_prueba` de `GET /kpis/churn`: sin arquetipo y con plan de prueba vigente, la
+    // pastilla dice "En prueba" (lo resuelve `ArquetipoBadge`, no este util).
+    enPrueba: alumno?.en_prueba === true,
     motivo: String(alumno?.motivo ?? '').replace(/\s+/g, ' ').trim() || SIN_MOTIVO,
     gestion: alumno?.estado_gestion || 'PENDIENTE',
     recomendacion: textoRecomendacion(sugerencia),

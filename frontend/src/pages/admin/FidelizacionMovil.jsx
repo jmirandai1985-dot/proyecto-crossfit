@@ -205,7 +205,7 @@ const FidelizacionMovil = ({
                             >
                                 <div className="flex flex-wrap items-center gap-2">
                                     {haySegmentacion
-                                        ? <ArquetipoBadge arquetipo={detalle.arquetipo} />
+                                        ? <ArquetipoBadge arquetipo={detalle.arquetipo} enPrueba={Boolean(detalle.enPrueba)} />
                                         : <span className="text-xs text-zinc-500">—</span>}
                                     <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
                                         {detalle.gestion}

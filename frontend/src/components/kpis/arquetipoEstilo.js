@@ -69,9 +69,38 @@ export const ARQUETIPO_ESTILO_DEFAULT = {
     borde: 'border-zinc-600',
 };
 
+/**
+ * Etiqueta "En prueba": NO es un arquetipo del modelo.
+ *
+ * Es sólo lo que muestra la columna Arquetipo cuando el alumno NO tiene arquetipo y sí un
+ * plan de prueba vigente (`en_prueba` de `GET /kpis/churn`, la MISMA regla del chip "En
+ * prueba" de Alumnos). A propósito NO está en `ARQUETIPOS_UI` ni en `ARQUETIPO_ESTILO`: no
+ * aparece en el dropdown de filtro ni en el resumen por arquetipos.
+ * Azul suave, sin emojis; misma forma que las otras pastillas.
+ */
+export const ARQUETIPO_EN_PRUEBA = {
+    label: 'En prueba',
+    badge: 'bg-blue-900 text-blue-200',
+    borde: 'border-blue-500',
+};
+
 export const estiloArquetipo = (codigo) => (
     ARQUETIPO_ESTILO[codigo] || ARQUETIPO_ESTILO_DEFAULT
 );
+
+/**
+ * Pastilla de la columna Arquetipo de una fila, o `null` si la fila no lleva pastilla.
+ *
+ *   · con arquetipo del modelo -> la del arquetipo (gana siempre, aunque esté en prueba);
+ *   · sin arquetipo y en prueba -> "En prueba" (etiqueta de la fila, no un arquetipo);
+ *   · sin arquetipo y sin prueba -> `null`: la tabla sigue mostrando el texto plano
+ *     "Sin segmentar" de siempre.
+ */
+export const pastillaArquetipo = (arquetipo, enPrueba = false) => {
+    const valor = typeof arquetipo === 'string' ? arquetipo : arquetipo?.arquetipo;
+    if (valor) return estiloArquetipo(valor);
+    return enPrueba ? ARQUETIPO_EN_PRUEBA : null;
+};
 
 /**
  * Código del arquetipo de una fila de `/kpis/churn`.
