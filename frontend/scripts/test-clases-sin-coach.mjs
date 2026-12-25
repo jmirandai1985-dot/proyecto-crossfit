@@ -210,6 +210,19 @@ ok(opcion.includes('min-h-11'), 'el botón compartido mantiene los 44 px');
 ok(modal.includes("import OpcionCoach from './OpcionCoach';"), 'Asistencia usa el compartido');
 ok(!modal.includes('const OpcionCoach = ('), 'Asistencia no tiene una segunda copia');
 ok(panel.includes("import OpcionCoach from '../asistencia/OpcionCoach';"), 'el panel usa el mismo');
+// La variante `suave` es OPCIONAL: sin la prop, el botón conserva sus clases de siempre.
+ok(opcion.includes("const suave = variante === 'suave';"),
+    'OpcionCoach tiene una variante opcional (no obligatoria)');
+ok(opcion.includes("'text-sm font-semibold'"),
+    'sin variante: la letra del botón es la de siempre (text-sm font-semibold)');
+ok(opcion.includes("'border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-zinc-500'"),
+    'sin variante: el borde del botón es el de siempre (border-zinc-700)');
+ok(opcion.includes("'text-[13px] font-medium'") && opcion.includes("'border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-zinc-600'"),
+    'variante="suave": letra más chica/normal y borde más tenue');
+ok(opcion.includes("? 'border-orange-500 bg-orange-500/10 text-orange-200'"),
+    '"Elegido" se mantiene igual en las dos variantes');
+ok(panel.includes('variante="suave"'), 'el panel pide la variante suave para sus coaches');
+ok(!modal.includes('variante'), 'la hoja de Asistencia NO usa la variante (queda igual que hoy)');
 for (const [nombre, fuente] of [['panel', panel], ['OpcionCoach', opcion],
     ['aviso escritorio', filaDash], ['aviso celular', filaMovil]]) {
     ok(!EMOJI.test(fuente) && !VARIATION_SELECTOR.test(fuente), `${nombre} sin emojis`);
@@ -218,6 +231,43 @@ for (const [nombre, fuente] of [['panel', panel], ['OpcionCoach', opcion],
 ok(!panel.includes('serviceWorker') && !dash.includes('serviceWorker')
     && !movil.includes('serviceWorker'),
 'no se agregó aviso de versión nueva del service worker');
+
+console.log('\n7. Estilo del encabezado de cada clase (disciplina y horario destacados)');
+// La tarjeta: mismo testid, sin padding propio (el padding pasa a encabezado y cuerpo).
+ok(panel.includes('className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950"'),
+    'la tarjeta de la clase agrega overflow-hidden y ya no lleva p-3 en el <li>');
+ok(!panel.includes('border-zinc-800 bg-zinc-950 p-3'),
+    'el padding de la tarjeta se movió a las dos zonas internas');
+// Encabezado: borde izquierdo naranja + fondo un paso más claro que el cuerpo.
+ok(panel.includes('border-l-4 border-orange-500 bg-zinc-900 p-3'),
+    'encabezado con borde izquierdo naranja de 4 px, fondo bg-zinc-900 y padding de 12 px');
+ok(/flex items-center justify-between gap-2 border-l-4 border-orange-500 bg-zinc-900 p-3/.test(panel),
+    'el encabezado es un flex con la disciplina a la izquierda y la hora a la derecha');
+// Nombre de la disciplina: etiqueta naranja sólida, blanca y en negrita. Los nombres largos
+// (por ejemplo "Levantamiento Olimpico") NO se cortan con "...": bajan a dos líneas completas.
+ok(panel.includes('min-w-0 break-words rounded-lg bg-orange-600 px-2.5 py-1.5 text-base font-bold leading-tight text-white'),
+    'la disciplina va en una etiqueta naranja con texto blanco, min-w-0 + break-words y leading-tight');
+ok(!panel.includes('truncate') && !panel.includes('whitespace-nowrap'),
+    'el nombre de la disciplina ya no se corta con "..." ni se fuerza a una sola línea');
+ok(/<span className="min-w-0 break-words [\s\S]{0,200}?\{\s*clase\.disciplina_nombre \|\| 'Clase'\s*\}/.test(panel),
+    'el nombre completo de la disciplina vive en la etiqueta que puede envolver (sin recortar el dato)');
+// Horario: pastilla a la derecha del MISMO encabezado, que no se achica, con reloj naranja.
+ok(panel.includes('shrink-0 items-center gap-1.5 rounded-lg border border-zinc-500 bg-zinc-950 px-2.5 py-1.5 text-[15px] font-semibold tabular-nums text-zinc-100'),
+    'la hora va en una pastilla shrink-0 (no la empuja el nombre) con borde y fondo propios');
+ok(panel.includes("import { Clock } from 'lucide-react';")
+    && panel.includes('<Clock className="h-[18px] w-[18px] text-orange-400" aria-hidden="true" />'),
+'la pastilla lleva el reloj naranja de 18 px (icono del proyecto, aria-hidden)');
+ok(panel.includes('{rangoHorario(clase)}'),
+    'el horario sigue saliendo de rangoHorario (mismo formato "18:00 - 19:00")');
+// Cuerpo: padding de 12 px con sangría a la izquierda para los coaches.
+ok(panel.includes('space-y-2 p-3 pl-6'),
+    'el cuerpo tiene padding de 12 px y sangría a la izquierda (pl-6)');
+ok(panel.includes('data-testid={`sin-coach-clase-${clase.id}`}'),
+    'la tarjeta conserva su data-testid');
+ok(panel.includes('data-testid={`sin-coach-confirmar-${clase.id}`}')
+    && panel.includes('data-testid={`sin-coach-sin-libres-${clase.id}`}'),
+'la confirmación y el aviso de "sin coaches libres" conservan su data-testid');
+
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);

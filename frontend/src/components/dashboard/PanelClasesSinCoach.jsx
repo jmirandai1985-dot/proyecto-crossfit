@@ -28,12 +28,14 @@
  * y todos los controles tienen 44 px de alto (`min-h-11`). Sin emojis ni voseo.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock } from 'lucide-react';
 import { useAsignarCoachClase, useCoachDisciplinas, useUsuariosPorRol } from '../../hooks/queries';
 import {
     clasesSinCoach, coachesDeDisciplina, coachesLibresParaClase, horaInicioCorta,
     rangoHorario,
 } from '../../utils/asistenciaDia';
-// Mismo botón de coach que la hoja "Asignar coach" de Asistencia.
+// Mismo botón de coach que la hoja "Asignar coach" de Asistencia (acá con `variante="suave"`,
+// más chico y con el borde más tenue, para que los coaches se lean como opciones de la clase).
 import OpcionCoach from '../asistencia/OpcionCoach';
 
 /** Estado vacío: ya no queda ninguna clase de hoy esperando coach. */
@@ -61,6 +63,7 @@ const FilaClaseSinCoach = ({
             <OpcionCoach
                 coach={coach}
                 testid={`sin-coach-${clase.id}-coach-${coach.id}`}
+                variante="suave"
                 elegido={Boolean(enConfirmacion) && String(enConfirmacion.id) === String(coach.id)}
                 deshabilitado={asignando}
                 onElegir={onElegir}
@@ -69,62 +72,71 @@ const FilaClaseSinCoach = ({
     );
     return (
         <li data-testid={`sin-coach-clase-${clase.id}`}
-            className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                <p className="text-sm font-bold text-zinc-100">
+            className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+            {/* ENCABEZADO: disciplina (etiqueta naranja) y horario (pastilla con reloj). Es la
+                zona que se escanea primero para ubicar la clase; el padding de la tarjeta
+                vive acá y en el cuerpo, no en el <li>. El nombre de la disciplina NO se corta
+                con "..." (break-words): si no cabe baja a dos líneas y la etiqueta crece en
+                alto; la pastilla de la hora (shrink-0) queda centrada al lado. */}
+            <div className="flex items-center justify-between gap-2 border-l-4 border-orange-500 bg-zinc-900 p-3">
+                <span className="min-w-0 break-words rounded-lg bg-orange-600 px-2.5 py-1.5 text-base font-bold leading-tight text-white">
                     {clase.disciplina_nombre || 'Clase'}
-                </p>
-                <p className="text-[12.5px] font-semibold tabular-nums text-zinc-400">
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-500 bg-zinc-950 px-2.5 py-1.5 text-[15px] font-semibold tabular-nums text-zinc-100">
+                    <Clock className="h-[18px] w-[18px] text-orange-400" aria-hidden="true" />
                     {rangoHorario(clase)}
-                </p>
+                </span>
             </div>
-            {libres.length === 0 ? (
-                <p className="mt-2 text-[13px] text-zinc-400"
-                    data-testid={`sin-coach-sin-libres-${clase.id}`}>
-                    {MENSAJE_SIN_LIBRES}
-                </p>
-            ) : (
-                <div className="mt-2 space-y-2">
-                    {deLaDisciplina.length > 0 && (
-                        <ul className="space-y-2">{deLaDisciplina.map(opcion)}</ul>
-                    )}
-                    {otros.length > 0 && (
-                        <div>
-                            <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
-                                {TITULO_OTROS}
-                            </p>
-                            <ul className="mt-1 space-y-2">{otros.map(opcion)}</ul>
-                        </div>
-                    )}
-                </div>
-            )}
-            {enConfirmacion && (
-                <div className="mt-2 space-y-2 rounded-xl border border-orange-500/40 bg-orange-500/10 p-3"
-                    data-testid={`sin-coach-confirmar-${clase.id}`}>
-                    <p className="text-[13px] font-semibold text-orange-100">
-                        {`Asignar a ${enConfirmacion.nombre} en ${clase.disciplina_nombre || 'Clase'} ${horaInicioCorta(clase)}`}
+            {/* CUERPO: los coaches quedan como OPCIONES de esta clase (sangría a la izquierda). */}
+            <div className="space-y-2 p-3 pl-6">
+                {libres.length === 0 ? (
+                    <p className="text-[13px] text-zinc-400"
+                        data-testid={`sin-coach-sin-libres-${clase.id}`}>
+                        {MENSAJE_SIN_LIBRES}
                     </p>
-                    {cobertura && (
-                        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[12px] font-medium text-amber-200"
-                            data-testid={`sin-coach-cobertura-${clase.id}`}>
-                            Este coach no es de esta disciplina. Quedará registrado como cobertura.
-                        </p>
-                    )}
-                    <div className="flex gap-2">
-                        <button type="button" onClick={onCancelar} disabled={asignando}
-                            data-testid={`sin-coach-cancelar-${clase.id}`}
-                            className="min-h-11 flex-1 rounded-xl border border-zinc-700 bg-zinc-900 text-sm font-semibold text-zinc-200">
-                            Cancelar
-                        </button>
-                        <button type="button" onClick={() => onConfirmar(enConfirmacion, cobertura)}
-                            disabled={asignando}
-                            data-testid={`sin-coach-asignar-${clase.id}`}
-                            className="min-h-11 flex-1 rounded-xl bg-orange-500 text-sm font-bold text-white disabled:opacity-40">
-                            {asignando ? 'Asignando…' : 'Asignar'}
-                        </button>
+                ) : (
+                    <div className="space-y-2">
+                        {deLaDisciplina.length > 0 && (
+                            <ul className="space-y-2">{deLaDisciplina.map(opcion)}</ul>
+                        )}
+                        {otros.length > 0 && (
+                            <div>
+                                <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
+                                    {TITULO_OTROS}
+                                </p>
+                                <ul className="mt-1 space-y-2">{otros.map(opcion)}</ul>
+                            </div>
+                        )}
                     </div>
-                </div>
-            )}
+                )}
+                {enConfirmacion && (
+                    <div className="space-y-2 rounded-xl border border-orange-500/40 bg-orange-500/10 p-3"
+                        data-testid={`sin-coach-confirmar-${clase.id}`}>
+                        <p className="text-[13px] font-semibold text-orange-100">
+                            {`Asignar a ${enConfirmacion.nombre} en ${clase.disciplina_nombre || 'Clase'} ${horaInicioCorta(clase)}`}
+                        </p>
+                        {cobertura && (
+                            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[12px] font-medium text-amber-200"
+                                data-testid={`sin-coach-cobertura-${clase.id}`}>
+                                Este coach no es de esta disciplina. Quedará registrado como cobertura.
+                            </p>
+                        )}
+                        <div className="flex gap-2">
+                            <button type="button" onClick={onCancelar} disabled={asignando}
+                                data-testid={`sin-coach-cancelar-${clase.id}`}
+                                className="min-h-11 flex-1 rounded-xl border border-zinc-700 bg-zinc-900 text-sm font-semibold text-zinc-200">
+                                Cancelar
+                            </button>
+                            <button type="button" onClick={() => onConfirmar(enConfirmacion, cobertura)}
+                                disabled={asignando}
+                                data-testid={`sin-coach-asignar-${clase.id}`}
+                                className="min-h-11 flex-1 rounded-xl bg-orange-500 text-sm font-bold text-white disabled:opacity-40">
+                                {asignando ? 'Asignando…' : 'Asignar'}
+                            </button>
+                        </div>
+                    </div>
+                )}
+            </div>
         </li>
     );
 };
