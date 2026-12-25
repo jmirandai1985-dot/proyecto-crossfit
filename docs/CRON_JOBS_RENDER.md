@@ -10,31 +10,38 @@
 > `backend/maintenance/jobs.py` (el registro central de jobs), `backend/maintenance/README.md`
 > (detalle de cada script y de cada variable) y los módulos de `backend/maintenance/`.
 >
-> **2026-12-18 — DESPACHADOR (Paso 1):** las tareas se agrupan en **3 servicios nuevos**
+> **2026-12-18 — DESPACHADOR (Paso 1 y Paso 2 hechos):** las tareas se agrupan en **3 servicios**
 > (`box-crossfit-nocturno-prod`, `box-crossfit-ops-diario`, `box-crossfit-retencion-prod`) que
-> corren `python -m maintenance.despachador <grupo>`. El diseño nuevo, qué servicio viejo se
+> corren `python -m maintenance.despachador <grupo>`. El diseño, qué servicio viejo se
 > suspende/borra, la configuración de los 4 crons de cobro recurrente y la **guía de migración
-> paso a paso del panel de Render** están en **§11**. Las secciones §1–§10 quedan como registro
-> histórico de los crons sueltos (ya reemplazados). `render.yaml` se actualiza en el **Paso 2**,
-> cuando Jebbus confirme "MIGRADO".
+> paso a paso del panel de Render** están en **§11**. `render.yaml` ya tiene el estado final
+> (**6 servicios**: el Web Service + 5 `type: cron`), los crons sueltos que reemplazan los
+> despachadores quedaron fuera del YAML (suspendidos en Render) y los 4 de **cobro recurrente**
+> están **comentados** con su advertencia. Las secciones §1–§10 quedan como registro histórico de
+> los crons sueltos (ya reemplazados); el detalle de cada reemplazo está en **§11.3**.
 
-## 1. Los 5 jobs de PROD (+ 3 de retención en TEST, 3 en PROD y 2 nuevos)
+## 1. Los 5 Cron Jobs activos (6 servicios con el Web Service)
 
-> **+ 3 jobs de retención (B8) de TEST** y **+ 3 de PROD**, todos declarados en `render.yaml` con
-> `DRY_RUN="1"` por default (cuentan filas y no borran nada): ver **§8** (TEST) y **§9** (PROD).
-> **+ 2 jobs nuevos** —bajas programadas (01:10 CLT) y renovaciones de Mercado Pago (01:20 CLT)—:
-> ver **§10**. Son **15 `type: cron`** en total (+ el web service).
+> **Estado vigente (Paso 2, 2026-12-18):** `render.yaml` declara **6 servicios**: el Web Service
+> `box-crossfit` (sin cambios) y **5 `type: cron`**, los mismos que están activos en el panel de
+> Render. Tres agrupan sus tareas con `backend/maintenance/despachador.py` (**§11**) y dos corren
+> su propio módulo. Los **15 crons sueltos** anteriores (los 5 de PROD de B4, la activación de
+> planes, los 3 de retención de TEST, los 3 de PROD, bajas programadas, vencidos diarios, aviso
+> de atascadas y recarga de extendidos) quedaron **cubiertos por los despachadores y SUSPENDIDOS
+> en Render**: ya no están en `render.yaml` (reemplazo de cada uno en **§11.3**; su configuración
+> histórica, en §2–§10). Los **4 crons de cobro recurrente** siguen **suspendidos a propósito** y
+> **comentados** al final de `render.yaml` (no se declaran activos; ver **§11**).
 
 `schedule` en Render **siempre es UTC**. Chile es UTC-3 de septiembre a abril y UTC-4 el resto
 del año, así que la hora CLT de abajo se corre 1 h en invierno.
 
-| # | Job (`name` en `render.yaml`) | Schedule (UTC) | Hora CLT | `dockerCommand` | Env groups | Exit ≠ 0 |
+| # | Servicio (`name` en `render.yaml`) | Schedule (UTC) | Hora CLT | `dockerCommand` | Env groups / variables | Exit ≠ 0 |
 |---|---|---|---|---|---|---|
-| 1 | `proyecto-crossfit` | `0 6 * * *` | 03:00 diario | `python -m maintenance.backup_cloud` | `backups-prod` | 2/3/4/5 |
-| 2 | `box-crossfit-mantenimiento-prod` | `0 8 1,15 * *` | 05:00 días 1 y 15 | `python -m maintenance.mantenimiento_cloud` | `mantenimiento-prod` + `alertas` + `neon-api` | 2/3/4/6/9 |
-| 3 | `box-crossfit-watchdog` | `0 12 * * *` | 09:00 diario | `python -m maintenance.watchdog_backups` | `r2-lectura` + `alertas` | 2/6/7 |
-| 4 | `box-crossfit-restore-drill` | `0 13 1 * *` | 10:00 el día 1 | `python -m maintenance.restore_drill` | `backups-prod` + `neon-api` + `alertas` | 2/8/9/10/11/12/13 |
-| 5 | `box-crossfit-kpis-ml` | `0 10 * * *` | 06:00 (07:00 en verano) | `python -m maintenance.kpis_cloud` | `kpis-prod` + `alertas` | 2/6 |
+| 1 | `box-crossfit-watchdog` | `0 12 * * *` | 09:00 diario | `python -m maintenance.watchdog_backups` | `r2-lectura` + `alertas` | 2/6/7 |
+| 2 | `box-crossfit-expirar-pendientes` | `0 * * * *` | cada hora en punto | `python -m maintenance.expirar_pendientes` | `DRY_RUN=0` + `DIRECT_URL` (`sync: false`) | 2/3/5 |
+| 3 | `box-crossfit-nocturno-prod` | `1 3 * * *` | 00:01 diario | `python -m maintenance.despachador nocturno` | sin env groups: `ENVIRONMENT=production`, `DATABASE_URL`, `FRONTEND_URL`, `GMAIL_SMTP_USER`, `GMAIL_SMTP_APP_PASSWORD` (las 4 últimas `sync: false`) | según la tarea (§11.2) |
+| 4 | `box-crossfit-ops-diario` | `0 6 * * *` | 03:00 diario | `python -m maintenance.despachador ops` | `DRY_RUN=0` + `backups-prod`, `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod` | según la tarea (§11.2) |
+| 5 | `box-crossfit-retencion-prod` | `0 17 4,5,6 * *` | 14:00 (13:00 en invierno) días 4, 5 y 6 | `python -m maintenance.despachador retencion` | `DRY_RUN=1` + `retencion-prod`, `backups-prod`, `alertas` | según la tarea (§11.2) |
 
 Común a los 5:
 
@@ -330,7 +337,8 @@ Dos detalles que no son obvios:
 
 ### 9.1 Por qué 17:00 UTC en los días 4/5/6
 
-Grilla completa en UTC (los 15 `type: cron` del blueprint):
+Grilla completa en UTC (los 15 `type: cron` que el blueprint tenía antes del Paso 2; hoy los
+reemplazan los 3 despachadores, ver §11):
 
 | Hora UTC | Job | Frecuencia |
 |---|---|---|
@@ -594,7 +602,7 @@ tareas **en orden**, con un módulo nuevo: `backend/maintenance/despachador.py`.
 | Paso | Qué se hace | Estado |
 |---|---|---|
 | **Paso 1** (2026-12-18) | `maintenance/despachador.py`, registro en `maintenance/jobs.py` (las 3 entradas nuevas con `schedule=None`, `reconciliar-renovaciones-prod` con `schedule=None`), `tests/test_despachador_unit.py`, esta documentación y `maintenance/README.md`. **`render.yaml` NO se toca.** | hecho |
-| **Paso 2** (cuando Jebbus diga "MIGRADO") | `render.yaml`: se agregan los 3 servicios nuevos con su `schedule` y su `dockerCommand`, se quitan los 12 crons viejos que reemplazan, se quitan los 3 de retención de TEST, se documentan/comentan los legacy y se comenta `box-crossfit-reconciliar-renovaciones-prod` con la nota *"cobro recurrente, NO habilitar sin autorización de Jebbus"*. En `jobs.py` se copian los `schedule` de los 3 nuevos. Después: sync del Blueprint. | pendiente |
+| **Paso 2** (2026-12-18) | `render.yaml` actualizado al estado del panel: **6 servicios** = el Web Service `box-crossfit` + **5 `type: cron`** (`box-crossfit-watchdog`, `box-crossfit-expirar-pendientes`, `box-crossfit-nocturno-prod`, `box-crossfit-ops-diario` y `box-crossfit-retencion-prod`). Se quitaron del YAML los **15 crons sueltos** que reemplazan los despachadores (más los 3 de retención de TEST) y `box-crossfit-reconciliar-renovaciones-prod` junto a los otros 3 de **cobro recurrente** quedaron **comentados** con la nota *"COBRO RECURRENTE, NO HABILITAR SIN AUTORIZACIÓN DE JEBBUS"* (el Blueprint no tiene campo `suspended`). En `jobs.py` los 3 nuevos tienen su `schedule` y los 15 viejos quedaron registrados con `schedule=None` (no se borraron); `tests/test_jobs_registry.py` en verde. Después: sync del Blueprint. | hecho |
 
 ### 11.1 Los 3 servicios nuevos
 
@@ -620,7 +628,7 @@ Env, `DRY_RUN` y variables sueltas por servicio:
 
 | Servicio | Env groups | Variables sueltas | `DRY_RUN` |
 |---|---|---|---|
-| `box-crossfit-nocturno-prod` | *(ninguno)* | `ENVIRONMENT=production` (`value`) · `DATABASE_URL` (**`sync: false`**, se pega a mano) | **no se usa** (ninguna de las 5 tareas lo lee: `activar_planes_en_cola` y `marcar_plan_vencido` siempre aplican; `marcar_plan_vencido`/`recargar`/`bajas` no tienen modo ensayo) |
+| `box-crossfit-nocturno-prod` | *(ninguno)* | `ENVIRONMENT=production` (`value`) · `DATABASE_URL`, `FRONTEND_URL`, `GMAIL_SMTP_USER`, `GMAIL_SMTP_APP_PASSWORD` (**`sync: false`**, se pegan a mano): son las **5 variables propias** del servicio en el panel | **no se usa** (ninguna de las 5 tareas lo lee: `activar_planes_en_cola` y `marcar_plan_vencido` siempre aplican; `marcar_plan_vencido`/`recargar`/`bajas` no tienen modo ensayo) |
 | `box-crossfit-ops-diario` | `backups-prod`, `mantenimiento-prod`, `alertas`, `neon-api`, `kpis-prod` | **`DRY_RUN=0`** fijo en el servicio | **`0`** — la variable del servicio **gana** sobre la del env group (§4). Es obligatoria: `mantenimiento_cloud` sin `DRY_RUN` sale con exit 2 y `kpis_cloud` cae a `1` (plan sin llamadas) |
 | `box-crossfit-retencion-prod` | `retencion-prod`, `backups-prod`, `alertas` | — | **`1` fijo en el servicio** (ensayo: cuenta filas y no escribe). El `DRY_RUN=0` de `backups-prod` **no** gana (precedencia del servicio, §4) |
 
@@ -703,7 +711,9 @@ Reglas de ejecución (fijadas en `tests/test_despachador_unit.py`):
 
 > Regla de oro: **primero se crean los 3 servicios nuevos y se prueban; recién después se
 > suspenden los viejos, ANTES de las 00:01 CLT**, para que ninguna tarea corra dos veces.
-> Durante la migración **no hacer Blueprint Sync** (`render.yaml` se actualiza en el Paso 2).
+> El **Paso 2 ya está hecho** (`render.yaml` tiene los 6 servicios activos y los 4 crons de cobro
+> recurrente comentados): el Blueprint Sync de ahora en adelante aplica ese estado. Esta guía
+> queda como registro de cómo se migró el panel.
 
 **Paso 0 — antes de crear nada**
 
@@ -831,13 +841,13 @@ nuevos verdes y sin tareas duplicadas, borrar del panel:
 Los 3 legacy y `box-crossfit-reconciliar-renovaciones-prod` **no se borran** todavía: se suspenden
 (el de cobro recurrente queda para decidir con Jebbus, §11.5).
 
-**Paso 5 — Paso 2 del código (cuando Jebbus diga "MIGRADO")**
+**Paso 5 — Paso 2 del código (HECHO el 2026-12-18)**
 
-Se actualiza `render.yaml` (3 servicios nuevos con su `schedule`, se quitan los 12 viejos y los 3
-de retención TEST, se comentan los legacy y `reconciliar-renovaciones-prod` con el aviso de cobro
-recurrente) y se copian los `schedule` en `maintenance/jobs.py`. Recién entonces se hace el
-Blueprint Sync, leyendo el plan antes de aplicar (§3). Un servicio creado a mano con el **mismo
-nombre** que el del blueprint queda emparejado en el sync.
+`render.yaml` ya quedó actualizado (3 servicios nuevos con su `schedule`, sin los 15 crons viejos
+ni los 3 de retención TEST, y con `reconciliar-renovaciones-prod` más los otros 3 de cobro
+recurrente comentados con el aviso) y los `schedule` están copiados en `maintenance/jobs.py`.
+Lo que queda es el Blueprint Sync, leyendo el plan antes de aplicar (§3). Un servicio creado a
+mano con el **mismo nombre** que el del blueprint queda emparejado en el sync.
 
 ### 11.5 Los 4 crons de cobro recurrente — NO habilitar sin autorización de Jebbus
 

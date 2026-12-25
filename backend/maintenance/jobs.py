@@ -77,26 +77,35 @@ class Job:
 
 
 # ── El registro ──────────────────────────────────────────────────────────────
-# ORDEN: el mismo de `render.yaml` (los 5 de la auditoría B4, los horarios, la
+# ORDEN: el de los bloques históricos (los 5 de la auditoría B4, los horarios, la
 # activación de planes, la retención de TEST 6-8, la de PROD 9-11, los dos nuevos,
 # el marcado diario de vencidos, el aviso diario de suscripciones atascadas, la
 # recarga de planes extendidos y los 3 servicios del DESPACHADOR 20-22).
+# PROGRAMADOS hoy (los 5 `type: cron` de `render.yaml`): `box-crossfit-watchdog`,
+# `box-crossfit-expirar-pendientes`, `box-crossfit-nocturno-prod`,
+# `box-crossfit-ops-diario` y `box-crossfit-retencion-prod`. El resto sigue
+# registrado con `schedule=None` (cubierto por un despachador y suspendido en
+# Render, o cobro recurrente suspendido a propósito).
 # Al agregar un job: una entrada acá, su `main()` en el módulo y su bloque cron en
 # `render.yaml`. `tests/test_jobs_registry.py` falla si falta cualquiera de los tres.
 JOBS: tuple[Job, ...] = (
-    # 1) Backup diario de Neon a R2 (el único que YA existía con este nombre).
+    # 1) Backup diario de Neon a R2. CUBIERTO por el despachador `ops`
+    #    (`box-crossfit-ops-diario`, `0 6 * * *`): el cron suelto está SUSPENDIDO
+    #    en Render y ya no se declara en `render.yaml` ⇒ se registra SIN `schedule`.
     Job(
         name="proyecto-crossfit",
         module="maintenance.backup_cloud",
-        schedule="0 6 * * *",                   # 03:00 CLT — diario
+        schedule=None,
         description="Backup diario de Neon a Cloudflare R2 (pg_dump + subida).",
         needs_app=False,
     ),
-    # 2) Mantenimiento de datos PROD (días 1 y 15).
+    # 2) Mantenimiento de datos PROD (días 1 y 15). CUBIERTO por el despachador
+    #    `ops` (`box-crossfit-ops-diario`, sólo días 1 y 15 de Chile): suspendido en
+    #    Render y fuera de `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-mantenimiento-prod",
         module="maintenance.mantenimiento_cloud",
-        schedule="0 8 1,15 * *",                # 05:00 CLT los días 1 y 15
+        schedule=None,
         description="Vencidos, transacciones huérfanas, purga y retención de PROD.",
         needs_app=False,
     ),
@@ -108,19 +117,23 @@ JOBS: tuple[Job, ...] = (
         description="Avisa si el backup de R2 no se renueva.",
         needs_app=False,
     ),
-    # 4) Restore drill mensual en una rama Neon desechable.
+    # 4) Restore drill mensual en una rama Neon desechable. CUBIERTO por el
+    #    despachador `ops` (`box-crossfit-ops-diario`, sólo el día 1 de Chile):
+    #    suspendido en Render y fuera de `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-restore-drill",
         module="maintenance.restore_drill",
-        schedule="0 13 1 * *",                  # 10:00 CLT el día 1
+        schedule=None,
         description="Restaura el último backup en una rama temporal y verifica integridad.",
         needs_app=False,
     ),
     # 5) KPIs, predicciones y reentrenamiento ML (reemplaza los workflows de n8n).
+    #    CUBIERTO por el despachador `ops` (`box-crossfit-ops-diario`, diario):
+    #    suspendido en Render y fuera de `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-kpis-ml",
         module="maintenance.kpis_cloud",
-        schedule="0 10 * * *",                  # 06:00 CLT (07:00 con horario de verano)
+        schedule=None,
         description="KPIs diarios/mensuales, predicciones y reentrenamiento ML por HTTP.",
         needs_app=False,
     ),
@@ -132,64 +145,74 @@ JOBS: tuple[Job, ...] = (
         description="Expira membresías y pedidos del Bazar que nunca se cobraron.",
         needs_app=False,
     ),
-    # 5c) Activación de planes EN COLA (00:01 de Chile).
+    # 5c) Activación de planes EN COLA (00:01 de Chile). CUBIERTO por el despachador
+    #     `nocturno` (`box-crossfit-nocturno-prod`, `1 3 * * *`): suspendido en Render
+    #     y fuera de `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-activar-planes-prod",
         module="maintenance.activar_planes_en_cola",
-        schedule="1 3 * * *",                   # 00:01 CLT (UTC-3) — diario
+        schedule=None,
         description="Activa las solicitudes `en_cola` cuyo plan actual ya no es usable.",
         needs_app=True,
     ),
     # 6-8) Retención de datos (B8) — TEST, en modo ENSAYO (`DRY_RUN=1`).
+    #       Los 3 crons de TEST se ELIMINARON del blueprint (no tienen reemplazo: el
+    #       despachador `retencion` apunta a PROD). Siguen registrados SIN `schedule`
+    #       sólo para conservar el contrato del módulo; están SUSPENDIDOS en Render.
     Job(
         name="box-crossfit-retencion-archivar",
         module="maintenance.retencion_cloud",
-        schedule="0 15 1 * *",                  # 12:00 CLT el día 1
+        schedule=None,
         description="Retención TEST: archiva asistencias y reservas de más de 5 años.",
         needs_app=False,
     ),
     Job(
         name="box-crossfit-retencion-auditoria",
         module="maintenance.retencion_cloud",
-        schedule="0 15 2 * *",                  # 12:00 CLT el día 2
+        schedule=None,
         description="Retención TEST: TTL de auditoría (2 años).",
         needs_app=False,
     ),
     Job(
         name="box-crossfit-retencion-anonimizar",
         module="maintenance.retencion_cloud",
-        schedule="0 15 3 * *",                  # 12:00 CLT el día 3
+        schedule=None,
         description="Retención TEST: anonimiza bajas de más de 12 meses (IRREVERSIBLE).",
         needs_app=False,
     ),
     # 9-11) Retención de datos (B8) — PROD, en modo ENSAYO (`DRY_RUN=1`).
+    #       Los 3 CUBIERTOS por el despachador `retencion` (`box-crossfit-retencion-prod`,
+    #       `0 17 4,5,6 * *`): suspendidos en Render y fuera de `render.yaml` ⇒
+    #       registrados SIN `schedule`.
     Job(
         name="box-crossfit-retencion-archivar-prod",
         module="maintenance.retencion_cloud",
-        schedule="0 17 4 * *",                  # 14:00 CLT el día 4
+        schedule=None,
         description="Retención PROD: archiva asistencias y reservas de más de 5 años.",
         needs_app=False,
     ),
     Job(
         name="box-crossfit-retencion-auditoria-prod",
         module="maintenance.retencion_cloud",
-        schedule="0 17 5 * *",                  # 14:00 CLT el día 5
+        schedule=None,
         description="Retención PROD: TTL de auditoría (2 años).",
         needs_app=False,
     ),
     Job(
         name="box-crossfit-retencion-anonimizar-prod",
         module="maintenance.retencion_cloud",
-        schedule="0 17 6 * *",                  # 14:00 CLT el día 6
+        schedule=None,
         description="Retención PROD: anonimiza bajas de más de 12 meses (IRREVERSIBLE).",
         needs_app=False,
     ),
     # 12) Bajas PROGRAMADAS (migración 097): la baja se aplica al vencer el último
-    #     día pagado. Sin este cron la baja programada NUNCA se aplicaba en PROD.
+    #     día pagado. CUBIERTO por el despachador `nocturno`
+    #     (`box-crossfit-nocturno-prod`, `1 3 * * *`): suspendido en Render y fuera de
+    #     `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-bajas-programadas-prod",
         module="maintenance.ejecutar_bajas_programadas",
-        schedule="10 4 * * *",                  # 01:10 CLT (UTC-3) — diario
+        schedule=None,
         description="Aplica las bajas programadas cuyo último día pagado ya pasó.",
         needs_app=True,
     ),
@@ -209,13 +232,13 @@ JOBS: tuple[Job, ...] = (
     ),
     # 14) Vencidos a DIARIO: `marcar_plan_vencido` sólo corría dentro de
     #     `mantenimiento_cloud` (días 1 y 15), así que una suscripción que vencía un
-    #     día 2 seguía `activo` —con acceso— hasta el 15. Corre después de
-    #     `activar-planes-prod` (03:01 UTC) para que un plan en cola ya esté activo
-    #     cuando se marcan los vencidos.
+    #     día 2 seguía `activo` —con acceso— hasta el 15. CUBIERTO por el despachador
+    #     `nocturno` (`box-crossfit-nocturno-prod`, `1 3 * * *`): suspendido en Render
+    #     y fuera de `render.yaml` ⇒ registrado SIN `schedule`.
     Job(
         name="box-crossfit-marcar-vencidos-prod",
         module="maintenance.marcar_plan_vencido",
-        schedule="5 3 * * *",                   # 00:05 CLT (UTC-3) — diario
+        schedule=None,
         description="Marca 'vencido' las suscripciones activas cuyo último día pasó.",
         needs_app=True,
     ),
@@ -264,10 +287,13 @@ JOBS: tuple[Job, ...] = (
     #     el alumno no tiene acceso, el box no cobra y la fila bloquea el alta (índice
     #     único 082). SÓLO AVISA al admin del box (campana del panel, una vez por
     #     suscripción): no cambia estados y no habla con Mercado Pago.
+    #     CUBIERTO por el despachador `nocturno` (`box-crossfit-nocturno-prod`,
+    #     `1 3 * * *`): suspendido en Render y fuera de `render.yaml` ⇒ registrado
+    #     SIN `schedule`.
     Job(
         name="box-crossfit-avisar-suscripciones-atascadas-prod",
         module="maintenance.avisar_suscripciones_atascadas",
-        schedule="30 9 * * *",                   # 06:30 CLT (UTC-3) — diario
+        schedule=None,
         description=("Avisa al admin de las suscripciones 'pendiente' de más de 7 días "
                      "que MP no cerró."),
         needs_app=True,
@@ -275,10 +301,13 @@ JOBS: tuple[Job, ...] = (
     # 19) Recarga de ciclos de planes EXTENDIDOS (trimestral/semestral/anual):
     #     cada 30 días reinicia las clases del ciclo y avanza la próxima recarga.
     #     Idempotente y aislado por suscripción (FOR UPDATE SKIP LOCKED).
+    #     CUBIERTO por el despachador `nocturno` (`box-crossfit-nocturno-prod`,
+    #     `1 3 * * *`): suspendido en Render y fuera de `render.yaml` ⇒ registrado
+    #     SIN `schedule`.
     Job(
         name="box-crossfit-recargar-planes-prod",
         module="maintenance.recargar_planes_extendidos",
-        schedule="15 3 * * *",                   # 00:15 CLT (UTC-3) — diario
+        schedule=None,
         description=("Recarga las clases del nuevo ciclo de los planes extendidos "
                      "y avanza proxima_recarga."),
         needs_app=True,
@@ -291,16 +320,15 @@ JOBS: tuple[Job, ...] = (
     #     El despachador NO cambia el comportamiento de las tareas: las invoca en
     #     orden, aísla los errores y decide por DÍA DE CHILE (America/Santiago).
     #
-    #     PASO 1 (2026-12-18): las tres entradas van con `schedule=None` porque
-    #     `render.yaml` TODAVÍA tiene los crons viejos (no se toca en el paso 1).
-    #     PASO 2 (cuando Jebbus diga "MIGRADO"): copiar acá el schedule de cada
-    #     servicio —`nocturno` => `1 3 * * *`, `ops` => `0 6 * * *`,
-    #     `retencion` => `0 17 4,5,6 * *`— y quitar del registro los crons viejos
-    #     que reemplazan (incluidos los 3 de retención TEST y los legacy).
+    #     PASO 2 (2026-12-18): `render.yaml` ya declara estos 3 servicios con su
+    #     `schedule` y los crons viejos que reemplazan quedaron SUSPENDIDOS en el
+    #     panel y fuera del blueprint (siguen acá registrados SIN `schedule`, no se
+    #     borraron). Estos 3 son los únicos crons programados, junto con el watchdog
+    #     y `box-crossfit-expirar-pendientes`.
     Job(
         name="box-crossfit-nocturno-prod",
         module="maintenance.despachador",
-        schedule=None,                           # PASO 2: "1 3 * * *" (00:01 CLT)
+        schedule="1 3 * * *",                   # 00:01 CLT (UTC-3) — diario
         description=("Nocturno (00:01 CLT): planes en cola, vencidos, recarga de "
                      "extendidos, bajas programadas y aviso de atascadas."),
         needs_app=True,
@@ -308,7 +336,7 @@ JOBS: tuple[Job, ...] = (
     Job(
         name="box-crossfit-ops-diario",
         module="maintenance.despachador",
-        schedule=None,                           # PASO 2: "0 6 * * *" (03:00 CLT)
+        schedule="0 6 * * *",                   # 03:00 CLT — diario (chile), días 1/15 y día 1
         description=("Ops diario (03:00 CLT): backup R2, KPIs/ML, mantenimiento "
                      "(días 1 y 15) y restore drill (día 1)."),
         needs_app=False,
@@ -316,7 +344,7 @@ JOBS: tuple[Job, ...] = (
     Job(
         name="box-crossfit-retencion-prod",
         module="maintenance.despachador",
-        schedule=None,                           # PASO 2: "0 17 4,5,6 * *"
+        schedule="0 17 4,5,6 * *",              # 14:00 CLT (13:00 en invierno)
         description=("Retención PROD: día 4 archiva, día 5 auditoría y día 6 "
                      "anonimiza (DRY_RUN=1 fijo)."),
         needs_app=False,
