@@ -160,7 +160,7 @@ def test_d_sin_plan_y_sin_historial_es_sin_plan_reciente(monkeypatch):
     correo = svc.render(None, alumno, svc.P_SIN_PLAN_RECIENTE)
     assert "80" not in correo["html"]
     assert "días" not in correo["html"].lower(), "el correo nuevo no menciona días"
-    assert "Tu plan terminó, tu lugar sigue acá" in correo["html"]
+    assert "Tu hábito sigue en pie" in correo["html"]
     assert "Activar mi plan" in correo["html"]
     assert correo["asunto"].startswith("Tu plan terminó, Daniel")
 

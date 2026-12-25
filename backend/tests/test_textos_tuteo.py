@@ -9,6 +9,8 @@ Qué cubre
 2. El barrido NO es vacío: recorre los dos árboles y encuentra los archivos esperados.
 3. Los textos que ya se arreglaron quedan FIJADOS (el asunto del correo de acompañamiento y el
    aviso de la solicitud rechazada): un copy-paste viejo los revive y el test lo dice.
+4. El copy de hábito (vencimiento de plan, sin plan reciente e inactividad larga, con su
+   variante sin plan) no tiene voseo, y el de sin plan reciente no menciona días.
 
 ⚠️ La lista `VOSEO` está escrita EN VOSEO a propósito (son las formas PROHIBIDAS): si algún día
 se pasa un script de reemplazo por el repo, este archivo tiene que quedar afuera o la lista se
@@ -122,3 +124,47 @@ def test_a4_los_correos_de_fidelizacion_salen_en_tuteo():
     assert not PATRON.search(asunto_riesgo)
     assert "vienes" in asunto_riesgo, "el asunto quedó en tuteo: ¿Cómo vienes…?"
     assert "no tienes un plan vigente" in html_larga, "la frase de la renovación quedó en tuteo"
+
+
+def test_a5_el_copy_de_habito_no_tiene_voseo_ni_dias():
+    """Las tres plantillas de hábito (y la variante sin plan) hablan de tú y sin inventar días.
+
+    El texto se lee DESPUÉS de `html.unescape`: la plantilla de vencimiento escribe los acentos
+    con entidades HTML, así que un imperativo en voseo con el acento en entidad (`&iacute;`)
+    pasaba el barrido a texto plano sin que nadie lo viera. Y el correo de sin plan reciente no
+    puede decir un número de días: sin asistencias registradas (alumnos migrados) sería
+    inventado.
+    """
+    from datetime import date
+    from html import unescape
+
+    from app.services import email_service
+
+    renders = {
+        "vencimiento": email_service.render_email_vencimiento_plan(
+            "Ana Pérez", "Plan 12", date(2026, 10, 5)),
+        "sin_plan_reciente": email_service.render_email_sin_plan_reciente("Ana Pérez"),
+        "inactividad_larga": email_service.render_email_fidelizacion_larga("Ana Pérez", 40),
+        "inactividad_larga_sin_plan": email_service.render_email_fidelizacion_larga(
+            "Ana Pérez", 40, True),
+    }
+    textos = {nombre: unescape(html) for nombre, (_, html) in renders.items()}
+
+    for nombre, texto in textos.items():
+        assert not PATRON.search(texto), f"{nombre}: el correo de hábito volvió al voseo"
+        for prohibida in ("seguí", "podés", "tenés", "vos"):
+            assert not re.search(rf"\b{prohibida}\b", texto, re.IGNORECASE), \
+                f"{nombre}: '{prohibida}' es voseo"
+
+    sin_plan = textos["sin_plan_reciente"].lower()
+    assert not re.search(r"\bd[ií]as?\b", sin_plan), \
+        "sin plan reciente no menciona días: sin asistencias registradas sería un número inventado"
+
+    # No es vacuo: el copy nuevo (tono Comunidad y hábito) es el que está puesto.
+    assert "Tu hábito se construye semana a semana" in textos["vencimiento"]
+    assert "es la rutina y la gente que entrena contigo" in textos["vencimiento"]
+    assert "Tu hábito sigue en pie" in textos["sin_plan_reciente"]
+    assert "Cada semana que entrenas se nota." in textos["sin_plan_reciente"]
+    for nombre in ("inactividad_larga", "inactividad_larga_sin_plan"):
+        assert "Tu comunidad sigue acá y tu hábito también." in textos[nombre], \
+            f"{nombre}: falta el copy de comunidad y hábito"

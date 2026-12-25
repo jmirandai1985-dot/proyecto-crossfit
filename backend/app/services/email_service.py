@@ -868,11 +868,11 @@ def render_email_vencimiento_plan(nombre: str, plan: str, fecha_vencimiento) -> 
     except Exception:
         fecha_fmt = str(fecha_vencimiento)
     plan = plan or "tu plan"
-    titulo = "No dejes que el impulso se pierda"
+    titulo = "Tu hábito se construye semana a semana"
     saludo = f"Hola {_escape_html(nombre.split()[0])}, tu plan {_escape_html(str(plan or ''))} vence el <strong>{fecha_fmt}</strong>."
-    cuerpo = ("Cada sesi&oacute;n suma. Cada d&iacute;a de entrenamiento construye h&aacute;bitos que te sostienen "
-              "cuando la motivaci&oacute;n baja. No dejes que el esfuerzo de estas semanas se detenga ahora: "
-              "renueva tu plan y segu&iacute; avanzando con nosotros.")
+    cuerpo = ("Lo que te sostiene cuando cuesta no es la motivaci&oacute;n, es la rutina y la gente que "
+              "entrena contigo. Renueva tu plan antes de que venza y sigue sumando semanas con "
+              "nosotros.")
     url = url_frontend("/alumno/solicitar-plan")
     html = _template(titulo, saludo, cuerpo, "Renovar mi plan", url)
     asunto = f"Tu plan {plan} está por vencer, {nombre.split()[0]} ⏳"
@@ -924,11 +924,12 @@ def render_email_sin_plan_reciente(nombre: str) -> tuple:
     asistencias registradas (alumnos migrados) ese número sería inventado.
     """
     primer_nombre = nombre.split()[0]
-    titulo = "Tu plan terminó, tu lugar sigue acá"
+    titulo = "Tu hábito sigue en pie"
     saludo = (f"Hola {_escape_html(primer_nombre)}, tu plan terminó y hoy no tienes un plan "
               "vigente.")
-    cuerpo = ("Si quieres seguir entrenando, puedes activar uno nuevo en pocos minutos y retomar "
-              "tus clases donde las dejaste. Tu lugar, tu gente y tu entrenador siguen acá.")
+    cuerpo = ("Lo más difícil ya lo hiciste: armar tu rutina. Activa un nuevo plan en pocos "
+              "minutos y vuelve a tu horario, con tu gente y tu entrenador. Cada semana que "
+              "entrenas se nota.")
     url = url_frontend("/alumno/solicitar-plan")
     html = _template(titulo, saludo, cuerpo, "Activar mi plan", url)
     asunto = f"Tu plan terminó, {primer_nombre}: sigue entrenando con nosotros"
@@ -994,8 +995,8 @@ def render_email_fidelizacion_larga(nombre: str, dias_ausente: int,
         saludo += (" Y hoy no tienes un plan vigente: las dos cosas se resuelven en la misma "
                    "conversación.")
     cuerpo = ("Después de un mes, la vuelta cuesta menos de lo que parece: no hace falta empezar "
-              "de cero ni esperar el lunes perfecto. Elige un día, ven y armamos un plan que se "
-              "ajuste a tu semana.")
+              "de cero ni esperar el lunes perfecto. Tu comunidad sigue acá y tu hábito también. "
+              "Elige un día, ven y armamos un plan que se ajuste a tu semana.")
     if plan_vencido:
         url = url_frontend("/alumno/solicitar-plan")
         boton = "Activar mi plan"

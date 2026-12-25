@@ -374,6 +374,37 @@ def test_a7_el_correo_no_le_dice_al_alumno_que_esta_en_riesgo():
     assert "45" in html, "el único número del correo son sus días reales sin venir"
 
 
+def test_a8_el_copy_de_habito_es_el_nuevo():
+    """El copy de las tres plantillas es el de "Comunidad y hábito" (fijado, no genérico).
+
+    La constancia, la rutina y la gente del box son lo que sostiene al alumno: el correo
+    acompaña sin presionar, no promete descuentos y no le pone fecha al abandono. La variante
+    sin plan de la inactividad larga conserva su saludo y su botón (los datos reales de la
+    membresía), así que el mensaje de fondo cambia y el de sin plan reciente no habla de días.
+    """
+    _, html_vencimiento = email_service.render_email_vencimiento_plan(
+        "Ana Pérez", "Plan 12", date(2026, 10, 5))
+    _, html_sin_plan = email_service.render_email_sin_plan_reciente("Ana Pérez")
+    _, html_larga = email_service.render_email_fidelizacion_larga("Ana Pérez", 40)
+    _, html_larga_sin_plan = email_service.render_email_fidelizacion_larga("Ana Pérez", 40, True)
+
+    assert "Tu hábito se construye semana a semana" in html_vencimiento
+    assert "es la rutina y la gente que entrena contigo" in html_vencimiento
+    assert "Renueva tu plan antes de que venza y sigue sumando semanas con nosotros" \
+        in html_vencimiento
+
+    assert "Tu hábito sigue en pie" in html_sin_plan
+    assert "Lo más difícil ya lo hiciste: armar tu rutina." in html_sin_plan
+    assert "Cada semana que entrenas se nota." in html_sin_plan
+
+    for html in (html_larga, html_larga_sin_plan):
+        assert "Tu comunidad sigue acá y tu hábito también." in html
+        assert "Elige un día, ven y armamos un plan que se ajuste a tu semana." in html
+        assert "descuento" not in html.lower(), "el copy no promete descuentos"
+    assert "Activar mi plan" in html_larga_sin_plan
+    assert "Reservar mi clase" in html_larga
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # B. El servicio contra TEST (escribe y RESTAURA)
 # ══════════════════════════════════════════════════════════════════════════════
