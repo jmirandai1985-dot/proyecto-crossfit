@@ -85,6 +85,36 @@ def test_a6_el_codigo_esta_en_el_catalogo():
     assert "plan_sin_usar" in churn_service.RECO_CODIGOS
 
 
+def test_a7_el_correo_usa_copy_neutro_y_escapa_nombre_y_plan():
+    """El correo NO afirma que sea su primera clase ni que no haya reservado (migrados)."""
+    from app.services import email_service
+
+    asunto, html = email_service.render_email_plan_sin_usar(
+        "<b>Daniel</b> Cisternas", "Especial <5> & clases trimestral")
+
+    # El asunto se mantiene tal cual (con su emoji) y usa el primer nombre crudo.
+    assert asunto == (
+        "Tu plan Especial <5> & clases trimestral te está esperando, <b>Daniel</b> 🏋️")
+    # Título, saludo, cuerpo y botón aprobados.
+    assert "Tu plan te está esperando" in html
+    assert "Hola &lt;b&gt;Daniel&lt;/b&gt;, tienes el plan" in html
+    assert "activo y listo para usar" in html
+    assert ("Elige el horario que mejor te acomode y reserva tu próxima clase. "
+            "Si necesitas ayuda para organizarte, escríbenos. El equipo te espera en el box."
+            ).replace(" ", "") in html.replace(" ", "")
+    assert "Reservar una clase" in html
+    assert "/alumno/mis-reservas" in html
+    # Nombre y plan SIEMPRE escapados.
+    assert "<b>Daniel</b>" not in html
+    assert "Especial &lt;5&gt; &amp; clases trimestral" in html
+    assert "Especial <5>" not in html
+    # Nada de las afirmaciones viejas ni número de días.
+    for prohibido in ("primera", "todavía no reservaste", "todavia no reservaste",
+                      "nunca", "estrenar"):
+        assert prohibido not in html.lower(), f"el correo no puede decir {prohibido!r}"
+
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # B. Servicio contra TEST (escribe y RESTAURA)
 # ══════════════════════════════════════════════════════════════════════════════

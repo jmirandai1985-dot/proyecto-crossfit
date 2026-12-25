@@ -891,27 +891,26 @@ def enviar_email_vencimiento_plan(alumno: dict, fecha_vencimiento) -> bool:
 
 
 def render_email_plan_sin_usar(nombre: str, plan: str) -> tuple:
-    """Renderiza (asunto, html) del correo del alumno que activó su plan y no vino nunca.
+    """Renderiza (asunto, html) del correo del alumno con un plan vigente sin clases registradas.
 
     Fuente ÚNICA del copy: la usan el envío real y el preview del panel de Fidelización, así el
     correo que ve el admin es EXACTAMENTE el que se manda.
 
-    El tono es de AYUDA, no de reclamo: el alumno ya pagó y todavía no arrancó, así que el mensaje
-    ofrece agendar la primera sesión (nunca "te extrañamos", que daría por hecho que ya vino).
-    No menciona cuántos días lleva: ese número puede no ser real (alumnos migrados sin
-    asistencias registradas).
+    El copy es NEUTRO a propósito: casi todos los alumnos son migrados (ya entrenaban antes y no
+    tienen historial confiable en el sistema nuevo), así que el correo NO afirma que sea su
+    primera clase, que no haya reservado ni que nunca haya venido. Solo dice que el plan está
+    activo y listo para usar, e invita a reservar su próxima clase. Tampoco menciona días: ese
+    número puede no ser real.
     """
     primer_nombre = nombre.split()[0]
     plan = plan or "tu plan"
-    titulo = "Tu plan ya está activo"
+    titulo = "Tu plan te está esperando"
     saludo = (f"Hola {_escape_html(primer_nombre)}, tienes el plan "
-              f"<strong>{_escape_html(str(plan or ''))}</strong> activo y todavía no reservaste "
-              "tu primera clase.")
-    cuerpo = ("Tu plan ya está corriendo, así que no dejes pasar los días sin estrenarlo: la "
-              "primera clase es la que rompe la inercia. Elige el horario que mejor te acomode y "
-              "reserva ahora —el equipo te espera para arrancar con el pie derecho.")
+              f"<strong>{_escape_html(str(plan or ''))}</strong> activo y listo para usar.")
+    cuerpo = ("Elige el horario que mejor te acomode y reserva tu próxima clase. Si necesitas "
+              "ayuda para organizarte, escríbenos. El equipo te espera en el box.")
     url = url_frontend("/alumno/mis-reservas")
-    html = _template(titulo, saludo, cuerpo, "Reservar mi primera clase", url)
+    html = _template(titulo, saludo, cuerpo, "Reservar una clase", url)
     asunto = f"Tu plan {plan} te está esperando, {primer_nombre} 🏋️"
     return asunto, html
 

@@ -112,7 +112,11 @@ def test_a_plan_especial_sin_asistir_es_plan_sin_usar(monkeypatch):
     assert "<strong>68" not in correo["html"]
     assert "dias" not in correo["html"].lower()
     assert "hace" not in correo["html"].lower()
-    assert "activo y todavía no reservaste tu primera clase" in correo["html"]
+    # Copy neutro: no afirma que sea su primera clase ni que no haya reservado.
+    assert "activo y listo para usar" in correo["html"]
+    assert "Reservar una clase" in correo["html"]
+    assert "primera" not in correo["html"].lower()
+    assert "todavía no reservaste" not in correo["html"].lower()
 
 
 # ── b) Sin plan, 8 días desde la última asistencia ────────────────────────────

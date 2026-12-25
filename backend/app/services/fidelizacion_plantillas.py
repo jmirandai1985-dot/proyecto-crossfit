@@ -255,11 +255,12 @@ def _contexto_plan_sin_usar(db: Session, alumno) -> dict:
             raise _sin_datos(
                 db, alumno,
                 "Este alumno no tiene una membresía vigente: el aviso de \"plan sin usar\" es "
-                "para un plan que sigue activo y todavía no se estrenó.")
+                "para un plan que sigue activo y sin clases registradas desde que empezó.")
         raise _sin_datos(
             db, alumno,
-            "Este alumno ya estrenó su plan (o lo activó hace muy poco): el aviso de \"plan "
-            "sin usar\" es para un plan vigente que nunca se usó.")
+            "Este alumno ya tiene clases registradas en su plan (o lo activó hace muy poco): "
+            "el aviso de \"plan sin usar\" es para un plan vigente sin clases registradas "
+            "desde que empezó.")
     suscripcion, plan = fila
     inicio = fecha_chile(suscripcion.fecha_inicio)
     return {
@@ -508,12 +509,12 @@ PLANTILLAS: Final[tuple] = (
     },
     {
         "id": P_PLAN_SIN_USAR,
-        "label": "Plan sin usar (activó el plan y no vino)",
-        "descripcion": "El empujón para el que compró un plan y todavía no estrenó ninguna "
-                       "clase: lo ayuda a agendar su primera sesión.",
+        "label": "Plan sin usar (vigente sin clases registradas)",
+        "descripcion": "El empujón para el alumno con un plan vigente sin clases registradas "
+                       "desde que empezó: lo invita a reservar su próxima clase.",
         "grupo": GRUPO_GESTION,
         "tipo_envio": TIPO_PLAN_SIN_USAR,
-        "requiere": "Un plan vigente sin ninguna asistencia desde que arrancó (y ya pasó el "
+        "requiere": "Un plan vigente sin clases registradas desde que empezó (y ya pasó el "
                     "margen mínimo).",
         "_contexto": _contexto_plan_sin_usar,
         "_render": _render_plan_sin_usar,

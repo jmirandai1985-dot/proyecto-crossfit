@@ -57,10 +57,9 @@ RECO_SIN_PLAN = (
     "(clase de cortesía, descuento temporal) para facilitar que vuelva."
 )
 RECO_PLAN_SIN_USAR = (
-    "El alumno activó un plan pero todavía no vino a ninguna clase: tiene el plan "
-    "pagado y sin estrenar. Contáctalo para ayudarlo a agendar su primera sesión "
-    "—suele ser un tema de agenda o de no saber por dónde empezar, no falta de "
-    "interés."
+    "El alumno tiene un plan vigente sin clases registradas desde que empezó. "
+    "Contáctalo para ayudarlo a agendar su próxima clase —suele ser un tema de "
+    "agenda o de no saber por dónde empezar, no falta de interés."
 )
 RECO_CRITICO_CON_PLAN = (
     "Su plan está activo pero las señales de riesgo son críticas. Contáctalo con "
