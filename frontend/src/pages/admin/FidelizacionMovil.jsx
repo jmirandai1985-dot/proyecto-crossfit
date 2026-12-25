@@ -6,6 +6,11 @@ import {
     AYUDA_DAR_BENEFICIO, AYUDA_ENVIAR_CORREO,
     alternarTarjeta, estaAbierta, resumenCerrado, detalleAbierto,
 } from '../../utils/fidelizacionMovil';
+// Chip "Vencidos": sólo los textos y el resumen de la fila (la definición la calcula el
+// backend); los mismos literales que usa la tabla de escritorio y el script de test.
+import {
+    MARCA_CONSIDERAR_BENEFICIO, TEXTO_VACIO_VENCIDOS, resumenVencido,
+} from '../../utils/fidelizacionVencidos';
 // Estilos de la tarjeta (reutiliza el lenguaje visual de las KPI del dashboard móvil).
 // Va scopeado bajo `.ub-fid`, así que NO toca la tabla de escritorio (>=768px).
 import './fidelizacionMovil.css';
@@ -38,9 +43,89 @@ const nivelClase = (nivel) => String(nivel || '').toLowerCase().replace(/[^a-z]/
 
 const FidelizacionMovil = ({
     alumnos, sugerencias, haySegmentacion = true,
+    vencidos = false,
     onVerFicha, onVerRecomendacion, onEnviarCorreo, onDarBeneficio,
 }) => {
     const [abierta, setAbierta] = useState(null);
+
+    // ── Chip "Vencidos" (móvil) ───────────────────────────────────────────────
+    // La tarjeta muestra el plan que venció, "Vencido hace N días", la última asistencia y
+    // la marca de beneficio. Tocar la tarjeta abre el MISMO modal de correo del panel
+    // (callback `onEnviarCorreo`); "Dar beneficio" vive en el pie, FUERA del botón (no se
+    // anidan botones) y sigue abriendo el panel de beneficios de siempre.
+    if (vencidos) {
+        if (!alumnos?.length) {
+            return (
+                <p className="px-4 py-8 text-center text-sm text-zinc-500"
+                    data-testid="fidelizacion-vencidos-vacia">
+                    {TEXTO_VACIO_VENCIDOS}
+                </p>
+            );
+        }
+        return (
+            <div className="ub-fid">
+                <ul className="ub-fid-lista" data-testid="lista-vencidos-movil">
+                    {alumnos.map((v) => {
+                        const resumen = resumenVencido(v);
+                        return (
+                            <li key={v.usuario_id}
+                                className="ub-fid-card ub-fid-card-vencido"
+                                data-testid={`fila-vencido-movil-${v.usuario_id}`}>
+                                <button
+                                    type="button"
+                                    onClick={() => onEnviarCorreo(v)}
+                                    aria-label={`Enviar correo de recuperación a ${resumen.nombre}`}
+                                    data-testid={`vencido-movil-${v.usuario_id}`}
+                                    className="ub-fid-cabecera"
+                                >
+                                    <div className="ub-fid-titulo">
+                                        <div className="ub-fid-badges">
+                                            <span className="truncate text-sm font-bold text-zinc-100">
+                                                {resumen.nombre}
+                                            </span>
+                                            {resumen.considerarBeneficio && (
+                                                <span
+                                                    className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300"
+                                                    data-testid={`vencido-beneficio-movil-${v.usuario_id}`}>
+                                                    {MARCA_CONSIDERAR_BENEFICIO}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <p className="mt-1 truncate text-xs text-zinc-300"
+                                            data-testid={`vencido-plan-movil-${v.usuario_id}`}>
+                                            {resumen.plan}
+                                        </p>
+                                        <p className="mt-0.5 text-xs font-semibold text-orange-300"
+                                            data-testid={`vencido-dias-movil-${v.usuario_id}`}>
+                                            {resumen.vencimiento}
+                                        </p>
+                                        <p className="mt-0.5 truncate text-[11px] text-zinc-500"
+                                            data-testid={`vencido-asistencia-movil-${v.usuario_id}`}>
+                                            {resumen.ultimaAsistencia}
+                                        </p>
+                                    </div>
+                                    <Mail className="ub-fid-chevron h-4 w-4 shrink-0 text-zinc-500" />
+                                </button>
+                                <div className="ub-fid-pie">
+                                    <button
+                                        type="button"
+                                        onClick={() => onDarBeneficio(v)}
+                                        data-testid={`dar-beneficio-vencido-movil-${v.usuario_id}`}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                                    >
+                                        <Gift className="h-3.5 w-3.5" /> Dar beneficio
+                                    </button>
+                                    <span className="text-[10.5px] leading-snug text-zinc-400">
+                                        {AYUDA_DAR_BENEFICIO}
+                                    </span>
+                                </div>
+                            </li>
+                        );
+                    })}
+                </ul>
+            </div>
+        );
+    }
 
     if (!alumnos?.length) {
         return (

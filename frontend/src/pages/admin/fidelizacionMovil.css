@@ -115,3 +115,22 @@
     background: var(--fid-surface-abierto);
     padding: 12px 16px;
 }
+
+/* ── Vencidos: tarjeta con el plan y un pie de acción siempre visible ──
+ * El cuerpo de la tarjeta es un <button> que abre el correo de recuperación; el pie
+ * (Dar beneficio) va FUERA del botón (no se anidan botones). La luz radial usa el
+ * mismo mecanismo (--fid-tint) que los niveles de riesgo. */
+.ub-fid .ub-fid-card-vencido {
+    --fid-tint: rgba(245, 165, 36, .12);
+}
+
+.ub-fid .ub-fid-pie {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    border-top: 1px solid var(--fid-line);
+    background: var(--fid-surface-abierto);
+    padding: 10px 16px;
+}

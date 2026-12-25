@@ -33,6 +33,9 @@ from app.services.clases_service import alumnos_del_coach
 # "Última asistencia" de un alumno: UNA sola definición, y sale de `reservas.asistio`, NO de la
 # tabla `asistencias` (que nadie puebla: ver el bug "En riesgo = 251" en `asistencia_real.py`).
 from app.services.asistencia_real import ultima_asistencia_por_alumno
+# Alumnos con plan VENCIDO (chip "Vencidos" de Fidelización): definición propia en un
+# servicio (regla pura + espejo SQL) para no depender del snapshot del churn.
+from app.services import alumnos_vencidos as alumnos_vencidos_service
 
 router = APIRouter()
 
@@ -962,3 +965,27 @@ def vencimientos_inminentes(
         "dias_umbral": dias_umbral,
         "alumnos": resultado
     }
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# ENDPOINT 7: Alumnos con plan vencido (recuperación desde Fidelización)
+# ─────────────────────────────────────────────────────────────────────────
+@router.get("/tenant/{tenant_id}/vencidos")
+def alumnos_vencidos(
+    tenant_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Alumnos reales que HOY no tienen plan vigente y sí uno ya vencido.
+
+    La definición vive en `app.services.alumnos_vencidos` (regla pura + espejo SQL):
+    sin plan vigente hoy (`ids_alumnos_activos`, el "Pase de regreso" no cuenta), sin
+    plan programado ni en cola, y con un plan real vencido. Cada fila trae el último
+    plan vencido, los días vencido (día Chile), la última asistencia y la marca
+    `considerar_beneficio` (> 30 días). No depende de `predictions_churn`.
+
+    Sólo admin: el tenant sale del TOKEN (el path param se ignora).
+    """
+    # SEGURIDAD: tenant_id del token; el path param se ignora.
+    tenant_id = current_user["tenant_id"]
+    return alumnos_vencidos_service.listar(db, tenant_id)

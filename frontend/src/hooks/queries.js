@@ -100,6 +100,9 @@ export const claves = {
         ['kpis', 'churn', tenantId, buscar || '', soloActivos ? 'activos' : 'todos'],
     segmentacion: (tenantId) => ['segmentacion', tenantId],
     sugerencias: (tenantId, ids) => ['fidelizacion', 'sugerencias', tenantId, ids],
+    // Alumnos con plan VENCIDO (chip "Vencidos" de Fidelización): lista propia, no sale
+    // del churn ni de `solo_activos`. Cuelga de `['fidelizacion']` como las demás.
+    vencidos: (tenantId) => ['fidelizacion', 'vencidos', tenantId],
     // ── Bloque ALUMNO (Fase 2): datos que comparten varias pantallas del alumno ──
     // Inicio, Bazar, Mis pedidos, Mis reservas y Mi progreso piden el MISMO catálogo
     // y los mismos datos de base: con una sola queryKey, la segunda pantalla pinta al
@@ -830,6 +833,20 @@ export function useSugerenciasChurn(tenantId, ids) {
         retry: 0,
         staleTime: 5 * 60_000,
         enabled: Boolean(tenantId) && lista.length > 0,
+    });
+}
+
+// ── Fidelización: alumnos con plan VENCIDO (recuperación) ────────────────────
+// Lista propia del backend (`GET /fidelizacion/tenant/{id}/vencidos`): NO es el churn
+// recortado a activos, así que un alumno vencido aparece sin depender del snapshot ni de
+// `predictions_churn`. `staleTime` corto: recuperar a alguien es una acción del día.
+export function useVencidos(tenantId) {
+    return useQuery({
+        queryKey: claves.vencidos(tenantId),
+        queryFn: async () => (await api.get(
+            `/api/v1/fidelizacion/tenant/${tenantId}/vencidos`)).data,
+        staleTime: 60_000,
+        enabled: Boolean(tenantId),
     });
 }
 

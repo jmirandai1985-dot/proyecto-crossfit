@@ -6,7 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 // El churn y la segmentación viven en la caché de React Query: volver a esta pantalla
 // (o buscar un término y volver) ya no vuelve a pedir lo mismo al backend.
 import { mensajeError } from '../../services/queryClient';
-import { useChurn, useMarcarGestionChurn, useSegmentacion, useSugerenciasChurn } from '../../hooks/queries';
+import { useChurn, useMarcarGestionChurn, useSegmentacion, useSugerenciasChurn, useVencidos } from '../../hooks/queries';
 import AlumnoFichaModal from '../../components/AlumnoFichaModal';
 import { RiskBadge } from '../../components/kpis/RiskBadge';
 import RecomendacionModal from '../../components/kpis/RecomendacionModal';
@@ -19,6 +19,7 @@ import BeneficiosPanel from '../../components/BeneficiosPanel';
 import DarBeneficiosPanel from '../../components/DarBeneficiosPanel';
 import { TabBar } from '../../components/kpis/TabBar';
 import FidelizacionMovil from './FidelizacionMovil';
+import FidelizacionVencidosTabla from '../../components/FidelizacionVencidosTabla';
 import api from '../../services/api';
 import { fmtFechaChile, hoyChileStr } from '../../utils/fecha';
 import { formatPorcentaje } from '../../utils/formato';
@@ -26,6 +27,9 @@ import {
     URL_GENERAR_SEGMENTACION,
     ejecutarGenerarSegmentacion,
 } from '../../utils/fidelizacionSegmentacion';
+// Chip "Vencidos": el valor del query param y la búsqueda por nombre/correo de esa lista
+// viven en el util compartido (mismas reglas para móvil, escritorio y los scripts de test).
+import { FILTRO_VENCIDOS, coincideVencido } from '../../utils/fidelizacionVencidos';
 import { Eye, TriangleAlert, Users, Sparkles, Gift, Mail, X } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
@@ -136,6 +140,10 @@ const Fidelizacion = () => {
     // a la base de activos (la misma del contador del Dashboard). Se deriva del
     // query param antes de declarar `claveFiltro` para no romper el orden TDZ.
     const filtroSolicitado = searchParams.get('filtro') || null;
+    // Chip "Vencidos": cambia la tabla de activos por la lista de alumnos con plan vencido
+    // (consulta propia, no sale del churn). Se declara ANTES de los hooks y de `loading`
+    // por la misma razón que `buscar`: leer un `const` antes de su línea rompe el render.
+    const verVencidos = filtroSolicitado === FILTRO_VENCIDOS;
     // Decisión 6: la pantalla de Fidelización trabaja sobre la base de activos
     // (misma de la tarjeta Alumnos activos), así el número y la lista coinciden.
     const soloActivos = true;
@@ -155,11 +163,17 @@ const Fidelizacion = () => {
     const segQ = useSegmentacion(tenant_id);
     const churn = churnQ.data ?? null;
     const segmentacion = segQ.data ?? null;
+    // Alumnos con plan vencido (chip "Vencidos"). La consulta se hace siempre: alimenta el
+    // número del chip y, si el chip está activo, la tabla que reemplaza a la de activos.
+    const vencidosQ = useVencidos(tenant_id);
+    const vencidos = vencidosQ.data?.alumnos || [];
     // "Falló el fetch" se sigue distinguiendo de "respondió pero todavía no hay nada
     // generado" (total 0): son dos avisos distintos en pantalla.
     const segError = segQ.isError;
     const haySegmentacion = Number(segmentacion?.total || 0) > 0;
-    const loading = churnQ.isLoading || segQ.isLoading;
+    // Con el chip "Vencidos" activo lo que se espera es la lista de vencidos (el churn y la
+    // segmentación siguen cargando para los contadores, que no cambian).
+    const loading = verVencidos ? vencidosQ.isLoading : (churnQ.isLoading || segQ.isLoading);
     const marcarGestion = useMarcarGestionChurn();
     const [confirmarSegmentacion, setConfirmarSegmentacion] = useState(false);
     const [generandoSegmentacion, setGenerandoSegmentacion] = useState(false);
@@ -174,8 +188,12 @@ const Fidelizacion = () => {
     // regla que usa el modal de envío, así la columna "Recomendación" y la plantilla
     // propuesta no pueden decir cosas distintas. Va en la queryKey de la lista de ids:
     // si la lista no cambió, no se vuelve a pedir.
-    const sugerenciasQ = useSugerenciasChurn(
-        tenant_id, (churn?.predicciones || []).map((p) => p.usuario_id));
+    // Los ids de la sugerencia son los de la lista que se está mirando: con el chip
+    // "Vencidos" se pide la de los vencidos (misma regla del backend, `POST /sugerencias`).
+    const idsSugerencias = verVencidos
+        ? vencidos.map((v) => v.usuario_id)
+        : (churn?.predicciones || []).map((p) => p.usuario_id);
+    const sugerenciasQ = useSugerenciasChurn(tenant_id, idsSugerencias);
     const sugerencias = sugerenciasQ.data || {};
     const [fichaAlumnoId, setFichaAlumnoId] = useState(null);
     const [detalleReco, setDetalleReco] = useState(null);
@@ -193,6 +211,7 @@ const Fidelizacion = () => {
     const cargarFidelizacion = () => {
         churnQ.refetch();
         segQ.refetch();
+        vencidosQ.refetch();
     };
 
     const generarSegmentacionAhora = async () => {
@@ -241,7 +260,10 @@ const Fidelizacion = () => {
     // El error de la carga del churn se suma al cartel de siempre (antes lo escribía
     // `cargarChurn` con `setMsg`; ahora el error vive en la consulta).
     const msgMostrar = msg || (churnQ.isError
-        ? mensajeError(churnQ.error, 'No se pudo cargar el panel') : '');
+        ? mensajeError(churnQ.error, 'No se pudo cargar el panel')
+        : (verVencidos && vencidosQ.isError)
+            ? mensajeError(vencidosQ.error, 'No se pudo cargar la lista de vencidos')
+            : '');
     const msgEsExito = /^(Beneficio dado|Correo enviado|Segmentación generada)/.test(msgMostrar);
     // El beneficio quedó dado: se avisa en el cartel de la pantalla (la pestaña Historial lo
     // muestra al recargar) y se dice CÓMO se avisó al alumno.
@@ -264,6 +286,14 @@ const Fidelizacion = () => {
     const correoEnviado = async () => {
         const alumno = alumnoCorreo?.fila;
         if (!alumno) return;
+        // Una fila de "Vencidos" no vive en el churn: puede no tener fila en
+        // `predictions_churn` (y el PUT de gestión responde 404 en ese caso). El correo ya
+        // salió; se avisa y no se intenta marcarlo en `churn_gestion`.
+        if (alumno.dias_vencido !== undefined) {
+            setMsg(`Correo enviado a ${alumno.alumno_nombre || `alumno #${alumno.usuario_id}`}`);
+            setTimeout(() => setMsg(''), 8000);
+            return;
+        }
         setMsg(`Correo enviado a ${alumno.alumno_nombre}`);
         try {
             const data = await marcarGestion.mutateAsync({
@@ -308,25 +338,35 @@ const Fidelizacion = () => {
         if (Number.isFinite(id) && id > 0) setFichaAlumnoId(id);
     }, [searchParams]);
 
-    const filtroDef = claveFiltro ? FILTROS[claveFiltro] : null;
+    // Con el chip "Vencidos" activo no se aplica el filtro de riesgo (esos tests son sobre
+    // las filas del churn); la lista que se muestra es la de vencidos.
+    const filtroDef = (claveFiltro && claveFiltro !== FILTRO_VENCIDOS)
+        ? FILTROS[claveFiltro] : null;
     const prediccionesFiltradas = predicciones.filter((p) => {
         const okRiesgo = filtroDef ? filtroDef.test(p) : true;
         const okArquetipo = filtroArquetipoActivo
             ? arquetipoDe(p) === filtroArquetipoActivo : true;
         return okRiesgo && okArquetipo;
     });
+    // Lista de vencidos recortada por el buscador (nombre o correo, sin tildes). El resto de
+    // los filtros (riesgo/arquetipo) NO aplica a estas filas: son del churn.
+    const vencidosFiltrados = vencidos.filter((v) => coincideVencido(v, buscar));
     const quitarFiltros = () => setSearchParams({});
 
     // TODOS los filtros activos, uno por chip: el de riesgo y el de arquetipo SE SUMAN, así que la
     // pantalla no puede mostrar sólo uno (antes, con los dos puestos, el de riesgo quedaba oculto:
-    // la tarjeta decía 37 y la tabla mostraba 1). Cada chip se quita solo.
+    // la tarjeta decía 37 y la tabla mostraba 1). Cada chip se quita solo. El chip "Vencidos"
+    // se quita con su propio botón (y "Limpiar filtros" también vuelve a la vista normal).
     const filtrosActivos = [
-        claveFiltro && { clave: 'filtro', valor: claveFiltro,
+        claveFiltro && claveFiltro !== FILTRO_VENCIDOS && { clave: 'filtro', valor: claveFiltro,
                          etiqueta: `Riesgo: ${filtroDef?.etiqueta || claveFiltro}` },
-        filtroArquetipoActivo && { clave: 'arquetipo', valor: filtroArquetipoActivo,
+        filtroArquetipoActivo && !verVencidos && { clave: 'arquetipo', valor: filtroArquetipoActivo,
                                    etiqueta: `Arquetipo: ${estiloArquetipo(filtroArquetipoActivo).label}` },
     ].filter(Boolean);
+    // `hayFiltros` es SÓLO de los filtros del churn (las tarjetas de conteo no cambian con el
+    // chip "Vencidos"); `hayFiltrosOLista` suma el chip para mostrar "Limpiar filtros".
     const hayFiltros = filtrosActivos.length > 0;
+    const hayFiltrosOLista = hayFiltros || verVencidos;
 
     const quitarFiltro = (clave) => {
         const next = new URLSearchParams(searchParams);
@@ -639,6 +679,24 @@ const Fidelizacion = () => {
                                     ><X className="h-3 w-3" /></button>
                                 )}
                             </div>
+                            {/* Chip "Vencidos": reemplaza la lista de activos por la de alumnos con
+                                plan vencido (recuperación). Se quita con el mismo botón y vuelve a la
+                                vista normal; el número sale de la MISMA consulta que la lista. */}
+                            <button
+                                type="button"
+                                onClick={() => alternarFiltro(FILTRO_VENCIDOS)}
+                                aria-pressed={verVencidos}
+                                aria-label={verVencidos
+                                    ? 'Quitar el filtro Vencidos'
+                                    : 'Ver los alumnos con plan vencido'}
+                                data-testid="chip-vencidos"
+                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-full border text-xs font-semibold transition ${verVencidos
+                                    ? 'bg-orange-600 border-orange-500 text-white'
+                                    : 'bg-zinc-800 border-zinc-600 text-zinc-200 hover:bg-zinc-700'}`}
+                            >
+                                Vencidos{vencidosQ.data?.total != null ? ` (${vencidosQ.data.total})` : ''}
+                                {verVencidos && <X className="h-3 w-3" />}
+                            </button>
                             {haySegmentacion && (
                                 <label className="flex items-center gap-2 text-xs text-zinc-400">
                                     Arquetipo
@@ -671,12 +729,14 @@ const Fidelizacion = () => {
                                 </span>
                             ))}
                             <span className="text-xs text-zinc-500" data-testid="resultados-fidelizacion">
-                                {prediccionesFiltradas.length} resultados
+                                {(verVencidos ? vencidosFiltrados.length : prediccionesFiltradas.length)} resultados
                             </span>
                             <span className="text-xs text-zinc-600">
-                                {prediccionesFiltradas.length} de {predicciones.length} alumnos
+                                {verVencidos
+                                    ? `${vencidosFiltrados.length} de ${vencidos.length} vencidos`
+                                    : `${prediccionesFiltradas.length} de ${predicciones.length} alumnos`}
                             </span>
-                            {hayFiltros && (
+                            {hayFiltrosOLista && (
                                 <button
                                     type="button"
                                     onClick={quitarFiltros}
@@ -689,6 +749,42 @@ const Fidelizacion = () => {
                         </div>
 
 
+                        {verVencidos ? (
+                            <>
+                                {/* Vista MÓVIL (<768px) de vencidos: tarjetas con el plan que venció,
+                                    "Vencido hace N días", la última asistencia y la marca de
+                                    beneficio. Tocar una tarjeta abre el correo de recuperación. */}
+                                <div data-testid="panel-vencidos-movil"
+                                    className="md:hidden rounded-lg bg-zinc-900 shadow overflow-hidden">
+                                    <div className="border-b border-zinc-800 px-4 py-3">
+                                        <h2 className="text-base font-bold text-zinc-100">
+                                            Alumnos con plan vencido ({vencidosFiltrados.length})
+                                        </h2>
+                                        <p className="mt-0.5 text-[11px] text-zinc-500">
+                                            Toca un alumno para enviarle el correo de recuperación.
+                                        </p>
+                                    </div>
+                                    <FidelizacionMovil
+                                        vencidos
+                                        alumnos={vencidosFiltrados}
+                                        sugerencias={sugerencias}
+                                        haySegmentacion={haySegmentacion}
+                                        onVerFicha={verDetalleAlumno}
+                                        onVerRecomendacion={setDetalleReco}
+                                        onEnviarCorreo={enviarCorreoManual}
+                                        onDarBeneficio={darBeneficio}
+                                    />
+                                </div>
+                                {/* Vista de ESCRITORIO (>=768px): tabla propia de vencidos (en su
+                                    componente: la pantalla conserva UNA sola tabla, la del churn). */}
+                                <FidelizacionVencidosTabla
+                                    alumnos={vencidosFiltrados}
+                                    onEnviarCorreo={enviarCorreoManual}
+                                    onDarBeneficio={darBeneficio}
+                                />
+                            </>
+                        ) : (
+                            <>
                         {/* Vista MÓVIL (<768px): tarjetas COMPACTAS con acordeón (una sola
                             abierta a la vez). Reemplaza a la tabla en el teléfono; en
                             >=768px no se muestra (regla de oro: el escritorio no cambia).
@@ -859,6 +955,8 @@ const Fidelizacion = () => {
                                 </table>
                             </div>
                         </div>
+                            </>
+                        )}
                         {/* Gráfico de barras: desglose de alertas (al final, para que arriba de la tabla queden las tarjetas de conteo y los filtros) */}
                         <div className="bg-zinc-900 rounded-lg shadow p-5">
                             <h2 className="text-lg font-bold text-zinc-100 mb-2">Desglose de alertas</h2>
