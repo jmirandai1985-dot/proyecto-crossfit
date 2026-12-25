@@ -8,6 +8,9 @@
 // fija por helpers puros + contrato de fuente, como el resto de
 // `scripts/test-*.mjs`):
 //   * el botón "Editar" es SÓLO para el admin del box;
+//   * un plan CERRADO (fecha pasada o clases agotadas, ver
+//     `planCerradoFicha` en utils/fichaAlumno.js) NO muestra el botón; un plan
+//     Programado (todavía no parte) sí se puede editar;
 //   * queda deshabilitado, con tooltip, si la suscripción tiene cobro
 //     automático de Mercado Pago (`mp_preapproval_id`);
 //   * al elegir un plan se precargan las clases con `plan.creditos` (NULL =
@@ -146,7 +149,14 @@ coincide(fichaSrc, /import \{ useAuth \} from '\.\.\/context\/AuthContext'/,
     'la ficha lee el rol de la sesión con useAuth');
 coincide(fichaSrc, /const esAdmin = rol === 'administrador' \|\| rol === 'admin'/,
     'esAdmin cubre los roles admin y administrador');
-coincide(fichaSrc, /\{esAdmin && \(/, 'el botón "Editar" se pinta sólo para el admin');
+coincide(fichaSrc, /\{esAdmin && !planCerrado && \(/,
+    'el botón "Editar" se pinta sólo para el admin y NO en un plan cerrado');
+// Plan CERRADO (fecha pasada o clases agotadas) = no se edita; un plan
+// Programado (todavía no parte) sí. La regla es pura y vive en fichaAlumno.js.
+coincide(fichaSrc, /const planCerrado = planCerradoFicha\(s, hoyISO, plan\);/,
+    'la ficha consulta planCerradoFicha con la suscripción, el día de Chile y el plan');
+coincide(fichaSrc, /import \{[\s\S]{0,200}?planCerradoFicha,[\s\S]{0,200}?\} from '\.\.\/utils\/fichaAlumno';/,
+    'planCerradoFicha viene de utils/fichaAlumno (fuente única)');
 coincide(fichaSrc, /const cobroAutomatico = Boolean\(s\.mp_preapproval_id\)/,
     'detecta el cobro automático de Mercado Pago por mp_preapproval_id');
 coincide(fichaSrc, /disabled=\{cobroAutomatico\}/,

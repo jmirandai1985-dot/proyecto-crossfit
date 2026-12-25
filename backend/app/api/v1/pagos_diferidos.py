@@ -8,7 +8,7 @@ Endpoints de los PLANES DIFERIDOS ("paga despues"): la deuda del alumno.
 | POST | `/pagos-diferidos/mio/pagar-con-tarjeta` | alumno (token) | `Pago` + `init_point` de Mercado Pago |
 | POST | `/pagos-diferidos/mio/comprobante` | alumno (token) | sube el comprobante privado (`en_revision`) |
 | GET  | `/pagos-diferidos` | admin | deudas abiertas del box (vencidas primero) |
-| GET  | `/pagos-diferidos/resumen` | admin | `{cantidad, total_clp, vencidos}` (tarjeta del inicio) |
+| GET  | `/pagos-diferidos/resumen` | admin | `{cantidad, total_clp, vencidos, vence_hoy}` (tarjeta del inicio) |
 | GET  | `/pagos-diferidos/{id}/voucher` | admin | comprobante con autenticacion |
 | PUT  | `/pagos-diferidos/{id}/aprobar` | admin | cierra la deuda: `Pago` + ingreso + correo |
 | PUT  | `/pagos-diferidos/{id}/rechazar` | admin | vuelve a `pendiente` con el motivo |
@@ -138,7 +138,7 @@ def resumen_pagos_diferidos(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """`{cantidad, total_clp, vencidos}` para la tarjeta del inicio del admin."""
+    """`{cantidad, total_clp, vencidos, vence_hoy}` para la tarjeta del inicio del admin."""
     return servicio.resumen(db, tenant_id=current_user["tenant_id"])
 
 

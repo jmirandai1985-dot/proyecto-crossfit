@@ -1,10 +1,15 @@
-// Test aislado de la regla "Vigente / Finalizado" de la pestaña Planes de la ficha.
+// Test aislado del rótulo de cada plan en la ficha: Programado / Vigente /
+// Finalizado, cuándo un plan está CERRADO (botón "Editar") y el helper que
+// existía antes (`esSuscripcionVigente`).
 //   Ejecutar:  node scripts/test-ficha-alumno.mjs   (npm run test:ficha-alumno)
 //
-// `src/utils/fichaAlumno.js` decide si una suscripción del historial está VIGENTE
-// hoy (estado activo + hoy dentro de [fecha_inicio, fecha_expiracion], en Chile).
+// `src/utils/fichaAlumno.js` concentra la regla (estadoPlanFicha /
+// planCerradoFicha): fechas por DÍA CHILENO, mismo criterio que el backend.
 import { readFileSync } from 'node:fs';
-import { esSuscripcionVigente } from '../src/utils/fichaAlumno.js';
+import {
+    esSuscripcionVigente, estadoPlanFicha, etiquetaEstadoPlanFicha,
+    planCerradoFicha, textoParteEl,
+} from '../src/utils/fichaAlumno.js';
 
 let fallos = 0;
 const eq = (obtenido, esperado, msg) => {
@@ -35,6 +40,80 @@ eq(esSuscripcionVigente(s('ACTIVO', '2026-06-01T12:00:00Z', '2026-07-01T12:00:00
     'estado en mayúsculas se normaliza');
 eq(esSuscripcionVigente(null, HOY), false, 'suscripción nula → no vigente');
 
+// ── El rótulo de la ficha: Programado / Vigente / Finalizado ─────────────────
+// Caso real: el plan nuevo parte el 24-12 y el anterior vence el 23-12; antes
+// del 24 el plan nuevo salía "Finalizado" (al revés).
+console.log('\n== 2. estadoPlanFicha: Programado / Vigente / Finalizado ==');
+const plan = (extra = {}) => ({ id: 1, creditos: 12, es_ilimitado: false, ...extra });
+const sus = (extra = {}) => ({
+    estado: 'activo',
+    fecha_inicio: '2026-06-01T12:00:00Z',
+    fecha_expiracion: '2026-07-01T12:00:00Z',
+    creditos_totales: 12,
+    creditos_disponibles: 5,
+    recargas_pendientes: null,
+    ...extra,
+});
+eq(estadoPlanFicha(sus(), HOY), 'vigente', 'hoy dentro del rango → vigente');
+eq(estadoPlanFicha(sus({ fecha_inicio: '2026-06-15T12:00:00Z' }), HOY), 'programado',
+    'empieza después de hoy → programado');
+eq(estadoPlanFicha(sus({ fecha_expiracion: '2026-06-10T12:00:00Z' }), HOY), 'finalizado',
+    'vencido (hasta < hoy) → finalizado');
+eq(estadoPlanFicha(sus({ fecha_inicio: '2026-06-11T12:00:00Z' }), HOY), 'vigente',
+    'borde: fecha_inicio == hoy → vigente');
+eq(estadoPlanFicha(sus({ fecha_expiracion: '2026-06-11T12:00:00Z' }), HOY), 'vigente',
+    'borde: fecha_expiracion == hoy → vigente (el día vale completo)');
+eq(estadoPlanFicha(sus({ estado: 'pendiente' }), HOY), 'pendiente',
+    'pendiente: no da acceso (no es vigente ni programado)');
+eq(estadoPlanFicha(sus({ estado: 'rechazado' }), HOY), 'rechazado',
+    'rechazado: no da acceso');
+eq(estadoPlanFicha(sus({ estado: 'inactiva' }), HOY), 'inactiva',
+    'inactiva (baja del box): no da acceso');
+eq(estadoPlanFicha(sus({ estado: 'ACTIVO' }), HOY), 'vigente',
+    'estado en mayúsculas se normaliza');
+eq(estadoPlanFicha(null, HOY), 'finalizado', 'suscripción nula → finalizado');
+const HOY_JORGE = '2026-12-23';
+eq(estadoPlanFicha(sus({
+    fecha_inicio: '2026-12-24T03:00:00Z', fecha_expiracion: '2027-01-23T02:59:59Z',
+}), HOY_JORGE), 'programado', 'plan que parte mañana → programado (antes: "Finalizado")');
+eq(estadoPlanFicha(sus({
+    fecha_inicio: '2026-11-24T03:00:00Z', fecha_expiracion: '2026-12-24T02:59:59Z',
+}), HOY_JORGE), 'vigente', 'plan anterior el día en que vence (23-12 en Chile) → vigente');
+eq(estadoPlanFicha(sus({
+    fecha_inicio: '2026-11-24T03:00:00Z', fecha_expiracion: '2026-12-24T02:59:59Z',
+}), '2026-12-24'), 'finalizado', 'al día siguiente (24-12) el plan anterior ya venció');
+eq(textoParteEl({ fecha_inicio: '2026-12-24T03:00:00Z' }), 'Parte el 24-12-2026',
+    'línea "Parte el DD-MM-AAAA" (día de Chile)');
+eq(textoParteEl({}), '', 'sin fecha_inicio no se inventa la línea');
+eq(etiquetaEstadoPlanFicha('programado').texto, 'Programado', 'etiqueta "Programado"');
+eq(etiquetaEstadoPlanFicha('vigente').texto, 'Vigente', 'etiqueta "Vigente"');
+eq(etiquetaEstadoPlanFicha('finalizado').texto, 'Finalizado', 'etiqueta "Finalizado"');
+
+// ── Plan CERRADO: cuándo NO se muestra el botón "Editar" ─────────────────────
+console.log('\n== 3. planCerradoFicha: vencido, clases agotadas, recargas y futuro ==');
+eq(planCerradoFicha(sus({ fecha_expiracion: '2026-06-10T12:00:00Z' }), HOY), true,
+    'vencido → cerrado (no se edita)');
+eq(planCerradoFicha(sus(), HOY), false, 'vigente con clases → abierto (se puede editar)');
+eq(planCerradoFicha(sus({ creditos_disponibles: 0 }), HOY, plan()), true,
+    'clases agotadas (créditos finitos en 0) → cerrado');
+eq(estadoPlanFicha(sus({ creditos_disponibles: 0 }), HOY, plan()), 'finalizado',
+    'plan con las clases agotadas → finalizado');
+eq(planCerradoFicha(sus({ creditos_disponibles: 0, creditos_totales: null }), HOY,
+    plan({ es_ilimitado: true, creditos: null })), false,
+    'plan ILIMITADO sin vencer: abierto aunque el saldo sea 0');
+eq(planCerradoFicha(sus({ creditos_disponibles: 0, creditos_totales: null }), HOY), false,
+    'créditos nulos (sin cupo que agotar): se cierra sólo por fecha');
+eq(planCerradoFicha(sus({ creditos_disponibles: 0, recargas_pendientes: 2 }), HOY), false,
+    'créditos 0 CON recarga pendiente y sin vencer → NO cerrado');
+eq(planCerradoFicha(sus({
+    creditos_disponibles: 0, recargas_pendientes: 2, fecha_expiracion: '2026-06-10T12:00:00Z',
+}), HOY), true, 'vencido: las recargas pendientes no lo salvan');
+eq(planCerradoFicha(sus({ fecha_inicio: '2026-06-15T12:00:00Z' }), HOY), false,
+    'plan Programado (futuro) → se puede editar');
+eq(planCerradoFicha(sus({ creditos_disponibles: null }), HOY), false,
+    'sin saldo informado no se asume agotado');
+eq(planCerradoFicha(null, HOY), true, 'sin suscripción no hay nada que editar');
+
 // ── Rediseño: la ficha abre como TARJETA modal y concentra las acciones ──────────
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const fichaSrc = leer('../src/components/FichaAlumnoTabs.jsx');
@@ -45,6 +124,26 @@ const confirmarSrc = leer('../src/components/ModalConfirmarBaja.jsx');
 const capasSrc = leer('../src/utils/capas.js');
 const tablaCss = leer('../src/pages/admin/alumnosTabla.css');
 const ok = (cond, msg) => eq(Boolean(cond), true, msg);
+
+console.log('\n== 3b. La ficha usa la regla única (Plan Programado) ==');
+ok(fichaSrc.includes('estadoPlanFicha(s, hoyISO, plan)'),
+    'la pestaña Planes rotula con estadoPlanFicha (día de Chile de la ficha)');
+ok(fichaSrc.includes('etiquetaEstadoPlanFicha(estadoPlan)'),
+    'el chip de estado sale de etiquetaEstadoPlanFicha');
+ok(fichaSrc.includes('planCerradoFicha(s, hoyISO, plan)')
+    && fichaSrc.includes('{esAdmin && !planCerrado && ('),
+    'un plan CERRADO no muestra el botón Editar (un Programado sí)');
+ok(fichaSrc.includes('{parteEl && (') && fichaSrc.includes('data-testid={`plan-programado-${s.id}`}'),
+    'el plan Programado muestra la línea "Parte el ..."');
+ok(!fichaSrc.includes('esSuscripcionVigente'),
+    'la ficha ya no usa esSuscripcionVigente (la regla vive en estadoPlanFicha)');
+const panelHistSrc = leer('../src/components/historial/PanelHistorial.jsx');
+ok(panelHistSrc.includes('estadoPlanFicha(s, hoy)')
+    && panelHistSrc.includes('No cuenta todavía'),
+    'Membresías: un plan programado "no cuenta todavía" (con el motivo)');
+ok(panelHistSrc.includes('data-testid="membresias-tarjetas"')
+    && panelHistSrc.includes('className="hidden md:block"'),
+    'Membresías: tarjetas apiladas en celular y tabla desde 768 px');
 
 console.log('\n== Cargar plan: alumno con plan previo y cortesía ==');
 const inicioPanelCarga = fichaSrc.indexOf('const CargarPlanPanel');

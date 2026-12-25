@@ -46,6 +46,8 @@ import {
     ordenarDeudas,
     resumenTarjeta,
     textoAlumnos,
+    textoPagosVencidos,
+    textoVencenHoy,
     textoVencidos,
     urlVoucherDiferido,
 } from '../src/utils/pagoDiferidoAdmin.js';
@@ -214,6 +216,33 @@ eq(resumenTarjeta({ cantidad: 1, total_clp: 1000, vencidos: 0 }).textoVencidos, 
     'sin vencidos no hay texto rojo');
 eq(textoAlumnos(1), '1 alumno', 'un solo alumno en singular');
 eq(textoVencidos(0), '', 'cero vencidos = sin texto');
+
+// ── "vence hoy" (el resumen del backend ahora trae `vence_hoy`) ───────────────
+// La tarjeta usa `textoVencidos` ("1 vencido"), pero la fila de "Requiere
+// atención" habla de "pagos diferidos": vence hoy (aviso) y vencidos (rojo).
+console.log('\n== 2c-bis. Vencen hoy: textos y fila de "Requiere atención" ==');
+eq(textoVencenHoy(1), '1 pago diferido vence hoy', '"vence hoy" en singular');
+eq(textoVencenHoy(3), '3 pagos diferidos vencen hoy', '"vence hoy" en plural');
+eq(textoVencenHoy(0), '', 'cero: sin texto de aviso');
+eq(textoPagosVencidos(1), '1 pago diferido vencido', '"vencido" en singular');
+eq(textoPagosVencidos(4), '4 pagos diferidos vencidos', '"vencido" en plural');
+eq(textoPagosVencidos(0), '', 'cero: sin texto rojo');
+const conHoy = resumenTarjeta({ cantidad: 2, total_clp: 120000, vencidos: 0, vence_hoy: 2 });
+eq(conHoy.venceHoy, 2, 'resumen con vence_hoy: se lee el campo del backend');
+eq(conHoy.textoVenceHoy, '2 pagos diferidos vencen hoy', 'texto de aviso');
+eq(conHoy.textoPagosVencidos, '', 'sin vencidos no hay texto rojo');
+eq(conHoy.requiereAtencion, true, 'con vence_hoy la fila de atención aparece');
+eq(conHoy.visible, true, 'la tarjeta sigue visible (cantidad > 0)');
+const ambos = resumenTarjeta({ cantidad: 3, total_clp: 90000, vencidos: 1, vence_hoy: 2 });
+eq(ambos.textoVenceHoy, '2 pagos diferidos vencen hoy', 'ambos: aviso');
+eq(ambos.textoPagosVencidos, '1 pago diferido vencido', 'ambos: rojo en singular');
+eq(ambos.requiereAtencion, true, 'ambos: la fila aparece una vez');
+const sinHoy = resumenTarjeta({ cantidad: 1, total_clp: 50000, vencidos: 1 });
+eq(sinHoy.venceHoy, 0, 'sin el campo vence_hoy (backend viejo) no rompe');
+eq(sinHoy.textoVenceHoy, '', 'sin vence_hoy no hay texto de aviso');
+eq(sinHoy.requiereAtencion, true, 'con vencidos alcanza para la fila');
+eq(resumenTarjeta({ cantidad: 1, total_clp: 1000, vencidos: 0, vence_hoy: 0 }).requiereAtencion,
+    false, 'sin vencidos ni vence_hoy la fila no sale');
 
 console.log('\n== 2d. Modal y voucher ==');
 eq(datosComprobante(DEUDA()), {
@@ -410,12 +439,28 @@ coincide(MOVIL, /panel=\{<PanelPagosDiferidos \/>\}/, 'inicio móvil: el MISMO p
 coincide(CSS_MOVIL, /\.ub-admin \.k-difer \{[\s\S]{0,140}?border-color: rgba\(249, 115, 22/,
     'inicio móvil: borde naranja de la tarjeta');
 coincide(MOVIL, /data-testid="kpi-diferidos-vencidos"/, 'inicio móvil: vencidos con su testid');
-// La fila de "Requiere atención" usa SOLO `vencidos` (el resumen no distingue "vence
-// hoy"): si el backend agrega ese dato, esta es la línea que hay que tocar.
-coincide(DASHBOARD, /testid="aviso-diferidos-vencidos"[\s\S]{0,420}?diferidos\.textoVencidos/,
-    'Dashboard: la fila de alerta sale de los vencidos del resumen');
-coincide(MOVIL, /data-testid="aviso-diferidos-vencidos-movil"[\s\S]{0,420}?diferidos\.textoVencidos/,
-    'inicio móvil: la fila de alerta sale de los vencidos del resumen');
+// La fila de "Requiere atención" ahora cubre los DOS casos que el resumen
+// distingue: `vence_hoy` (aviso) y `vencidos` (rojo). Antes sólo miraba
+// `vencidos`, así que un pago que vencía HOY no avisaba nada.
+coincide(DASHBOARD, /testid="aviso-diferidos-vencidos"[\s\S]{0,1200}?diferidos\.textoVenceHoy/,
+    'Dashboard: la fila de alerta muestra "N pagos diferidos vencen hoy"');
+coincide(DASHBOARD, /testid="aviso-diferidos-vencidos"[\s\S]{0,1200}?diferidos\.textoPagosVencidos/,
+    'Dashboard: la fila de alerta muestra "N pagos diferidos vencidos"');
+coincide(DASHBOARD, /\{diferidos\.requiereAtencion && \(/,
+    'Dashboard: la fila aparece con vencidos O con vence_hoy');
+coincide(DASHBOARD, /\|\| diferidos\.requiereAtencion/,
+    'Dashboard: "Requiere atención" también se abre por vence_hoy');
+coincide(MOVIL, /data-testid="aviso-diferidos-vencidos-movil"[\s\S]{0,1400}?diferidos\.textoVenceHoy/,
+    'inicio móvil: la fila de alerta muestra "N pagos diferidos vencen hoy"');
+coincide(MOVIL, /data-testid="aviso-diferidos-vencidos-movil"[\s\S]{0,1400}?diferidos\.textoPagosVencidos/,
+    'inicio móvil: la fila de alerta muestra "N pagos diferidos vencidos"');
+coincide(MOVIL, /\{diferidos\.requiereAtencion && \(/,
+    'inicio móvil: la fila aparece con vencidos O con vence_hoy');
+coincide(CSS_MOVIL, /\.ub-admin \.atencion-aviso \{[\s\S]{0,80}?color: var\(--ub-amber\)/,
+    'inicio móvil: "vence hoy" va en ámbar (tono de aviso)');
+// El KPI/Tarjeta del inicio sigue con el texto corto de siempre ("1 vencido").
+coincide(MOVIL, /data-testid="kpi-diferidos-vencidos">[\s\S]{0,60}?\{diferidos\.textoVencidos\}/,
+    'inicio móvil: el KPI conserva el subtítulo corto de los vencidos');
 
 console.log('\n== 3f. Mobile first: tarjetas en celular, tabla en computador ==');
 coincide(CSS_PANEL, /\.pgd-raiz \.pgd-tabla-wrap \{\s*display: none;/, 'la tabla arranca oculta (celular)');

@@ -479,6 +479,12 @@
     font-weight: 700;
 }
 
+/* Aviso (no vencido): "N pagos diferidos vencen hoy" en ámbar. */
+.ub-admin .atencion-aviso {
+    color: var(--ub-amber);
+    font-weight: 700;
+}
+
 /* ── Tarjeta doble "Asistencia y ocupación": DOS cifras, cada una tocable ─── */
 .ub-admin .doble {
     gap: 8px;

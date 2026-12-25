@@ -90,8 +90,9 @@ ok(bloqueAtencion.includes('testid="aviso-solicitudes-pendientes"')
     && bloqueAtencion.includes("navigate('/admin/pendientes')"),
     'fila de solicitudes pendientes con destino /admin/pendientes');
 ok(bloqueAtencion.includes('testid="aviso-diferidos-vencidos"')
-    && bloqueAtencion.includes('diferidos.textoVencidos'),
-    'fila de pagos diferidos vencidos (lo único que el resumen distingue)');
+    && bloqueAtencion.includes('diferidos.textoVenceHoy')
+    && bloqueAtencion.includes('diferidos.textoPagosVencidos'),
+    'fila de pagos diferidos: vencen hoy (aviso) y vencidos (rojo)');
 ok(bloqueAtencion.includes('desglosePendientes'),
     'el desglose de pendientes sale del mismo resumen que las pestañas');
 ok(bloqueAtencion.includes('testid="aviso-fidelizacion"')

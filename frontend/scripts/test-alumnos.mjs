@@ -426,6 +426,14 @@ ok(paginaAlumnos.includes('plan: planFiltro') && paginaAlumnos.includes('useCont
 ok(paginaAlumnos.includes('estado: estadoFiltro, excluirPrueba, alta: altaFiltro')
     && !/useConteoPlanAlumnos\(\{[\s\S]{0,200}buscar:/.test(paginaAlumnos),
     'el conteo respeta estado/excluirPrueba/alta y NO manda la búsqueda');
+// La casilla "Excluir cuentas de prueba" arranca MARCADA: la lista paginada
+// (`useAlumnosPaginados`) y los contadores (`useConteoPlanAlumnos`) salen sin
+// las cuentas `es_prueba`; al desmarcarla se ven todas, como antes.
+ok(paginaAlumnos.includes('const [excluirPrueba, setExcluirPrueba] = useState(true);'),
+    'la casilla "Excluir cuentas de prueba" viene marcada por defecto');
+ok(paginaAlumnos.includes('porPagina, pagina, buscar: busqueda, estado: estadoFiltro, excluirPrueba,')
+    && paginaAlumnos.includes('estado: estadoFiltro, excluirPrueba, alta: altaFiltro,'),
+    'la lista y los contadores reciben el MISMO excluirPrueba (arrancan excluyendo)');
 ok(paginaAlumnos.includes('<FiltrosPlanAlumnos')
     && paginaAlumnos.indexOf('Excluir cuentas de prueba') < paginaAlumnos.indexOf('<FiltrosPlanAlumnos')
     && paginaAlumnos.indexOf('<FiltrosPlanAlumnos') < paginaAlumnos.indexOf('data-testid="padron-movil"'),

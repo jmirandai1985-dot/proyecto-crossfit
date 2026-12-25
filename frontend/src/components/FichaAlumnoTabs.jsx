@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import api from '../services/api';
-// Vigente/Finalizado de la pestaña Planes y copy del aviso/recuadro del Resumen
-// (reglas puras, testeadas en `test:ficha-alumno`).
+// Programado/Vigente/Finalizado de la pestaña Planes (una sola regla pura,
+// testeada en `test-ficha-alumno.mjs`) y copy del aviso/recuadro del Resumen.
 import {
-    detallePlanEnCola, esSuscripcionVigente, filasBeneficiosVigentes,
+    detallePlanEnCola, estadoPlanFicha, etiquetaEstadoPlanFicha,
+    filasBeneficiosVigentes, planCerradoFicha, textoParteEl,
 } from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
@@ -1833,7 +1834,17 @@ const FichaAlumnoTabs = ({
                             <p className="text-sm text-zinc-400">Sin suscripciones registradas.</p>
                         ) : (
                             suscripcionesOrdenadas.map((s) => {
-                                const vigente = esSuscripcionVigente(s);
+                                const plan = planes.find((p) => p.id === s.plan_id);
+                                // Rótulo de la fila (regla ÚNICA de `utils/fichaAlumno`):
+                                // un plan que todavía no parte es "Programado"; "Finalizado"
+                                // queda para el vencido o cerrado (fecha pasada o clases
+                                // agotadas). Antes un plan futuro salía "Finalizado".
+                                const estadoPlan = estadoPlanFicha(s, hoyISO, plan);
+                                const etiquetaPlan = etiquetaEstadoPlanFicha(estadoPlan);
+                                const parteEl = estadoPlan === 'programado' ? textoParteEl(s) : '';
+                                // Un plan CERRADO ya no se edita: el botón no se muestra
+                                // (un plan Programado sí se puede editar).
+                                const planCerrado = planCerradoFicha(s, hoyISO, plan);
                                 // Alta automática de Mercado Pago: el webhook de MP
                                 // volvería a escribir esos campos, así que el backend
                                 // responde 409 y acá el botón queda deshabilitado.
@@ -1848,8 +1859,17 @@ const FichaAlumnoTabs = ({
                                             : 'border-zinc-800'}`}
                                     >
                                         <div className="min-w-0 flex-1">
-                                            <p className="text-zinc-200 font-medium truncate">{planes.find((p) => p.id === s.plan_id)?.nombre || `Plan ID ${s.plan_id}`}</p>
+                                            <p className="text-zinc-200 font-medium truncate">{plan?.nombre || `Plan ID ${s.plan_id}`}</p>
                                             <p className="text-xs text-zinc-500">{fmtFecha(s.fecha_inicio)} → {fmtFecha(s.fecha_expiracion)}</p>
+                                            {/* Plan que todavía no parte: la fecha en que empieza. */}
+                                            {parteEl && (
+                                                <p
+                                                    className="text-xs text-sky-300"
+                                                    data-testid={`plan-programado-${s.id}`}
+                                                >
+                                                    {parteEl}
+                                                </p>
+                                            )}
                                             {/* Plan diferido: fecha de pago y monto por pagar
                                                 (mismos textos que la franja y el Resumen). */}
                                             {diferida && (
@@ -1880,7 +1900,7 @@ const FichaAlumnoTabs = ({
                                                     {marcaDiferida.chip}
                                                 </span>
                                             )}
-                                            {esAdmin && (
+                                            {esAdmin && !planCerrado && (
                                                 <span
                                                     title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
                                                     className={cobroAutomatico ? 'cursor-not-allowed' : undefined}
@@ -1897,8 +1917,11 @@ const FichaAlumnoTabs = ({
                                                     </button>
                                                 </span>
                                             )}
-                                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${vigente ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-700 text-zinc-300'}`}>
-                                                {vigente ? 'Vigente' : 'Finalizado'}
+                                            <span
+                                                className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-bold ${etiquetaPlan.clase}`}
+                                                data-testid={`estado-plan-${s.id}`}
+                                            >
+                                                {etiquetaPlan.texto}
                                             </span>
                                         </div>
                                     </div>

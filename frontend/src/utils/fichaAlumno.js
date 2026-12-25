@@ -2,18 +2,27 @@
  * fichaAlumno — reglas PURAS de la ficha con pestañas del admin (FUENTE ÚNICA).
  *
  * Por qué existe: la pestaña "Planes" de la ficha etiqueta cada suscripción del
- * historial como "Vigente" o "Finalizado". Esa regla es pura (sin React ni red)
- * y vive acá para poder probarla aislado, igual que `utils/alumnos.js`.
+ * historial como "Vigente", "Programado" o "Finalizado", y la de Membresías
+ * repite el rótulo en la columna "Cuenta como vigente". Esa regla es pura (sin
+ * React ni red) y vive acá para poder probarla aislado, igual que
+ * `utils/alumnos.js`.
  *
- * "Vigente" = `estado === 'activo'` Y hoy cae dentro de la ventana
- * [fecha_inicio, fecha_expiracion]. Las fechas se comparan por DÍA CHILENO
- * (reusa `utils/fecha.js`), mismo criterio que el resto del panel.
+ * OJO: esto es SÓLO el rótulo de la ficha. La definición de "vigente" que usan
+ * el Dashboard, el MRR y "alumnos activos" es la del backend y NO se toca desde
+ * acá.
+ *
+ * Las fechas se comparan por DÍA CHILENO (reusa `utils/fecha.js`), mismo
+ * criterio que el resto del panel: el día de vencimiento vale COMPLETO.
  */
 import { fmtFechaChile, hoyChileStr, toChileFechaStr } from './fecha.js';
+import { planEsIlimitado } from './alumnos.js';
 
 /**
  * ¿La suscripción está vigente HOY? `hoyStr` se inyecta (default: Chile) para
  * poder probar sin depender del reloj. Una fecha nula no acota ese borde.
+ *
+ * Se conserva por compatibilidad: la ficha ya no arma sus rótulos con esta
+ * función sino con `estadoPlanFicha` (que además distingue "Programado").
  */
 export function esSuscripcionVigente(s, hoyStr = hoyChileStr()) {
     if (!s) return false;
@@ -24,6 +33,131 @@ export function esSuscripcionVigente(s, hoyStr = hoyChileStr()) {
     if (desde && desde > hoyStr) return false;
     if (hasta && hasta < hoyStr) return false;
     return true;
+}
+
+// ── Estado de un plan en la ficha: Programado / Vigente / Finalizado ─────────
+// Códigos que devuelve `estadoPlanFicha`. Los tres primeros son los rótulos de
+// siempre + el nuevo; los otros tres son estados del enum que NO dan acceso.
+export const ESTADO_PLAN_PROGRAMADO = 'programado';
+export const ESTADO_PLAN_VIGENTE = 'vigente';
+export const ESTADO_PLAN_FINALIZADO = 'finalizado';
+export const ESTADO_PLAN_PENDIENTE = 'pendiente';
+export const ESTADO_PLAN_RECHAZADO = 'rechazado';
+export const ESTADO_PLAN_INACTIVA = 'inactiva';
+
+// Estados del enum `estado_suscripcion` que NO dan acceso (mismo criterio que
+// `shared/estados.py`: `pendiente`/`rechazado` nunca existieron e `inactiva` es
+// la baja del box). `activo` y `vencido` sí dejan pasar: el acceso lo decide la
+// fecha de vencimiento (el día de vencimiento vale completo).
+const ESTADOS_PLAN_SIN_ACCESO = {
+    pendiente: ESTADO_PLAN_PENDIENTE,
+    rechazado: ESTADO_PLAN_RECHAZADO,
+    inactiva: ESTADO_PLAN_INACTIVA,
+};
+
+/**
+ * ¿El plan contratado ya no tiene clases? SÓLO cuenta cuando el cupo es FINITO:
+ * `creditos_totales` con valor y el plan no ilimitado (`es_ilimitado`, o
+ * `creditos` NULL en el catálogo). Un plan ilimitado o con créditos nulos se
+ * cierra únicamente por fecha. Sin `creditos_disponibles` informado no se
+ * asume agotado (no se cierra un plan por un dato que falta).
+ */
+export function creditosAgotados(s, plan = null) {
+    if (!s) return false;
+    if (plan && planEsIlimitado(plan)) return false;
+    const totales = s.creditos_totales;
+    if (totales === null || totales === undefined) return false;
+    const disponibles = s.creditos_disponibles;
+    if (disponibles === null || disponibles === undefined) return false;
+    return Number(disponibles) <= 0;
+}
+
+/**
+ * ¿Quedan recargas mensuales por aplicar? En los planes extendidos
+ * (`creditos_totales`, `proxima_recarga` y `recargas_pendientes` con valor) el
+ * saldo se repone cada 30 días: un plan con el saldo en 0 pero recargas
+ * pendientes NO está cerrado, todavía le queda cupo por recibir.
+ */
+export function tieneRecargasPendientes(s) {
+    if (!s) return false;
+    return (Number(s.recargas_pendientes) || 0) > 0;
+}
+
+/**
+ * ¿El plan está CERRADO en la ficha? (decide si se ofrece el botón "Editar" de
+ * la pestaña Planes y si se rotula "Finalizado").
+ *
+ * Cerrado = la `fecha_expiracion` (día Chile) ya pasó, O las clases
+ * contratadas se agotaron. Las clases agotadas cuentan sólo con créditos
+ * finitos y SIN recargas pendientes (ver `creditosAgotados` /
+ * `tieneRecargasPendientes`). Un plan Programado (todavía no parte) NO está
+ * cerrado: se puede editar. Sin suscripción no hay nada editable (cerrado).
+ */
+export function planCerradoFicha(s, hoyStr = hoyChileStr(), plan = null) {
+    if (!s) return true;
+    const desde = s.fecha_inicio ? toChileFechaStr(s.fecha_inicio) : null;
+    const hasta = s.fecha_expiracion ? toChileFechaStr(s.fecha_expiracion) : null;
+    if (hasta && hasta < hoyStr) return true;
+    if (desde && desde > hoyStr) return false;
+    if (!creditosAgotados(s, plan)) return false;
+    if (tieneRecargasPendientes(s)) return false;
+    return true;
+}
+
+/**
+ * Clasificación ÚNICA de una suscripción para la ficha del alumno.
+ *
+ * Devuelve un código:
+ *   · `programado` — estado que da acceso y `fecha_inicio` (día Chile) > hoy:
+ *     el plan todavía no parte (antes se rotulaba "Finalizado").
+ *   · `vigente`    — estado que da acceso, hoy dentro de [inicio, expiración]
+ *     (ambos bordes inclusivos) y no está cerrado por clases agotadas.
+ *   · `finalizado` — `fecha_expiracion` ya pasó, o está cerrado (clases
+ *     agotadas, ver `planCerradoFicha`), o el estado no da acceso por una vía
+ *     desconocida.
+ *   · `pendiente` | `rechazado` | `inactiva` — estados del enum que NO dan
+ *     acceso: nunca se rotulan "Vigente" ni "Programado".
+ *
+ * `plan` (OPCIONAL) es la fila del catálogo (`GET /planes`): sirve para saber
+ * si el plan es ilimitado. Sin catálogo decide `creditos_totales`.
+ */
+export function estadoPlanFicha(s, hoyStr = hoyChileStr(), plan = null) {
+    if (!s) return ESTADO_PLAN_FINALIZADO;
+    const estado = String(s.estado || '').toLowerCase();
+    if (ESTADOS_PLAN_SIN_ACCESO[estado]) return ESTADOS_PLAN_SIN_ACCESO[estado];
+    if (estado !== 'activo' && estado !== 'vencido') return ESTADO_PLAN_FINALIZADO;
+
+    const desde = s.fecha_inicio ? toChileFechaStr(s.fecha_inicio) : null;
+    const hasta = s.fecha_expiracion ? toChileFechaStr(s.fecha_expiracion) : null;
+    if (desde && desde > hoyStr) return ESTADO_PLAN_PROGRAMADO;
+    if (hasta && hasta < hoyStr) return ESTADO_PLAN_FINALIZADO;
+    if (planCerradoFicha(s, hoyStr, plan)) return ESTADO_PLAN_FINALIZADO;
+    return ESTADO_PLAN_VIGENTE;
+}
+
+// Rótulo visible y color de cada código (el chip de Planes y el texto de
+// Membresías salen de acá: una sola definición).
+const ETIQUETAS_ESTADO_PLAN = {
+    [ESTADO_PLAN_PROGRAMADO]: { texto: 'Programado', clase: 'bg-sky-500/15 text-sky-300' },
+    [ESTADO_PLAN_VIGENTE]: { texto: 'Vigente', clase: 'bg-emerald-500/15 text-emerald-300' },
+    [ESTADO_PLAN_FINALIZADO]: { texto: 'Finalizado', clase: 'bg-zinc-700 text-zinc-300' },
+    [ESTADO_PLAN_PENDIENTE]: { texto: 'Pendiente', clase: 'bg-amber-500/15 text-amber-300' },
+    [ESTADO_PLAN_RECHAZADO]: { texto: 'Rechazado', clase: 'bg-red-500/15 text-red-300' },
+    [ESTADO_PLAN_INACTIVA]: { texto: 'Inactiva', clase: 'bg-red-500/15 text-red-300' },
+};
+
+/** Texto y clase del chip de estado para un código de `estadoPlanFicha`. */
+export function etiquetaEstadoPlanFicha(estado) {
+    return ETIQUETAS_ESTADO_PLAN[estado] || ETIQUETAS_ESTADO_PLAN[ESTADO_PLAN_FINALIZADO];
+}
+
+/**
+ * Línea "Parte el DD-MM-AAAA" (día Chile) de un plan Programado. Vacía si la
+ * suscripción no trae `fecha_inicio` (no se inventa una fecha).
+ */
+export function textoParteEl(s) {
+    const fecha = fmtFechaChile(s?.fecha_inicio);
+    return fecha ? `Parte el ${fecha}` : '';
 }
 
 // ── Resumen de la ficha: aviso "Plan en cola" y recuadro "Beneficios vigentes" ─

@@ -614,7 +614,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         || alumnosEnRiesgo > 0
         || totalRevision > 0
         || Boolean(errorRevision)
-        || diferidos.vencidos > 0
+        || diferidos.requiereAtencion
         || Boolean(vencimientosError);
 
     // ── Paneles de Negocio del mes y Ocupación (mismos del escritorio) ────────
@@ -822,12 +822,24 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     <span className="atencion-ir">Revisar</span>
                                 </button>
                             )}
-                            {diferidos.vencidos > 0 && (
+                            {diferidos.requiereAtencion && (
                                 <button type="button" className="atencion-fila"
                                     data-testid="aviso-diferidos-vencidos-movil"
                                     onClick={() => setMostrarDiferidos(true)}>
                                     <span>
-                                        <span className="atencion-rojo">{diferidos.textoVencidos}</span> en pagos diferidos
+                                        {diferidos.venceHoy > 0 && (
+                                            <span className="atencion-aviso"
+                                                data-testid="diferidos-vence-hoy-movil">
+                                                {diferidos.textoVenceHoy}
+                                            </span>
+                                        )}
+                                        {diferidos.venceHoy > 0 && diferidos.vencidos > 0 && <br />}
+                                        {diferidos.vencidos > 0 && (
+                                            <span className="atencion-rojo"
+                                                data-testid="diferidos-vencidos-texto-movil">
+                                                {diferidos.textoPagosVencidos}
+                                            </span>
+                                        )}
                                     </span>
                                     <span className="atencion-ir">Revisar</span>
                                 </button>

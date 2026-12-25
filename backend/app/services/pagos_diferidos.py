@@ -507,13 +507,27 @@ def listar_abiertas(db: Session, *, tenant_id: int) -> list:
 
 
 def resumen(db: Session, *, tenant_id: int) -> dict:
-    """`GET /pagos-diferidos/resumen`: lo que muestra la tarjeta del inicio."""
+    """`GET /pagos-diferidos/resumen`: lo que muestra la tarjeta del inicio.
+
+    Campos (no cambiar los tres primeros: los consume la tarjeta del inicio):
+
+    * `cantidad` y `total_clp`: TODAS las deudas abiertas del box
+      (`pendiente` o `en_revision`, ver `listar_abiertas`, ya filtradas por
+      `tenant_id`).
+    * `vencidos`: deudas abiertas con `fecha_pago` anterior a HOY (Chile).
+    * `vence_hoy`: deudas abiertas cuya `fecha_pago` es HOY (día de Chile,
+      `estado_por_fecha` == `hoy`). Es el aviso "N pagos diferidos vencen
+      hoy" de "Requiere atención": mismo conjunto que `cantidad`, así que
+      `vence_hoy` nunca cuenta una deuda cerrada (`pagado`/`anulado`).
+    """
     filas = listar_abiertas(db, tenant_id=tenant_id)
     return {
         "cantidad": len(filas),
         "total_clp": sum(int(fila["monto_clp"] or 0) for fila in filas),
         "vencidos": sum(1 for fila in filas
                         if fila["estado_fecha"] == ESTADO_FECHA_VENCIDO),
+        "vence_hoy": sum(1 for fila in filas
+                         if fila["estado_fecha"] == ESTADO_FECHA_HOY),
     }
 
 

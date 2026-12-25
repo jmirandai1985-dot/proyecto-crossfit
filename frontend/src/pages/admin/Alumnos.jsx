@@ -97,8 +97,11 @@ const Alumnos = () => {
     // Refresco manual del padrón cuando la respuesta de la baja es dudosa (error).
     const qc = useQueryClient();
     const [searchTerm, setSearchTerm] = useState('');
-    // Filtro opcional del padrón: las cuentas `es_prueba` dejan de listarse.
-    const [excluirPrueba, setExcluirPrueba] = useState(false);
+    // Filtro del padrón: las cuentas `es_prueba` (staff / cuentas de prueba del
+    // equipo) dejan de listarse. La casilla "Excluir cuentas de prueba" arranca
+    // MARCADA: la lista y los contadores de cada chip salen sin esas cuentas.
+    // Al desmarcarla se ven todas, como antes.
+    const [excluirPrueba, setExcluirPrueba] = useState(true);
     // Lo que viaja al backend es ESTE término (debounce de 350 ms): una request por
     // tecla haría parpadear la tabla y contaría de más al servidor.
     const [busqueda, setBusqueda] = useState('');

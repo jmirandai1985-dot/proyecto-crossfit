@@ -384,7 +384,7 @@ const AdminDashboard = () => {
         || (planesPorVencer || 0) > 0
         || alumnosEnRiesgo > 0
         || hayPendientesPorRevisar
-        || diferidos.vencidos > 0
+        || diferidos.requiereAtencion
         || Boolean(vencimientosError);
 
     if (loading) {
@@ -512,21 +512,37 @@ const AdminDashboard = () => {
                                     )}
                                 </FilaAtencion>
                             )}
-                            {diferidos.vencidos > 0 && (
+                            {diferidos.requiereAtencion && (
                                 <TarjetaConPanel
                                     abierto={panelActivo === 'diferidos-vencidos'}
                                     align="right"
                                     panel={<PanelPagosDiferidos />}>
                                     <FilaAtencion
-                                        tono="orange"
+                                        tono={diferidos.vencidos > 0 ? 'orange' : 'amber'}
                                         testid="aviso-diferidos-vencidos"
-                                        etiqueta="Pagos diferidos vencidos, ver la lista"
+                                        etiqueta={[
+                                            diferidos.textoVenceHoy,
+                                            diferidos.textoPagosVencidos,
+                                        ].filter(Boolean).join(' · ') + ', ver la lista'}
                                         onClick={() => alternarPanel('diferidos-vencidos')}
                                     >
-                                        <span className="font-semibold text-red-400">
-                                            {diferidos.textoVencidos}
-                                        </span>
-                                        {' '}en pagos diferidos
+                                        {diferidos.venceHoy > 0 && (
+                                            <span
+                                                className="font-semibold text-amber-200"
+                                                data-testid="diferidos-vence-hoy"
+                                            >
+                                                {diferidos.textoVenceHoy}
+                                            </span>
+                                        )}
+                                        {diferidos.venceHoy > 0 && diferidos.vencidos > 0 && ' · '}
+                                        {diferidos.vencidos > 0 && (
+                                            <span
+                                                className="font-semibold text-red-400"
+                                                data-testid="diferidos-vencidos-texto"
+                                            >
+                                                {diferidos.textoPagosVencidos}
+                                            </span>
+                                        )}
                                     </FilaAtencion>
                                 </TarjetaConPanel>
                             )}

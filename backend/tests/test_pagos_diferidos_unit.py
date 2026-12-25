@@ -540,3 +540,47 @@ def test_vista_admin_expone_la_suscripcion_de_la_deuda():
     assert sin_suscripcion["suscripcion_id"] is None
     assert sin_suscripcion["alumno_id"] == 7
     assert sin_suscripcion["monto_clp"] == 55000
+
+
+# ── Resumen del box (GET /pagos-diferidos/resumen) ───────────────────────────
+def test_resumen_cuenta_vence_hoy_ademas_de_vencidos(monkeypatch):
+    """`vence_hoy` = deudas ABIERTAS cuya fecha de pago es HOY (dia de Chile).
+
+    El resumen sale de `listar_abiertas` (mismo conjunto que `cantidad`: solo
+    `pendiente`/`en_revision` y del tenant); el estado por fecha lo calcula
+    `estado_por_fecha` con el dia de Chile. `vence_hoy` y `vencidos` no se
+    solapan: hoy es aviso, antes de hoy es atraso. Los tres campos de siempre
+    no cambian.
+    """
+    monkeypatch.setattr(pd, "hoy_santiago", lambda: HOY)
+    filas = [
+        # Se cobra HOY (pendiente) -> cuenta en vence_hoy.
+        (_deuda(id=1, fecha_pago=HOY), "Ana Pérez", "Plan Full"),
+        # Se cobra HOY con el comprobante en revision -> tambien es deuda abierta.
+        (_deuda(id=2, fecha_pago=HOY, estado=ESTADO_EN_REVISION), "Bea Soto", "Plan Full"),
+        # Fecha pasada -> vencida.
+        (_deuda(id=3, fecha_pago=date(2026, 12, 14)), "Camila Rojas", "Plan Full"),
+        # Fecha futura -> a tiempo (ni vence hoy ni vencida).
+        (_deuda(id=4, fecha_pago=date(2027, 1, 7)), "Daniela Paz", "Plan Full"),
+    ]
+    # La sesion falsa encola resultados por modelo: `[filas]` = UNA consulta que
+    # devuelve esas 4 filas (cada fila es (deuda, alumno_nombre, plan_nombre)).
+    db = _Sesion({PagoDiferido: [filas]})
+
+    resultado = pd.resumen(db, tenant_id=TENANT)
+
+    assert resultado["cantidad"] == 4
+    assert resultado["total_clp"] == 4 * 55000
+    assert resultado["vence_hoy"] == 2
+    assert resultado["vencidos"] == 1
+    # Solo se agrega `vence_hoy`: los campos de la tarjeta siguen iguales.
+    assert set(resultado) == {"cantidad", "total_clp", "vencidos", "vence_hoy"}
+
+
+def test_resumen_sin_deudas_abiertas_devuelve_ceros(monkeypatch):
+    monkeypatch.setattr(pd, "hoy_santiago", lambda: HOY)
+    db = _Sesion({PagoDiferido: [[]]})
+
+    assert pd.resumen(db, tenant_id=TENANT) == {
+        "cantidad": 0, "total_clp": 0, "vencidos": 0, "vence_hoy": 0,
+    }

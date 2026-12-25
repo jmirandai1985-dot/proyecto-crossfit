@@ -12,7 +12,7 @@
  *        monto_clp, fecha_pago ('YYYY-MM-DD'), estado ('pendiente' | 'en_revision'),
  *        estado_fecha ('antes' | 'hoy' | 'vencido'), dias_vencido,
  *        tiene_comprobante }]
- *   GET /api/v1/pagos-diferidos/resumen -> { cantidad, total_clp, vencidos }
+ *   GET /api/v1/pagos-diferidos/resumen -> { cantidad, total_clp, vencidos, vence_hoy }
  * El `estado_fecha` y `dias_vencido` los CALCULA el backend con el día de Chile:
  * acá no se compara contra el reloj del navegador. Los días que FALTAN (cuando
  * todavía no vence) sí se cuentan acá, contra el `hoyISO` que pasa el panel
@@ -45,22 +45,50 @@ export function textoVencidos(vencidos) {
 }
 
 /**
+ * "1 pago diferido vence hoy" / "3 pagos diferidos vencen hoy" (vacío si no
+ * hay ninguno). Es el aviso ámbar de "Requiere atención": la deuda se cobra HOY
+ * (día de Chile), todavía no está vencida.
+ */
+export function textoVencenHoy(venceHoy) {
+    const n = Number(venceHoy) || 0;
+    if (n <= 0) return '';
+    return n === 1 ? '1 pago diferido vence hoy' : `${n} pagos diferidos vencen hoy`;
+}
+
+/** "1 pago diferido vencido" / "3 pagos diferidos vencidos" (vacío si no hay). */
+export function textoPagosVencidos(vencidos) {
+    const n = Number(vencidos) || 0;
+    if (n <= 0) return '';
+    return n === 1 ? '1 pago diferido vencido' : `${n} pagos diferidos vencidos`;
+}
+
+/**
  * Lo que muestra la TARJETA "Pagos diferidos" del inicio del admin.
  *
  * `visible: false` cuando no hay ninguna deuda abierta (cantidad 0): la tarjeta
  * no se dibuja (no es un 0 falso de "no entró plata").
+ *
+ * `requiereAtencion`: la fila de "Requiere atención" sale si hay vencidos O si
+ * hay deudas que vencen HOY (`vence_hoy`, día de Chile). Los textos de esa fila
+ * son `textoVenceHoy` (aviso) y `textoPagosVencidos` (rojo); `textoVencidos`
+ * se conserva para el subtítulo corto de la tarjeta ("1 vencido").
  */
 export function resumenTarjeta(resumen) {
     const cantidad = Number(resumen?.cantidad) || 0;
     const vencidos = Number(resumen?.vencidos) || 0;
+    const venceHoy = Number(resumen?.vence_hoy) || 0;
     const total = montoCLP(resumen?.total_clp ?? 0);
     return {
         visible: cantidad > 0,
         cantidad,
         vencidos,
+        venceHoy,
         total,
         alumnos: textoAlumnos(cantidad),
         textoVencidos: textoVencidos(vencidos),
+        textoVenceHoy: textoVencenHoy(venceHoy),
+        textoPagosVencidos: textoPagosVencidos(vencidos),
+        requiereAtencion: venceHoy > 0 || vencidos > 0,
     };
 }
 

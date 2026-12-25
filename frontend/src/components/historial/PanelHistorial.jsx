@@ -3,7 +3,12 @@ import { useSearchParams } from 'react-router-dom';
 // Fase 2 (Bloque 1): el panel sale de la caché compartida (`usePanelHistorial`), no de un
 // `useEffect` con axios. Lo montan el alumno (`/alumno/mi-historial`) y la ficha del box.
 import { usePanelHistorial, useMisPagos } from '../../hooks/queries';
-import { fmtFechaChile, fmtFechaCortaChile } from '../../utils/fecha';
+import { fmtFechaChile, fmtFechaCortaChile, hoyChileStr } from '../../utils/fecha';
+// Rótulo de cada plan en Membresías: la MISMA regla pura de la pestaña Planes
+// de la ficha (`Programado` / `Vigente` / `Finalizado`), definida en un solo lugar.
+import {
+    ESTADO_PLAN_PROGRAMADO, estadoPlanFicha, textoParteEl,
+} from '../../utils/fichaAlumno';
 // % de asistencia: la MISMA función que "Mis Reservas" (`utils/porcentajeAsistencia.js`).
 // Las dos pantallas comparten base (asistió + faltó + canceló tarde), así no pueden
 // mostrar números distintos con los mismos datos.
@@ -595,11 +600,48 @@ const MarcaDiferida = ({ marca, testid }) => {
     );
 };
 
+/**
+ * Estado de la suscripción en "Suscripciones registradas": la MISMA regla de
+ * la pestaña Planes (`estadoPlanFicha`). Un plan que todavía no parte se
+ * rotula "Programado" y muestra la fecha en que empieza; los demás conservan
+ * el `estado` crudo que manda el backend.
+ */
+const EstadoSuscripcion = ({ suscripcion, estadoPlan }) => {
+    if (estadoPlan === ESTADO_PLAN_PROGRAMADO) {
+        return (
+            <span>
+                <span className="text-sky-300">Programado</span>
+                <span className="block text-[11px] leading-snug text-zinc-400">
+                    {textoParteEl(suscripcion)}
+                </span>
+            </span>
+        );
+    }
+    return <span className="capitalize">{suscripcion.estado || '—'}</span>;
+};
+
+/**
+ * Columna "Cuenta como vigente": un plan que todavía no parte NO cuenta hoy
+ * (antes decía "Sí" porque el backend mira sólo el estado) y se explica el
+ * motivo: "No cuenta todavía (parte el DD-MM-AAAA)".
+ */
+const textoCuentaComoVigente = (suscripcion, estadoPlan) => {
+    if (estadoPlan === ESTADO_PLAN_PROGRAMADO) {
+        const parte = textoParteEl(suscripcion);
+        return parte
+            ? `No cuenta todavía (${parte.charAt(0).toLowerCase()}${parte.slice(1)})`
+            : 'No cuenta todavía';
+    }
+    return suscripcion.cuenta_como_vigente ? 'Sí' : 'No (nunca estuvo vigente)';
+};
+
 export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = null }) => {
     const r = datos.resumen || {};
     const actual = datos.membresia_actual;
     const items = datos.items || [];
     const suscripciones = datos.suscripciones || [];
+    // Día de Chile para el rótulo de cada plan (misma regla que la pestaña Planes).
+    const hoy = hoyChileStr();
 
     return (
         <div className="space-y-5" data-testid="historial-membresias">
@@ -660,36 +702,88 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
             </Card>
 
             <Card titulo="Suscripciones registradas">
-                <Tabla columnas={['Desde', 'Hasta', 'Plan', 'Estado', 'Cuenta como vigente']}>
-                    {suscripciones.map((s) => (
-                        <tr key={s.id}>
-                            <td className="py-2 px-3 border border-zinc-500 text-zinc-300">{fechaCorta(s.fecha_inicio)}</td>
-                            <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
-                                {fechaCorta(s.fecha_expiracion)}
-                            </td>
-                            <td className="py-2 px-3 border border-zinc-500 text-zinc-200">
-                                {s.plan || `Plan ${s.plan_id}`}
-                            </td>
-                            <td className="py-2 px-3 border border-zinc-500 capitalize text-zinc-400">
-                                {s.estado}
-                                {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
+                {/* Mobile first: en el celular cada membresía es una TARJETA apilada
+                    (fecha, plan, estado y "cuenta como vigente"). La tabla de 5
+                    columnas se cortaba a la derecha y "Cuenta como vigente" quedaba
+                    fuera de pantalla. Desde 768 px sigue siendo la tabla de siempre. */}
+                <div className="md:hidden space-y-3" data-testid="membresias-tarjetas">
+                    {suscripciones.map((s) => {
+                        const estadoPlan = estadoPlanFicha(s, hoy);
+                        return (
+                            <div
+                                key={s.id}
+                                className="rounded-lg border border-zinc-700 bg-zinc-800/40 p-3"
+                                data-testid={`membresia-tarjeta-${s.id}`}
+                            >
+                                <div className="flex items-start justify-between gap-2">
+                                    <p className="min-w-0 text-sm font-semibold text-zinc-100 break-words">
+                                        {s.plan || `Plan ${s.plan_id}`}
+                                    </p>
+                                    <span className="shrink-0 text-right text-xs text-zinc-400">
+                                        <EstadoSuscripcion suscripcion={s} estadoPlan={estadoPlan} />
+                                    </span>
+                                </div>
+                                <dl className="mt-2 space-y-1 text-xs">
+                                    <div className="flex items-baseline justify-between gap-3">
+                                        <dt className="text-zinc-500">Desde</dt>
+                                        <dd className="text-zinc-300">{fechaCorta(s.fecha_inicio)}</dd>
+                                    </div>
+                                    <div className="flex items-baseline justify-between gap-3">
+                                        <dt className="text-zinc-500">Hasta</dt>
+                                        <dd className="text-zinc-300">{fechaCorta(s.fecha_expiracion)}</dd>
+                                    </div>
+                                    <div className="flex items-baseline justify-between gap-3">
+                                        <dt className="text-zinc-500">Cuenta como vigente</dt>
+                                        <dd className="text-right text-zinc-200">
+                                            {textoCuentaComoVigente(s, estadoPlan)}
+                                        </dd>
+                                    </div>
+                                </dl>
                                 {esSuscripcionDiferida(marcaDiferida, s.id) && (
-                                    <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-${s.id}`} />
+                                    <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-movil-${s.id}`} />
                                 )}
-                            </td>
-                            <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
-                                {s.cuenta_como_vigente ? 'Sí' : 'No (nunca estuvo vigente)'}
-                            </td>
-                        </tr>
-                    ))}
+                            </div>
+                        );
+                    })}
                     {suscripciones.length === 0 && (
-                        <tr>
-                            <td colSpan="5" className="py-6 text-center text-zinc-500 border border-zinc-500">
-                                Sin suscripciones
-                            </td>
-                        </tr>
+                        <p className="py-6 text-center text-sm text-zinc-500">Sin suscripciones</p>
                     )}
-                </Tabla>
+                </div>
+                <div className="hidden md:block">
+                    <Tabla columnas={['Desde', 'Hasta', 'Plan', 'Estado', 'Cuenta como vigente']}>
+                        {suscripciones.map((s) => {
+                            const estadoPlan = estadoPlanFicha(s, hoy);
+                            return (
+                                <tr key={s.id}>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">{fechaCorta(s.fecha_inicio)}</td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
+                                        {fechaCorta(s.fecha_expiracion)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-200">
+                                        {s.plan || `Plan ${s.plan_id}`}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-400">
+                                        <EstadoSuscripcion suscripcion={s} estadoPlan={estadoPlan} />
+                                        {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
+                                        {esSuscripcionDiferida(marcaDiferida, s.id) && (
+                                            <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-${s.id}`} />
+                                        )}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
+                                        {textoCuentaComoVigente(s, estadoPlan)}
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                        {suscripciones.length === 0 && (
+                            <tr>
+                                <td colSpan="5" className="py-6 text-center text-zinc-500 border border-zinc-500">
+                                    Sin suscripciones
+                                </td>
+                            </tr>
+                        )}
+                    </Tabla>
+                </div>
             </Card>
         </div>
     );
