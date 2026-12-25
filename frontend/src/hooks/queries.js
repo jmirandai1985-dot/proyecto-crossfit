@@ -2543,6 +2543,28 @@ export function useEliminarClase() {
     });
 }
 
+// Asignar (o reasignar) el coach de UNA clase desde la pantalla Asistencia del admin.
+// Envía el PUT PARCIAL `{ coach_id }`: `ClaseUpdate` acepta solo ese campo y el backend valida
+// coach-disciplina (con `?modo_emergencia=true` si es cobertura, que deja auditoría) y el cruce
+// de horario (`_validar_cruce_coach`, 409 con el motivo). No sirve `useGuardarClase` porque esa
+// mutación invalida solo `['clases']`; acá además se invalida `['asistencia']`, que es la lista
+// de clases de hoy que alimenta Asistencia, el Dashboard y el Inicio móvil (así desaparece el
+// "Sin coach" y se ve el coach asignado sin recargar).
+export function useAsignarCoachClase() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ claseId, coachId, modoEmergencia = false }) => api.put(
+            `/api/v1/clases/${claseId}`,
+            { coach_id: coachId },
+            modoEmergencia ? { params: { modo_emergencia: true } } : undefined,
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['clases'] });
+            qc.invalidateQueries({ queryKey: ['asistencia'] });
+        },
+    });
+}
+
 // Planes: lo que guarda el admin es lo que ve el alumno al solicitar plan.
 export function useGuardarPlan() {
     const qc = useQueryClient();

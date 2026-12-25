@@ -128,6 +128,64 @@ export const textoSinMarcar = (clase) => {
 /** Una clase exige coach y no lo tiene asignado. */
 export const sinCoach = (clase) => Boolean(clase?.requiere_coach) && !clase?.coach;
 
+// ── Asignar coach desde la tarjeta (solo admin) ───────────────────────────────
+// La lista del modal sale de dos consultas que ya existen:
+//   · `GET /usuarios/?rol=coach` (padrón de coaches del box: id, nombre, estado, activo)
+//   · `GET /coach-disciplinas` (relaciones coach↔disciplina, con `activo`)
+// El filtro por disciplina de la clase es puro y se prueba en `scripts/test-asistencia-dia.mjs`.
+
+/** Un coach está activo si su registro lo está (`estado='activo'` o, sin estado, `activo=true`). */
+export const coachActivo = (coach) => (
+    coach?.estado ? coach.estado === 'activo' : coach?.activo === true
+);
+
+/** Relaciones coach↔disciplina ACTIVAS: `{ coach_id (texto): [disciplina_id (texto), ...] }`. */
+export const disciplinasPorCoach = (relaciones = []) => {
+    const mapa = {};
+    (relaciones || []).forEach((relacion) => {
+        if (!relacion || !relacion.activo) return;
+        const coachId = String(relacion.coach_id);
+        if (!mapa[coachId]) mapa[coachId] = [];
+        mapa[coachId].push(String(relacion.disciplina_id));
+    });
+    return mapa;
+};
+
+/** Coaches activos del box (con nombre), sin bajas ni cuentas sin estado activo. */
+export const coachesActivos = (coaches = []) => (coaches || []).filter(
+    (coach) => coach && coach.id !== null && coach.id !== undefined && coach.nombre
+        && coachActivo(coach),
+);
+
+/** Coaches activos con relación ACTIVA a la disciplina de la clase (lista por defecto). */
+export const coachesDeDisciplina = (coaches = [], relaciones = [], disciplinaId) => {
+    if (disciplinaId === null || disciplinaId === undefined || disciplinaId === '') return [];
+    const mapa = disciplinasPorCoach(relaciones);
+    const objetivo = String(disciplinaId);
+    return coachesActivos(coaches).filter(
+        (coach) => (mapa[String(coach.id)] || []).includes(objetivo),
+    );
+};
+
+/** Resto de los coaches activos del box ("Ver otros coaches"). */
+export const otrosCoaches = (coaches = [], relaciones = [], disciplinaId) => {
+    const deLaDisciplina = new Set(
+        coachesDeDisciplina(coaches, relaciones, disciplinaId).map((coach) => String(coach.id)),
+    );
+    return coachesActivos(coaches).filter(
+        (coach) => !deLaDisciplina.has(String(coach.id)),
+    );
+};
+
+/** ¿Ese coach es cobertura? (no pertenece a la disciplina de la clase -> modo emergencia). */
+export const esCoberturaCoach = (coachId, coaches = [], relaciones = [], disciplinaId) => {
+    if (coachId === null || coachId === undefined || coachId === '') return false;
+    const deLaDisciplina = new Set(
+        coachesDeDisciplina(coaches, relaciones, disciplinaId).map((coach) => String(coach.id)),
+    );
+    return !deLaDisciplina.has(String(coachId));
+};
+
 /** Disciplinas REALES con clases hoy, en el orden en que llegan (sin hardcodear). */
 export const disciplinasDeClases = (clases = []) => {
     // (El llamador pasa `clasesConReservas(clases)` para que los chips muestren sólo

@@ -4,7 +4,9 @@ import ModalAgregarSinReserva from '../../components/ModalAgregarSinReserva';
 import Toast from '../../components/Toast';
 import FiltroDisciplinas from '../../components/asistencia/FiltroDisciplinas';
 import ContadoresAsistencia from '../../components/asistencia/ContadoresAsistencia';
+import ModalAsignarCoach from '../../components/asistencia/ModalAsignarCoach';
 import TarjetaClaseAsistencia from '../../components/asistencia/TarjetaClaseAsistencia';
+import { useAuth } from '../../context/AuthContext';
 import {
     useClasesAsistenciaHoy, useConfirmarAsistenciaClase, useDesmarcarAsistenciaReserva,
 } from '../../hooks/queries';
@@ -35,8 +37,15 @@ const mensajeDeError = (error, porDefecto) => (
  * Rediseño: las clases activas (en curso o próximas) van primero, con la más cercana
  * ABIERTA por defecto, borde naranja e insignia; las terminadas van al final plegadas
  * bajo "Terminadas hoy (N)". El orden y la selección salen de `utils/asistenciaDia`.
+ *
+ * Asignar coach: sólo el ADMIN ve la insignia "Sin coach" como botón; al tocarla se abre
+ * `ModalAsignarCoach` (hoja inferior en celular) y se asigna con el PUT parcial de la clase.
+ * El hook invalida `['clases']` y `['asistencia']`: la tarjeta muestra al coach y desaparece la
+ * insignia, igual que el aviso "clases de hoy sin coach" del Dashboard y del Inicio móvil.
  */
 const AdminAsistencia = () => {
+    const { rol } = useAuth();
+    const esAdmin = rol === 'administrador' || rol === 'admin';
     const clasesQ = useClasesAsistenciaHoy({ autoRefrescoMs: 45_000 });
     const confirmar = useConfirmarAsistenciaClase();
     const desmarcar = useDesmarcarAsistenciaReserva();
@@ -58,6 +67,8 @@ const AdminAsistencia = () => {
     const [selectorAbierto, setSelectorAbierto] = useState(false);
     const [claseSinReservaId, setClaseSinReservaId] = useState('');
     const [modalSinReserva, setModalSinReserva] = useState(false);
+    // Clase a la que se le está asignando coach (null = hoja "Asignar coach" cerrada).
+    const [claseAsignarCoach, setClaseAsignarCoach] = useState(null);
 
     const clases = useMemo(() => clasesQ.data || [], [clasesQ.data]);
     // La lista muestra SÓLO clases con al menos una reserva activa; las de 0 reservas
@@ -132,6 +143,8 @@ const AdminAsistencia = () => {
         ocupadoReservaId: ocupado?.tipo === 'reserva' && ocupado?.claseId === clase.id
             ? ocupado?.reservaId : null,
         marcandoTodos: ocupado?.tipo === 'todos' && ocupado?.claseId === clase.id,
+        puedeAsignarCoach: esAdmin,
+        onAsignarCoach: esAdmin ? setClaseAsignarCoach : null,
     });
 
     const marcar = async (reserva, clase) => {
@@ -349,6 +362,17 @@ const AdminAsistencia = () => {
                     onAgregado={(alumno) => {
                         setModalSinReserva(false);
                         avisar(alumno.mensaje || 'Alumno agregado a la clase.');
+                    }}
+                />
+            )}
+
+            {claseAsignarCoach && (
+                <ModalAsignarCoach
+                    clase={claseAsignarCoach}
+                    onCerrar={() => setClaseAsignarCoach(null)}
+                    onAsignado={() => {
+                        setClaseAsignarCoach(null);
+                        avisar('Coach asignado');
                     }}
                 />
             )}

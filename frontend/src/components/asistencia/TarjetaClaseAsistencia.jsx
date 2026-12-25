@@ -21,11 +21,16 @@ const hora = (clase) => String(clase?.hora_inicio || '').slice(0, 5);
  * Rediseño: `destacada` marca la clase más cercana (en curso o próxima) con borde
  * naranja (#f97316) e insignia "En curso" / "Próxima". Las clases NO terminadas
  * muestran la barra de reservas sobre el cupo (`cupo_maximo`) con el texto "14 de 20".
+ *
+ * "Sin coach": para el ADMIN es un botón tocable (alto mínimo 44 px) que abre "Asignar coach"
+ * (`onAsignarCoach(clase)`) sin desplegar la tarjeta (`stopPropagation`). Para el coach u otro
+ * rol sigue siendo la etiqueta de siempre. Cuando la clase ya tiene coach se muestra su nombre
+ * (`clase.coach`, que viene de `GET /asistencia/clases-hoy`).
  */
 const TarjetaClaseAsistencia = ({
     clase, abierta, onToggle, onMarcar, onDeshacer, onTodos,
     ocupadoReservaId = null, marcandoTodos = false, destacada = false,
-    priorizarPendientes = false,
+    priorizarPendientes = false, puedeAsignarCoach = false, onAsignarCoach = null,
 }) => {
     const detalleQ = useAlumnosDeClase(clase?.id, { enabled: Boolean(abierta) });
     const reservas = detalleQ.data?.reservas || [];
@@ -36,6 +41,16 @@ const TarjetaClaseAsistencia = ({
     const etiquetaPendientes = textoSinMarcar(clase);
     const terminada = esClaseTerminada(clase);
     const idDetalle = `clase-detalle-${clase.id}`;
+    const asignarCoach = puedeAsignarCoach && Boolean(onAsignarCoach);
+    // El encabezado es un `div role="button"` (no un <button>) para poder anidar el botón
+    // "Sin coach" cuando el admin puede asignar: un <button> dentro de otro es HTML inválido.
+    const alTeclearEncabezado = (evento) => {
+        if (evento.target !== evento.currentTarget) return;
+        if (evento.key === 'Enter' || evento.key === ' ') {
+            evento.preventDefault();
+            onToggle?.();
+        }
+    };
 
     return (
         <article
@@ -45,13 +60,15 @@ const TarjetaClaseAsistencia = ({
             data-testid={`tarjeta-clase-${clase.id}`}
             data-destacada={destacada}
         >
-            <button
-                type="button"
+            <div
+                role="button"
+                tabIndex={0}
                 onClick={onToggle}
+                onKeyDown={alTeclearEncabezado}
                 aria-expanded={abierta}
                 aria-controls={idDetalle}
                 data-testid={`toggle-clase-${clase.id}`}
-                className="flex min-h-14 w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-zinc-800/40"
+                className="flex min-h-14 w-full cursor-pointer items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-zinc-800/40"
             >
                 <div className="min-w-0 flex-1">
                     <p className="text-[15px] font-extrabold text-zinc-100">
@@ -60,6 +77,12 @@ const TarjetaClaseAsistencia = ({
                         <span>{clase.disciplina_nombre || 'Clase'}</span>
                     </p>
                     <p className="mt-0.5 text-[12px] text-zinc-400">{resumenClase(clase)}</p>
+                    {clase.coach && (
+                        <p className="mt-0.5 text-[12px] text-zinc-400"
+                            data-testid={`coach-clase-${clase.id}`}>
+                            Coach: {clase.coach}
+                        </p>
+                    )}
                     {!terminada && (
                         <div className="mt-2 pr-1">
                             <BarraReservas clase={clase} testid={`barra-reservas-${clase.id}`} />
@@ -79,19 +102,32 @@ const TarjetaClaseAsistencia = ({
                                 {etiquetaPendientes}
                             </span>
                         )}
-                        {sinCoach(clase) && (
+                        {sinCoach(clase) && (asignarCoach ? (
+                            <button
+                                type="button"
+                                data-testid={`sin-coach-${clase.id}`}
+                                onClick={(evento) => {
+                                    evento.stopPropagation();
+                                    onAsignarCoach(clase);
+                                }}
+                                aria-label="Sin coach: asignar coach"
+                                className="inline-flex min-h-11 items-center rounded-full border border-amber-500/60 bg-amber-500/15 px-3 text-[11px] font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                            >
+                                Sin coach
+                            </button>
+                        ) : (
                             <span data-testid={`sin-coach-${clase.id}`}
                                 className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-bold text-amber-300">
                                 Sin coach
                             </span>
-                        )}
+                        ))}
                     </div>
                 </div>
                 <span className="flex min-h-11 shrink-0 items-center gap-1 text-[12px] font-bold text-orange-300">
                     {abierta ? 'Ocultar' : 'Ver lista'}
                     {abierta ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                 </span>
-            </button>
+            </div>
 
             {abierta && (
                 <div id={idDetalle} className="border-t border-zinc-800">
