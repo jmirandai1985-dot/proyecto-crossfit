@@ -345,7 +345,7 @@ def test_aprobar_crea_un_pago_y_una_transaccion_y_es_idempotente(cliente, db):
         resumen = cliente.get(f"{API}/pagos-diferidos/resumen",
                               headers=headers_admin)
         assert resumen.json() == {"cantidad": 1, "total_clp": 55000,
-                                  "vencidos": 0}
+                                  "vencidos": 0, "vence_hoy": 0}
 
         aprobado = cliente.put(f"{API}/pagos-diferidos/{deuda_id}/aprobar",
                                headers=headers_admin)

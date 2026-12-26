@@ -10,6 +10,10 @@ Dos bloques, sin red y sin base:
 2. **Reglas del servicio** con objetos de mentira: el rango del día en hora de
    Chile, la hora `HH:MM`, el estado del NEGOCIO (Activo sólo si el cobro está
    aprobado Y tiene suscripción activa) y las sumas del resumen.
+3. **Medio de pago y "Cargado por"** (`medio_y_cargado_por`): la ÚNICA regla que
+   traduce el cobro a etiquetas legibles para el admin (Mercado Pago con su tipo,
+   cobro manual con su administrador, saldo de plan diferido) y que deja en
+   `None` lo que no existe.
 
 Además se fija, sobre el código, que el filtro es por día chileno
 (`coalesce(pagado_en, created_at)`) y por tenant: sin esa columna, un cobro de
@@ -274,10 +278,12 @@ class _SesionFalsa:
 
 
 def test_resumen_del_dia_suma_y_cuenta_los_pendientes(monkeypatch):
+    # Cada fila trae 5 columnas: pago, solicitud, alumno, plan y el nombre del
+    # admin que cargó el cobro (JOIN a `usuarios` por `pagos.registrado_por`).
     filas = [
-        (_pago(id=1, monto_clp=40000), _solicitud(id=55), _alumno(), _plan()),
+        (_pago(id=1, monto_clp=40000), _solicitud(id=55), _alumno(), _plan(), None),
         (_pago(id=2, monto_clp=30000, estado="pendiente", pagado_en=None),
-         _solicitud(id=56), _alumno(), _plan()),
+         _solicitud(id=56), _alumno(), _plan(), None),
     ]
     sesion = _SesionFalsa(filas)
     pedidos = []
@@ -307,9 +313,9 @@ def test_el_total_de_la_tarjeta_es_la_suma_de_los_cobros_listados(monkeypatch):
     """
     filas = [
         (_pago(id=8, monto_clp=25000, concepto="membresia"),
-         _solicitud(id=55), _alumno(), _plan()),
+         _solicitud(id=55), _alumno(), _plan(), None),
         (_pago(id=9, monto_clp=15000, concepto="bazar", referencia_id=77),
-         None, _alumno(), None),
+         None, _alumno(), None, None),
     ]
     monkeypatch.setattr(
         svc, "suscripciones_por_pago",
@@ -410,3 +416,161 @@ def test_sin_alumno_el_correo_es_null_no_un_texto_inventado():
     assert fila["correo"] is None
     assert fila["canal"] == "Mercado Pago"
     assert fila["canal_detalle"] is None
+
+
+# ── Medio de pago y "Cargado por": el ÚNICO resolvedor ───────────────────────
+# La pantalla "Pagos del día" pregunta dos cosas de cada cobro: con qué se pagó
+# y quién lo cargó. Las dos salen de `medio_y_cargado_por`: la etiqueta legible
+# (nunca "credit_card" ni "visa") o None cuando el dato no existe.
+def test_medio_pago_mercado_pago_credito_y_debito():
+    credito = svc.medio_y_cargado_por(_pago(tipo_pago="credit_card"))
+    debito = svc.medio_y_cargado_por(_pago(tipo_pago="debit_card"))
+
+    assert credito == {"medio_pago": "Tarjeta de crédito",
+                       "cargado_por": "Pagó el alumno"}
+    assert debito == {"medio_pago": "Tarjeta de débito",
+                      "cargado_por": "Pagó el alumno"}
+
+
+def test_medio_pago_mercado_pago_cuenta_transferencia_y_efectivo():
+    assert svc.medio_y_cargado_por(_pago(tipo_pago="account_money"))[
+        "medio_pago"] == "Cuenta de Mercado Pago"
+    assert svc.medio_y_cargado_por(_pago(tipo_pago="bank_transfer"))[
+        "medio_pago"] == "Transferencia"
+    assert svc.medio_y_cargado_por(_pago(tipo_pago="ticket"))[
+        "medio_pago"] == "Efectivo"
+    assert svc.medio_y_cargado_por(_pago(tipo_pago="atm"))[
+        "medio_pago"] == "Efectivo"
+
+
+def test_cobro_viejo_de_mercado_pago_sin_tipo_no_inventa_tarjeta():
+    """Sin `tipo_pago` (cobros viejos) se dice "Mercado Pago", nunca una tarjeta."""
+    cobro = svc.medio_y_cargado_por(_pago(tipo_pago=None, metodo_pago="visa"))
+
+    assert cobro == {"medio_pago": "Mercado Pago",
+                     "cargado_por": "Pagó el alumno"}
+
+
+def test_manual_transferencia_efectivo_y_otro_con_su_admin():
+    transferencia = svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago="transferencia",
+              metodo_pago="transferencia"), "Carla Admin")
+    efectivo = svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago="efectivo",
+              metodo_pago="efectivo"), "Carla Admin")
+    otro = svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago="otro", metodo_pago="otro"),
+        "Carla Admin")
+
+    assert transferencia == {"medio_pago": "Transferencia",
+                             "cargado_por": "Carla Admin"}
+    assert efectivo == {"medio_pago": "Efectivo", "cargado_por": "Carla Admin"}
+    assert otro == {"medio_pago": "Otro", "cargado_por": "Carla Admin"}
+
+
+def test_manual_con_admin_nulo_no_inventa_el_cargado_por():
+    """Admin borrado (o `registrado_por` NULL): `cargado_por` es None, no "Admin #12"."""
+    cobro = svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago="efectivo"), None)
+
+    assert cobro == {"medio_pago": "Efectivo", "cargado_por": None}
+    assert svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago="efectivo"), "   "
+    )["cargado_por"] is None
+
+
+def test_manual_sin_medio_conocido_devuelve_none():
+    """Un valor que no es transferencia/efectivo/otro no se traduce a ciegas."""
+    cobro = svc.medio_y_cargado_por(
+        _pago(origen="manual_admin", tipo_pago=None, metodo_pago=None),
+        "Carla Admin")
+
+    assert cobro["medio_pago"] is None
+    assert cobro["cargado_por"] == "Carla Admin"
+
+
+def test_pago_diferido_aprobado_por_el_admin_es_transferencia():
+    """El comprobante que aprobó el admin: transferencia y el admin que lo aprobó."""
+    cobro = svc.medio_y_cargado_por(
+        _pago(concepto="pago_diferido", origen="manual_admin",
+              tipo_pago="transferencia", metodo_pago="transferencia"),
+        "Carla Admin")
+
+    assert cobro == {"medio_pago": "Transferencia",
+                     "cargado_por": "Carla Admin"}
+
+
+def test_pago_diferido_sin_admin_en_pagos_queda_sin_cargado_por():
+    """El `Pago` de un diferido sin `registrado_por` no tiene quién lo cargó.
+
+    Es el caso del saldo que se cerró por webhook: `pagos.registrado_por` es
+    NULL, así que `cargado_por` queda en None (se informa en la entrega).
+    """
+    cobro = svc.medio_y_cargado_por(
+        _pago(concepto="pago_diferido", origen="mercadopago", tipo_pago=None),
+        None)
+
+    assert cobro == {"medio_pago": "Transferencia", "cargado_por": None}
+
+
+def test_pago_diferido_pagado_con_tarjeta_muestra_el_medio_real():
+    """Si MP informó el tipo, el medio es el REAL (no una transferencia supuesta)."""
+    cobro = svc.medio_y_cargado_por(
+        _pago(concepto="pago_diferido", origen="mercadopago",
+              tipo_pago="credit_card"), None)
+
+    assert cobro == {"medio_pago": "Tarjeta de crédito",
+                     "cargado_por": "Pagó el alumno"}
+
+
+def test_serializar_pago_expone_medio_pago_y_cargado_por():
+    fila = svc.serializar_pago(
+        _pago(origen="manual_admin", tipo_pago="efectivo",
+              metodo_pago="efectivo"),
+        _solicitud(), _alumno(), _plan(), _suscripcion(),
+        nombre_admin="Carla Admin")
+
+    assert fila["medio_pago"] == "Efectivo"
+    assert fila["cargado_por"] == "Carla Admin"
+    # El resto de la fila no cambia: mismo monto y mismo estado del negocio.
+    assert fila["monto_clp"] == 40000
+    assert fila["estado"] == "activo"
+
+
+def test_serializar_pago_de_mercado_pago_dice_que_pago_el_alumno():
+    fila = svc.serializar_pago(
+        _pago(tipo_pago="credit_card"), _solicitud(), _alumno(), _plan(),
+        _suscripcion())
+
+    assert fila["medio_pago"] == "Tarjeta de crédito"
+    assert fila["cargado_por"] == "Pagó el alumno"
+
+
+def test_resumen_del_dia_entrega_el_nombre_del_admin_que_cargo(monkeypatch):
+    """El nombre sale del JOIN a `usuarios` por `pagos.registrado_por`."""
+    filas = [
+        (_pago(id=3, origen="manual_admin", tipo_pago="transferencia",
+               metodo_pago="transferencia"),
+         _solicitud(id=57), _alumno(), _plan(), "Carla Admin"),
+    ]
+    monkeypatch.setattr(
+        svc, "suscripciones_por_pago",
+        lambda db, tenant_id, ids: {3: _suscripcion(pago_id=3)})
+
+    resumen = svc.resumen_del_dia(
+        _SesionFalsa(filas), 1, dia=date(2026, 11, 21))
+
+    fila = resumen["pagos"][0]
+    assert fila["medio_pago"] == "Transferencia"
+    assert fila["cargado_por"] == "Carla Admin"
+
+
+def test_el_resumen_une_usuarios_por_registrado_por():
+    """El JOIN del admin es un alias aparte del JOIN del alumno."""
+    fuente = (BACKEND / "app" / "services" / "pagos_del_dia.py").read_text(
+        encoding="utf-8")
+
+    assert "admin_ref = aliased(Usuario)" in fuente
+    assert "admin_ref.id == Pago.registrado_por" in fuente
+    assert "admin_ref.tenant_id == Pago.tenant_id" in fuente, (
+        "el admin del cobro no puede ser de otro box")

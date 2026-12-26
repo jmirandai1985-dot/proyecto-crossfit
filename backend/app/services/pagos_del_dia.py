@@ -134,6 +134,71 @@ def tipo_cobro_del_pago(pago) -> tuple:
     return TIPOS_COBRO.get(tipo, (None, None))
 
 
+# ── Medio de pago y "Cargado por": UNA sola regla para la vista del admin ────
+# Son las dos preguntas que la pantalla "Pagos del día" tiene que responder de
+# cada cobro: ¿con qué se pagó? y ¿quién lo cargó? Antes cada superficie lo
+# resolvía por su cuenta y el admin terminaba leyendo el valor crudo de MP
+# ("credit_card", "visa") o un "Admin #12" inventado. Ahora sale todo de acá.
+PAGADOR_ALUMNO = "Pagó el alumno"
+MEDIO_MERCADO_PAGO = "Mercado Pago"
+MEDIO_TRANSFERENCIA = "Transferencia"
+# Medios que el admin elige a mano en la ficha (`carga_con_cobro.MEDIOS_PAGO`,
+# sin `paga_despues`: ese no crea `Pago`). Cualquier otro valor no se traduce.
+MEDIOS_MANUALES = ("transferencia", "efectivo", "otro")
+
+
+def _clave(valor) -> str:
+    """Normaliza un campo de `pagos` para compararlo (minúsculas, sin espacios)."""
+    return str(valor or "").strip().lower()
+
+
+def es_cobro_manual(pago) -> bool:
+    """¿Lo registró un admin a mano? (`origen` o `proveedor` = manual_admin)."""
+    return (_clave(getattr(pago, "origen", None)) == "manual_admin"
+            or _clave(getattr(pago, "proveedor", None)) == "manual_admin")
+
+
+def medio_y_cargado_por(pago, nombre_admin=None) -> dict:
+    """`{"medio_pago", "cargado_por"}`: cómo se pagó y quién lo cargó.
+
+    `nombre_admin` es el `usuarios.nombre` de `pagos.registrado_por` (el JOIN lo
+    hace `resumen_del_dia`). Si el admin se borró o el cobro no lo tiene, llega
+    `None` y `cargado_por` queda en `None`: NUNCA se inventa un "Admin #12".
+
+    Reglas, en este orden:
+
+    1. **Cobro manual del admin** (`origen='manual_admin'`): el medio es
+       `tipo_pago`/`metodo_pago` (transferencia, efectivo u otro — las únicas
+       opciones de la ficha) y `cargado_por` es el administrador que lo cargó.
+    2. **Mercado Pago con `tipo_pago`**: la etiqueta REAL del `payment_type_id`
+       (Tarjeta de crédito / débito / Cuenta de Mercado Pago / Transferencia /
+       Efectivo) y `cargado_por` = "Pagó el alumno".
+    3. **Saldo de un plan diferido** (`concepto='pago_diferido'`) sin tipo de MP:
+       el comprobante aprobado es una transferencia. El `Pago` sólo guarda quién
+       lo aprobó en `registrado_por` (NULL si cerró por webhook de tarjeta), así
+       que el admin sale de ahí o queda en `None`.
+    4. **Mercado Pago sin `tipo_pago`** (cobros viejos): "Mercado Pago". No se
+       adivina una tarjeta que MP nunca informó.
+    """
+    nombre_admin = str(nombre_admin or "").strip() or None
+    if es_cobro_manual(pago):
+        medio = None
+        for campo in ("tipo_pago", "metodo_pago"):
+            clave = _clave(getattr(pago, campo, None))
+            if clave in MEDIOS_MANUALES:
+                medio = TIPOS_COBRO[clave][1]
+                break
+        return {"medio_pago": medio, "cargado_por": nombre_admin}
+    _, etiqueta = tipo_cobro_del_pago(pago)
+    if etiqueta:
+        # Un pago diferido pagado con tarjeta por el alumno cae acá: el medio
+        # REAL es el que informó MP (antes se mostraba "Transferencia").
+        return {"medio_pago": etiqueta, "cargado_por": PAGADOR_ALUMNO}
+    if getattr(pago, "concepto", None) == CONCEPTO_PAGO_DIFERIDO:
+        return {"medio_pago": MEDIO_TRANSFERENCIA, "cargado_por": nombre_admin}
+    return {"medio_pago": MEDIO_MERCADO_PAGO, "cargado_por": PAGADOR_ALUMNO}
+
+
 def texto_producto(nombre, talla=None) -> Optional[str]:
     """Nombre del producto del Bazar con su talla cuando el pedido la tiene.
 
@@ -148,7 +213,7 @@ def texto_producto(nombre, talla=None) -> Optional[str]:
 
 
 def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
-                    origen_detalle=None) -> dict:
+                    origen_detalle=None, nombre_admin=None) -> dict:
     """Una fila de la lista: lo que la tarjeta necesita para pintarla.
 
     `estado` se deriva del NEGOCIO (¿hay suscripción activa?), no del cobro:
@@ -158,6 +223,10 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
     `producto` es el plan (membresía) o el producto con talla (Bazar).
     `tipo_cobro` es el medio de pago ("Tarjeta de crédito", …) y `tipo_cobro_clave`
     la clave para elegir el ícono; si MP no informó el tipo se devuelve el canal.
+    `medio_pago` y `cargado_por` son las dos respuestas de la vista admin (medio
+    legible y quién lo cargó) y salen del ÚNICO resolvedor
+    `medio_y_cargado_por`: nunca el valor crudo de MP. `nombre_admin` es el
+    `usuarios.nombre` de `pagos.registrado_por` (None si no hay admin).
     """
     instante = pago.pagado_en or pago.created_at
     activo = (pago.estado == "aprobado" and suscripcion is not None
@@ -171,6 +240,7 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
     if not tipo_etiqueta:
         # Sin `tipo_pago` no se inventa el medio: se muestra el canal REAL del cobro.
         tipo_clave, tipo_etiqueta = CLAVE_CANAL, canal
+    cobro = medio_y_cargado_por(pago, nombre_admin)
     # Estado del NEGOCIO: en una membresía es "activo" sólo si el plan ya está activo;
     # en el Bazar no hay plan que activar, así que un cobro aprobado ya está "activo".
     if origen == CONCEPTO_BAZAR:
@@ -201,6 +271,10 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
         "canal_detalle": canal_detalle,
         "tipo_cobro": tipo_etiqueta,
         "tipo_cobro_clave": tipo_clave,
+        # Vista admin: "Medio de pago" y "Cargado por" (etiquetas legibles, o
+        # None si el dato no existe: la pantalla pinta "—"). Sólo para admin.
+        "medio_pago": cobro["medio_pago"],
+        "cargado_por": cobro["cargado_por"],
         "solicitud_id": getattr(solicitud, "id", None),
         "suscripcion_id": getattr(suscripcion, "id", None),
     }
@@ -292,10 +366,14 @@ def resumen_del_dia(db: Session, tenant_id: int,
     deuda_ref = aliased(PagoDiferido)
     plan_diferido = aliased(Plan)
     suscripcion_ref = aliased(Suscripcion)
+    # Administrador que cargó/aprobó el cobro manual (`pagos.registrado_por`).
+    # Alias propio: el `Usuario` de la consulta es el ALUMNO.
+    admin_ref = aliased(Usuario)
     plan_nombre = func.coalesce(plan_solicitud.nombre, plan_suscripcion.nombre,
                                 plan_diferido.nombre)
     filas = (
-        db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"))
+        db.query(Pago, SolicitudPlan, Usuario, plan_nombre.label("plan_nombre"),
+                 admin_ref.nombre.label("admin_nombre"))
         # La solicitud se busca por `referencia_id` (el id de la solicitud) y no
         # por `solicitudes_planes.pago_id`: es el vínculo que escribe
         # `crear_pago_membresia` y no depende de que el pago se haya enlazado
@@ -337,6 +415,12 @@ def resumen_del_dia(db: Session, tenant_id: int,
             Usuario.id == Pago.usuario_id,
             Usuario.tenant_id == Pago.tenant_id,
         ))
+        # Quién cargó el cobro (admin). LEFT JOIN: un admin borrado deja
+        # `registrado_por` en NULL y la fila sigue en la lista con "—".
+        .outerjoin(admin_ref, and_(
+            admin_ref.id == Pago.registrado_por,
+            admin_ref.tenant_id == Pago.tenant_id,
+        ))
         .filter(Pago.tenant_id == tenant_id)
         .filter(Pago.concepto.in_(CONCEPTOS_DEL_DIA))
         .filter(Pago.estado.in_(ESTADOS_DEL_DIA))
@@ -361,7 +445,7 @@ def resumen_del_dia(db: Session, tenant_id: int,
     ]
     productos = productos_por_pedido(db, tenant_id, pedidos_bazar)
     pagos = []
-    for pago, solicitud, alumno, plan_info in filas:
+    for pago, solicitud, alumno, plan_info, admin_nombre in filas:
         # En produccion llega el nombre (coalesce); los dobles de test pueden
         # devolver un objeto con `.nombre`. Se acepta cualquiera de los dos.
         if plan_info is None or isinstance(plan_info, str):
@@ -371,7 +455,8 @@ def resumen_del_dia(db: Session, tenant_id: int,
         pagos.append(serializar_pago(
             pago, solicitud, alumno, plan_obj, vigencias.get(pago.id),
             origen_detalle=productos.get(
-                getattr(pago, "referencia_id", None))))
+                getattr(pago, "referencia_id", None)),
+            nombre_admin=admin_nombre))
     return {
         "fecha": dia.isoformat(),
         "resumen": {

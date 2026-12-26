@@ -114,6 +114,10 @@ def test_ingreso_del_mes_integra_membresia_y_bazar(monkeypatch):
     monkeypatch.setattr(
         svc, "suscripciones_por_pago",
         lambda db, tenant_id, ids: {1: SimpleNamespace(id=9, pago_id=1, estado="activo")})
+    # `_cargar_pagos_mes` consulta también las suscripciones de los pagos
+    # diferidos (2 columnas). La sesión falsa devuelve filas de 4, así que esa
+    # consulta se sustituye igual que las otras dos.
+    monkeypatch.setattr(svc, "suscripciones_por_pago_diferido", lambda *a, **k: {})
     monkeypatch.setattr(
         svc, "productos_por_pedido",
         lambda db, tenant_id, ids: {77: "Camiseta · Talla M"})
@@ -136,6 +140,7 @@ def test_ingreso_del_mes_integra_membresia_y_bazar(monkeypatch):
 
 def test_ingreso_del_mes_sin_pagos_devuelve_cero_no_un_error(monkeypatch):
     monkeypatch.setattr(svc, "suscripciones_por_pago", lambda *a, **k: {})
+    monkeypatch.setattr(svc, "suscripciones_por_pago_diferido", lambda *a, **k: {})
     monkeypatch.setattr(svc, "productos_por_pedido", lambda *a, **k: {})
 
     resumen = svc.resumen_ingreso_mes(_Sesion([]), 1, anio=2020, mes=1)

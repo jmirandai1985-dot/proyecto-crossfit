@@ -1,26 +1,41 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    ArrowRight, Banknote, Clock, CreditCard, Landmark, RefreshCw,
+    ArrowRight, Banknote, CreditCard, Landmark, RefreshCw,
 } from 'lucide-react';
 import { usePagosDelDia } from '../../hooks/queries';
 import AvisoCarga from '../AvisoCarga';
 import { resumenPagosDelDia } from '../../utils/pagosDelDia';
+import { fmtFechaChile } from '../../utils/fecha';
 
 /**
  * "Pagos del día": TODOS los cobros aprobados y pendientes del día (membresías y
- * Bazar), cada uno en su propia TARJETA clicable.
+ * Bazar), cada uno con su alumno, su monto y CÓMO se pagó.
  *
- * Lo montan la tarjeta del Dashboard admin (`maxFilas` + `mostrarEnlace`) y la
- * pantalla `/admin/pagos-del-dia` (lista completa). El destino de la campana
- * `plan_pagado_online` es esa pantalla.
+ * Lo monta la pantalla `/admin/pagos-del-dia` (lista completa). El destino de la
+ * campana `plan_pagado_online` es esa pantalla.
+ *
+ * MOBILE FIRST: en el celular, una TARJETA por cobro; desde 768 px, una TABLA con
+ * las mismas columnas. Las dos pintan los mismos datos y en el mismo orden: el
+ * ALUMNO primero, después el plan/producto con el monto, y luego el medio de pago
+ * y quién lo cargó, cada uno con su etiqueta visible y en tamaño normal (el medio
+ * de pago ya no es una píldora de 11 px ni el alumno una línea gris chica).
  *
  * Todo lo que se pinta viene calculado del backend (`services/pagos_del_dia.py`):
- * acá no se decide si un pago "está activo" ni se adivina el medio de pago; sólo se
- * colorea y se elige el ícono de la clave que manda el backend (`tipo_cobro_clave`).
+ * acá no se decide si un pago "está activo" ni se traduce el medio de pago; se
+ * muestra la etiqueta que manda el backend (`medio_pago`, `cargado_por`, `canal`)
+ * y sólo se colorea y se elige el ícono de la clave (`tipo_cobro_clave`). Sin dato
+ * se pinta "—": nunca el valor crudo de Mercado Pago ("credit_card", "visa").
  */
 
 const clp = (v) => `$${Number(v || 0).toLocaleString('es-CL')}`;
+// Lo que se pinta cuando el backend no tiene el dato (nunca un texto inventado).
+const SIN_DATO = '—';
+// Columnas de la tabla de escritorio (>=768 px), en el orden acordado.
+const COLUMNAS_TABLA = [
+    'Alumno', 'Plan', 'Monto', 'Medio de pago', 'Cargado por',
+    'Fecha', 'Hora', 'Origen', 'Categoría',
+];
 
 // Estado del COBRO: aprobado / pendiente / cancelado (texto de color).
 // Sale de `estado_pago` = el estado REAL del pago (`pagos.estado`, traducido de
@@ -60,6 +75,35 @@ const IconoTipo = ({ clave }) => {
     const Icono = ICONOS_TIPO[clave] || CreditCard;
     return <Icono className="h-3.5 w-3.5" aria-hidden="true" />;
 };
+
+// Un campo de la ficha del cobro: la ETIQUETA visible arriba y el valor debajo,
+// en tamaño normal. No es una píldora ni gris chico: el admin tiene que poder
+// leer "Medio de pago: Tarjeta de crédito" de un vistazo.
+const Campo = ({ etiqueta, testid, children }) => (
+    <div className="min-w-0">
+        <p className="text-xs font-semibold text-zinc-400">{etiqueta}</p>
+        <div className="mt-0.5 text-sm text-zinc-100" data-testid={testid}>
+            {children}
+        </div>
+    </div>
+);
+
+// Lo que la tarjeta y la tabla pintan de cada cobro. Todo sale del backend:
+// `medio_pago` y `cargado_por` ya vienen como etiquetas legibles (o null), y
+// `canal` es "Mercado Pago" / "Cobro manual" — nunca el valor crudo.
+const datosDe = (p) => ({
+    estado: ESTADOS_PAGO[p.estado_pago] || {
+        label: p.estado_pago || SIN_DATO,
+        clase: 'text-zinc-400',
+    },
+    origen: ORIGENES[p.origen] || ORIGEN_DEFAULT,
+    producto: p.producto || p.origen_detalle || p.plan || 'Sin detalle',
+    medio: p.medio_pago || SIN_DATO,
+    cargadoPor: p.cargado_por || SIN_DATO,
+    canal: p.canal || SIN_DATO,
+    fecha: fmtFechaChile(p.fecha) || SIN_DATO,
+    hora: p.hora || SIN_DATO,
+});
 
 
 const PagosDelDia = ({ maxFilas = null, mostrarEnlace = false }) => {
@@ -127,14 +171,9 @@ const PagosDelDia = ({ maxFilas = null, mostrarEnlace = false }) => {
                     Todavía no hay pagos hoy.
                 </p>
             ) : (
-                <div className="mt-4 space-y-4" data-testid="pagos-del-dia-lista">
+                <div className="mt-4 space-y-4 md:hidden" data-testid="pagos-del-dia-lista">
                     {visibles.map((p) => {
-                        const estado = ESTADOS_PAGO[p.estado_pago] || {
-                            label: p.estado_pago || '—',
-                            clase: 'text-zinc-400',
-                        };
-                        const origen = ORIGENES[p.origen] || ORIGEN_DEFAULT;
-                        const producto = p.producto || p.origen_detalle || p.plan || 'Sin detalle';
+                        const d = datosDe(p);
                         // Sin `alumno_id` no hay ficha a la que ir: la tarjeta NO es clicable.
                         const clicable = Boolean(p.alumno_id);
                         const abrirFicha = () => irAFicha(p.alumno_id);
@@ -155,40 +194,140 @@ const PagosDelDia = ({ maxFilas = null, mostrarEnlace = false }) => {
                                     'aria-label': `Abrir la ficha de ${p.nombre}`,
                                     title: `Abrir la ficha de ${p.nombre}`,
                                 } : {})}
-                                className={`rounded-xl border-y-[0.5px] border-r-[0.5px] border-l-[3px] border-zinc-700 ${origen.borde} bg-zinc-900 px-[22px] py-[20px]${clicable
+                                className={`rounded-xl border-y-[0.5px] border-r-[0.5px] border-l-[3px] border-zinc-700 ${d.origen.borde} bg-zinc-900 px-[22px] py-[20px]${clicable
                                     ? ' cursor-pointer transition hover:border-zinc-500 hover:bg-zinc-800/60 focus:outline-none focus:ring-2 focus:ring-sky-500'
                                     : ''}`}
                             >
-                                <p className={`text-[10.5px] font-bold uppercase tracking-wide ${origen.etiqueta}`}>
-                                    {origen.label}
-                                </p>
-                                <p className="mt-1 text-sm font-bold text-zinc-100">
-                                    {producto}
-                                </p>
-                                <p className="mt-0.5 text-xs text-zinc-400">
-                                    {p.nombre}
-                                </p>
-                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                                    <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300">
-                                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                                        {p.hora || '—'}
-                                    </span>
-                                    <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-300">
-                                        <IconoTipo clave={p.tipo_cobro_clave} />
-                                        {p.tipo_cobro || '—'}
-                                    </span>
+                                {/* 1. ALUMNO: primera línea, en negrita. */}
+                                <p className="text-sm font-bold text-zinc-100">{p.nombre}</p>
+
+                                {/* 2. Plan (o producto del Bazar) y monto. */}
+                                <div className="mt-1 flex items-start justify-between gap-3">
+                                    <p className="min-w-0 text-sm text-zinc-200">{d.producto}</p>
+                                    <div className="shrink-0 text-right">
+                                        <p className="text-sm font-bold text-zinc-100">
+                                            {clp(p.monto_clp)}
+                                        </p>
+                                        <p className={`text-xs font-semibold ${d.estado.clase}`}>
+                                            {d.estado.label}
+                                        </p>
+                                    </div>
                                 </div>
-                                <div className="mt-3 flex items-center justify-between border-t border-zinc-800 pt-2.5">
-                                    <span className={`text-[11.5px] font-semibold ${estado.clase}`}>
-                                        {estado.label}
-                                    </span>
-                                    <span className="text-sm font-bold text-zinc-100">
-                                        {clp(p.monto_clp)}
-                                    </span>
+
+                                {/* 3. Medio de pago y Cargado por: dos campos con su
+                                    etiqueta visible, en tamaño normal (no píldora). */}
+                                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <Campo etiqueta="Medio de pago" testid="pago-del-dia-medio-pago">
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <IconoTipo clave={p.tipo_cobro_clave} />
+                                            {d.medio}
+                                        </span>
+                                    </Campo>
+                                    <Campo etiqueta="Cargado por" testid="pago-del-dia-cargado-por">
+                                        {d.cargadoPor}
+                                    </Campo>
                                 </div>
+
+                                {/* 4. Fecha, hora y origen (el canal legible). */}
+                                <p className="mt-3 text-sm text-zinc-300">
+                                    {d.fecha} · {d.hora} · {d.canal}
+                                </p>
+
+                                {/* 5. Categoría (Membresía / Bazar) como etiqueta. */}
+                                <p className="mt-2">
+                                    <span className={`inline-flex items-center rounded-full border border-zinc-700 px-2.5 py-0.5 text-xs font-semibold ${d.origen.etiqueta}`}>
+                                        {d.origen.label}
+                                    </span>
+                                </p>
                             </div>
                         );
                     })}
+                </div>
+            )}
+
+            {/* Escritorio (>=768 px): la MISMA lista como TABLA, con las columnas
+                en el orden acordado. El encabezado es visible y del mismo tamaño y
+                color que el alumno y el monto (text-sm text-zinc-100). */}
+            {pagos.length > 0 && (
+                <div className="mt-4 hidden md:block" data-testid="pagos-del-dia-tabla">
+                    <div className="overflow-x-auto rounded-lg border border-zinc-800">
+                        <table className="min-w-full">
+                            <thead className="bg-zinc-800/60">
+                                <tr className="text-left text-sm text-zinc-100">
+                                    {COLUMNAS_TABLA.map((columna) => (
+                                        <th key={columna} scope="col"
+                                            className="whitespace-nowrap px-3 py-2 font-semibold">
+                                            {columna}
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {visibles.map((p) => {
+                                    const d = datosDe(p);
+                                    const clicable = Boolean(p.alumno_id);
+                                    const abrirFicha = () => irAFicha(p.alumno_id);
+                                    return (
+                                        <tr
+                                            key={p.pago_id}
+                                            data-testid={`pago-del-dia-fila-${p.pago_id}`}
+                                            {...(clicable ? {
+                                                role: 'button',
+                                                tabIndex: 0,
+                                                onClick: abrirFicha,
+                                                onKeyDown: (e) => {
+                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                        e.preventDefault();
+                                                        abrirFicha();
+                                                    }
+                                                },
+                                                'aria-label': `Abrir la ficha de ${p.nombre}`,
+                                                title: `Abrir la ficha de ${p.nombre}`,
+                                            } : {})}
+                                            className={`border-t border-zinc-800${clicable
+                                                ? ' cursor-pointer transition hover:bg-zinc-800/60 focus:outline-none focus:ring-2 focus:ring-sky-500'
+                                                : ''}`}
+                                        >
+                                            <td className="px-3 py-2 text-sm font-bold text-zinc-100">
+                                                {p.nombre}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm text-zinc-200">
+                                                {d.producto}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm font-bold text-zinc-100">
+                                                {clp(p.monto_clp)}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm text-zinc-300"
+                                                data-testid="pago-del-dia-tabla-medio-pago">
+                                                <span className="inline-flex items-center gap-1.5">
+                                                    <IconoTipo clave={p.tipo_cobro_clave} />
+                                                    {d.medio}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-sm text-zinc-300"
+                                                data-testid="pago-del-dia-tabla-cargado-por">
+                                                {d.cargadoPor}
+                                            </td>
+                                            <td className="whitespace-nowrap px-3 py-2 text-sm text-zinc-300">
+                                                {d.fecha}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm text-zinc-300">
+                                                {d.hora}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm text-zinc-300">
+                                                {d.canal}
+                                            </td>
+                                            <td className="px-3 py-2 text-sm">
+                                                <span className={`font-semibold ${d.origen.etiqueta}`}>
+                                                    {d.origen.label}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             )}
 
