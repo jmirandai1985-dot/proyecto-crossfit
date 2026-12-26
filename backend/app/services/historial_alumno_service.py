@@ -824,6 +824,12 @@ def _pagos_aprobados_por_suscripcion(db: Session, tenant_id: int, ids) -> dict:
     return por_suscripcion
 
 
+# Alias público: el MISMO vínculo cobro↔membresía (las tres vías) lo usan también el
+# desglose de "Ingresos" de Kpis y el "Detalle de Movimientos" de Reportes, a través de
+# `app.services.cobros_transacciones`. Una sola definición, no dos.
+pagos_aprobados_por_suscripcion = _pagos_aprobados_por_suscripcion
+
+
 def _nota_de_pago(pago):
     """La nota de un cobro como TEXTO PLANO y acotada, o None (nunca HTML: viaja en el JSON).
 

@@ -39,6 +39,12 @@ from app.services.prueba_vigente import ids_con_prueba_vigente
 # Base ÚNICA de "alumno activo": la tarjeta Alumnos activos y el riesgo tienen
 # que salir de la MISMA foto, o el riesgo podría superar a los activos.
 from app.services.dashboard_admin import ids_alumnos_activos, listar_alumnos_activos
+# Del cobro de una transacción a su medio de pago y "cargado por" (vínculo y etiquetas
+# reutilizados de "Pagos del día" y del historial del alumno, una sola definición).
+from app.services.cobros_transacciones import (
+    cobro_de_fila,
+    cobros_de_transacciones,
+)
 from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            aporte_mensual_clp,
                                            cargas_sin_cobro,
@@ -1682,6 +1688,7 @@ def desglose_ingresos(
                     "AND " + real)
     tx_rows = db.execute(sql_text(f"""
         SELECT t.fecha, t.created_at, t.tipo, t.categoria, t.monto, t.descripcion,
+               t.referencia_tipo, t.referencia_id,
                {_origen_movimiento('t')} AS origen,
                COALESCE(us.nombre, usp.nombre) AS alumno,
                COALESCE(pl.nombre, plp.nombre) AS plan
@@ -1697,6 +1704,11 @@ def desglose_ingresos(
         LEFT JOIN planes plp ON plp.id = sp.plan_id
         WHERE {tx_where}
     """), {"tid": tenant_id, "inicio": inicio, "fin": fin}).fetchall()  # nosec B608
+    # Medio de pago y "cargado por" de cada cobro: DOS consultas como máximo para todo el
+    # período (ninguna si no hay transacciones). Sólo presentación: no toca montos ni total.
+    cobros = cobros_de_transacciones(
+        db, tenant_id,
+        [(r.referencia_tipo, r.referencia_id) for r in tx_rows])
     filas = [{
         "fuente": "transaccion",
         "fecha": r.fecha.isoformat() if r.fecha else None,
@@ -1704,6 +1716,7 @@ def desglose_ingresos(
         "orden": r.created_at, "tipo": r.tipo, "categoria": r.categoria,
         "origen": r.origen, "alumno": r.alumno, "plan": r.plan,
         "descripcion": r.descripcion, "monto": float(r.monto or 0),
+        **cobro_de_fila(cobros, r.referencia_tipo, r.referencia_id),
     } for r in tx_rows]
     # Bazar (sólo en el DÍA bruto): pedidos COBRADOS, MISMA regla que ventas_bazar.
     if periodo == "dia":
@@ -1728,6 +1741,9 @@ def desglose_ingresos(
                 "origen": "Bazar", "alumno": r.alumno, "plan": None,
                 "descripcion": "Pedido de Bazar (" + str(r.estado) + ")",
                 "monto": float(r.total or 0),
+                # El Bazar manual todavía no guarda con qué se cobró ni quién lo cobró
+                # (Bloque 4): estos dos campos van en None y la pantalla pinta "—".
+                "medio_pago": None, "cargado_por": None,
             })
     filas.sort(key=lambda f: (f["orden"] is None, f["orden"]), reverse=True)
 
@@ -2239,6 +2255,11 @@ def desglose_ingresos_membresia(
     tenant_id = current_user["tenant_id"]
     inicio, fin = _rangos_desglose(periodo, fecha, year, month)
     ventas = membresias_vendidas(db, tenant_id, inicio, fin)
+    # Medio de pago y "cargado por" de cada venta: la MISMA resolución que el desglose de
+    # ingresos (vínculo y etiquetas reutilizados; máximo dos consultas para todo el período).
+    cobros = cobros_de_transacciones(
+        db, tenant_id,
+        [(f.get("referencia_tipo"), f.get("referencia_id")) for f in ventas["filas"]])
     filas = [{
         "fecha": f["fecha"],
         "hora": f["hora"],
@@ -2246,6 +2267,9 @@ def desglose_ingresos_membresia(
         "alumno": f["alumno"],
         "plan": f["plan"],
         "monto": f["monto"],
+        # Todas las filas de esta lista son membresías cobradas (lo dice el endpoint).
+        "categoria": "membresia",
+        **cobro_de_fila(cobros, f.get("referencia_tipo"), f.get("referencia_id")),
     } for f in ventas["filas"]]
     total = round(sum(f["monto"] for f in filas), 2)
     pg, pp, page_filas = _paginar_desglose(filas, pagina, por_pagina)

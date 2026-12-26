@@ -21,6 +21,7 @@
     "test:filtro-movimientos": "node scripts/test-filtro-movimientos.mjs",
     "test:ingresos-hoy": "node scripts/test-ingresos-hoy.mjs",
     "test:pagos-del-dia": "node scripts/test-pagos-del-dia.mjs",
+    "test:desglose-ingresos": "node scripts/test-desglose-ingresos-columnas.mjs",
     "test:rotulo": "node scripts/test-rotulo-creditos.mjs",
     "test:franjas": "node scripts/test-franjas-asistencia.mjs",
     "test:asistencia-franjas": "node scripts/test-asistencia-franjas.mjs",

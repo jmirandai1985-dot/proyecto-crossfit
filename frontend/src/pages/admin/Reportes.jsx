@@ -51,6 +51,71 @@ const semaforoRetencion = (retencion) => {
 // Encabezado ordenable del "Detalle de Movimientos". El click va en un <button>
 // (no en el <th>) para que se pueda tocar/teclear sin perder la semántica de la
 // tabla, y `aria-sort` en el <th> anuncia el orden actual al lector de pantalla.
+//
+// Cómo se lee cada movimiento del "Detalle de Movimientos". El backend
+// (`GET /finanzas/transacciones`) manda el cobro ya resuelto: `medio_pago` (etiqueta
+// legible, nunca "visa") y `cargado_por` ("Pagó el alumno" o el administrador). Los
+// egresos y las categorías que no son membresía los traen en None -> "—".
+const textoOMenos = (valor) => {
+    if (valor === null || valor === undefined) return '—';
+    const texto = String(valor).trim();
+    return texto || '—';
+};
+
+// Un movimiento como TARJETA (celular, <768 px): título = alumno, o la descripción cuando el
+// movimiento no tiene alumno (un egreso). El resto, campos etiqueta/valor.
+const TarjetaMovimiento = ({ movimiento }) => {
+    const m = movimiento;
+    const esIngreso = m.tipo === 'ingreso';
+    const titulo = textoOMenos(m.alumno) !== '—' ? m.alumno : textoOMenos(m.descripcion);
+    return (
+        <div className="px-6 py-4" data-testid="movimiento-tarjeta">
+            <div className="flex items-start justify-between gap-3">
+                <p className="min-w-0 text-sm font-bold text-zinc-100 break-words">{titulo}</p>
+                <p className={`shrink-0 text-sm font-bold ${esIngreso ? 'text-green-600' : 'text-red-600'}`}>
+                    {esIngreso ? '+' : '-'}${Number(m.monto).toLocaleString('es-CL')}
+                </p>
+            </div>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-400">Fecha</p>
+                    <p className="mt-0.5 text-sm text-zinc-200">{textoOMenos(m.fecha)}</p>
+                </div>
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-400">Tipo</p>
+                    <p className="mt-0.5 text-sm text-zinc-200">{esIngreso ? 'Ingreso' : 'Egreso'}</p>
+                </div>
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-400">Categoría</p>
+                    <p className="mt-0.5 text-sm text-zinc-200">{textoOMenos(m.categoria)}</p>
+                </div>
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-400">Medio de pago</p>
+                    <p className="mt-0.5 text-sm text-zinc-100 break-words"
+                        data-testid="movimiento-medio-pago">
+                        {textoOMenos(m.medio_pago)}
+                    </p>
+                </div>
+                <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-400">Cargado por</p>
+                    <p className="mt-0.5 text-sm text-zinc-100 break-words"
+                        data-testid="movimiento-cargado-por">
+                        {textoOMenos(m.cargado_por)}
+                    </p>
+                </div>
+                {textoOMenos(m.alumno) !== '—' && (
+                    <div className="min-w-0">
+                        <p className="text-xs font-semibold text-zinc-400">Descripción</p>
+                        <p className="mt-0.5 text-sm break-words text-zinc-300">
+                            {textoOMenos(m.descripcion)}
+                        </p>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
 const ThOrden = ({ campo, etiqueta, orden, onOrdenar }) => {
     const activo = orden.campo === campo;
     return (
@@ -895,7 +960,7 @@ const Reportes = () => {
                 <div id="detalle-movimientos"
                     className={`bg-zinc-900 rounded-lg shadow overflow-hidden${seccionActiva === 'movimientos' ? ' ring-2 ring-green-500/60' : ''}`}>
                     <div className="px-6 py-4 border-b border-zinc-800">
-                        <h2 className="text-lg font-bold text-zinc-100">📋 Detalle de Movimientos</h2>
+                        <h2 className="text-lg font-bold text-zinc-100">Detalle de Movimientos</h2>
                         <p className="text-xs text-zinc-500 mt-1">
                             Filtra por tipo o categoría y ordena tocando Fecha o Monto.
                         </p>
@@ -934,27 +999,51 @@ const Reportes = () => {
                                 : `${movimientosVisibles.length} de ${movimientosList.length} movimientos`}
                         </p>
                     </div>
-                    <div className="overflow-x-auto">
+                    {/* CELULAR (<768 px): una tarjeta por movimiento (título = alumno, o la
+                        descripción si el movimiento no tiene alumno). */}
+                    <div className="divide-y divide-zinc-800 md:hidden" data-testid="movimientos-tarjetas">
+                        {loadingMovs ? (
+                            <p className="px-6 py-6 text-center text-sm text-zinc-500">Cargando movimientos...</p>
+                        ) : movimientosList.length === 0 ? (
+                            <p className="px-6 py-6 text-center text-sm text-zinc-500">Sin movimientos este mes</p>
+                        ) : movimientosVisibles.length === 0 ? (
+                            <p className="px-6 py-6 text-center text-sm text-zinc-500">
+                                Ningún movimiento del mes coincide con el filtro.
+                                <button type="button" onClick={limpiarFiltrosMovs}
+                                    className="ml-2 font-bold text-emerald-500 hover:text-emerald-400 underline">
+                                    Quitar filtros
+                                </button>
+                            </p>
+                        ) : movimientosVisibles.map((m) => (
+                            <TarjetaMovimiento key={m.id} movimiento={m} />
+                        ))}
+                    </div>
+                    {/* ESCRITORIO (>=768 px): la tabla de siempre, ahora con Alumno, Medio de
+                        pago y Cargado por. El orden y los filtros de arriba no cambian. */}
+                    <div className="hidden overflow-x-auto md:block">
                         <table className="w-full">
                             <thead className="bg-blue-900 text-white">
                                 <tr>
+                                    <th className="px-6 py-3 text-left text-sm font-medium">Alumno</th>
                                     <ThOrden campo="fecha" etiqueta="Fecha"
                                         orden={ordenMovs} onOrdenar={alternarOrdenMovs} />
                                     <th className="px-6 py-3 text-left text-sm font-medium">Tipo</th>
                                     <th className="px-6 py-3 text-left text-sm font-medium">Categoría</th>
                                     <ThOrden campo="monto" etiqueta="Monto"
                                         orden={ordenMovs} onOrdenar={alternarOrdenMovs} />
+                                    <th className="px-6 py-3 text-left text-sm font-medium">Medio de pago</th>
+                                    <th className="px-6 py-3 text-left text-sm font-medium">Cargado por</th>
                                     <th className="px-6 py-3 text-left text-sm font-medium">Descripción</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-zinc-800">
                                 {loadingMovs ? (
-                                    <tr><td colSpan={5} className="px-6 py-6 text-center text-zinc-500">Cargando movimientos...</td></tr>
+                                    <tr><td colSpan={8} className="px-6 py-6 text-center text-zinc-500">Cargando movimientos...</td></tr>
                                 ) : movimientosList.length === 0 ? (
-                                    <tr><td colSpan={5} className="px-6 py-6 text-center text-zinc-500">Sin movimientos este mes</td></tr>
+                                    <tr><td colSpan={8} className="px-6 py-6 text-center text-zinc-500">Sin movimientos este mes</td></tr>
                                 ) : movimientosVisibles.length === 0 ? (
                                     <tr>
-                                        <td colSpan={5} className="px-6 py-6 text-center text-zinc-500">
+                                        <td colSpan={8} className="px-6 py-6 text-center text-zinc-500">
                                             Ningún movimiento del mes coincide con el filtro.
                                             <button type="button" onClick={limpiarFiltrosMovs}
                                                 className="ml-2 font-bold text-emerald-500 hover:text-emerald-400 underline">
@@ -963,16 +1052,26 @@ const Reportes = () => {
                                         </td>
                                     </tr>
                                 ) : movimientosVisibles.map((m, i) => (
-                                    <tr key={m.id} className={i % 2 === 0 ? 'bg-zinc-900' : 'bg-zinc-800/50'}>
-                                        <td className="px-6 py-3 text-sm text-zinc-300">{m.fecha}</td>
-                                        <td className="px-6 py-3 text-sm">
-                                            {m.tipo === 'ingreso' ? '⬆️ Ingreso' : '⬇️ Egreso'}
+                                    <tr key={m.id} data-testid="movimiento-fila"
+                                        className={i % 2 === 0 ? 'bg-zinc-900' : 'bg-zinc-800/50'}>
+                                        <td className="px-6 py-3 text-sm text-zinc-200">{textoOMenos(m.alumno)}</td>
+                                        <td className="px-6 py-3 text-sm text-zinc-300">{textoOMenos(m.fecha)}</td>
+                                        <td className="px-6 py-3 text-sm text-zinc-200">
+                                            {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
                                         </td>
-                                        <td className="px-6 py-3 text-sm text-zinc-400">{m.categoria}</td>
+                                        <td className="px-6 py-3 text-sm text-zinc-400">{textoOMenos(m.categoria)}</td>
                                         <td className={`px-6 py-3 text-sm font-bold ${m.tipo === 'ingreso' ? 'text-green-600' : 'text-red-600'}`}>
                                             {m.tipo === 'ingreso' ? '+' : '-'}${Number(m.monto).toLocaleString('es-CL')}
                                         </td>
-                                        <td className="px-6 py-3 text-sm text-zinc-400">{m.descripcion || '—'}</td>
+                                        <td className="px-6 py-3 text-sm text-zinc-100"
+                                            data-testid="movimiento-tabla-medio-pago">
+                                            {textoOMenos(m.medio_pago)}
+                                        </td>
+                                        <td className="px-6 py-3 text-sm text-zinc-100"
+                                            data-testid="movimiento-tabla-cargado-por">
+                                            {textoOMenos(m.cargado_por)}
+                                        </td>
+                                        <td className="px-6 py-3 text-sm text-zinc-400">{textoOMenos(m.descripcion)}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -984,14 +1083,14 @@ const Reportes = () => {
                 {showMovModal && (
                     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50" onClick={() => setShowMovModal(false)}>
                         <div className="bg-zinc-900 rounded-xl shadow-2xl p-6 max-w-md mx-4 w-full" onClick={e => e.stopPropagation()}>
-                            <h3 className="font-bold text-lg mb-4">💰 Registrar Movimiento</h3>
+                            <h3 className="font-bold text-lg mb-4">Registrar Movimiento</h3>
                             <div className="space-y-3">
                                 <div>
                                     <label className="text-sm font-medium text-zinc-300">Tipo</label>
                                     <select value={movForm.tipo} onChange={e => setMovForm({ ...movForm, tipo: e.target.value })}
                                         className="w-full border rounded px-3 py-2 text-sm mt-1">
-                                        <option value="egreso">💸 Egreso</option>
-                                        <option value="ingreso">💵 Ingreso</option>
+                                        <option value="egreso">Egreso</option>
+                                        <option value="ingreso">Ingreso</option>
                                     </select>
                                 </div>
                                 <div>
@@ -1046,7 +1145,7 @@ const Reportes = () => {
                         onClick={() => setShowMovModal(true)}
                         className="px-6 py-3 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 transition-colors font-bold"
                     >
-                        💰 + Registrar Movimiento
+                        + Registrar Movimiento
                     </button>
                     <button
                         onClick={async () => {

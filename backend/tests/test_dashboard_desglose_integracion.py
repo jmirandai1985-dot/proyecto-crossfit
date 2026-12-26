@@ -213,6 +213,14 @@ def test_ingresos_dia_bruto_igual_kpi(db, cliente, escenario):
 
 def test_bazar_y_mrr_dashboard_igual_kpi(db, cliente, escenario):
     ids = escenario
+    # El MRR es CONFIRMADO (2026-12-20): una suscripción sólo suma si cumple
+    # `metricas_service.sql_mrr_confirmada` (pago, o una transacción real de
+    # ingreso/membresía ligada a la suscripción o a su solicitud). La suscripción REAL del
+    # escenario se crea SIN cobro, así que se le registra su ingreso de membresía en el mes
+    # del test: es lo mínimo para que quede confirmada. Va acá (y no en el fixture
+    # compartido) para no cambiar los totales de ingresos que verifican los otros tests.
+    _ins_tx(db, ids["tenant"], "ingreso", "membresia", 40000,
+            ref_tipo="suscripcion", ref_id=ids["susc_real"], fecha=FECHA)
     _ins_pedido(db, ids["tenant"], ids["real"], ids["producto"], 20000)          # SUMA
     _ins_pedido(db, ids["tenant"], ids["prueba"], ids["producto"], 30000)        # prueba FUERA
     _ins_pedido(db, ids["otro"], ids["otro_alumno"], ids["producto_otro"], 40000)  # otro FUERA

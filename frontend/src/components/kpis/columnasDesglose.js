@@ -3,26 +3,35 @@
  * para que la pestaña Kpis y el Dashboard pinten EXACTAMENTE la misma tabla
  * (mismas columnas, mismo origen) sobre los mismos endpoints `/kpis/desglose/*`.
  * `tipo`: 'texto' | 'clp' | 'fecha' | 'hora' (lo interpreta `KpiDesgloseModal`).
+ *
+ * Opcionales por columna (los usa el mismo modal, sin cambiar los desgloses viejos):
+ *   - `principal: true` -> es el TÍTULO de la tarjeta en el celular (<768 px). Si ninguna
+ *     lo trae, el título es la primera columna.
+ *   - `testid` -> data-testid del campo (la tarjeta lo usa tal cual y la tabla le agrega
+ *     `-tabla` para no repetir el id en el DOM).
  */
-export const COLS_INGRESOS_DIA = [
+
+// Columnas de los tres desgloses de INGRESOS (día, mes y membresía): el ALUMNO va primero
+// y "Medio de pago" y "Cargado por" son columnas propias (salen del cobro de cada
+// transacción, ya resueltos por el backend).
+const COLS_INGRESOS = [
+    { key: 'alumno', label: 'Alumno', tipo: 'texto', principal: true },
+    { key: 'plan', label: 'Plan', tipo: 'texto' },
+    { key: 'monto', label: 'Monto', tipo: 'clp' },
+    { key: 'medio_pago', label: 'Medio de pago', tipo: 'texto', testid: 'desglose-medio-pago' },
+    { key: 'cargado_por', label: 'Cargado por', tipo: 'texto', testid: 'desglose-cargado-por' },
     { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
     { key: 'hora', label: 'Hora', tipo: 'hora' },
     { key: 'origen', label: 'Origen', tipo: 'texto' },
     { key: 'categoria', label: 'Categoría', tipo: 'texto' },
-    { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-    { key: 'plan', label: 'Plan', tipo: 'texto' },
-    { key: 'monto', label: 'Monto', tipo: 'clp' },
 ];
 
+export const COLS_INGRESOS_DIA = COLS_INGRESOS;
+
 export const COLS_INGRESOS_MES = [
-    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
-    { key: 'hora', label: 'Hora', tipo: 'hora' },
+    ...COLS_INGRESOS,
+    // El mes es NETO (ingresos y egresos): conserva la columna Tipo.
     { key: 'tipo', label: 'Tipo', tipo: 'texto' },
-    { key: 'categoria', label: 'Categoría', tipo: 'texto' },
-    { key: 'origen', label: 'Origen', tipo: 'texto' },
-    { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-    { key: 'plan', label: 'Plan', tipo: 'texto' },
-    { key: 'monto', label: 'Monto', tipo: 'clp' },
 ];
 
 export const COLS_BAZAR = [
@@ -57,14 +66,7 @@ export const COLS_ALUMNOS = [
 ];
 
 // Fase 2b: columnas de actividad / activos / riesgo / conversión.
-export const COLS_INGRESOS_MEMBRESIA = [
-    { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
-    { key: 'hora', label: 'Hora', tipo: 'hora' },
-    { key: 'origen', label: 'Origen', tipo: 'texto' },
-    { key: 'alumno', label: 'Alumno', tipo: 'texto' },
-    { key: 'plan', label: 'Plan', tipo: 'texto' },
-    { key: 'monto', label: 'Monto', tipo: 'clp' },
-];
+export const COLS_INGRESOS_MEMBRESIA = COLS_INGRESOS;
 export const COLS_CLASES = [
     { key: 'fecha', label: 'Fecha', tipo: 'fecha' },
     { key: 'hora', label: 'Hora', tipo: 'texto' },

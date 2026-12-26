@@ -582,13 +582,16 @@ def membresias_vendidas(db: Session, tenant_id: int, desde: date,
       planes : [{plan_id, plan_nombre, precio_clp, n, monto, porcentaje}] con el
                % sobre `n` (más vendidos primero; empate por nombre)
       filas  : detalle [{fecha, hora, alumno, plan, plan_id, plan_nombre, monto,
-               origen}] (más recientes primero). La suma de `filas[].monto` es
-               `monto` (el detalle cuadra con la tarjeta).
+               origen, referencia_tipo, referencia_id}] (más recientes primero). La suma
+               de `filas[].monto` es `monto` (el detalle cuadra con la tarjeta). La
+               referencia es contable: con ella el desglose de Kpis le cuelga su `Pago`
+               para mostrar el medio de pago y quién lo cargó.
     """
     # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text  -- SQL fijo: solo helpers/constantes, valores como parámetros
     rows = db.execute(text(f"""
         WITH {sql_cte_tx_plan_membresia()}
         SELECT t.id AS tx_id, t.fecha, t.created_at, t.monto,
+               t.referencia_tipo, t.referencia_id,
                tp.plan_id AS plan_id,
                pl.nombre AS plan_nombre,
                pl.precio_clp AS precio_lista,
@@ -635,6 +638,10 @@ def membresias_vendidas(db: Session, tenant_id: int, desde: date,
             "plan_nombre": nombre_plan,
             "monto": redondear_monto_clp(monto),
             "origen": r.origen,
+            # Referencia contable de la fila (sirve para colgarle su `Pago` y mostrar el
+            # medio de pago y "cargado por" en el desglose; NO es un dato de la tarjeta).
+            "referencia_tipo": r.referencia_tipo,
+            "referencia_id": r.referencia_id,
         })
         clave = (r.plan_id, nombre_plan)
         bucket = por_plan.get(clave)
