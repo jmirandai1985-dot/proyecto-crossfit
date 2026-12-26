@@ -13,9 +13,13 @@ import {
 // Las dos pantallas comparten base (asistió + faltó + canceló tarde), así no pueden
 // mostrar números distintos con los mismos datos.
 import { porcentajeDesdeResumen } from '../../utils/porcentajeAsistencia';
-// Nota y medio de pago de los cobros manuales (carga con cobro desde la ficha): el backend
-// manda esas claves SÓLO al staff (`incluir_privado`), así que al alumno no le llegan nunca.
-import { etiquetaMedioPago, notaPago } from '../../utils/historialPagos';
+// Nota y datos del cobro (medio de pago legible y quién lo cargó): el backend manda esas
+// claves SÓLO al staff (`incluir_privado`), así que al alumno no le llegan nunca.
+import {
+    cargadoPorHistorial, medioPagoHistorial, notaPago,
+} from '../../utils/historialPagos';
+// Rótulo ÚNICO del cupo de créditos (mismo que el Dashboard y la ficha del coach).
+import { rotuloCreditos } from '../../utils/rotuloCreditos';
 // Plan diferido: la marca del detalle de una suscripción viene SÓLO desde la
 // ficha del admin (`marcaDiferida`); el alumno ve su deuda en su propio inicio.
 import { esSuscripcionDiferida } from '../../utils/pagoDiferidoAdmin';
@@ -78,6 +82,20 @@ const Dato = ({ label, valor, testid, destacado = false }) => (
         <p className={`font-bold ${destacado ? 'text-2xl text-white' : 'text-lg text-zinc-100'}`}
             data-testid={testid}>
             {valor}
+        </p>
+    </div>
+);
+
+/**
+ * Un campo con su ETIQUETA visible (mismo patrón que "Pagos del día": etiqueta arriba y el
+ * dato debajo, en `text-sm`). "Medio de pago" y "Cargado por" se leen así: son datos que el
+ * admin tiene que poder leer, no una línea gris de 11 px. Sin dato se pinta "—".
+ */
+const CampoDato = ({ etiqueta, testid, children }) => (
+    <div className="min-w-0">
+        <p className="text-xs font-semibold text-zinc-400">{etiqueta}</p>
+        <p className="mt-0.5 text-sm text-zinc-100 break-words" data-testid={testid}>
+            {children}
         </p>
     </div>
 );
@@ -508,62 +526,127 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
             </Card>
 
             <Card titulo="Detalle de pagos">
-                <Tabla columnas={['Fecha', 'Tipo', 'Detalle', 'Monto']}>
+                {/* Mobile first: en el celular cada pago es una TARJETA con sus campos
+                    etiquetados; "Medio de pago" y "Cargado por" van en tamaño normal (ya no
+                    son la línea gris "Medio: ..."). Desde 768 px es la tabla de siempre,
+                    ahora con esas dos columnas propias y la Nota. */}
+                <div className="md:hidden space-y-3" data-testid="historial-pagos-tarjetas">
                     {items.map((i) => {
                         const tipo = TIPOS_PAGO[i.tipo]
                             || { label: i.tipo, clase: 'bg-zinc-700 text-zinc-200' };
-                        // Sólo llegan cuando el backend los manda (vista del staff): la carga
-                        // sin cobro no tiene pago y el alumno no recibe estas claves.
-                        const medio = etiquetaMedioPago(i.medio_pago);
+                        // Datos del cobro: llegan SÓLO en la vista del staff. Sin dato (o en
+                        // la carga sin cobro) se pinta "—": no se inventa medio ni admin.
+                        const medio = medioPagoHistorial(i);
+                        const cargadoPor = cargadoPorHistorial(i);
                         const nota = notaPago(i);
                         return (
-                            <tr key={`${i.tipo}-${i.referencia_id}`} data-testid="historial-pago">
-                                <td className="py-2 px-3 border border-zinc-500 text-zinc-200">{fechaCorta(i.fecha)}</td>
-                                <td className="py-2 px-3 border border-zinc-500">
-                                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tipo.clase}`}>
+                            <div key={`${i.tipo}-${i.referencia_id}`}
+                                className="rounded-lg border border-zinc-700 bg-zinc-800/40 p-3"
+                                data-testid={`historial-pago-tarjeta-${i.tipo}-${i.referencia_id}`}>
+                                <div className="flex items-start justify-between gap-2">
+                                    <p className="min-w-0 text-sm font-semibold text-zinc-100 break-words">
+                                        {i.detalle}
+                                    </p>
+                                    <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-medium ${tipo.clase}`}>
                                         {tipo.label}
                                     </span>
-                                </td>
-                                <td className="py-2 px-3 border border-zinc-500 text-zinc-300 align-top">
-                                    {i.detalle}
-                                    {medio && (
-                                        <span className="block text-xs text-zinc-400"
-                                            data-testid="historial-pago-medio">
-                                            Medio: {medio}
-                                        </span>
-                                    )}
-                                    {nota && (
-                                        <span className="block text-xs text-zinc-400"
-                                            data-testid="historial-pago-nota">
-                                            {nota}
-                                        </span>
-                                    )}
-                                </td>
-                                <td className="py-2 px-3 border border-zinc-500 font-semibold text-zinc-100">
+                                </div>
+                                <p className="mt-1 text-sm font-bold text-zinc-100">
                                     {clp(i.monto_clp)}
-                                    {i.descuento_clp > 0 && (
-                                        <span className="block text-xs font-normal text-emerald-400"
-                                            data-testid="historial-pago-descuento">
-                                            lista {clp(i.precio_lista_clp)} · −{clp(i.descuento_clp)}
-                                        </span>
-                                    )}
-                                    {i.transacciones === 0 && (
-                                        <span className="block text-xs font-normal text-zinc-500">
-                                            sin pago registrado
-                                        </span>
-                                    )}
-                                </td>
-                            </tr>
+                                </p>
+                                {i.descuento_clp > 0 && (
+                                    <p className="text-sm font-normal text-emerald-400"
+                                        data-testid="historial-pago-descuento">
+                                        lista {clp(i.precio_lista_clp)} · −{clp(i.descuento_clp)}
+                                    </p>
+                                )}
+                                {i.transacciones === 0 && (
+                                    <p className="text-sm font-normal text-zinc-400">
+                                        sin pago registrado
+                                    </p>
+                                )}
+                                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <CampoDato etiqueta="Medio de pago"
+                                        testid="historial-pago-medio-pago">
+                                        {medio}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Cargado por"
+                                        testid="historial-pago-cargado-por">
+                                        {cargadoPor}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Fecha">
+                                        {fechaCorta(i.fecha)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Nota" testid="historial-pago-nota">
+                                        {nota || '—'}
+                                    </CampoDato>
+                                </div>
+                            </div>
                         );
                     })}
                     {items.length === 0 && (
-                        <tr>
-                            <td colSpan="4" className="py-6 text-center text-zinc-500 border border-zinc-500">
-                                Todavía no hay pagos registrados
-                            </td>
-                        </tr>
+                        <p className="py-6 text-center text-sm text-zinc-500">
+                            Todavía no hay pagos registrados
+                        </p>
                     )}
-                </Tabla>
+                </div>
+                <div className="hidden md:block">
+                    <Tabla columnas={['Fecha', 'Tipo', 'Detalle', 'Monto', 'Medio de pago', 'Cargado por', 'Nota']}>
+                        {items.map((i) => {
+                            const tipo = TIPOS_PAGO[i.tipo]
+                                || { label: i.tipo, clase: 'bg-zinc-700 text-zinc-200' };
+                            const medio = medioPagoHistorial(i);
+                            const cargadoPor = cargadoPorHistorial(i);
+                            const nota = notaPago(i);
+                            return (
+                                <tr key={`${i.tipo}-${i.referencia_id}`} data-testid="historial-pago">
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-200">{fechaCorta(i.fecha)}</td>
+                                    <td className="py-2 px-3 border border-zinc-500">
+                                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tipo.clase}`}>
+                                            {tipo.label}
+                                        </span>
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300 align-top">
+                                        {i.detalle}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 font-semibold text-zinc-100">
+                                        {clp(i.monto_clp)}
+                                        {i.descuento_clp > 0 && (
+                                            <span className="block text-sm font-normal text-emerald-400"
+                                                data-testid="historial-pago-tabla-descuento">
+                                                lista {clp(i.precio_lista_clp)} · −{clp(i.descuento_clp)}
+                                            </span>
+                                        )}
+                                        {i.transacciones === 0 && (
+                                            <span className="block text-sm font-normal text-zinc-400">
+                                                sin pago registrado
+                                            </span>
+                                        )}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
+                                        data-testid="historial-pago-tabla-medio-pago">
+                                        {medio}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
+                                        data-testid="historial-pago-tabla-cargado-por">
+                                        {cargadoPor}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-200"
+                                        data-testid="historial-pago-tabla-nota">
+                                        {nota || '—'}
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                        {items.length === 0 && (
+                            <tr>
+                                <td colSpan="7" className="py-6 text-center text-zinc-500 border border-zinc-500">
+                                    Todavía no hay pagos registrados
+                                </td>
+                            </tr>
+                        )}
+                    </Tabla>
+                </div>
                 <Paginado paginado={datos.paginado} onPagina={onPagina} />
             </Card>
         </div>
@@ -635,6 +718,30 @@ const textoCuentaComoVigente = (suscripcion, estadoPlan) => {
     return suscripcion.cuenta_como_vigente ? 'Sí' : 'No (nunca estuvo vigente)';
 };
 
+/**
+ * Créditos de una suscripción: "3 de 12". Sin cupo cargado (o un plan ilimitado, cuya
+ * fila no trae totales) se pinta "—" con el rótulo compartido: nunca un 0 inventado.
+ */
+const textoCreditos = (suscripcion) => {
+    const disponibles = rotuloCreditos(false, suscripcion.creditos_disponibles);
+    const totales = suscripcion.creditos_totales;
+    return (totales === null || totales === undefined)
+        ? disponibles
+        : `${disponibles} de ${totales}`;
+};
+
+/**
+ * Lo que se COBRÓ por la membresía (`pagado_clp`, que manda el backend sólo en la vista
+ * del staff y sale de las transacciones, no del precio de lista).
+ *
+ * Una carga sin cobro (cortesía, plan de prueba) o una devuelta por completo no tiene
+ * monto que mostrar: "—". La clave ausente (el propio alumno no la recibe) también.
+ */
+const pagadoDe = (suscripcion) => {
+    const pagado = Number(suscripcion.pagado_clp);
+    return Number.isFinite(pagado) && pagado > 0 ? clp(pagado) : '—';
+};
+
 export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = null }) => {
     const r = datos.resumen || {};
     const actual = datos.membresia_actual;
@@ -702,10 +809,10 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
             </Card>
 
             <Card titulo="Suscripciones registradas">
-                {/* Mobile first: en el celular cada membresía es una TARJETA apilada
-                    (fecha, plan, estado y "cuenta como vigente"). La tabla de 5
-                    columnas se cortaba a la derecha y "Cuenta como vigente" quedaba
-                    fuera de pantalla. Desde 768 px sigue siendo la tabla de siempre. */}
+                {/* Mobile first: en el celular cada membresía es una TARJETA con sus campos
+                    etiquetados (plan, estado, vigencia, créditos, precio de lista, pagado,
+                    medio de pago y cargada por). "Medio de pago" y "Cargado por" van en
+                    tamaño normal, no en una línea gris chica. Desde 768 px es la tabla. */}
                 <div className="md:hidden space-y-3" data-testid="membresias-tarjetas">
                     {suscripciones.map((s) => {
                         const estadoPlan = estadoPlanFicha(s, hoy);
@@ -719,26 +826,31 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                                     <p className="min-w-0 text-sm font-semibold text-zinc-100 break-words">
                                         {s.plan || `Plan ${s.plan_id}`}
                                     </p>
-                                    <span className="shrink-0 text-right text-xs text-zinc-400">
+                                    <span className="shrink-0 text-right text-sm text-zinc-200">
                                         <EstadoSuscripcion suscripcion={s} estadoPlan={estadoPlan} />
                                     </span>
                                 </div>
-                                <dl className="mt-2 space-y-1 text-xs">
-                                    <div className="flex items-baseline justify-between gap-3">
-                                        <dt className="text-zinc-500">Desde</dt>
-                                        <dd className="text-zinc-300">{fechaCorta(s.fecha_inicio)}</dd>
-                                    </div>
-                                    <div className="flex items-baseline justify-between gap-3">
-                                        <dt className="text-zinc-500">Hasta</dt>
-                                        <dd className="text-zinc-300">{fechaCorta(s.fecha_expiracion)}</dd>
-                                    </div>
-                                    <div className="flex items-baseline justify-between gap-3">
-                                        <dt className="text-zinc-500">Cuenta como vigente</dt>
-                                        <dd className="text-right text-zinc-200">
-                                            {textoCuentaComoVigente(s, estadoPlan)}
-                                        </dd>
-                                    </div>
-                                </dl>
+                                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <CampoDato etiqueta="Vigencia">
+                                        {fechaCorta(s.fecha_inicio)} · {fechaCorta(s.fecha_expiracion)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Créditos">{textoCreditos(s)}</CampoDato>
+                                    <CampoDato etiqueta="Precio de lista">{clp(s.precio_clp)}</CampoDato>
+                                    <CampoDato etiqueta="Pagado" testid="historial-membresia-pagado">
+                                        {pagadoDe(s)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Medio de pago"
+                                        testid="historial-membresia-medio-pago">
+                                        {medioPagoHistorial(s)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Cargado por"
+                                        testid="historial-membresia-cargado-por">
+                                        {cargadoPorHistorial(s)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Cuenta como vigente">
+                                        {textoCuentaComoVigente(s, estadoPlan)}
+                                    </CampoDato>
+                                </div>
                                 {esSuscripcionDiferida(marcaDiferida, s.id) && (
                                     <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-movil-${s.id}`} />
                                 )}
@@ -750,34 +862,50 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                     )}
                 </div>
                 <div className="hidden md:block">
-                    <Tabla columnas={['Desde', 'Hasta', 'Plan', 'Estado', 'Cuenta como vigente']}>
+                    <Tabla columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Cargado por']}>
                         {suscripciones.map((s) => {
                             const estadoPlan = estadoPlanFicha(s, hoy);
                             return (
-                                <tr key={s.id}>
-                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">{fechaCorta(s.fecha_inicio)}</td>
-                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
-                                        {fechaCorta(s.fecha_expiracion)}
-                                    </td>
+                                <tr key={s.id} data-testid={`membresia-fila-${s.id}`}>
                                     <td className="py-2 px-3 border border-zinc-500 text-zinc-200">
                                         {s.plan || `Plan ${s.plan_id}`}
                                     </td>
-                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-400">
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-300 whitespace-nowrap">
+                                        {fechaCorta(s.fecha_inicio)} · {fechaCorta(s.fecha_expiracion)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
                                         <EstadoSuscripcion suscripcion={s} estadoPlan={estadoPlan} />
+                                        <span className="block text-sm text-zinc-300">
+                                            {textoCuentaComoVigente(s, estadoPlan)}
+                                        </span>
                                         {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
                                         {esSuscripcionDiferida(marcaDiferida, s.id) && (
                                             <MarcaDiferida marca={marcaDiferida} testid={`membresia-diferida-${s.id}`} />
                                         )}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
-                                        {textoCuentaComoVigente(s, estadoPlan)}
+                                        {textoCreditos(s)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-zinc-300">
+                                        {clp(s.precio_clp)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100">
+                                        {pagadoDe(s)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
+                                        data-testid="historial-membresia-tabla-medio-pago">
+                                        {medioPagoHistorial(s)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
+                                        data-testid="historial-membresia-tabla-cargado-por">
+                                        {cargadoPorHistorial(s)}
                                     </td>
                                 </tr>
                             );
                         })}
                         {suscripciones.length === 0 && (
                             <tr>
-                                <td colSpan="5" className="py-6 text-center text-zinc-500 border border-zinc-500">
+                                <td colSpan="8" className="py-6 text-center text-zinc-500 border border-zinc-500">
                                     Sin suscripciones
                                 </td>
                             </tr>

@@ -9,12 +9,16 @@
 //    127 días desde el 19-07. Acá se fija que los dos hablen del MISMO día.
 // 2. "% de asistencia": las DOS pantallas (Mi historial y Mis Reservas) usan la MISMA
 //    función/base, así con 4 asistencias de 12 que cuentan las dos dicen 33 %.
-// 3. NOTA y MEDIO DE PAGO de los cobros manuales en la tabla "Detalle de pagos": se pintan
-//    debajo del nombre del plan cuando el backend los manda (vista del staff) y no se pinta
-//    nada cuando no vienen (carga sin cobro, o el propio alumno, que no recibe las claves).
+// 3. NOTA, MEDIO DE PAGO y "CARGADO POR" de cada cobro: la pestaña Pagos y la de Membresías
+//    los muestran como campos propios con su etiqueta visible (tarjeta en el celular, tabla
+//    desde 768 px), en texto normal. La fuente del medio es la etiqueta del backend
+//    (`medio_pago_etiqueta`); MEDIOS_PAGO queda sólo como respaldo y NUNCA se muestra un
+//    valor crudo como "visa". Sin dato se pinta "—".
 import { readFileSync } from 'node:fs';
 import { fmtFechaChile, fmtFechaCortaChile } from '../src/utils/fecha.js';
-import { etiquetaMedioPago, notaPago } from '../src/utils/historialPagos.js';
+import {
+    cargadoPorHistorial, etiquetaMedioPago, medioPagoHistorial, notaPago,
+} from '../src/utils/historialPagos.js';
 import { porcentajeAsistencia, porcentajeDesdeResumen } from '../src/utils/porcentajeAsistencia.js';
 
 const leer = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -94,32 +98,84 @@ eq(notaPago({ nota: '<b>no es html</b>' }), '<b>no es html</b>',
 eq(notaPago({ nota: 123 }), '', 'una nota que no es texto se descarta (no se inventa)');
 eq(notaPago(null), '', 'un item nulo no rompe la celda');
 
-// Guardas de fuente: la celda "Detalle" pinta las dos líneas SÓLO cuando vienen, en texto
-// chico y gris, debajo del nombre del plan, y nunca como HTML.
-const iMedio = PANEL.indexOf('{medio && (');
-const iTestMedio = PANEL.indexOf('data-testid="historial-pago-medio"');
-const iNota = PANEL.indexOf('{nota && (');
-const iTestNota = PANEL.indexOf('data-testid="historial-pago-nota"');
-eq(iMedio > -1 && iMedio < iTestMedio, true,
-    'la línea "Medio:" se pinta sólo si el item trae medio_pago (condicional)');
-eq(iNota > -1 && iNota < iTestNota, true,
-    'la nota se pinta sólo si el item la trae (condicional)');
-eq(PANEL.includes('const medio = etiquetaMedioPago(i.medio_pago);')
-    && PANEL.includes('const nota = notaPago(i);'), true,
-    'las dos líneas salen de las reglas puras de utils/historialPagos');
+// ── 4. "Medio de pago" y "Cargado por": campos propios, nunca el valor crudo ──
+// La FUENTE del medio es la etiqueta del backend (`medio_pago_etiqueta`, del resolvedor
+// único de "Pagos del día"). `MEDIOS_PAGO` es sólo el respaldo: si no hay etiqueta se
+// traduce un medio manual conocido y, si no, se pinta "—". Un "visa" no se muestra jamás.
+eq(medioPagoHistorial({ medio_pago_etiqueta: 'Tarjeta de crédito', medio_pago: 'visa' }),
+    'Tarjeta de crédito', 'manda la etiqueta legible del backend');
+eq(medioPagoHistorial({ medio_pago_etiqueta: 'Transferencia' }), 'Transferencia',
+    'cobro manual por transferencia');
+eq(medioPagoHistorial({ medio_pago_etiqueta: '  Efectivo  ' }), 'Efectivo',
+    'la etiqueta se recorta');
+eq(medioPagoHistorial({ medio_pago: 'transferencia' }), 'Transferencia',
+    'sin etiqueta (payload viejo) el respaldo MEDIOS_PAGO traduce el medio manual');
+eq(medioPagoHistorial({ medio_pago: 'visa' }), '—',
+    'un medio crudo de la pasarela NO se muestra: se pinta "—"');
+eq(medioPagoHistorial({ medio_pago_etiqueta: null, medio_pago: 'credit_card' }), '—',
+    'sin etiqueta y con un tipo de Mercado Pago -> "—" (no se inventa tarjeta)');
+eq(medioPagoHistorial({ medio_pago_etiqueta: '   ' }), '—', 'una etiqueta en blanco es "—"');
+eq(medioPagoHistorial({}), '—', 'sin ninguna clave -> "—"');
+eq(medioPagoHistorial(null), '—', 'un item nulo no rompe el campo');
+
+eq(cargadoPorHistorial({ cargado_por: 'Carla Admin' }), 'Carla Admin',
+    'el administrador que cargó el cobro manual');
+eq(cargadoPorHistorial({ cargado_por: 'Pagó el alumno' }), 'Pagó el alumno',
+    'un cobro de Mercado Pago dice quién pagó');
+eq(cargadoPorHistorial({ cargado_por: '  ' }), '—', 'un nombre en blanco es "—"');
+eq(cargadoPorHistorial({ cargado_por: null }), '—', 'sin dato -> "—"');
+eq(cargadoPorHistorial({}), '—', 'la clave no viene (vista del alumno) -> "—"');
+eq(cargadoPorHistorial(null), '—', 'un item nulo no rompe el campo');
+
+// Guardas de fuente: los dos campos se pintan con su ETIQUETA visible (componente
+// `CampoDato`: etiqueta arriba y el valor en `text-sm`), en las dos pestañas.
+const iCampo = PANEL.indexOf('const CampoDato =');
+const bloqueCampo = iCampo >= 0 ? PANEL.slice(iCampo, PANEL.indexOf(');', iCampo)) : '';
+eq(iCampo > -1 && /etiqueta/.test(bloqueCampo) && /\{children\}/.test(bloqueCampo), true,
+    'los campos etiquetados salen de un solo componente (etiqueta + valor)');
+eq(/className="mt-0\.5 text-sm text-zinc-100 break-words" data-testid=\{testid\}/.test(bloqueCampo),
+    true, 'el valor del campo va en text-sm (nunca text-xs ni 11 px)');
+
+eq(/<CampoDato etiqueta="Medio de pago"[\s\S]{0,160}testid="historial-pago-medio-pago"/.test(PANEL),
+    true, 'Pagos: "Medio de pago" con etiqueta visible y su data-testid');
+eq(/<CampoDato etiqueta="Cargado por"[\s\S]{0,160}testid="historial-pago-cargado-por"/.test(PANEL),
+    true, 'Pagos: "Cargado por" con etiqueta visible y su data-testid');
+eq(/<CampoDato etiqueta="Medio de pago"[\s\S]{0,180}testid="historial-membresia-medio-pago"/.test(PANEL),
+    true, 'Membresías: "Medio de pago" con etiqueta visible y su data-testid');
+eq(/<CampoDato etiqueta="Cargado por"[\s\S]{0,180}testid="historial-membresia-cargado-por"/.test(PANEL),
+    true, 'Membresías: "Cargado por" con etiqueta visible y su data-testid');
+eq(PANEL.includes('Medio: {medio}'), false, 'se fue la línea gris "Medio: ..."');
+eq(PANEL.includes('data-testid="historial-pago-medio"'), false,
+    'ya no existe el span chico del medio');
+eq(PANEL.includes('etiquetaMedioPago'), false,
+    'el panel usa medioPagoHistorial (la etiqueta del backend), no etiquetaMedioPago');
+eq(PANEL.includes('medioPagoHistorial(i)') && PANEL.includes('cargadoPorHistorial(i)'), true,
+    'Pagos usa las reglas puras de utils/historialPagos');
+eq(PANEL.includes('medioPagoHistorial(s)') && PANEL.includes('cargadoPorHistorial(s)'), true,
+    'Membresías usa las mismas reglas puras');
 eq(PANEL.includes("from '../../utils/historialPagos'"), true,
     'el panel importa el util compartido');
-eq(PANEL.includes('Medio: {medio}'), true, 'el texto dice "Medio: <...>"');
-eq(/data-testid="historial-pago-medio">[\s\S]{0,60}Medio: \{medio\}/.test(PANEL), true,
-    'el medio va dentro de su propia línea');
-eq(/data-testid="historial-pago-nota">\s*\{nota\}\s*<\/span>/.test(PANEL), true,
-    'la nota se renderiza como texto de React ({nota}), en una línea propia');
-eq(PANEL.includes('text-xs text-zinc-400'), true, 'las dos líneas van en texto chico y gris (zinc)');
 eq(PANEL.includes('dangerouslySetInnerHTML'), false, 'nunca se inyecta HTML para la nota');
-eq(PANEL.includes("columnas={['Fecha', 'Tipo', 'Detalle', 'Monto']}"), true,
-    'la tabla "Detalle de pagos" conserva sus columnas');
-eq(PANEL.indexOf('{i.detalle}') < iMedio && iMedio < iNota, true,
-    'las dos líneas van debajo del nombre del plan (en la celda Detalle)');
+
+// Tablas de escritorio (>=768 px): columnas propias, y tarjetas en el celular.
+eq(PANEL.includes("columnas={['Fecha', 'Tipo', 'Detalle', 'Monto', 'Medio de pago', 'Cargado por', 'Nota']}"),
+    true, 'la tabla "Detalle de pagos" tiene columnas propias para medio de pago, cargado por y nota');
+eq(PANEL.includes("columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Cargado por']}"),
+    true, 'la tabla de Membresías muestra créditos, precio de lista, pagado, medio de pago y cargado por');
+eq(PANEL.includes('data-testid="historial-pagos-tarjetas"')
+    && PANEL.includes('data-testid="membresias-tarjetas"'), true,
+    'las dos pestañas tienen su lista de tarjetas para el celular');
+eq(PANEL.includes("{nota || '—'}"), true, 'sin nota se pinta "—" en la Nota (no una línea vacía)');
+eq(/pagado > 0 \? clp\(pagado\) : '—'/.test(PANEL), true,
+    'Membresías: sin cobro (cortesía/prueba) el Pagado es "—", no "$0"');
+eq(PANEL.includes('data-testid="historial-pago-descuento"')
+    && PANEL.includes('data-testid="historial-pago-tabla-descuento"'), true,
+    'el descuento conserva su data-testid en la tarjeta y en la tabla');
+eq(PANEL.includes('data-testid="historial-pago"'), true,
+    'la fila de la tabla de Pagos conserva su data-testid');
+eq(/testid=\{`membresia-tarjeta-\$\{s\.id\}`\}/.test(PANEL)
+    && /testid=\{`membresia-diferida-\$\{s\.id\}`\}/.test(PANEL), true,
+    'Membresías conserva el testid de la tarjeta y el de la marca diferida');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);

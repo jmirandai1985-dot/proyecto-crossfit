@@ -43,6 +43,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.orm import Query, Session
 
 _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
@@ -706,6 +707,11 @@ def escenario_sin_inicio(db):
     NULLABLE y SIN default (el modelo la declara NOT NULL, pero manda el esquema), así que el
     INSERT con NULL reproduce el caso exacto. Escribe en TEST y BORRA todo al salir.
 
+    Si la base donde corre el test tiene `fecha_inicio` NOT NULL no hay forma de reproducir el
+    alta vieja: los tests de este escenario se SALTAN (ver la comprobación de
+    `information_schema` más abajo) en vez de reventar en la preparación con un
+    `NotNullViolation` que no es la regresión.
+
     El alumno lleva DOS suscripciones que cuentan (la rota, de hace dos meses, y una vigente en
     el mes en curso) para que el panel tenga que ordenarlas y contarlas JUNTAS: el 500 no era
     "no hay suscripciones" —un alumno vacío siempre respondió bien—, era el NULL. Y las fechas
@@ -713,6 +719,20 @@ def escenario_sin_inicio(db):
     del mes en que se corra el test.
     """
     from app.utils.santiago import hoy_santiago
+
+    # El NULL explícito sólo se puede insertar si la columna lo acepta. En la base de TEST
+    # `suscripciones.fecha_inicio` está como NOT NULL (con default), así que el INSERT del caso
+    # fallaría con NotNullViolation en la PREPARACIÓN: eso no es la regresión que este
+    # escenario vigila. Se consulta el catálogo (solo lectura) y, si no acepta NULL, se salta.
+    es_nullable = db.execute(text("""
+        SELECT is_nullable FROM information_schema.columns
+        WHERE table_name = 'suscripciones'
+          AND column_name = 'fecha_inicio'
+          AND table_schema = ANY (current_schemas(false))
+    """)).scalar()
+    if es_nullable != "YES":
+        pytest.skip("suscripciones.fecha_inicio es NOT NULL en esta base: "
+                    "no se puede reproducir el alta antigua con NULL")
 
     hoy = hoy_santiago()
     mes_2atras = _mes_menos(hoy.year, hoy.month, 2)
@@ -1068,16 +1088,248 @@ def test_e4_una_sola_consulta_extra_para_tres_membresias(db, escenario_cobro_man
 def test_e5_la_nota_se_lee_como_texto_plano_y_acotado():
     """Reglas puras de lectura (sin BD): tipo, largo, ausencias y pago inexistente."""
     def pago(detalle, medio="transferencia"):
-        return SimpleNamespace(detalle_json=detalle, metodo_pago=medio)
+        # Un cobro MANUAL como los que guarda la carga con cobro: `origen='manual_admin'`
+        # y el medio en `metodo_pago`/`tipo_pago`. La etiqueta legible y el "cargado por"
+        # salen del resolvedor único de "Pagos del día" (`medio_y_cargado_por`).
+        return SimpleNamespace(detalle_json=detalle, metodo_pago=medio, tipo_pago=medio,
+                               origen="manual_admin")
 
     assert svc._privado_de_pago(pago({"nota": "  Hola  "})) == {
-        "nota": "Hola", "medio_pago": "transferencia"}
+        "nota": "Hola", "medio_pago": "transferencia",
+        "medio_pago_etiqueta": "Transferencia", "cargado_por": None}
     assert svc.NOTA_PAGO_MAX == 200
     assert svc._privado_de_pago(pago({"nota": "x" * 500}))["nota"] == "x" * svc.NOTA_PAGO_MAX
-    assert svc._privado_de_pago(pago(None)) == {"nota": None, "medio_pago": "transferencia"}
+    assert svc._privado_de_pago(pago(None)) == {
+        "nota": None, "medio_pago": "transferencia",
+        "medio_pago_etiqueta": "Transferencia", "cargado_por": None}
     assert svc._privado_de_pago(pago("no-es-un-objeto"))["nota"] is None
     assert svc._privado_de_pago(pago({"nota": 123}))["nota"] is None
     assert svc._privado_de_pago(pago({"nota": "   "}))["nota"] is None
-    assert svc._privado_de_pago(pago({}, medio=None)) == {"nota": None, "medio_pago": None}
-    assert svc._privado_de_pago(pago({}, medio="  ")) == {"nota": None, "medio_pago": None}
-    assert svc._privado_de_pago(None) == {"nota": None, "medio_pago": None}
+    sin_cobro = {"nota": None, "medio_pago": None,
+                 "medio_pago_etiqueta": None, "cargado_por": None}
+    assert svc._privado_de_pago(pago({}, medio=None)) == sin_cobro
+    assert svc._privado_de_pago(pago({}, medio="  ")) == sin_cobro
+    assert svc._privado_de_pago(None) == sin_cobro
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# F. Medio de pago y "Cargado por" de cada cobro (UNITARIO: sin base de datos)
+# ══════════════════════════════════════════════════════════════════════════════
+# La ficha (pestañas Pagos y Membresías) tiene que decir con qué se pagó y quién cargó el
+# cobro. El cobro de cada membresía se resuelve por TRES vías —(a) `suscripciones.pago_id`,
+# (b) `pagos.referencia_tipo='suscripcion'` y (c) la deuda de un plan diferido
+# (`pagos_diferidos`)— y las etiquetas salen del resolvedor ÚNICO de "Pagos del día"
+# (`pagos_del_dia.medio_y_cargado_por`), no de una segunda tabla de medios.
+#
+# La sesión falsa ARMA la consulta real con SQLAlchemy (sin conexión) y devuelve las filas
+# preparadas: una vía de vínculo que desaparezca del SQL rompe el test sin tocar la base.
+class _ConsultaSQL:
+    """Query REAL sin conexión: valida el SQL y devuelve las filas que le pasamos."""
+
+    def __init__(self, consulta, filas, sql):
+        self._consulta = consulta
+        self._filas = filas
+        self._sql = sql
+
+    def __getattr__(self, nombre):
+        atributo = getattr(self._consulta, nombre)
+        if not callable(atributo):
+            return atributo
+
+        def llamada(*args, **kwargs):
+            resultado = atributo(*args, **kwargs)
+            if isinstance(resultado, Query):
+                return _ConsultaSQL(resultado, self._filas, self._sql)
+            return resultado
+
+        return llamada
+
+    def _anotar(self):
+        self._sql.append(str(self._consulta))
+
+    def all(self):
+        self._anotar()
+        return list(self._filas)
+
+    def first(self):
+        self._anotar()
+        return self._filas[0] if self._filas else None
+
+
+class _SesionFalsa:
+    """Sesión de mentira por (modelo, cantidad de columnas) de cada `query(...)`.
+
+    La misma tabla se consulta con distinta forma —`query(Suscripcion)` para la lista de
+    suscripciones y `query(Suscripcion, Plan)` para el plan vigente—, así que la clave es el
+    nombre del primer modelo más cuántas columnas pide la consulta.
+    """
+
+    def __init__(self, por_modelo=None):
+        self.por_modelo = por_modelo or {}
+        self.sql = []
+        self._sin_conexion = Session()
+
+    def query(self, *modelos):
+        clave = (getattr(modelos[0], "__name__", str(modelos[0])), len(modelos))
+        base = self._sin_conexion.query(*modelos)
+        return _ConsultaSQL(base, self.por_modelo.get(clave, []), self.sql)
+
+
+def _pago_falso(pago_id, *, origen="manual_admin", medio=None, tipo=None,
+                concepto="membresia"):
+    """Un `Pago` de mentira con lo que lee `medio_y_cargado_por`."""
+    return SimpleNamespace(
+        id=pago_id, origen=origen, proveedor=origen, metodo_pago=medio,
+        tipo_pago=tipo, concepto=concepto, detalle_json=None, estado="aprobado",
+        registrado_por=None,
+    )
+
+
+def _escenario_unitario():
+    """Membresía de $40.000 de lista cobrada a mano en efectivo por $35.000."""
+    suscripcion = SimpleNamespace(
+        id=9, plan_id=2, estado="activo",
+        fecha_inicio=datetime(2026, 1, 5, 12, 0, tzinfo=SANTIAGO),
+        fecha_expiracion=datetime(2026, 2, 4, 12, 0, tzinfo=SANTIAGO),
+        created_at=datetime(2026, 1, 5, 12, 0, tzinfo=SANTIAGO),
+        creditos_totales=12, creditos_disponibles=3,
+        es_compra_emergencia=False, pago_id=11,
+    )
+    plan = SimpleNamespace(id=2, nombre="Plan Full", precio_clp=40000,
+                           es_ilimitado=False)
+    alumno = SimpleNamespace(id=3, created_at=datetime(2025, 12, 1, 12, 0,
+                                                       tzinfo=SANTIAGO))
+    por_modelo = {
+        ("Suscripcion", 1): [suscripcion],
+        ("Suscripcion", 2): [(suscripcion, plan)],     # `_membresia_actual`
+        ("Plan", 1): [plan],
+        ("TransaccionFinanciera", 1): [SimpleNamespace(tipo="ingreso", monto=35000,
+                                                       referencia_id=9)],
+        ("Pago", 3): [(_pago_falso(11, medio="efectivo", tipo="efectivo"),
+                       9, "Carla Admin")],
+        ("Pedido", 2): [],
+    }
+    return alumno, por_modelo
+
+
+def test_f1_el_cobro_se_resuelve_por_las_tres_vias_en_una_sola_consulta():
+    """(a) `suscripciones.pago_id`, (b) `pagos.referencia_id` y (c) la deuda diferida.
+
+    Es UNA consulta (nada de N+1) y trae los tres JOIN más el del administrador.
+    """
+    sesion = _SesionFalsa({("Pago", 3): []})
+
+    assert svc._pagos_aprobados_por_suscripcion(sesion, TENANT_ID, [9]) == {}
+
+    assert len(sesion.sql) == 1, "una sola consulta para todas las membresías"
+    sql = sesion.sql[0]
+    assert ("LEFT OUTER JOIN suscripciones AS suscripciones_2 "
+            "ON suscripciones_2.pago_id = pagos.id") in sql, \
+        "vía (a): la suscripción apunta al cobro que la activó (checkout de Mercado Pago)"
+    assert ("LEFT OUTER JOIN suscripciones AS suscripciones_1 "
+            "ON suscripciones_1.id = pagos.referencia_id") in sql, \
+        "vía (b): el cobro apunta a la suscripción (carga con cobro / recurrente)"
+    assert ("LEFT OUTER JOIN pagos_diferidos AS pagos_diferidos_1 "
+            "ON pagos_diferidos_1.pago_id = pagos.id") in sql, \
+        "vía (c): el saldo de un plan diferido"
+    assert "pagos_diferidos_1.suscripcion_id IN" in sql, \
+        "vía (c): la deuda dice de qué suscripción es"
+    assert ("LEFT OUTER JOIN usuarios AS usuarios_1 "
+            "ON usuarios_1.id = pagos.registrado_por") in sql, \
+        "el administrador que cargó el cobro sale de `usuarios`"
+    assert "pagos.estado = :" in sql, "sólo los pagos APROBADOS son plata cobrada"
+    assert "ORDER BY pagos.id" in sql, "el último por id es el que gana"
+
+
+def test_f2_gana_el_ultimo_aprobado_y_el_cobro_sin_vinculo_se_descarta():
+    sesion = _SesionFalsa({("Pago", 3): [
+        (_pago_falso(11, medio="efectivo", tipo="efectivo"), 9, "Carla Admin"),
+        (_pago_falso(12, origen="mercadopago", medio="visa", tipo="credit_card"), 9, None),
+        (_pago_falso(13, medio="otro", tipo="otro"), None, "Carla Admin"),
+    ]})
+
+    pagos = svc._pagos_aprobados_por_suscripcion(sesion, TENANT_ID, [9])
+
+    assert set(pagos) == {9}, "un cobro que no cuelga de ninguna vía no se asigna a nadie"
+    pago, nombre_admin = pagos[9]
+    assert pago.id == 12, "gana el último pago aprobado (orden por id)"
+    assert nombre_admin is None, "un cobro de Mercado Pago no tiene administrador"
+
+
+def test_f3_cobro_manual_mercado_pago_y_diferido_en_la_privacidad():
+    from app.services import pagos_del_dia as pagos_dia
+
+    # UNA sola definición del dato: el historial usa el resolvedor de "Pagos del día".
+    assert svc.medio_y_cargado_por is pagos_dia.medio_y_cargado_por
+
+    manual = svc._privado_de_pago(
+        _pago_falso(1, medio="transferencia", tipo="transferencia"), "Carla Admin")
+    assert manual == {"nota": None, "medio_pago": "transferencia",
+                      "medio_pago_etiqueta": "Transferencia",
+                      "cargado_por": "Carla Admin"}
+
+    pasarela = svc._privado_de_pago(
+        _pago_falso(2, origen="mercadopago", medio="visa", tipo="credit_card"), None)
+    assert pasarela["medio_pago"] == "visa", "el valor crudo se conserva (compatibilidad)"
+    assert pasarela["medio_pago_etiqueta"] == "Tarjeta de crédito"
+    assert pasarela["cargado_por"] == "Pagó el alumno"
+
+    diferido = svc._privado_de_pago(
+        _pago_falso(3, medio="transferencia", tipo="transferencia",
+                    concepto="pago_diferido"), "Carla Admin")
+    assert diferido["medio_pago_etiqueta"] == "Transferencia"
+    assert diferido["cargado_por"] == "Carla Admin"
+
+
+def test_f4_cortesia_sin_cobro_no_inventa_medio_ni_administrador():
+    assert svc._privado_de_pago(None) == {
+        "nota": None, "medio_pago": None,
+        "medio_pago_etiqueta": None, "cargado_por": None}
+
+
+def test_f5_membresias_del_staff_trae_pagado_medio_y_cargado_por():
+    """`precio_clp` sigue siendo el de LISTA; `pagado_clp`, lo que entró de verdad."""
+    alumno, por_modelo = _escenario_unitario()
+
+    datos = svc._seccion_membresias(
+        _SesionFalsa(por_modelo), alumno, TENANT_ID, 1, 25, incluir_privado=True)
+
+    fila = datos["suscripciones"][0]
+    assert fila["precio_clp"] == 40000, "el precio de lista del plan no cambia"
+    assert fila["pagado_clp"] == 35000, "lo cobrado sale de las transacciones (regla 4)"
+    assert fila["medio_pago_etiqueta"] == "Efectivo", "la etiqueta legible, no 'efectivo'"
+    assert fila["cargado_por"] == "Carla Admin"
+
+
+def test_f6_el_alumno_no_recibe_los_datos_del_cobro_de_sus_membresias():
+    """`incluir_privado=False`: las claves nuevas NO EXISTEN (no vienen en None)."""
+    alumno, por_modelo = _escenario_unitario()
+    sesion = _SesionFalsa(por_modelo)
+
+    datos = svc._seccion_membresias(
+        sesion, alumno, TENANT_ID, 1, 25, incluir_privado=False)
+
+    fila = datos["suscripciones"][0]
+    for clave in ("pagado_clp", "medio_pago_etiqueta", "cargado_por"):
+        assert clave not in fila, f"el alumno no recibe '{clave}': {fila}"
+    # Y ni siquiera se consultan los pagos ni las transacciones del cobro.
+    assert not any("FROM pagos" in sql for sql in sesion.sql)
+    assert not any("FROM transacciones_financieras" in sql for sql in sesion.sql)
+
+
+def test_f7_pagos_del_staff_y_del_alumno_con_medio_y_cargado_por():
+    alumno, por_modelo = _escenario_unitario()
+
+    de_staff = svc._items_pagos(
+        _SesionFalsa(por_modelo), alumno.id, TENANT_ID, incluir_privado=True)
+    cobro = de_staff[0]
+    assert cobro["tipo"] == "membresia"
+    assert cobro["medio_pago"] == "efectivo", "la clave cruda se conserva"
+    assert cobro["medio_pago_etiqueta"] == "Efectivo"
+    assert cobro["cargado_por"] == "Carla Admin"
+    assert cobro["nota"] is None
+
+    del_alumno = svc._items_pagos(
+        _SesionFalsa(por_modelo), alumno.id, TENANT_ID, incluir_privado=False)
+    for clave in ("nota", "medio_pago", "medio_pago_etiqueta", "cargado_por"):
+        assert clave not in del_alumno[0], f"el alumno no recibe '{clave}'"
