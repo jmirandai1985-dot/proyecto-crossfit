@@ -15,8 +15,8 @@ import {
     TEXTO_CONFIRMAR_ANULACION, TIPO_AVISO_OFERTA,
     esAvisoOferta, etiquetaEstadoOferta, estadoOferta, mensajeError,
     normalizarOferta, normalizarOfertas, ofertaPendiente, ordenarOfertas,
-    textoClasesOferta, textoConfirmarOferta, textoDuracionOferta, textoFechaOferta,
-    textoPrecioOferta,
+    textoClasesOferta, textoClasesPromo, textoConfirmarOferta, textoDuracionOferta,
+    textoFechaOferta, textoFilaPlanPromo, textoPeriodoPromo, textoPrecioOferta,
 } from '../src/utils/ofertasPlan.js';
 
 let fallos = 0;
@@ -154,6 +154,40 @@ ok(normalizarOfertas(PROMO_CONTRATO).every((p) => p.planId !== null && p.planId 
     'ningún plan promo queda sin planId (el filtro del admin no lo deja fuera)');
 eq(TIPO_AVISO_OFERTA, 'oferta_plan', 'el tipo de aviso es exactamente oferta_plan');
 ok(TIPO_AVISO_OFERTA.length <= 20, 'el tipo de aviso entra en el VARCHAR(20) de la tabla');
+
+// ── 1c. Hoja "Ofrecer promo": textos de la fila compacta del paso 1 ─────────
+console.log('1c. Hoja "Ofrecer promo": fila compacta del paso 1 (nombre, clases y duración)');
+// Los planes promo que devuelve `GET /ofertas-plan/planes-promo` son el PLAN
+// pelado; la fila compacta se arma con esas reglas puras.
+const promoTrimestral = normalizarOfertas([{
+    id: 21, nombre: 'Promo 3x2', precio_clp: 48000, creditos: 5,
+    es_ilimitado: false, periodo_meses: 3, duracion_dias: 90,
+}])[0];
+const promoFull = normalizarOfertas([{
+    id: 22, nombre: 'Promo 3x2', precio_clp: 66000, creditos: null,
+    es_ilimitado: true, periodo_meses: 3, duracion_dias: 90,
+}])[0];
+const promoSemestral = normalizarOfertas([{
+    id: 23, nombre: 'Promo 3x2', precio_clp: 90000, creditos: 5,
+    es_ilimitado: false, periodo_meses: 6, duracion_dias: 180,
+}])[0];
+eq(textoFilaPlanPromo(promoTrimestral), 'Promo 3x2 · 5 clases por mes',
+    'la fila de plan muestra "Promo 3x2" y sus clases: "Promo 3x2 · 5 clases por mes"');
+eq(textoPeriodoPromo(promoTrimestral), 'Trimestral',
+    'debajo, en letra chica, la duración de 3 meses se pinta "Trimestral"');
+eq(textoPrecioOferta(promoTrimestral), '$48.000',
+    'a la derecha de la fila va el precio con formato CLP');
+eq(textoFilaPlanPromo(promoFull), 'Promo 3x2 · Full',
+    'el plan ilimitado se pinta "Promo 3x2 · Full"');
+ok(!textoFilaPlanPromo(promoFull).includes('ilimitado')
+    && !textoClasesPromo(promoFull).includes('clases'),
+'la fila de un ilimitado NO dice "ilimitado clases por mes"');
+eq(textoPeriodoPromo(promoSemestral), '6 meses',
+    'si el plan trae otra duración (6 meses) se muestra "N meses"');
+eq(textoPeriodoPromo({ duracionMeses: 1 }), '1 mes', 'un solo mes en singular');
+eq(textoPeriodoPromo({ duracionMeses: null }), '', 'sin duración no se inventa un período');
+eq(textoClasesPromo({ esIlimitado: false, clasesPorMes: 1 }), '1 clase por mes',
+    'una sola clase por mes en singular');
 
 // ── 2. Campana: el aviso de oferta abre la hoja ─────────────────────────────
 console.log('2. Campana: el aviso de oferta se ve y abre la hoja');
@@ -303,12 +337,60 @@ ok(HOJA_ADMIN.includes('useOfrecerPromo()')
     && QUERIES.includes('/api/v1/ofertas-plan/planes-promo'),
 'los endpoints son los de la Parte A (planes-promo y POST /ofertas-plan)');
 ok(HOJA_ADMIN.includes('onClick={() => elegir(plan)}'),
-    'un toque en la tarjeta del plan elige (no crea la oferta)');
-ok(HOJA_ADMIN.includes('{textoConfirmarOferta(planElegido.nombrePlan, nombreAlumno)}'),
-    'la confirmación explícita dice "Ofrecer <plan> a <alumno>"');
-ok(HOJA_ADMIN.includes('data-testid="oferta-ofrecer-confirmar"')
-    && HOJA_ADMIN.includes('data-testid="oferta-ofrecer-confirmar-si"'),
-'la confirmación va en dos pasos (elegir y confirmar)');
+    'un toque en la fila del plan elige (no crea la oferta)');
+// PASO 1: filas compactas. Toda la fila es el botón (56 px de alto, sobre el
+// mínimo táctil de 48 px), con el nombre y las clases a la izquierda, el precio
+// a la derecha y la duración en letra chica debajo.
+ok(HOJA_ADMIN.includes('{textoFilaPlanPromo(plan)}')
+    && HOJA_ADMIN.includes('{textoPeriodoPromo(plan)}')
+    && HOJA_ADMIN.includes('{textoPrecioOferta(plan)}'),
+'la fila de plan muestra "Promo 3x2 · 5 clases por mes" (textoFilaPlanPromo), la duración y el precio');
+ok(HOJA_ADMIN.includes('min-h-[56px]')
+    && HOJA_ADMIN.includes('data-testid={`oferta-promo-${plan.planId}`}'),
+'cada fila es un botón de 56 px con toda su superficie tocable');
+// PASO 2: UNA sola confirmación final (sin el paso intermedio "Sí / No").
+ok(HOJA_ADMIN.includes('data-testid="oferta-ofrecer-confirmar-si"')
+    && HOJA_ADMIN.includes("'Sí, ofrecer la promo'"),
+'el paso 2 confirma con "Sí, ofrecer la promo" en un solo paso');
+ok(!HOJA_ADMIN.includes('data-testid="oferta-ofrecer-confirmar"')
+    && !HOJA_ADMIN.includes('data-testid="oferta-ofrecer-confirmar-no"')
+    && !HOJA_ADMIN.includes('setConfirmando'),
+'no queda el paso intermedio: sin oferta-ofrecer-confirmar ni confirmar-no');
+ok(HOJA_ADMIN.includes('{textoPrecioOferta(planElegido)}')
+    && HOJA_ADMIN.includes('{textoClasesOferta(planElegido)}')
+    && HOJA_ADMIN.includes('{textoDuracionOferta(planElegido)}')
+    && HOJA_ADMIN.includes('{planElegido.nombrePlan}</strong>'),
+'el resumen del paso 2 muestra el plan, el precio, las clases por mes y la duración');
+
+// ── Rediseño mobile first de la hoja "Ofrecer promo" ────────────────────────
+// (1) El paso 2 reemplaza a la lista: el resumen y la lista son ramas opuestas
+//     del MISMO ternario, así que nunca se pintan juntos.
+const idxResumen = HOJA_ADMIN.indexOf('data-testid="oferta-ofrecer-confirmacion"');
+const idxLista = HOJA_ADMIN.indexOf('data-testid="oferta-promo-lista"');
+ok(idxResumen > 0 && idxLista > idxResumen
+    && HOJA_ADMIN.slice(idxResumen, idxLista).includes(') : ('),
+'el paso 2 NO renderiza la lista: el resumen y la lista son ramas opuestas del mismo ternario');
+// (2) y (3) Los botones del paso 2 viven en un pie sticky al fondo de la hoja,
+//     FUERA del contenedor que hace scroll, con la safe-area del celular.
+const idxPie = HOJA_ADMIN.indexOf('data-testid="oferta-ofrecer-pie"');
+const piePaso2 = idxPie >= 0
+    ? HOJA_ADMIN.slice(idxPie, HOJA_ADMIN.indexOf('</ModalBase>')) : '';
+ok(piePaso2.includes('Elegir otro') && piePaso2.includes('onClick={volver}'),
+    'existe el botón "Elegir otro", que vuelve al paso 1');
+ok(piePaso2.includes('sticky bottom-0')
+    && piePaso2.includes('pb-[max(1rem,env(safe-area-inset-bottom))]')
+    && piePaso2.includes('data-testid="oferta-ofrecer-confirmar-si"')
+    && piePaso2.includes('data-testid="oferta-ofrecer-elegir-otro"'),
+'los botones del paso 2 están en un contenedor sticky al pie, con la safe-area del celular');
+ok(idxPie > HOJA_ADMIN.indexOf('overflow-y-auto'),
+    'el pie con los botones queda fuera del área que hace scroll: siempre visible');
+ok(HOJA_ADMIN.includes("? 'Ofreciendo…'") && HOJA_ADMIN.includes('disabled={ofrecer.isPending}'),
+    'mientras se envía se lee "Ofreciendo…" y los botones quedan deshabilitados');
+ok(HOJA_ADMIN.includes('max-w-lg') && HOJA_ADMIN.includes('data-testid="oferta-ofrecer-error"')
+    && HOJA_ADMIN.includes('data-testid="oferta-promo-vacia"')
+    && HOJA_ADMIN.includes('planesQ.refetch()')
+    && HOJA_ADMIN.includes('data-testid="oferta-ofrecer-cerrar"'),
+'se conservan el ancho máximo de escritorio, el error, el vacío, el reintentar y el cerrar');
 ok(HOJA_ADMIN.includes('mensajeError(err,') && HOJA_ADMIN.includes('data-testid="oferta-ofrecer-error"'),
     'si el backend rechaza (deuda abierta, oferta duplicada) se lee SU mensaje');
 ok(HOJA_ADMIN.includes('alumno_id: alumnoId,') && HOJA_ADMIN.includes('plan_id: planElegido.planId,'),

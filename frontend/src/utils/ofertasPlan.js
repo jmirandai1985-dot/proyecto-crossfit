@@ -174,6 +174,40 @@ export const textoDuracionOferta = (oferta) => {
 /** Precio con formato chileno ($48.000). */
 export const textoPrecioOferta = (oferta) => formatCLP(oferta?.precioClp);
 
+/**
+ * Clases por mes de la FILA COMPACTA de la hoja "Ofrecer promo": "5 clases por
+ * mes" y, en un plan ilimitado, sólo "Full" (ahí no tiene sentido "ilimitado
+ * clases por mes"). Vacío si el plan no trae clases.
+ */
+export const textoClasesPromo = (oferta) => {
+    if (oferta?.esIlimitado) return 'Full';
+    const clases = aNumero(oferta?.clasesPorMes);
+    if (clases === null || clases <= 0) return '';
+    return `${clases} ${clases === 1 ? 'clase' : 'clases'} por mes`;
+};
+
+/**
+ * Título de la fila de un plan promo: "Promo 3x2 · 5 clases por mes" (o
+ * "Promo 3x2 · Full" si es ilimitado). El nombre sale SIEMPRE del plan.
+ */
+export const textoFilaPlanPromo = (oferta) => {
+    const nombre = String(oferta?.nombrePlan || 'Plan');
+    const clases = textoClasesPromo(oferta);
+    return clases ? `${nombre} · ${clases}` : nombre;
+};
+
+/**
+ * Duración en una palabra para la fila: 3 meses es "Trimestral"; cualquier otra
+ * duración se muestra como "N meses" (o "1 mes"). Vacío si no viene duración.
+ */
+export const textoPeriodoPromo = (oferta) => {
+    const meses = aNumero(oferta?.duracionMeses);
+    if (meses === null || meses <= 0) return '';
+    const redondeado = Math.max(1, Math.round(meses));
+    if (redondeado === 3) return 'Trimestral';
+    return `${redondeado} ${redondeado === 1 ? 'mes' : 'meses'}`;
+};
+
 /** Fecha de la oferta (dd-mm-aaaa) o "—". */
 export const textoFechaOferta = (oferta) => {
     if (!oferta?.fecha) return '—';
