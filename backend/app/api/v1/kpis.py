@@ -9,6 +9,7 @@ Todos filtran por `tenant_id` del token JWT (nunca por query/body).
 import calendar
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -45,6 +46,9 @@ from app.services.cobros_transacciones import (
     cobro_de_fila,
     cobros_de_transacciones,
 )
+# Resolvedor ÚNICO de "Medio de pago" y "Cargado por" (el mismo de "Pagos del
+# día"): lo usa también la fila del Bazar, que no viene de una transacción.
+from app.services.pagos_del_dia import medio_y_cargado_por
 from app.services.metricas_service import (MIN_BASE_RETENCION,
                                            aporte_mensual_clp,
                                            cargas_sin_cobro,
@@ -1721,9 +1725,15 @@ def desglose_ingresos(
     # Bazar (sólo en el DÍA bruto): pedidos COBRADOS, MISMA regla que ventas_bazar.
     if periodo == "dia":
         ped = db.execute(sql_text(f"""
-            SELECT p.fecha_pedido, p.total, p.estado, u.nombre AS alumno
+            SELECT p.fecha_pedido, p.total, p.estado, u.nombre AS alumno,
+                   pg.origen AS pago_origen, pg.proveedor AS pago_proveedor,
+                   pg.tipo_pago, pg.metodo_pago, pg.concepto AS pago_concepto,
+                   adm.nombre AS admin_nombre
             FROM pedidos p
             LEFT JOIN usuarios u ON u.id = p.alumno_id AND u.tenant_id = p.tenant_id
+            LEFT JOIN pagos pg ON pg.id = p.pago_id AND pg.tenant_id = p.tenant_id
+            LEFT JOIN usuarios adm ON adm.id = pg.registrado_por
+                   AND adm.tenant_id = pg.tenant_id
             WHERE p.tenant_id = :tid
               AND {sql_fecha_en_chile('p.fecha_pedido')} = :inicio
               AND p.estado IN ({lista_sql_pago_bazar()})
@@ -1732,6 +1742,17 @@ def desglose_ingresos(
                                 AND u2.es_prueba = true)
         """), {"tid": tenant_id, "inicio": inicio}).fetchall()  # nosec B608
         for r in ped:
+            # "Medio de pago" y "Cargado por" del Bazar salen del `Pago` del pedido
+            # (el manual del admin o el de Mercado Pago) con la MISMA regla de
+            # "Pagos del día": `medio_y_cargado_por`. Un pedido SIN `Pago`
+            # (histórico, anterior al Bloque 4) queda en None y la pantalla pinta "—".
+            cobro = (medio_y_cargado_por(
+                SimpleNamespace(
+                    origen=r.pago_origen, proveedor=r.pago_proveedor,
+                    tipo_pago=r.tipo_pago, metodo_pago=r.metodo_pago,
+                    concepto=r.pago_concepto),
+                r.admin_nombre)
+                if r.pago_origen else {"medio_pago": None, "cargado_por": None})
             filas.append({
                 "fuente": "bazar",
                 "fecha": r.fecha_pedido.date().isoformat() if r.fecha_pedido else None,
@@ -1741,9 +1762,7 @@ def desglose_ingresos(
                 "origen": "Bazar", "alumno": r.alumno, "plan": None,
                 "descripcion": "Pedido de Bazar (" + str(r.estado) + ")",
                 "monto": float(r.total or 0),
-                # El Bazar manual todavía no guarda con qué se cobró ni quién lo cobró
-                # (Bloque 4): estos dos campos van en None y la pantalla pinta "—".
-                "medio_pago": None, "cargado_por": None,
+                **cobro,
             })
     filas.sort(key=lambda f: (f["orden"] is None, f["orden"]), reverse=True)
 

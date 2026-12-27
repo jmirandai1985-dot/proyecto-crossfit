@@ -819,6 +819,9 @@ def aprobar_solicitud(
             actor_id=current_user["usuario_id"],
             origen=aprobacion_planes.ORIGEN_MANUAL,
             background_tasks=background_tasks,
+            # Comprobante de transferencia aprobado a mano: su `Pago` manual queda
+            # con medio `transferencia` y `registrado_por` = este admin.
+            medio_pago=aprobacion_planes.MEDIO_PAGO_TRANSFERENCIA,
         )
     except aprobacion_planes.SolicitudNoProcesable as error:
         # Distinguir 404 (no existe / otro tenant), 400 (ya procesada) y 409

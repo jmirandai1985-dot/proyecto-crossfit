@@ -239,7 +239,11 @@ def test_desglose_ingresos_dia_trae_el_cobro_y_no_cambia_el_total(monkeypatch):
                  referencia_id=55, origen="Solicitud de plan"),
     ]
     pedido = SimpleNamespace(fecha_pedido=MOMENTO, total=15000, estado="validado",
-                             alumno="Ana Pérez")
+                             alumno="Ana Pérez",
+                             # Pedido SIN `Pago` (histórico): la fila no inventa nada.
+                             pago_origen=None, pago_proveedor=None,
+                             tipo_pago=None, metodo_pago=None, pago_concepto=None,
+                             admin_nombre=None)
     monkeypatch.setattr(kpis, "ingresos_brutos", lambda *a, **k: 50000)
     monkeypatch.setattr(kpis, "ventas_bazar", lambda *a, **k: 15000)
     monkeypatch.setattr(kpis, "cobros_de_transacciones", lambda db, tid, refs: {
@@ -269,6 +273,34 @@ def test_desglose_ingresos_dia_trae_el_cobro_y_no_cambia_el_total(monkeypatch):
     assert respuesta["subtotales"]["ingresos_bazar"] == 15000
     assert respuesta["total_cuadre"] == round(sum(f["monto"] for f in filas), 2)
     assert respuesta["total_filas"] == 3
+
+
+def test_desglose_ingresos_bazar_manual_trae_medio_y_quien_cobro(monkeypatch):
+    """La fila del Bazar sale del `Pago` del pedido (Bloque 4).
+
+    Un pedido validado a mano por el admin ya tiene `Pago` (`concepto='bazar'`,
+    `origen='manual_admin'`, `registrado_por` = el admin): la MISMA regla de
+    "Pagos del día" (`medio_y_cargado_por`) devuelve el medio y quién cobró.
+    """
+    pedido = SimpleNamespace(
+        fecha_pedido=MOMENTO, total=15000, estado="validado", alumno="Ana Pérez",
+        pago_origen="manual_admin", pago_proveedor="manual_admin",
+        tipo_pago="otro", metodo_pago="otro", pago_concepto="bazar",
+        admin_nombre="Carla Admin")
+    monkeypatch.setattr(kpis, "ingresos_brutos", lambda *a, **k: 0)
+    monkeypatch.setattr(kpis, "ventas_bazar", lambda *a, **k: 15000)
+    monkeypatch.setattr(kpis, "cobros_de_transacciones", lambda db, tid, refs: {})
+
+    respuesta = kpis.desglose_ingresos(
+        periodo="dia", fecha=date(2026, 11, 20), year=None, month=None, pagina=1,
+        por_pagina=100, current_user={"tenant_id": TENANT},
+        db=_DbEjecutora([[], [pedido]]))
+
+    bazar = next(f for f in respuesta["filas"] if f["fuente"] == "bazar")
+    assert bazar["medio_pago"] == "Otro"
+    assert bazar["cargado_por"] == "Carla Admin"
+    assert bazar["monto"] == 15000
+    assert respuesta["total_cuadre"] == 15000
 
 
 def test_detalle_de_movimientos_trae_el_cobro_solo_en_ingresos_de_membresia(monkeypatch):

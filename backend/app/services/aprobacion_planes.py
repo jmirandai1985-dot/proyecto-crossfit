@@ -19,6 +19,12 @@ Qué hace `activar_plan` (en este orden, que importa):
    descuento de fidelización; si el precio venía congelado (Mercado Pago o el
    monto de la transferencia), el descuento se mide contra lo cobrado.
 5. Registra la `TransaccionFinanciera` (una sola vez), la auditoría y el correo.
+6. Si el cobro es MANUAL (comprobante de transferencia aprobado por el admin, o
+   activación manual), registra además el `Pago` `aprobado` con
+   `origen='manual_admin'` y `registrado_por` = el admin, UNA sola vez por
+   solicitud: sin él, las pantallas del admin mostraban "Medio de pago" y
+   "Cargado por" vacíos. La rama EN COLA hace lo mismo con el `Pago` colgado de
+   la solicitud. El flujo de Mercado Pago ya trae su `Pago`: no se toca.
 
 `actor_id=None` es un valor VÁLIDO: significa "lo aprobó la pasarela".
 `solicitudes_planes.aprobado_por` y `auditoria.usuario_id` son nullable, así que
@@ -26,9 +32,10 @@ una aprobación automática se distingue de una humana sin inventar un usuario
 "sistema". `origen` queda en `origen_pago` y en el detalle de auditoría.
 """
 import logging
+import uuid
 from typing import Optional
 
-from sqlalchemy import or_, update
+from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session
 
 from app.models.notificacion import Notificacion
@@ -54,6 +61,16 @@ logger = logging.getLogger(__name__)
 
 ORIGEN_MANUAL = "manual"
 ORIGEN_MERCADOPAGO = "mercadopago"
+
+# ── Pago MANUAL de una aprobación (Bloque 4) ─────────────────────────────────
+# `pagos.origen` (migración 102) del cobro cargado/aprobado por un admin, los
+# medios manuales (`carga_con_cobro.MEDIOS_PAGO`) y el `estado_detalle` que
+# distingue un comprobante de transferencia aprobado de una activación manual.
+ORIGEN_PAGO_MANUAL_ADMIN = "manual_admin"
+MEDIO_PAGO_TRANSFERENCIA = "transferencia"
+MEDIO_PAGO_OTRO = "otro"
+ESTADO_DETALLE_COMPROBANTE = "comprobante_aprobado"
+ESTADO_DETALLE_ACTIVACION_MANUAL = "activacion_manual"
 
 
 class SolicitudNoProcesable(Exception):
@@ -193,13 +210,132 @@ def _cerrar_oferta_pagada(db: Session, solicitud) -> int:
         return 0
 
 
+def _pago_de_la_aprobacion(db: Session, solicitud,
+                           suscripcion=None) -> Optional[Pago]:
+    """El `Pago` que YA representa esta aprobación, o `None` si hay que crearlo.
+
+    Se busca, en orden: el enlazado en la `Suscripcion`, el enlazado en la
+    `SolicitudPlan` (el checkout de Mercado Pago, o la rama EN COLA) y uno
+    colgado por referencia (`solicitud_plan` / `suscripcion`). Cualquiera sirve:
+    un reintento, o el webhook que llega después de una aprobación manual, NO
+    crean un segundo `Pago` (idempotente).
+    """
+    for pago_id in (getattr(suscripcion, "pago_id", None),
+                    getattr(solicitud, "pago_id", None)):
+        if pago_id:
+            pago = (db.query(Pago)
+                    .filter(Pago.id == pago_id,
+                            Pago.tenant_id == solicitud.tenant_id)
+                    .first())
+            if pago is not None:
+                return pago
+    referencias = [and_(Pago.referencia_tipo == "solicitud_plan",
+                        Pago.referencia_id == solicitud.id)]
+    if suscripcion is not None:
+        referencias.append(and_(Pago.referencia_tipo == "suscripcion",
+                                Pago.referencia_id == suscripcion.id))
+    return (db.query(Pago)
+            .filter(Pago.tenant_id == solicitud.tenant_id)
+            .filter(or_(*referencias))
+            .order_by(Pago.id.desc())
+            .first())
+
+
+def _registrar_pago_manual(db: Session, solicitud, *, suscripcion=None,
+                           monto: int, precio_lista: int,
+                           actor_id: Optional[int], medio_pago: str,
+                           estado_detalle: str, ahora) -> Optional[Pago]:
+    """Crea (UNA sola vez) el `Pago` manual de una aprobación y lo enlaza.
+
+    El comprobante de transferencia aprobado por el admin (y la activación
+    manual) registraba su `TransaccionFinanciera` pero NO un `Pago`, así que las
+    pantallas del admin mostraban "Medio de pago" y "Cargado por" vacíos. Acá
+    queda el `Pago` `aprobado` con `origen='manual_admin'`, `registrado_por` =
+    el admin que aprueba, el medio del flujo (`transferencia` / `otro`), el
+    precio de lista y el descuento.
+
+    En la rama EN COLA todavía NO hay `Suscripcion`: el `Pago` cuelga de la
+    SOLICITUD (`referencia_tipo='solicitud_plan'`) y su id queda en
+    `solicitudes_planes.pago_id`; cuando la cola se active, la suscripción
+    hereda ese `pago_id` (`activar_planes_en_cola`).
+
+    BEST-EFFORT: si esto falla la aprobación sigue (la plata ya quedó en su
+    transacción); se loguea y se devuelve `None`.
+    """
+    existente = _pago_de_la_aprobacion(db, solicitud, suscripcion)
+    if existente is not None:
+        # Reintento (o el `Pago` del checkout): NO se crea otra fila, sólo se
+        # completan los enlaces que estén vacíos.
+        if suscripcion is not None and not getattr(suscripcion, "pago_id", None):
+            suscripcion.pago_id = existente.id
+        if not getattr(solicitud, "pago_id", None):
+            solicitud.pago_id = existente.id
+        db.commit()
+        return existente
+    try:
+        referencia = (("suscripcion", suscripcion.id)
+                      if suscripcion is not None
+                      else ("solicitud_plan", solicitud.id))
+        monto = int(monto or 0)
+        precio_lista = int(precio_lista or 0)
+        pago = Pago(
+            tenant_id=solicitud.tenant_id,
+            usuario_id=solicitud.alumno_id,
+            concepto="membresia",
+            referencia_tipo=referencia[0],
+            referencia_id=referencia[1],
+            monto_clp=monto,
+            moneda="CLP",
+            estado="aprobado",
+            proveedor=ORIGEN_PAGO_MANUAL_ADMIN,
+            origen=ORIGEN_PAGO_MANUAL_ADMIN,
+            registrado_por=actor_id,
+            precio_lista_clp=precio_lista,
+            descuento_clp=max(0, precio_lista - monto),
+            external_reference=str(uuid.uuid4()),
+            metodo_pago=medio_pago,
+            tipo_pago=medio_pago,
+            estado_detalle=estado_detalle,
+            pagado_en=ahora,
+            detalle_json={
+                "origen": ORIGEN_PAGO_MANUAL_ADMIN,
+                "registrado_por": actor_id,
+                "solicitud_id": solicitud.id,
+                "medio_pago": medio_pago,
+                "monto_clp": monto,
+                "precio_lista_clp": precio_lista,
+                "descuento_clp": max(0, precio_lista - monto),
+                "estado_detalle": estado_detalle,
+            },
+        )
+        db.add(pago)
+        db.flush()
+        if suscripcion is not None:
+            suscripcion.pago_id = pago.id
+        if not getattr(solicitud, "pago_id", None):
+            solicitud.pago_id = pago.id
+        db.commit()
+        return pago
+    except Exception as e:      # noqa: BLE001 — el Pago no puede tumbar la aprobación
+        try:
+            db.rollback()
+        except Exception as exc:    # noqa: BLE001
+            logger.debug("rollback del Pago manual fallo: %s", exc)
+        logger.warning(
+            "No se pudo registrar el Pago manual de la solicitud %s: %s",
+            solicitud.id, e)
+        return None
+
+
 def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = None,
                  actor_id: Optional[int] = None,
                  origen: str = ORIGEN_MANUAL,
                  background_tasks=None,
                  pago_id: Optional[int] = None,
                  forzar: bool = False,
-                 comentario: Optional[str] = None) -> dict:
+                 comentario: Optional[str] = None,
+                 medio_pago: Optional[str] = None,
+                 estado_detalle_pago: Optional[str] = None) -> dict:
     """Aprueba la solicitud y activa el plan. Idempotente por el UPDATE condicional.
 
     `tenant_id` es el filtro de seguridad del endpoint del admin (un admin del
@@ -214,6 +350,12 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
 
     Devuelve el mismo dict que respondía el endpoint (status, message y el
     desglose del cobro), para que el wrapper no cambie el contrato.
+
+    `medio_pago` y `estado_detalle_pago` sólo describen el `Pago` MANUAL que se
+    crea cuando el cobro lo confirma un humano (comprobante de transferencia:
+    `transferencia` / `comprobante_aprobado`; activación manual del admin:
+    `otro` / `activacion_manual`). El webhook de Mercado Pago no los usa: su
+    `Pago` ya existe.
     """
     if origen == ORIGEN_MANUAL and not forzar:
         _validar_aprobacion_manual(db, solicitud_id, tenant_id)
@@ -291,7 +433,8 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
     # ── Rama EN COLA: pago confirmado, plan SIN activar todavía ──
     if en_cola:
         resultado = _registrar_plan_en_cola(
-            db, solicitud, plan, ahora, actor_id, origen, background_tasks)
+            db, solicitud, plan, ahora, actor_id, origen, background_tasks,
+            medio_pago=medio_pago, estado_detalle_pago=estado_detalle_pago)
         # El cobro YA se confirmó (el plan solo espera su turno): la oferta de
         # plan promo se cierra igual que en la rama normal. Antes esta rama
         # retornaba sin pasar por `marcar_pagada`, así que la oferta quedaba
@@ -441,6 +584,21 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
         except Exception as e:
             db.rollback()
             logger.warning(f"No se pudo registrar el ingreso de la matrícula: {e}")
+
+    # ── Pago MANUAL de la aprobación (Bloque 4) ──
+    # El comprobante de transferencia aprobado por el admin (y la activación
+    # manual) registraba su ingreso pero NO un `Pago`: las pantallas del admin
+    # mostraban "Medio de pago" y "Cargado por" vacíos. Ahora se crea UNA vez
+    # por solicitud (idempotente), con `registrado_por` = el admin que aprueba.
+    # El flujo de Mercado Pago NO pasa por acá: su `Pago` ya existe (`pago_id`)
+    # y su `origen` es 'mercadopago'.
+    if origen != ORIGEN_MERCADOPAGO:
+        _registrar_pago_manual(
+            db, solicitud, suscripcion=suscripcion,
+            monto=cobrado, precio_lista=lista, actor_id=actor_id,
+            medio_pago=(medio_pago or MEDIO_PAGO_TRANSFERENCIA),
+            estado_detalle=(estado_detalle_pago or ESTADO_DETALLE_COMPROBANTE),
+            ahora=ahora)
 
     # ── Auditoría interna: quién, cuándo, qué ──
     # `usuario_id=None` = lo hizo la pasarela (no hay humano que auditar).
@@ -656,6 +814,10 @@ def activar_plan_manual(db: Session, *, tenant_id: int, alumno_id: int,
         background_tasks=background_tasks,
         forzar=True,
         comentario=comentario,
+        # Activación manual: el flujo no tiene un medio de pago propio, así que
+        # su `Pago` queda con `otro` y `registrado_por` = el admin que lo hizo.
+        medio_pago=MEDIO_PAGO_OTRO,
+        estado_detalle_pago=ESTADO_DETALLE_ACTIVACION_MANUAL,
     )
     resultado["solicitud_id"] = solicitud.id
     resultado["alumno_id"] = alumno_id
@@ -664,7 +826,9 @@ def activar_plan_manual(db: Session, *, tenant_id: int, alumno_id: int,
 
 
 def _registrar_plan_en_cola(db: Session, solicitud, plan, ahora, actor_id,
-                            origen, background_tasks) -> dict:
+                            origen, background_tasks, *,
+                            medio_pago: Optional[str] = None,
+                            estado_detalle_pago: Optional[str] = None) -> dict:
     """Registra la compra de un plan que queda EN COLA (sin activar aún).
 
     El dinero YA entró (se cobró), así que acá se resuelve el referido y se
@@ -729,6 +893,21 @@ def _registrar_plan_en_cola(db: Session, solicitud, plan, ahora, actor_id,
     except Exception as e:
         db.rollback()
         logger.warning(f"No se pudo registrar transaccion financiera: {e}")
+
+    # ── Pago MANUAL de la aprobación EN COLA (Bloque 4) ──
+    # Mismo criterio que la rama normal: la plata ya entró, así que la solicitud
+    # necesita su `Pago` con `registrado_por`. Acá todavía NO hay `Suscripcion`:
+    # el `Pago` cuelga de la SOLICITUD y su id queda en
+    # `solicitudes_planes.pago_id`; cuando la cola se active, la suscripción
+    # hereda ese `pago_id` (`activar_planes_en_cola`). Si ya hay `Pago`
+    # (reintento, o el checkout de Mercado Pago) NO se crea otro.
+    if origen != ORIGEN_MERCADOPAGO:
+        _registrar_pago_manual(
+            db, solicitud, suscripcion=None,
+            monto=cobrado, precio_lista=lista, actor_id=actor_id,
+            medio_pago=(medio_pago or MEDIO_PAGO_TRANSFERENCIA),
+            estado_detalle=(estado_detalle_pago or ESTADO_DETALLE_COMPROBANTE),
+            ahora=ahora)
 
     # ── Matrícula (cobro único del alumno nuevo): ingreso separado ──
     # En la rama EN COLA todavía NO existe la `Suscripcion` (se crea al activarse),

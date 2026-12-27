@@ -1,4 +1,15 @@
-"""Integracion: las CORTESIAS guardan quien las cargo (bloque 4, BD TEST).
+"""Integracion: quien COBRO queda guardado en `pagos` (bloque 4, BD TEST).
+
+Dos mitades en este archivo:
+
+A) CORTESIAS (migracion 108): un plan cargado con valor 0 crea un `Pago` de $0
+   para que quede el admin que lo regalo (tests 1 a 4).
+B) FLUJOS MANUALES que antes no creaban `Pago` (tests 5 a 9): el comprobante de
+   transferencia aprobado, la rama EN COLA, la activacion manual del admin y el
+   Bazar validado a mano. Todos dejan `origen='manual_admin'` y
+   `registrado_por` = el admin que cobro, UNA sola vez por compra.
+
+Lo que fija la primera mitad:
 
 Antes una cortesia (`valor_cobrado_clp = 0` en "Cargar plan con cobro") no
 creaba `Pago` (el CHECK `ck_pagos_monto_positivo` era `monto_clp > 0`), asi que
@@ -21,6 +32,7 @@ TEST con la migracion 108 aplicada.
 """
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -33,10 +45,14 @@ if str(BACKEND) not in sys.path:
 from app.core.config import is_test_db_url, settings  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.models.pago import Pago  # noqa: E402
+from app.models.pedido import Pedido  # noqa: E402
 from app.models.plan import Plan  # noqa: E402
+from app.models.producto import Producto  # noqa: E402
+from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
 from app.models.suscripcion import Suscripcion  # noqa: E402
 from app.models.transaccion_financiera import TransaccionFinanciera  # noqa: E402
 from app.models.usuario import RolUsuario, Usuario  # noqa: E402
+from app.utils.santiago import ahora_santiago, hoy_santiago  # noqa: E402
 from tests.limpieza_test import borrar_tenant as _borrar_tenant  # noqa: E402
 
 RUTA = "/api/v1/suscripciones/cargar-con-cobro"
@@ -274,5 +290,264 @@ def test_4_cobro_normal_sigue_creando_pago_mayor_a_cero(cliente, db):
         db.refresh(sus)
         assert sus.pago_id == pago.id
         assert sus.precio_pagado_clp == 50000
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  BLOQUE 4 — flujos MANUALES que antes no creaban `Pago`
+#  (comprobante aprobado, en cola, activación manual y Bazar manual)
+# ═══════════════════════════════════════════════════════════════════════════
+def _crear_solicitud(db, e, *, plan=None, precio=None, origen_pago="manual"):
+    """Solicitud de plan pendiente (el comprobante de transferencia por aprobar)."""
+    plan = plan or e["plan"]
+    monto = precio if precio is not None else plan.precio_clp
+    solicitud = SolicitudPlan(
+        tenant_id=e["tenant"], alumno_id=e["alumno"].id, plan_id=plan.id,
+        estado="pending", origen_pago=origen_pago,
+        precio_clp_snapshot=monto, precio_final_clp=monto,
+        voucher_url="https://test.local/voucher.jpg",
+    )
+    db.add(solicitud)
+    db.commit()
+    db.refresh(solicitud)
+    return solicitud
+
+
+def _crear_suscripcion_vigente(db, e):
+    """Plan pagado, vigente y con clases: manda el plan nuevo a la COLA."""
+    hoy = hoy_santiago()
+    sus = Suscripcion(
+        tenant_id=e["tenant"], usuario_id=e["alumno"].id,
+        plan_id=e["plan"].id, estado="activo",
+        creditos_totales=12, creditos_disponibles=12,
+        fecha_inicio=datetime.combine(hoy - timedelta(days=5),
+                                      datetime.min.time(), tzinfo=timezone.utc),
+        fecha_expiracion=datetime.combine(hoy + timedelta(days=25),
+                                          datetime.max.time(), tzinfo=timezone.utc),
+        precio_pagado_clp=e["plan"].precio_clp,
+    )
+    db.add(sus)
+    db.commit()
+    db.refresh(sus)
+    return sus
+
+
+def _crear_pedido(db, e, *, total=15000):
+    """Pedido del Bazar pendiente y cargado A MANO (sin checkout de MP)."""
+    producto = Producto(
+        tenant_id=e["tenant"], nombre=f"Polera {_sufijo()}", precio=float(total),
+        stock=5, activo=True,
+    )
+    db.add(producto)
+    db.commit()
+    db.refresh(producto)
+    pedido = Pedido(
+        tenant_id=e["tenant"], alumno_id=e["alumno"].id,
+        producto_id=producto.id, cantidad=1, total=float(total),
+        estado="pendiente", origen_pago="manual",
+        voucher_url="https://test.local/voucher-bazar.jpg",
+    )
+    db.add(pedido)
+    db.commit()
+    db.refresh(pedido)
+    return pedido
+
+
+# ── (a) Aprobar el comprobante crea el Pago manual con el admin ──────────────
+def test_5_aprobar_comprobante_crea_pago_manual_con_el_admin(cliente, db):
+    e = _escenario(db, "comprobante")
+    try:
+        solicitud = _crear_solicitud(db, e)
+        resp = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                           headers=e["headers"])
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["status"] == "approved"
+
+        pagos = _pagos_del_tenant(db, e["tenant"])
+        assert len(pagos) == 1, "la aprobación del comprobante registra su Pago"
+        pago = pagos[0]
+        db.refresh(pago)
+        assert pago.concepto == "membresia"
+        assert pago.origen == "manual_admin" and pago.proveedor == "manual_admin"
+        assert pago.registrado_por == e["admin"].id, "queda el admin que aprobó"
+        assert pago.tipo_pago == "transferencia"
+        assert pago.metodo_pago == "transferencia"
+        assert pago.estado == "aprobado"
+        assert pago.estado_detalle == "comprobante_aprobado"
+        assert pago.monto_clp == e["plan"].precio_clp
+        assert pago.precio_lista_clp == e["plan"].precio_clp
+        assert pago.descuento_clp == 0
+        assert pago.pagado_en is not None
+        assert pago.referencia_tipo == "suscripcion"
+        assert (pago.detalle_json or {}).get("solicitud_id") == solicitud.id
+        assert (pago.detalle_json or {}).get("registrado_por") == e["admin"].id
+
+        sus = db.query(Suscripcion).filter(
+            Suscripcion.id == pago.referencia_id).one()
+        db.refresh(sus)
+        assert sus.pago_id == pago.id
+        db.refresh(solicitud)
+        assert solicitud.estado == "approved"
+        assert solicitud.pago_id == pago.id
+        # El ingreso sigue siendo UNA transacción (el Pago no es plata nueva).
+        assert db.query(TransaccionFinanciera).filter(
+            TransaccionFinanciera.tenant_id == e["tenant"],
+            TransaccionFinanciera.categoria == "membresia").count() == 1
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── (b) Reintentar la aprobación no duplica el Pago ──────────────────────────
+def test_6_reintentar_la_aprobacion_no_duplica_el_pago(cliente, db):
+    e = _escenario(db, "reintento")
+    try:
+        solicitud = _crear_solicitud(db, e)
+        primera = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                              headers=e["headers"])
+        assert primera.status_code == 200, primera.text
+        pago_id = _pagos_del_tenant(db, e["tenant"])[0].id
+
+        # Segunda aprobación: la solicitud ya está procesada (400), no se toca nada.
+        otra = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                           headers=e["headers"])
+        assert otra.status_code == 400, otra.text
+        assert len(_pagos_del_tenant(db, e["tenant"])) == 1
+
+        # El guard del Pago también es idempotente si se lo vuelve a llamar.
+        from app.services import aprobacion_planes
+        db.expire_all()
+        pago = db.query(Pago).filter(Pago.id == pago_id).one()
+        sus = db.query(Suscripcion).filter(
+            Suscripcion.id == pago.referencia_id).one()
+        solicitud = db.query(SolicitudPlan).filter(
+            SolicitudPlan.id == solicitud.id).one()
+        repetido = aprobacion_planes._registrar_pago_manual(
+            db, solicitud, suscripcion=sus, monto=e["plan"].precio_clp,
+            precio_lista=e["plan"].precio_clp, actor_id=e["admin"].id,
+            medio_pago="transferencia", estado_detalle="comprobante_aprobado",
+            ahora=ahora_santiago())
+        assert repetido is not None and repetido.id == pago_id
+        assert len(_pagos_del_tenant(db, e["tenant"])) == 1
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── (c) La rama EN COLA también crea el Pago, una sola vez ──────────────────
+def test_7_aprobar_en_cola_crea_el_pago_una_sola_vez(cliente, db):
+    e = _escenario(db, "cola")
+    try:
+        _crear_suscripcion_vigente(db, e)   # alumno con plan vigente y usable
+        nuevo = _crear_plan(db, e["tenant"], nombre="Plan Nuevo", precio=45000)
+        solicitud = _crear_solicitud(db, e, plan=nuevo)
+
+        primera = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                              headers=e["headers"])
+        assert primera.status_code == 200, primera.text
+        assert primera.json().get("estado") == "en_cola", "el plan quedó EN COLA"
+        db.expire_all()
+        solicitud = db.query(SolicitudPlan).filter(
+            SolicitudPlan.id == solicitud.id).one()
+        assert solicitud.estado == "en_cola"
+
+        pagos = _pagos_del_tenant(db, e["tenant"])
+        assert len(pagos) == 1, "la rama en cola registra su Pago una sola vez"
+        pago = pagos[0]
+        db.refresh(pago)
+        assert pago.concepto == "membresia"
+        assert pago.origen == "manual_admin" and pago.proveedor == "manual_admin"
+        assert pago.registrado_por == e["admin"].id
+        assert pago.tipo_pago == "transferencia"
+        assert pago.estado == "aprobado"
+        assert pago.estado_detalle == "comprobante_aprobado"
+        assert pago.monto_clp == 45000
+        assert pago.referencia_tipo == "solicitud_plan", (
+            "sin suscripción todavía, el Pago cuelga de la solicitud")
+        assert pago.referencia_id == solicitud.id
+        db.refresh(solicitud)
+        assert solicitud.pago_id == pago.id, (
+            "el Pago queda enlazado en la solicitud que espera en la cola")
+
+        # Reintentar no duplica ni el Pago ni la solicitud en cola.
+        otra = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                           headers=e["headers"])
+        assert otra.status_code in (400, 409), otra.text
+        assert len(_pagos_del_tenant(db, e["tenant"])) == 1
+        assert db.query(SolicitudPlan).filter(
+            SolicitudPlan.tenant_id == e["tenant"],
+            SolicitudPlan.estado == "en_cola").count() == 1
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── (d) activar_plan_manual guarda el admin que lo ejecutó ───────────────────
+def test_8_activar_manual_guarda_el_admin_que_lo_hizo(cliente, db):
+    e = _escenario(db, "manual")
+    try:
+        resp = cliente.post(
+            f"/api/v1/admin/planes/{e['plan'].id}/activar-manual",
+            headers=e["headers"],
+            json={"alumno_id": e["alumno"].id, "motivo": "pago en efectivo"})
+        assert resp.status_code == 200, resp.text
+
+        pagos = _pagos_del_tenant(db, e["tenant"])
+        assert len(pagos) == 1
+        pago = pagos[0]
+        db.refresh(pago)
+        assert pago.concepto == "membresia"
+        assert pago.origen == "manual_admin" and pago.proveedor == "manual_admin"
+        assert pago.registrado_por == e["admin"].id
+        assert pago.tipo_pago == "otro" and pago.metodo_pago == "otro", (
+            "la activación manual no tiene medio propio: queda 'otro'")
+        assert pago.estado == "aprobado"
+        assert pago.estado_detalle == "activacion_manual"
+        assert pago.monto_clp == e["plan"].precio_clp
+        assert pago.precio_lista_clp == e["plan"].precio_clp
+        assert pago.referencia_tipo == "suscripcion"
+        sus = db.query(Suscripcion).filter(
+            Suscripcion.id == pago.referencia_id).one()
+        db.refresh(sus)
+        assert sus.pago_id == pago.id
+        assert db.query(TransaccionFinanciera).filter(
+            TransaccionFinanciera.tenant_id == e["tenant"],
+            TransaccionFinanciera.categoria == "membresia").count() == 1
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── (e) Bazar manual: Pago con concepto 'bazar' y el admin que cobró ─────────
+def test_9_bazar_manual_crea_pago_con_el_admin(cliente, db):
+    e = _escenario(db, "bazar")
+    try:
+        pedido = _crear_pedido(db, e, total=15000)
+        resp = cliente.put(f"/api/v1/pedidos/{pedido.id}/estado",
+                           headers=e["headers"], params={"nuevo_estado": "validado"})
+        assert resp.status_code == 200, resp.text
+
+        db.expire_all()
+        pedido = db.query(Pedido).filter(Pedido.id == pedido.id).one()
+        assert pedido.estado == "validado"
+
+        pagos = _pagos_del_tenant(db, e["tenant"])
+        assert len(pagos) == 1, "el pedido validado a mano registra su Pago"
+        pago = pagos[0]
+        db.refresh(pago)
+        assert pago.concepto == "bazar"
+        assert pago.origen == "manual_admin" and pago.proveedor == "manual_admin"
+        assert pago.registrado_por == e["admin"].id
+        assert pago.tipo_pago == "otro" and pago.metodo_pago == "otro"
+        assert pago.estado == "aprobado"
+        assert pago.estado_detalle == "bazar_manual"
+        assert pago.monto_clp == 15000
+        assert pago.referencia_tipo == "pedido"
+        assert pago.referencia_id == pedido.id
+        assert pago.usuario_id == e["alumno"].id
+        assert pedido.pago_id == pago.id
+
+        # Un segundo intento de validar el mismo pedido no crea otro Pago.
+        otra = cliente.put(f"/api/v1/pedidos/{pedido.id}/estado",
+                           headers=e["headers"], params={"nuevo_estado": "validado"})
+        assert otra.status_code == 400, otra.text
+        assert len(_pagos_del_tenant(db, e["tenant"])) == 1
     finally:
         _borrar_tenant(db, e["tenant"])

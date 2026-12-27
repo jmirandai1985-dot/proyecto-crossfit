@@ -14,16 +14,22 @@ Los endpoints siguen haciendo sus validaciones (transiciones permitidas,
   commitea. Un pedido validado es lo que el BI cuenta como venta cobrada
   (`shared/estados.ESTADOS_PAGO_BAZAR`): el Bazar NO escribe en
   `transacciones_financieras`, así que la pasarela tampoco debe hacerlo.
+  Cuando lo valida un ADMIN (`origen='manual'`) además crea su `Pago` manual
+  (`origen='manual_admin'`, `registrado_por` = el admin) para que las pantallas
+  muestren medio de pago y quién cobró; el `Pago` de Mercado Pago ya existe y
+  llega por `pago_id`.
 * `marcar_entregado` deja la traza de quién entregó y cuándo.
 * `rechazar_pedido` devuelve el stock y avisa con el motivo.
 
 `actor_id=None` = lo hizo la pasarela (no hay humano que auditar).
 """
 import logging
+import uuid
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app.models.pago import Pago
 from app.models.pedido import Pedido
 from app.models.producto import Producto, ProductoVariante
 from app.services import codigos_retiro
@@ -34,6 +40,14 @@ logger = logging.getLogger(__name__)
 
 ORIGEN_MANUAL = "manual"
 ORIGEN_MERCADOPAGO = "mercadopago"
+
+# ── Pago del Bazar cobrado a mano (Bloque 4) ─────────────────────────────────
+# `pagos.origen` (migración 102) del cobro cargado por un admin, el medio que
+# usa el mesón cuando el flujo no trae uno (`carga_con_cobro.MEDIOS_PAGO`) y la
+# referencia polimórfica de un pedido.
+ORIGEN_PAGO_MANUAL_ADMIN = "manual_admin"
+MEDIO_BAZAR_MANUAL = "otro"
+REFERENCIA_PEDIDO = "pedido"
 
 # Mensaje de campana para el alumno dueño cuando su pedido avanza.
 # OJO: 'validado' NO está acá a propósito — ese aviso lleva el CÓDIGO DE RETIRO
@@ -71,6 +85,82 @@ def _marcar_origen(db: Session, pedido: Pedido, origen: str,
         pedido.pago_id = pago_id
 
 
+def _pago_del_pedido(db: Session, pedido: Pedido) -> Optional[Pago]:
+    """El `Pago` que ya representa este pedido, o `None` si hay que crearlo.
+
+    Mira el enlazado en el pedido (`pedidos.pago_id`: checkout de Mercado Pago o
+    un `Pago` manual anterior) y, si no hay, uno colgado por referencia. Es la
+    red de idempotencia del Bazar manual: dos validaciones no crean dos `Pago`.
+    """
+    if pedido.pago_id:
+        pago = (db.query(Pago)
+                .filter(Pago.id == pedido.pago_id,
+                        Pago.tenant_id == pedido.tenant_id)
+                .first())
+        if pago is not None:
+            return pago
+    return (db.query(Pago)
+            .filter(Pago.tenant_id == pedido.tenant_id,
+                    Pago.referencia_tipo == REFERENCIA_PEDIDO,
+                    Pago.referencia_id == pedido.id)
+            .order_by(Pago.id.desc())
+            .first())
+
+
+def _registrar_pago_bazar_manual(db: Session, pedido: Pedido,
+                                 actor_id: Optional[int]) -> Optional[Pago]:
+    """Crea el `Pago` del pedido del Bazar cobrado A MANO por un admin.
+
+    Un pedido validado a mano (transferencia o efectivo en el mesón) no tenía
+    `Pago`: las pantallas del admin mostraban "Medio de pago" y "Cargado por"
+    vacíos. Ahora queda un `Pago` `aprobado` con `concepto='bazar'`,
+    `origen='manual_admin'`, `registrado_por` = el admin y el medio del flujo
+    (`otro`: lo único que se sabe de un cobro en el mesón). El monto es el total
+    del pedido redondeado a CLP entero (`pedidos.total` es Float).
+
+    Si el pedido ya tiene `Pago` (el del webhook de Mercado Pago, o un
+    reintento) NO se crea otro. Va en la MISMA transacción del cambio de estado:
+    el que llama hace el `commit`.
+    """
+    existente = _pago_del_pedido(db, pedido)
+    if existente is not None:
+        if not pedido.pago_id:
+            pedido.pago_id = existente.id
+        return existente
+    monto = int(round(float(pedido.total or 0)))
+    pago = Pago(
+        tenant_id=pedido.tenant_id,
+        usuario_id=pedido.alumno_id,
+        concepto="bazar",
+        referencia_tipo=REFERENCIA_PEDIDO,
+        referencia_id=pedido.id,
+        monto_clp=monto,
+        moneda="CLP",
+        estado="aprobado",
+        proveedor=ORIGEN_PAGO_MANUAL_ADMIN,
+        origen=ORIGEN_PAGO_MANUAL_ADMIN,
+        registrado_por=actor_id,
+        precio_lista_clp=monto,
+        descuento_clp=0,
+        external_reference=str(uuid.uuid4()),
+        metodo_pago=MEDIO_BAZAR_MANUAL,
+        tipo_pago=MEDIO_BAZAR_MANUAL,
+        estado_detalle="bazar_manual",
+        pagado_en=ahora_santiago(),
+        detalle_json={
+            "origen": ORIGEN_PAGO_MANUAL_ADMIN,
+            "registrado_por": actor_id,
+            "pedido_id": pedido.id,
+            "medio_pago": MEDIO_BAZAR_MANUAL,
+            "monto_clp": monto,
+        },
+    )
+    db.add(pago)
+    db.flush()
+    pedido.pago_id = pago.id
+    return pago
+
+
 def marcar_validado(db: Session, pedido: Pedido, *,
                     actor_id: Optional[int] = None,
                     origen: str = ORIGEN_MANUAL,
@@ -91,6 +181,12 @@ def marcar_validado(db: Session, pedido: Pedido, *,
             db.rollback()
             raise
     _marcar_origen(db, pedido, origen, pago_id)
+    # Bazar MANUAL (Bloque 4): el pedido validado a mano por el admin registra su
+    # `Pago` (concepto 'bazar', origen 'manual_admin', registrado_por = el admin).
+    # El webhook de Mercado Pago NO entra acá: ese `Pago` ya existe y se enlazó
+    # arriba con `_marcar_origen`.
+    if origen == ORIGEN_MANUAL:
+        _registrar_pago_bazar_manual(db, pedido, actor_id)
     db.commit()
     db.refresh(pedido)
 

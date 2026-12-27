@@ -279,6 +279,10 @@ def test_crea_la_solicitud_y_activa_con_forzar(activacion):
         "background_tasks": None,
         "forzar": True,
         "comentario": "Activación manual del admin: pagó por transferencia",
+        # Bloque 4: la activación manual no tiene medio propio → su `Pago` manual
+        # queda con `otro` y `estado_detalle = activacion_manual`.
+        "medio_pago": "otro",
+        "estado_detalle_pago": "activacion_manual",
     }]
     assert resultado["solicitud_id"] == 100
     assert resultado["alumno_id"] == 3
