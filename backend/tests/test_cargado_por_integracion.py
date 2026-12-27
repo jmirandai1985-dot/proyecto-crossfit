@@ -551,3 +551,45 @@ def test_9_bazar_manual_crea_pago_con_el_admin(cliente, db):
         assert len(_pagos_del_tenant(db, e["tenant"])) == 1
     finally:
         _borrar_tenant(db, e["tenant"])
+
+
+# ── (f) La cortesía NO convierte al alumno en "nuevo que pagó" ───────────────
+def test_10_cortesia_no_cuenta_como_alumno_nuevo_que_pago(cliente, db):
+    """Alumno nuevo con plan de CORTESÍA no aparece como "nuevo que pagó"; con
+    un cobro REAL sí (definición única de `services/alumnos_nuevos`).
+
+    La cortesía deja un `Pago` `aprobado` de $0 con medio `cortesia`: la fila
+    existe, pero no es plata cobrada, así que `pagaron`/`nuevos` no la cuentan.
+    """
+    from app.services import alumnos_nuevos
+
+    e_cortesia = _escenario(db, "nuevocortesia")
+    e_pago = _escenario(db, "nuevopago")
+    try:
+        cortesia = _cargar(cliente, e_cortesia, valor=0,
+                           idempotencia=f"corto-{_sufijo()}")
+        assert cortesia.status_code == 201, cortesia.text
+        assert cortesia.json()["es_cortesia"] is True
+
+        real = _cargar(cliente, e_pago, valor=50000, medio="transferencia",
+                       idempotencia=f"real-{_sufijo()}")
+        assert real.status_code == 201, real.text
+        assert real.json()["es_cortesia"] is False
+
+        hoy = hoy_santiago()
+        desde, hasta = hoy - timedelta(days=1), hoy + timedelta(days=1)
+        resumen_cortesia = alumnos_nuevos.resumen_alumnos_nuevos(
+            db, e_cortesia["tenant"], desde, hasta)
+        resumen_real = alumnos_nuevos.resumen_alumnos_nuevos(
+            db, e_pago["tenant"], desde, hasta)
+
+        assert resumen_cortesia["pagaron"] == 0, (
+            "una cortesía ($0 con medio cortesía) no es un alumno nuevo que pagó")
+        assert resumen_cortesia["nuevos"] == 0, (
+            "el alumno de una cortesía no entra como nuevo que pagó")
+        assert resumen_real["pagaron"] == 1, (
+            "un cobro real SÍ cuenta como alumno nuevo que pagó membresía")
+        assert resumen_real["nuevos"] == 1
+    finally:
+        _borrar_tenant(db, e_cortesia["tenant"])
+        _borrar_tenant(db, e_pago["tenant"])

@@ -574,3 +574,101 @@ def test_el_resumen_une_usuarios_por_registrado_por():
     assert "admin_ref.id == Pago.registrado_por" in fuente
     assert "admin_ref.tenant_id == Pago.tenant_id" in fuente, (
         "el admin del cobro no puede ser de otro box")
+
+
+# ── Cortesías: la fila se muestra, pero NO cuenta como cobro ─────────────────
+def test_es_cortesia_solo_con_monto_cero_y_medio_cortesia():
+    """Cortesía = Pago de $0 con medio `cortesia` (monto y medio, los dos)."""
+    assert svc.es_cortesia(
+        _pago(monto_clp=0, tipo_pago="cortesia", metodo_pago="cortesia")) is True
+    # El medio se compara normalizado (mayúsculas / espacios no importan).
+    assert svc.es_cortesia(
+        _pago(monto_clp=0, tipo_pago=" CORTESIA ", metodo_pago=None)) is True
+    assert svc.es_cortesia(
+        _pago(monto_clp=0, tipo_pago=None, metodo_pago="Cortesía")) is False, (
+        "la etiqueta legible no es el medio guardado")
+    # Un Pago de $0 con otro medio NO es cortesía.
+    assert svc.es_cortesia(
+        _pago(monto_clp=0, tipo_pago="efectivo", metodo_pago="efectivo")) is False
+    assert svc.es_cortesia(
+        _pago(monto_clp=0, tipo_pago=None, metodo_pago=None)) is False
+    # Si hay plata, la plata manda: cuenta como cobro.
+    assert svc.es_cortesia(
+        _pago(monto_clp=5000, tipo_pago="cortesia", metodo_pago="cortesia")) is False
+    assert svc.es_cortesia(None) is False
+
+
+def _pago_cortesia(**extra):
+    datos = {
+        "monto_clp": 0, "concepto": "membresia", "origen": "manual_admin",
+        "proveedor": "manual_admin", "tipo_pago": "cortesia",
+        "metodo_pago": "cortesia",
+    }
+    datos.update(extra)
+    return _pago(**datos)
+
+
+def test_cortesia_sigue_en_la_lista_pero_no_cuenta_como_cobro(monkeypatch):
+    """2 cobros reales + 1 cortesía: cantidad 2, filas 3, mismo total en plata."""
+    filas = [
+        (_pago(id=21, monto_clp=40000, tipo_pago="credit_card"),
+         _solicitud(id=60), _alumno(), _plan(), None),
+        (_pago_cortesia(id=22), _solicitud(id=61), _alumno(), _plan(),
+         "Carla Admin"),
+        (_pago(id=23, monto_clp=25000, tipo_pago="debit_card"),
+         _solicitud(id=62), _alumno(), _plan(), None),
+    ]
+    monkeypatch.setattr(
+        svc, "suscripciones_por_pago",
+        lambda db, tenant_id, ids: {
+            21: _suscripcion(pago_id=21),
+            22: _suscripcion(id=9, pago_id=22),
+            23: _suscripcion(pago_id=23),
+        })
+
+    resumen = svc.resumen_del_dia(
+        _SesionFalsa(filas), 1, dia=date(2026, 11, 21))
+
+    # La cortesía NO suma a la cantidad de cobros…
+    assert resumen["resumen"]["cantidad"] == 2
+    # …pero su fila SIGUE en la lista (las 3).
+    assert len(resumen["pagos"]) == 3
+    assert [p["pago_id"] for p in resumen["pagos"]] == [21, 22, 23]
+    # El total en plata no cambia: la cortesía ya sumaba $0.
+    assert resumen["resumen"]["total_clp"] == 65000
+    assert resumen["resumen"]["total_clp"] == sum(
+        p["monto_clp"] for p in resumen["pagos"])
+    # La fila de la cortesía se muestra con su medio y el admin que la cargó.
+    cortesia = next(p for p in resumen["pagos"] if p["pago_id"] == 22)
+    assert cortesia["medio_pago"] == "Cortesía"
+    assert cortesia["tipo_cobro"] == "Cortesía"
+    assert cortesia["cargado_por"] == "Carla Admin"
+    assert cortesia["monto_clp"] == 0
+    assert cortesia["es_cortesia"] is True
+    # Las filas de cobro real no se marcan como cortesía.
+    assert [p["es_cortesia"] for p in resumen["pagos"]] == [False, True, False]
+
+
+def test_cortesia_no_cuenta_como_pendiente_de_activar(monkeypatch):
+    """Sin plata de por medio, una cortesía no es un cobro "pendiente de activar"."""
+    filas = [
+        # Cobro real con webhook perdido: plata sí, plan no -> pendiente.
+        (_pago(id=31, monto_clp=30000, tipo_pago="credit_card"),
+         _solicitud(id=70), _alumno(), _plan(), None),
+        # Cortesía sin suscripción activa: su fila queda "pendiente" en la lista,
+        # pero no hay dinero que activar, así que no suma al aviso.
+        (_pago_cortesia(id=32), _solicitud(id=71), _alumno(), _plan(),
+         "Carla Admin"),
+    ]
+    # Ninguno de los dos tiene suscripción activa: las dos filas quedan
+    # "pendiente" en la lista.
+    monkeypatch.setattr(
+        svc, "suscripciones_por_pago", lambda db, tenant_id, ids: {})
+
+    resumen = svc.resumen_del_dia(
+        _SesionFalsa(filas), 1, dia=date(2026, 11, 21))
+
+    assert resumen["resumen"] == {
+        "cantidad": 1, "total_clp": 30000, "pendientes_activar": 1}
+    assert [p["estado"] for p in resumen["pagos"]] == ["pendiente", "pendiente"]
+    assert len(resumen["pagos"]) == 2

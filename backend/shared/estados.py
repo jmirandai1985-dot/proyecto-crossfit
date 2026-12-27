@@ -33,6 +33,10 @@ Dos criterios viven acá:
    alumno → sección Pagos), que antes tenían TRES reglas distintas (el Excel contaba también los
    `pendiente`).
 
+5. **`pagos` = cortesía** (`MEDIO_CORTESIA`, `es_pago_cortesia()`, `sql_pago_cortesia()`): una
+   cortesía es un `Pago` de $0 con medio `cortesia`. Sigue apareciendo en las listas, pero NO
+   cuenta como cobro (no suma a las cantidades) ni como "alumno nuevo que pagó".
+
 ⚠️ **Este paquete no puede importar NADA** (ni `app`, ni SQLAlchemy, ni FastAPI): lo usa también el
 Cron Job, cuya imagen (`backend/Dockerfile.cron`) copia sólo `maintenance/` y `shared/`. Los
 predicados de SQLAlchemy viven en la app (`app/core/estados.py`).
@@ -247,5 +251,60 @@ def lista_sql_pago_bazar() -> str:
 # Es la MISMA lista que aplica `metricas_service.mrr()`; cualquier métrica que sume planes debe
 # leerla de acá para no inventar una segunda definición.
 ESTADOS_USUARIO_SIN_MRR: Final[tuple] = ("rechazado",)
+
+
+# ── `pagos`: ¿este Pago es una CORTESIA (regalo)? ────────────────────────────────────────────
+# Una cortesía es el `Pago` `aprobado` de $0 que deja "Cargar plan con cobro" cuando el admin
+# carga un plan con valor 0 (migración 108): `metodo_pago` y `tipo_pago` = `cortesia` y
+# `registrado_por` = el admin que la cargó. NO crea `TransaccionFinanciera` (no hay ingreso).
+#
+# La cortesía SIGUE apareciendo en las listas ("Pagos del día", historial del alumno), pero NO
+# es un cobro: no suma a ninguna CANTIDAD (pagos del día, del mes, por día) ni convierte al
+# alumno en "nuevo que pagó membresía". Los totales en plata no cambian (ya suman 0).
+#
+# Se exige el monto 0 ADEMÁS del medio: si una fila trae `cortesia` con plata, la plata manda
+# (cuenta como cobro). Es la ÚNICA definición: la usan `pagos_del_dia`, `dashboard_admin`,
+# `alumnos_nuevos` (SQL) y `carga_con_cobro` (que escribe el medio).
+MEDIO_CORTESIA: Final[str] = "cortesia"
+
+
+def es_pago_cortesia(monto_clp, tipo_pago=None, metodo_pago=None) -> bool:
+    """Regla PURA: estos campos de `pagos` son de una cortesía (monto 0 y medio `cortesia`).
+
+    El medio se compara normalizado (minúsculas, sin espacios), igual que
+    `pagos_del_dia._clave`. Un monto ausente (`None`) se lee como 0, igual que
+    `sql_pago_cortesia()`; cualquier monto distinto de 0 NO es cortesía.
+    """
+    try:
+        monto = int(monto_clp or 0)
+    except (TypeError, ValueError):
+        return False
+    if monto != 0:
+        return False
+    return (str(tipo_pago or "").strip().lower() == MEDIO_CORTESIA
+            or str(metodo_pago or "").strip().lower() == MEDIO_CORTESIA)
+
+
+def sql_pago_cortesia(alias: str = "pg") -> str:
+    """Predicado SQL de `es_pago_cortesia()`: el `Pago` ES una cortesía.
+
+    Espejo exacto del helper Python (monto 0 + medio `cortesia` en `tipo_pago` o
+    `metodo_pago`). `COALESCE` evita que un monto `NULL` deje el `NOT (...)` en
+    `NULL` y desaparezca filas que sí son cobros.
+
+    ⚠️ `alias` se interpola en el SQL: es una constante del código (`"pg"`), **nunca**
+    texto que venga de un request o de una env var.
+    """
+    a = alias
+    return (
+        f"(COALESCE({a}.monto_clp, 0) = 0"
+        f" AND (LOWER(TRIM(COALESCE({a}.tipo_pago, ''))) = '{MEDIO_CORTESIA}'"
+        f" OR LOWER(TRIM(COALESCE({a}.metodo_pago, ''))) = '{MEDIO_CORTESIA}'))"
+    )
+
+
+def sql_no_es_cortesia(alias: str = "pg") -> str:
+    """Predicado SQL negado de `sql_pago_cortesia()`: el `Pago` SÍ es un cobro."""
+    return f"NOT {sql_pago_cortesia(alias)}"
 
 

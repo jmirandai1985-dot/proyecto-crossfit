@@ -105,6 +105,53 @@ def test_resumir_ingreso_mes_separa_membresia_y_bazar_sin_cambiar_el_total():
                                     + resumen["total_bazar_clp"])
 
 
+# ── Cortesías: siguen en la lista, pero NO cuentan como cobro ───────────────
+def test_agrupar_por_dia_no_cuenta_cortesias_en_la_cantidad():
+    """2 cobros reales + 1 cortesía el mismo día: cantidad 2 y el total no cambia."""
+    dias = [date(2026, 10, 1)]
+    cobros = [
+        {"fecha": date(2026, 10, 1), "monto_clp": 40000, "concepto": "membresia",
+         "es_cortesia": False},
+        {"fecha": date(2026, 10, 1), "monto_clp": 0, "concepto": "membresia",
+         "es_cortesia": True},
+        {"fecha": date(2026, 10, 1), "monto_clp": 15000, "concepto": "bazar",
+         "es_cortesia": False},
+    ]
+
+    filas = svc.agrupar_por_dia(cobros, dias)
+
+    assert filas[0]["cantidad"] == 2
+    assert filas[0]["total_clp"] == 55000
+
+
+def test_resumir_ingreso_mes_no_cuenta_cortesias_en_la_cantidad():
+    """2 cobros reales + 1 cortesía: cantidad 2, filas 3, total en plata igual."""
+    cobros = [
+        {"fecha": date(2026, 10, 1), "monto_clp": 40000, "concepto": "membresia",
+         "es_cortesia": False},
+        {"fecha": date(2026, 10, 1), "monto_clp": 0, "concepto": "membresia",
+         "es_cortesia": True},
+        {"fecha": date(2026, 10, 1), "monto_clp": 15000, "concepto": "bazar",
+         "es_cortesia": False},
+    ]
+    pagos = [
+        {"pago_id": 1, "monto_clp": 40000, "es_cortesia": False},
+        {"pago_id": 2, "monto_clp": 0, "es_cortesia": True},
+        {"pago_id": 3, "monto_clp": 15000, "es_cortesia": False},
+    ]
+
+    resumen = svc.resumir_ingreso_mes(
+        cobros, pagos, [date(2026, 10, 1)])
+
+    assert resumen["cantidad"] == 2
+    assert len(resumen["pagos"]) == 3
+    assert resumen["total_clp"] == 55000
+    assert resumen["total_membresia_clp"] == 40000
+    assert resumen["total_bazar_clp"] == 15000
+    assert resumen["dias"][0] == {
+        "fecha": "2026-10-01", "total_clp": 55000, "cantidad": 2}
+
+
 # ── Ranking de planes (formato desde `membresias_vendidas`) ─────────────────
 def test_ranking_desde_ventas_mapea_los_campos_del_contrato():
     ventas = {
@@ -667,6 +714,52 @@ def test_integracion_ranking_mes_excluye_la_cuenta_de_prueba(tmp_path, monkeypat
         assert por_plan["Mensual"]["total_clp"] == 30000
         assert por_plan["Sin plan"]["altas"] == 1
         assert por_plan["Sin plan"]["total_clp"] == 5000
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_integracion_resumen_mes_no_cuenta_la_cortesia_como_cobro(tmp_path):
+    """La cortesía ($0 con medio `cortesia`) sigue en la lista pero NO es un cobro.
+
+    Camino completo `pagos` → `_cargar_pagos_mes` → `resumir_ingreso_mes`: la
+    fila de la cortesía viaja en `pagos` (marcada `es_cortesia`), el total en
+    plata no cambia y ni la cantidad del mes ni la del día la cuentan.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    engine = _motor_negocio(tmp_path)
+    _sembrar_negocio(engine)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO pagos (id, tenant_id, usuario_id, concepto, "
+            " referencia_tipo, referencia_id, monto_clp, moneda, estado, "
+            " proveedor, origen, metodo_pago, tipo_pago, external_reference, "
+            " pagado_en) VALUES "
+            "(1010, 1, 1, 'membresia', 'suscripcion', 500, 0, 'CLP', 'aprobado', "
+            " 'manual_admin', 'manual_admin', 'cortesia', 'cortesia', "
+            " 'manual:cortesia-1010', '2026-11-13 12:00:00')"))
+    session = Session(bind=engine)
+    try:
+        resumen = svc.resumen_ingreso_mes(session, 1, anio=2026, mes=11)
+        pagos = {p["pago_id"]: p for p in resumen["pagos"]}
+        # La cortesía SIGUE en la lista del mes, marcada como cortesía.
+        assert 1010 in pagos
+        assert pagos[1010]["monto_clp"] == 0
+        assert pagos[1010]["es_cortesia"] is True
+        assert pagos[1010]["medio_pago"] == "Cortesía"
+        # Los cobros reales (1000 y 1002) salen marcados como cobro.
+        assert pagos[1000]["es_cortesia"] is False
+        assert pagos[1002]["es_cortesia"] is False
+        # Cantidad y total del mes: la cortesía no suma a ninguno (total ya era $0).
+        assert resumen["cantidad"] == 2
+        assert resumen["total_clp"] == 35000
+        dias = {d["fecha"]: d for d in resumen["dias"]}
+        assert dias["2026-11-13"] == {
+            "fecha": "2026-11-13", "total_clp": 0, "cantidad": 0}
+        assert dias["2026-11-10"]["cantidad"] == 1
+        assert dias["2026-11-12"]["cantidad"] == 1
     finally:
         session.close()
         engine.dispose()

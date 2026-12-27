@@ -7,6 +7,9 @@ Fuente de verdad de las tarjetas de NEGOCIO del mes:
   día" (`services/pagos_del_dia.py`), no la caja de
   `transacciones_financieras`: esa tabla se queda en $0 cuando el webhook no
   escribe la transacción y mezcla egresos, así que no sirve para "cuánto entró".
+  Las CORTESIAS (Pago de $0 con medio `cortesia`, ver `shared.estados`) siguen
+  en la lista `pagos`, pero NO suman a `cantidad` (ni por día): no son un cobro.
+  El total en plata no cambia (ya suman $0).
 * **Membresías del mes** son las membresías VENDIDAS del mes según la definición
   ÚNICA de `metricas_service.membresias_vendidas`: filas de
   `transacciones_financieras` con `tipo='ingreso'` y `categoria='membresia'` que
@@ -80,6 +83,7 @@ from app.services.pagos_del_dia import (
     CONCEPTO_BAZAR,
     CONCEPTO_MEMBRESIA,
     CONCEPTOS_DEL_DIA,
+    es_cortesia,
     origen_del_pago,
     productos_por_pedido,
     serializar_pago,
@@ -168,9 +172,11 @@ def dias_del_mes(primer_dia: date, ultimo_dia: date,
 def agrupar_por_dia(cobros: Sequence[dict], dias: Sequence[date]) -> list[dict]:
     """Totales por día chileno, con TODOS los días pedidos (0 si no hubo cobros).
 
-    `cobros` es `[{"fecha": date, "monto_clp": int}]` (la fecha ya convertida al
-    día de Chile). Un cobro de un día que no está en `dias` se ignora: así el
-    panel de un mes cerrado no se contamina con filas de otro período.
+    `cobros` es `[{"fecha": date, "monto_clp": int[, "es_cortesia": bool]}]` (la
+    fecha ya convertida al día de Chile). Un cobro de un día que no está en `dias`
+    se ignora: así el panel de un mes cerrado no se contamina con filas de otro
+    período. `cantidad` cuenta COBROS: una cortesía suma $0 al total pero NO suma
+    a la cantidad del día (`es_cortesia` = True).
     """
     totales = {
         dia.isoformat(): {"fecha": dia.isoformat(), "total_clp": 0, "cantidad": 0}
@@ -183,7 +189,8 @@ def agrupar_por_dia(cobros: Sequence[dict], dias: Sequence[date]) -> list[dict]:
         if fila is None:
             continue
         fila["total_clp"] += int(cobro.get("monto_clp") or 0)
-        fila["cantidad"] += 1
+        if not cobro.get("es_cortesia"):
+            fila["cantidad"] += 1
     return [totales[dia.isoformat()] for dia in dias]
 
 
@@ -194,7 +201,8 @@ def resumir_ingreso_mes(cobros: Sequence[dict], pagos: Sequence[dict],
     PURA: recibe los cobros ya normalizados y la lista serializada, y devuelve
     las cuentas. `total_clp` es la suma de los cobros APROBADOS del mes (todos
     los planes + Bazar); `total_membresia_clp` y `total_bazar_clp` lo separan sin
-    cambiar el total.
+    cambiar el total. `cantidad` cuenta COBROS: las cortesías (`es_cortesia` en la
+    fila serializada) siguen en `pagos` pero no suman a la cantidad.
     """
     total = sum(int(c.get("monto_clp") or 0) for c in cobros)
     membresia = sum(int(c.get("monto_clp") or 0) for c in cobros
@@ -203,7 +211,7 @@ def resumir_ingreso_mes(cobros: Sequence[dict], pagos: Sequence[dict],
                 if c.get("concepto") == CONCEPTO_BAZAR)
     return {
         "total_clp": total,
-        "cantidad": len(pagos),
+        "cantidad": sum(1 for p in pagos if not p.get("es_cortesia")),
         "total_membresia_clp": membresia,
         "total_bazar_clp": bazar,
         "dias": agrupar_por_dia(cobros, dias),
@@ -423,6 +431,8 @@ def _cargar_pagos_mes(db: Session, tenant_id: int, inicio, fin):
             "fecha": fecha_chile(instante),
             "monto_clp": int(pago.monto_clp or 0),
             "concepto": origen_del_pago(pago),
+            # La cortesía (Pago de $0) suma $0 al total y NO a la cantidad.
+            "es_cortesia": es_cortesia(pago),
         })
     return pagos, cobros
 

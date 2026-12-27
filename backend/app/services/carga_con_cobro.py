@@ -73,6 +73,9 @@ from app.utils.santiago import (
     hoy_santiago,
     inicio_del_dia_chile,
 )
+# `MEDIO_CORTESIA` vive en `shared.estados` (definición ÚNICA de "cortesía"): acá se
+# re-exporta porque es el módulo que ESCRIBE ese medio en `pagos`.
+from shared.estados import MEDIO_CORTESIA
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +89,9 @@ MEDIO_PAGA_DESPUES = "paga_despues"
 MEDIOS_PAGO = ("transferencia", "tarjeta", "efectivo", "otro", MEDIO_PAGA_DESPUES)
 # CORTESIA (valor cobrado 0, migracion 108): NO es un medio elegible, es la marca
 # del `Pago` de $0 que deja constancia de que admin regalo el plan. Se guarda en
-# `pagos.metodo_pago` y `pagos.tipo_pago`, y su etiqueta legible es "Cortesia"
+# `pagos.metodo_pago` y `pagos.tipo_pago` (`MEDIO_CORTESIA`, importado de
+# `shared.estados`), y su etiqueta legible es "Cortesia"
 # (`pagos_del_dia.TIPOS_COBRO`). No genera ingreso (`TransaccionFinanciera`).
-MEDIO_CORTESIA = "cortesia"
 VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 _CLAVE_IDEMPOTENCIA = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ESTADOS_RECURRENTE_CERRADO = (

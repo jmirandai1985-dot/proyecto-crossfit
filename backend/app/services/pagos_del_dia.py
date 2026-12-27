@@ -20,6 +20,11 @@ ni en `transacciones_financieras`: no aparecen acá (ver reporte: PENDIENTE).
 El filtro por día se hace sobre `coalesce(pagado_en, created_at)` y con los
 bordes de `utils/santiago`: un cobro de las 21:30 de Chile es del día chileno,
 no del día UTC del servidor.
+
+Las CORTESIAS (el `Pago` de $0 con medio `cortesia`, ver `shared.estados`)
+SIGUEN apareciendo en la lista —con medio "Cortesía" y el admin que las cargó—
+pero NO son un cobro: no suman a `resumen.cantidad` ni a `pendientes_activar`.
+El total en plata no cambia (ya suman $0).
 """
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -39,6 +44,10 @@ from app.models.usuario import Usuario
 from app.utils.santiago import (
     SANTIAGO, fin_del_dia_chile, hoy_santiago, inicio_del_dia_chile,
 )
+# Regla ÚNICA de "cortesía" (Pago de $0 con medio `cortesia`): vive en el paquete
+# neutral `shared.estados`, la misma que usan Dashboard, alumnos nuevos y carga con
+# cobro. Acá se usa el helper Python y se re-exporta `es_cortesia`/`MEDIO_CORTESIA`.
+from shared.estados import MEDIO_CORTESIA, es_pago_cortesia
 
 CONCEPTO_MEMBRESIA = "membresia"
 CONCEPTO_BAZAR = "bazar"
@@ -128,9 +137,9 @@ TIPOS_COBRO = {
     "tarjeta": ("tarjeta", "Tarjeta"),
     "efectivo": ("efectivo", "Efectivo"),
     "otro": ("otro", "Otro"),
-    # CORTESIA de la ficha (`carga_con_cobro.MEDIO_CORTESIA`): el plan se cargo con
-    # valor 0. Es un cobro MANUAL (origen `manual_admin`) de $0, no de Mercado Pago.
-    "cortesia": ("cortesia", "Cortesía"),
+    # CORTESIA de la ficha (`MEDIO_CORTESIA`): el plan se cargo con valor 0. Es un
+    # registro MANUAL (origen `manual_admin`) de $0, no de Mercado Pago.
+    MEDIO_CORTESIA: (MEDIO_CORTESIA, "Cortesía"),
 }
 CLAVE_CANAL = "canal"
 
@@ -164,6 +173,22 @@ def es_cobro_manual(pago) -> bool:
     """¿Lo registró un admin a mano? (`origen` o `proveedor` = manual_admin)."""
     return (_clave(getattr(pago, "origen", None)) == "manual_admin"
             or _clave(getattr(pago, "proveedor", None)) == "manual_admin")
+
+
+def es_cortesia(pago) -> bool:
+    """¿El `Pago` es una cortesía? (monto 0 con `tipo_pago`/`metodo_pago` = `cortesia`).
+
+    La regla vive en `shared.estados.es_pago_cortesia` (una sola definición para la
+    pantalla del día, el Dashboard, "alumnos nuevos" y el SQL). La cortesía SIGUE
+    apareciendo en la lista, pero NO cuenta como cobro: no suma a las cantidades.
+    """
+    if pago is None:
+        return False
+    return es_pago_cortesia(
+        getattr(pago, "monto_clp", None),
+        getattr(pago, "tipo_pago", None),
+        getattr(pago, "metodo_pago", None),
+    )
 
 
 def medio_y_cargado_por(pago, nombre_admin=None) -> dict:
@@ -235,6 +260,8 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
     legible y quién lo cargó) y salen del ÚNICO resolvedor
     `medio_y_cargado_por`: nunca el valor crudo de MP. `nombre_admin` es el
     `usuarios.nombre` de `pagos.registrado_por` (None si no hay admin).
+    `es_cortesia` marca la fila de $0 con medio "Cortesía": la fila se muestra,
+    pero no cuenta como cobro en las cantidades.
     """
     instante = pago.pagado_en or pago.created_at
     activo = (pago.estado == "aprobado" and suscripcion is not None
@@ -267,6 +294,9 @@ def serializar_pago(pago, solicitud, alumno, plan, suscripcion,
         "origen": origen,
         "origen_detalle": detalle,
         "monto_clp": int(pago.monto_clp or 0),
+        # Cortesía = Pago de $0 con medio `cortesia`. La fila se muestra igual;
+        # las cantidades de cobros la excluyen (ver `es_cortesia`).
+        "es_cortesia": es_cortesia(pago),
         "hora": hora_chile(instante),
         "fecha": instante.isoformat() if instante else None,
         "estado": estado_negocio,
@@ -365,6 +395,8 @@ def resumen_del_dia(db: Session, tenant_id: int,
 
     La lista incluye MEMBRESÍAS y compras del BAZAR pagadas por Mercado Pago (las
     dos viven en `pagos`). El origen de cada fila lo resuelve `origen_del_pago`.
+    `cantidad` cuenta los COBROS: las cortesías (Pago de $0) aparecen en la lista
+    pero no suman ahí (ni en `pendientes_activar`); `total_clp` no cambia.
     """
     dia, inicio, fin = rango_del_dia(dia)
     fecha_cobro = func.coalesce(Pago.pagado_en, Pago.created_at)
@@ -468,10 +500,14 @@ def resumen_del_dia(db: Session, tenant_id: int,
     return {
         "fecha": dia.isoformat(),
         "resumen": {
-            "cantidad": len(pagos),
+            # Las cortesías SIGUEN en la lista (`pagos`), pero no son cobros: no
+            # suman a la cantidad ni a "pendientes de activar" (no hay plata que
+            # activar). El total en plata no cambia: ya suman $0.
+            "cantidad": sum(1 for p in pagos if not p["es_cortesia"]),
             "total_clp": sum(p["monto_clp"] for p in pagos),
             "pendientes_activar": sum(
-                1 for p in pagos if p["estado"] == "pendiente"),
+                1 for p in pagos
+                if p["estado"] == "pendiente" and not p["es_cortesia"]),
         },
         "pagos": pagos,
     }

@@ -2,7 +2,8 @@
 
   * **Nuevo** = alumno creado en el período que pagó una primera membresía o
     matrícula en el período (transacción real de membresia/matricula o pago
-    aprobado de membresía), o que se inscribió sólo en el plan Prueba.
+    aprobado de membresía que NO sea cortesía), o que se inscribió sólo en el
+    plan Prueba. Una cortesía (Pago de $0 con medio `cortesia`) no es un pago.
   * **Migrado** = el resto de las fichas de alumno creadas en el período.
 
 NO se usa la coincidencia de correo con `candidatos_boxmagic`. Se excluyen las
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.estados import dia_chile, sql_es_plan_prueba
 from app.models.usuario import RolUsuario, Usuario
 from app.services.metricas_service import sql_transaccion_real
-from shared.estados import sql_fecha_en_chile
+from shared.estados import sql_fecha_en_chile, sql_no_es_cortesia
 
 ORIGENES_NUEVO_KPI = ("referido", "instagram", "facebook", "directo")
 
@@ -46,7 +47,8 @@ def _sql_pago_nuevo(alias_u: str = "u") -> str:
       * transacción `ingreso` de membresía/matrícula del período ligada a su
         suscripción o a su solicitud de plan (`sql_transaccion_real`: no vale una
         carga sin cobro ni una cuenta de prueba), o
-      * pago de membresía APROBADO del período.
+      * pago de membresía APROBADO del período que NO sea una cortesía
+        (`sql_no_es_cortesia`: el Pago de $0 con medio `cortesia` no es plata).
 
     La otra rama (solo "tiene plan Prueba") vive en `_sql_es_nuevo`. El subtítulo
     de "Nuevos del mes" cuenta `pagaron` con este predicado y `enPrueba` con
@@ -74,6 +76,7 @@ def _sql_pago_nuevo(alias_u: str = "u") -> str:
         f"   SELECT 1 FROM pagos pg"
         f"   WHERE pg.tenant_id = {u}.tenant_id AND pg.usuario_id = {u}.id"
         f"     AND pg.concepto = 'membresia' AND pg.estado = 'aprobado'"
+        f"     AND {sql_no_es_cortesia('pg')}"
         f"     AND {sql_fecha_en_chile('COALESCE(pg.pagado_en, pg.created_at)')}"
         f"         >= :desde"
         f"     AND {sql_fecha_en_chile('COALESCE(pg.pagado_en, pg.created_at)')}"
@@ -134,7 +137,8 @@ def resumen_alumnos_nuevos(db: Session, tenant_id: int,
     mismo conjunto de NUEVOS y SIN cambiar la regla:
       * `pagaron`: nuevos que cumplen la rama de PAGO de `_sql_es_nuevo`
         (`_sql_pago_nuevo`: transacción de membresía/matrícula ligada a su
-        suscripción o solicitud, o pago de membresía aprobado del rango).
+        suscripción o solicitud, o pago de membresía aprobado del rango que no
+        sea cortesía).
       * `en_prueba`: el resto de los nuevos (solo la rama "tiene plan Prueba").
     `pagaron + en_prueba == nuevos`, así el subtítulo cuadra con la cifra.
     `origen` (opcional) filtra TODO el resumen a uno de los 4 orígenes del KPI:
