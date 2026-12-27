@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import BotonVolver from '../../components/BotonVolver';
@@ -14,6 +14,9 @@ import {
     useSolicitarPlan, useSubirArchivoPrivado, useMiPagoDiferido,
 } from '../../hooks/queries';
 import { fmtFechaChile } from '../../utils/fecha';
+// `behavior` del scroll: 'auto' con prefers-reduced-motion, 'smooth' en el resto
+// (misma regla que usan Fidelización y el carrusel de marketing).
+import { comportamientoScroll } from '../../utils/scrollAlFiltro';
 // Plan diferido ("paga después"): con una deuda abierta el alumno NO puede pedir
 // ni comprar otro plan (el backend responde 409 `pago_diferido_pendiente`). El
 // aviso y el panel de pago son los MISMOS del inicio del alumno.
@@ -143,6 +146,10 @@ const SolicitarPlan = () => {
     const [archivoCertificado, setArchivoCertificado] = useState(null);
     const [mensajeExito, setMensajeExito] = useState('');
     const [mensajeError, setMensajeError] = useState('');
+    // El aviso de error se pinta al final del paso de pago, debajo de los botones:
+    // en el celular queda fuera de la pantalla, así que cuando aparece se lleva la
+    // vista hasta él (ver el useEffect de más abajo).
+    const mensajeErrorRef = useRef(null);
 
     // ─── Deuda de plan diferido ("paga después") ───────────────────────────
     // Con una deuda abierta el alumno NO puede pedir ni comprar otro plan: el
@@ -221,6 +228,20 @@ const SolicitarPlan = () => {
         setPlanSeleccionado(plan);
         setPaso(2);
     }, [planOfertaId, planes, planSeleccionado]);
+
+    // El mensaje de error vive al final del paso de pago (debajo de los botones):
+    // en el celular queda fuera de la vista y el alumno no se entera de que su
+    // compra no se hizo. Cuando el mensaje pasa a tener contenido, la vista baja
+    // hasta él. `comportamientoScroll` respeta `prefers-reduced-motion` ('auto' en
+    // vez de 'smooth'). El texto, los colores y las reglas de cuándo se muestra no
+    // cambian: esto sólo mueve el scroll.
+    useEffect(() => {
+        if (!mensajeError) return;
+        mensajeErrorRef.current?.scrollIntoView({
+            behavior: comportamientoScroll(),
+            block: 'center',
+        });
+    }, [mensajeError]);
 
     const handleEnviarSolicitud = async () => {
         if (!archivoVoucher) {
@@ -751,7 +772,8 @@ const SolicitarPlan = () => {
                         </div>
 
                         {mensajeError && (
-                            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 font-medium text-sm">
+                            <div ref={mensajeErrorRef} role="alert"
+                                className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 font-medium text-sm">
                                 ❌ {mensajeError}
                             </div>
                         )}

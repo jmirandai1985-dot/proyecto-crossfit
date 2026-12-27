@@ -1670,7 +1670,7 @@ const FichaAlumnoTabs = ({
             {/* Pestañas: en escritorio es la grilla auto-fit de siempre; en celular se acomodan
                 en VARIAS FILAS (flex-wrap) con botones un poco más chicos, sin scroll horizontal
                 ni snap: ninguna pestaña queda escondida a la derecha. */}
-            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-wrap max-md:gap-1.5 max-md:px-3 max-md:pt-2 max-md:pb-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
+            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-wrap max-md:gap-1.5 max-md:px-3 max-md:pt-2 max-md:pb-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(116px, 1fr))' }}>
                 {tabsVisibles.map((t) => {
                     // Las pestañas marcadas `soloAdmin` (Promociones) no se pintan
                     // para el coach ni para ningún otro rol. Igual la rama del
