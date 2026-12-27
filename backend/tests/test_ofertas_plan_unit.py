@@ -11,6 +11,11 @@ Qué se prueba
     endpoint de carga con cobro.
   * La regla `solo_oferta` de visibilidad: el SQL del listado del alumno y la
     decision de `GET /planes/{id}` para alumno / staff.
+  * El PAGO cierra la oferta en las DOS ramas de `activar_plan`: cuando el plan
+    se activa ya y cuando queda EN COLA (el caso que dejaba la oferta pendiente
+    para siempre). Si cerrar la oferta falla, el pago en cola se registra igual.
+  * "Borrar todas" de la campana NUNCA se lleva el aviso de oferta pendiente, y
+    el N que confirma el panel es exactamente el N que borra el backend.
 
 Lo que necesita BD (crear la oferta de verdad, pagarla, anularla y ver el plan)
 vive en `tests/test_ofertas_plan_integracion.py`.
@@ -19,8 +24,10 @@ vive en `tests/test_ofertas_plan_integracion.py`.
 """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -317,6 +324,220 @@ def test_6b_marcar_pagada_es_best_effort():
         encoding="utf-8")
     bloque = fuente.split("def marcar_pagada", 1)[1]
     assert "except Exception as error:" in bloque and "return 0" in bloque
+
+
+# ── 7. La rama EN COLA también cierra la oferta ─────────────────────────────
+class _ConsultaEncadenable:
+    """Consulta de mentira: encadena los filtros y devuelve lo que le tocó."""
+
+    def __init__(self, resultado=None, rowcount: int = 1):
+        self._resultado = resultado
+        self.rowcount = rowcount
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def where(self, *args, **kwargs):
+        return self
+
+    def values(self, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        return self._resultado
+
+    def all(self):
+        return list(self._resultado or [])
+
+
+class _SesionActivacion:
+    """Sesión mínima para `activar_plan`: entrega las filas en el orden pedido."""
+
+    def __init__(self, filas):
+        self._filas = list(filas)
+        self.commits = 0
+
+    def query(self, *args, **kwargs):
+        return _ConsultaEncadenable(self._filas.pop(0) if self._filas else None)
+
+    def execute(self, *args, **kwargs):
+        # El UPDATE condicional de la solicitud (`rowcount=1`: se aprobó).
+        return _ConsultaEncadenable(rowcount=1)
+
+    def commit(self):
+        self.commits += 1
+
+
+def _activar_en_cola(monkeypatch, marcar_pagada):
+    """Corre `activar_plan` con un alumno que YA tiene plan vigente (rama en cola).
+
+    Se sustituyen las tres piezas que no hacen falta para probar el CIERRE de la
+    oferta: la regla de cola (devuelve un plan vigente de mentira), el registro
+    del plan en cola y `ofertas_plan.marcar_pagada`.
+    """
+    from app.services import aprobacion_planes
+
+    solicitud = SimpleNamespace(id=55, plan_id=7, tenant_id=TENANT, alumno_id=ALUMNO)
+    # Orden de las consultas: solicitud previa, plan, "ya hay otro en cola" (None)
+    # y la solicitud recién actualizada.
+    db = _SesionActivacion([solicitud, PlanFalso(id=7), None, solicitud])
+    registrado = []
+
+    def registrar_en_cola(*args, **kwargs):
+        registrado.append(True)
+        return {"status": "approved", "estado": "en_cola",
+                "message": "Plan pagado: quedó en cola y se activará automáticamente."}
+
+    monkeypatch.setattr(aprobacion_planes, "_plan_vigente_usable",
+                        lambda *a, **k: object())
+    monkeypatch.setattr(aprobacion_planes, "_registrar_plan_en_cola",
+                        registrar_en_cola)
+    monkeypatch.setattr(aprobacion_planes.ofertas_plan, "marcar_pagada",
+                        marcar_pagada)
+    resultado = aprobacion_planes.activar_plan(
+        db, 55, tenant_id=TENANT, actor_id=1, forzar=True)
+    return resultado, registrado
+
+
+def test_7a_la_rama_en_cola_cierra_la_oferta(monkeypatch):
+    """El plan queda en cola, pero el pago YA está confirmado: la oferta se cierra."""
+    llamadas = []
+
+    def marcar(db, **kw):
+        llamadas.append(kw)
+        return 1
+
+    resultado, registrado = _activar_en_cola(monkeypatch, marcar)
+    assert resultado["estado"] == "en_cola", "el plan sigue yendo a la cola"
+    assert registrado, "el plan en cola se registra igual que siempre"
+    assert llamadas == [{"tenant_id": TENANT, "alumno_id": ALUMNO, "plan_id": 7}], (
+        "la rama en cola cierra la oferta con el mismo (tenant, alumno, plan)")
+
+
+def test_7b_si_cerrar_la_oferta_falla_el_pago_en_cola_igual_se_registra(monkeypatch):
+    """BEST-EFFORT: un fallo al cerrar la oferta no tumba el pago en cola."""
+    def marcar(db, **kw):
+        raise RuntimeError("la base dijo que no")
+
+    resultado, registrado = _activar_en_cola(monkeypatch, marcar)
+    assert registrado, "el pago en cola quedó registrado igual"
+    assert resultado["status"] == "approved" and resultado["estado"] == "en_cola"
+
+
+def test_7c_las_dos_ramas_de_activar_plan_cierran_la_oferta_con_el_mismo_helper():
+    fuente = (BACKEND / "app" / "services" / "aprobacion_planes.py").read_text(
+        encoding="utf-8")
+    bloque = fuente.split("def activar_plan(", 1)[1].split("\ndef ", 1)[0]
+    assert bloque.count("_cerrar_oferta_pagada(db, solicitud)") == 2, (
+        "activar hoy y dejar en cola cierran la oferta con el mismo helper")
+    assert bloque.index("_cerrar_oferta_pagada(db, solicitud)") < bloque.index(
+        "return resultado"), "en la rama en cola se cierra ANTES de retornar"
+
+
+def test_7d_el_cobro_recurrente_de_mp_tambien_cierra_la_oferta():
+    """El webhook de la suscripción recurrente (que también encola) cierra igual."""
+    fuente = (BACKEND / "app" / "services" / "suscripciones_mp.py").read_text(
+        encoding="utf-8")
+    assert "ofertas_plan.marcar_pagada(" in fuente
+    # Las dos salidas que confirman el cobro: plan activado y plan EN COLA.
+    assert fuente.count("_cerrar_oferta_pagada(db, suscripcion)") == 2
+
+
+# ── 8. "Borrar todas" nunca se lleva el aviso de la oferta ───────────────────
+class _AvisoFalso:
+    def __init__(self, id, tipo):
+        self.id = id
+        self.tipo = tipo
+        self.alumno_id = ALUMNO
+        self.mensaje = "aviso"
+        self.leida = False
+        self.created_at = None
+        self.eliminada_en = None
+
+
+class _SesionAvisos:
+    """Sesión mínima para el endpoint de notificaciones: devuelve la ventana."""
+
+    def __init__(self, ventana):
+        self.ventana = list(ventana)
+        self.commits = 0
+
+    def query(self, *args, **kwargs):
+        return _ConsultaEncadenable(self.ventana)
+
+    def commit(self):
+        self.commits += 1
+
+
+def _api_notificaciones():
+    from app.api.v1 import notificaciones as api_notificaciones
+    return api_notificaciones
+
+
+USUARIO_ALUMNO = {"usuario_id": ALUMNO, "tenant_id": TENANT, "rol": "alumno"}
+
+
+def test_8a_borrar_todas_no_borra_el_aviso_de_oferta():
+    """El aviso de oferta es el único camino del alumno a su oferta: queda vivo."""
+    api = _api_notificaciones()
+    aviso_oferta = _AvisoFalso(1, TIPO_AVISO_OFERTA)
+    avisos = [aviso_oferta, _AvisoFalso(2, "aprobado"),
+              _AvisoFalso(3, "cobro_aprobado")]
+    db = _SesionAvisos(avisos)
+
+    datos = api.borrar_todas_las_notificaciones(
+        confirmar=2, db=db, current_user=USUARIO_ALUMNO)
+
+    assert datos == {"status": "ok", "eliminadas": 2}
+    assert aviso_oferta.eliminada_en is None, (
+        "el aviso de la oferta pendiente sigue en la campana")
+    assert all(a.eliminada_en is not None for a in avisos[1:])
+
+
+def test_8b_el_n_del_panel_es_el_mismo_n_que_borra_el_backend():
+    """El listado muestra el aviso de oferta, pero el conteo de borrar lo excluye."""
+    api = _api_notificaciones()
+    aviso_oferta = _AvisoFalso(1, TIPO_AVISO_OFERTA)
+    db = _SesionAvisos([aviso_oferta, _AvisoFalso(2, "aprobado")])
+
+    listado = api.listar_notificaciones(
+        alumno_id=None, solo_no_leidas=False, db=db, current_user=USUARIO_ALUMNO)
+    assert len(listado) == 2, "el aviso de oferta se sigue listando"
+
+    # Misma regla que `CampanaNotificaciones.jsx`: el N confirmado los excluye.
+    n_del_panel = len([n for n in listado if n["tipo"] != TIPO_AVISO_OFERTA])
+    assert n_del_panel == 1
+
+    datos = api.borrar_todas_las_notificaciones(
+        confirmar=n_del_panel, db=db, current_user=USUARIO_ALUMNO)
+    assert datos["eliminadas"] == n_del_panel, "se borra exactamente lo confirmado"
+    assert aviso_oferta.eliminada_en is None
+
+
+def test_8c_solo_avisos_de_oferta_no_ofrecen_borrar_nada():
+    """Con sólo avisos de oferta no hay nada que borrar: N=0 y no se toca nada."""
+    api = _api_notificaciones()
+    aviso_oferta = _AvisoFalso(1, TIPO_AVISO_OFERTA)
+    db = _SesionAvisos([aviso_oferta])
+
+    datos = api.borrar_todas_las_notificaciones(
+        confirmar=0, db=db, current_user=USUARIO_ALUMNO)
+    assert datos == {"status": "ok", "eliminadas": 0}
+    assert aviso_oferta.eliminada_en is None
+
+    # Si alguien confirmara el total incluyendo la oferta, el 409 trae el N real
+    # (0), así que el panel se corrige con UNA recarga: nunca es un 409 eterno.
+    with pytest.raises(HTTPException) as exc:
+        api.borrar_todas_las_notificaciones(
+            confirmar=1, db=db, current_user=USUARIO_ALUMNO)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["total_actual"] == 0
 
 
 

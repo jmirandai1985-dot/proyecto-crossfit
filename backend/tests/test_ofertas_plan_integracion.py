@@ -11,6 +11,10 @@ Qué fija (contra la API real con `TestClient`, cada test en su propio box de pr
   4. Oferta duplicada y deuda abierta responden **409** con `detail` en espanol
      claro (la UI lo muestra tal cual).
   5. El medio de cobro manual `tarjeta` se puede cargar y sale como "Tarjeta".
+  6. Si el alumno YA tiene un plan vigente, el pago aprueba la solicitud y el plan
+     queda EN COLA: la oferta se cierra igual (`pagada`) y su aviso se borra.
+  7. "Borrar todas" de la campana NO se lleva el aviso de oferta pendiente (es el
+     único camino del alumno a su oferta) y el N confirmado es el que se borra.
 
 Necesita la rama TEST con la migracion 107 aplicada y el servidor NO hace falta
 (`TestClient`). Si falta la migracion, el archivo se SALTA (no escribe nada).
@@ -39,6 +43,7 @@ from app.models.oferta_plan import (  # noqa: E402
 from app.models.pago import Pago  # noqa: E402
 from app.models.pago_diferido import PagoDiferido  # noqa: E402
 from app.models.plan import Plan  # noqa: E402
+from app.models.solicitud_plan import SolicitudPlan  # noqa: E402
 from app.models.suscripcion import Suscripcion  # noqa: E402
 from app.models.usuario import RolUsuario, Usuario  # noqa: E402
 from app.services import ofertas_plan as servicio_ofertas  # noqa: E402
@@ -396,6 +401,100 @@ def test_5_cargar_plan_con_cobro_acepta_el_medio_tarjeta(cliente, db):
             json={"usuario_id": e["alumno"].id, "plan_id": e["normal"].id,
                   "valor_cobrado_clp": 39000, "medio_pago": "cripto"})
         assert malo.status_code == 422
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── 6. Pagar con el plan EN COLA: la oferta se cierra igual ─────────────────
+def test_6_pagar_con_plan_vigente_deja_el_plan_en_cola_y_cierra_la_oferta(cliente, db):
+    """El plan nuevo espera su turno, pero el pago ya está confirmado: la oferta
+    pasa a `pagada` y su aviso sale de la campana (antes quedaba `pendiente`)."""
+    e = _escenario(db)
+    try:
+        oferta = _ofrecer(cliente, e)
+        hoy = hoy_santiago()
+        # El alumno YA tiene un plan pagado, vigente y con clases: la regla de cola
+        # manda el plan promo a esperar su turno.
+        db.add(Suscripcion(
+            tenant_id=e["tenant"], usuario_id=e["alumno"].id,
+            plan_id=e["normal"].id, estado="activo",
+            creditos_totales=12, creditos_disponibles=12,
+            fecha_inicio=datetime.combine(hoy, datetime.min.time(),
+                                          tzinfo=timezone.utc),
+            fecha_expiracion=datetime.combine(hoy + timedelta(days=30),
+                                              datetime.max.time(),
+                                              tzinfo=timezone.utc),
+            precio_pagado_clp=e["normal"].precio_clp,
+        ))
+        db.commit()
+
+        # La solicitud pendiente del plan promo (la que deja la compra online).
+        solicitud = SolicitudPlan(
+            tenant_id=e["tenant"], alumno_id=e["alumno"].id,
+            plan_id=e["promo"].id, estado="pending",
+            precio_clp_snapshot=e["promo"].precio_clp,
+            precio_final_clp=e["promo"].precio_clp,
+        )
+        db.add(solicitud)
+        db.commit()
+        db.refresh(solicitud)
+
+        resp = cliente.put(f"/api/v1/solicitudes/{solicitud.id}/aprobar",
+                           headers=e["h_admin"])
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("estado") == "en_cola", "el plan quedó EN COLA"
+
+        db.refresh(solicitud)
+        assert solicitud.estado == "en_cola"
+
+        # La oferta se cerró por el pago aunque el plan no se haya activado aún.
+        fila = db.query(OfertaPlan).filter(OfertaPlan.id == oferta["id"]).first()
+        db.refresh(fila)
+        assert fila.estado == ESTADO_PAGADA and fila.pagada_en is not None
+        assert _aviso_de_la_oferta(db, e["alumno"].id).eliminada_en is not None
+    finally:
+        _borrar_tenant(db, e["tenant"])
+
+
+# ── 7. "Borrar todas" deja vivo el aviso de la oferta pendiente ──────────────
+def test_7_borrar_todas_deja_vivo_el_aviso_de_la_oferta_pendiente(cliente, db):
+    e = _escenario(db)
+    try:
+        _ofrecer(cliente, e)
+        aviso_oferta = _aviso_de_la_oferta(db, e["alumno"].id)
+        assert aviso_oferta is not None and aviso_oferta.eliminada_en is None
+
+        # Además del aviso de oferta, el alumno tiene un aviso normal en su campana.
+        db.add(Notificacion(alumno_id=e["alumno"].id, tipo="aprobado",
+                            mensaje="Tu plan quedó activo", leida=False))
+        db.commit()
+
+        listado = cliente.get("/api/v1/notificaciones", headers=e["h_alumno"])
+        assert listado.status_code == 200, listado.text
+        tipos = [n["tipo"] for n in listado.json()]
+        assert TIPO_AVISO_OFERTA in tipos and "aprobado" in tipos, (
+            "el aviso de oferta se sigue listando en la campana")
+        # El N que confirma el panel excluye los avisos de oferta (misma regla que
+        # `CampanaNotificaciones.jsx`).
+        n_borrable = len([t for t in tipos if t != TIPO_AVISO_OFERTA])
+        assert n_borrable == 1
+
+        # Confirmar el total INCLUYENDO la oferta es 409 con el N real (no borra).
+        malo = cliente.delete("/api/v1/notificaciones", headers=e["h_alumno"],
+                              params={"confirmar": len(tipos)})
+        assert malo.status_code == 409, malo.text
+        assert malo.json()["detail"]["total_actual"] == n_borrable
+
+        # Con el N correcto se borra el aviso normal y el de la oferta queda vivo.
+        borrado = cliente.delete("/api/v1/notificaciones", headers=e["h_alumno"],
+                                 params={"confirmar": n_borrable})
+        assert borrado.status_code == 200, borrado.text
+        assert borrado.json()["eliminadas"] == n_borrable
+        assert _aviso_de_la_oferta(db, e["alumno"].id).eliminada_en is None, (
+            "Borrar todas nunca se lleva el aviso de la oferta")
+        # La oferta sigue pendiente: el alumno puede llegar a ella desde su campana.
+        assert len(cliente.get("/api/v1/ofertas-plan/mias",
+                               headers=e["h_alumno"]).json()) == 1
     finally:
         _borrar_tenant(db, e["tenant"])
 

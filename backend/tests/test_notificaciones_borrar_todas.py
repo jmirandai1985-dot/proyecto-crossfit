@@ -91,9 +91,28 @@ def test_el_panel_pide_confirmacion_por_n():
     assert 'data-testid="borrar-todas-notificaciones"' in campana
     assert 'data-testid="confirmar-borrar-todas"' in campana
     assert "params: { confirmar: cantidad }" in campana
-    assert "const cantidad = notificaciones.length;" in campana
+    # El N que se confirma EXCLUYE los avisos de oferta de plan: el backend no los
+    # borra nunca desde "Borrar todas" (son el único camino del alumno a su oferta).
+    assert "const cantidad = cantidadBorrable;" in campana
+    assert ("notificaciones.filter((n) => n.tipo !== TIPO_AVISO_OFERTA).length"
+            in campana)
     # 409: muestra el total real y recarga la lista.
     assert "total_actual" in campana
     assert "cargarLista();" in campana
     # Ya no dice que el backend no tiene DELETE.
     assert "el backend no tiene DELETE de notificaciones" not in campana
+
+
+def test_borrar_todas_excluye_los_avisos_de_oferta_de_plan():
+    """El aviso de oferta pendiente NO se borra: es el único camino a la oferta."""
+    api = _fuente("backend/app/api/v1/notificaciones.py")
+    assert "from app.models.oferta_plan import TIPO_AVISO_OFERTA" in api
+    assert "def _es_aviso_de_oferta(" in api
+    assert "return [fila for fila in ventana if not _es_aviso_de_oferta(fila.tipo)]" in api
+    # La ventana de 50 se corta ANTES de excluirlos: si no, el N del panel (el
+    # listado menos las ofertas) no coincidiría con el del backend y el 409 sería
+    # permanente.
+    desde = api.index("def _filas_borrables(")
+    bloque = api[desde:api.index("def listar_notificaciones(", desde)]
+    assert bloque.index(".limit(MAX_BORRAR_NOTIFICACIONES)") < bloque.index(
+        "_es_aviso_de_oferta(fila.tipo)")

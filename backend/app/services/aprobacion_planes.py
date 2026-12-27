@@ -174,6 +174,25 @@ def plan_vigente_usable(db: Session, tenant_id: int,
     return _plan_vigente_usable(db, tenant_id, usuario_id)
 
 
+def _cerrar_oferta_pagada(db: Session, solicitud) -> int:
+    """Cierra como `pagada` la oferta de plan de esta solicitud (si existe).
+
+    Se llama en las DOS ramas de `activar_plan` —activar HOY y dejar EN COLA—
+    porque en las dos el pago ya está confirmado: la oferta no puede quedar
+    `pendiente` con su aviso vivo en la campana del alumno. BEST-EFFORT: un
+    problema al cerrar la oferta nunca corta la aprobación ni el encolado.
+    """
+    try:
+        return ofertas_plan.marcar_pagada(
+            db, tenant_id=solicitud.tenant_id,
+            alumno_id=solicitud.alumno_id, plan_id=solicitud.plan_id)
+    except Exception as e:      # noqa: BLE001 — la oferta nunca corta la aprobación
+        logger.warning(
+            "No se pudo cerrar la oferta de plan de la solicitud %s: %s",
+            solicitud.id, e)
+        return 0
+
+
 def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = None,
                  actor_id: Optional[int] = None,
                  origen: str = ORIGEN_MANUAL,
@@ -271,8 +290,14 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
 
     # ── Rama EN COLA: pago confirmado, plan SIN activar todavía ──
     if en_cola:
-        return _registrar_plan_en_cola(
+        resultado = _registrar_plan_en_cola(
             db, solicitud, plan, ahora, actor_id, origen, background_tasks)
+        # El cobro YA se confirmó (el plan solo espera su turno): la oferta de
+        # plan promo se cierra igual que en la rama normal. Antes esta rama
+        # retornaba sin pasar por `marcar_pagada`, así que la oferta quedaba
+        # `pendiente` para siempre y su aviso seguía en la campana.
+        _cerrar_oferta_pagada(db, solicitud)
+        return resultado
 
     # ── Crear la suscripción activa ──
 
@@ -475,15 +500,8 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
     # Si el plan venía de una OFERTA (promo por oferta), la oferta queda `pagada`
     # y su aviso desaparece de la campana del alumno. Es BEST-EFFORT (adentro ya
     # se traga cualquier error): un cobro confirmado no puede fallar porque no se
-    # pudo cerrar la oferta.
-    try:
-        ofertas_plan.marcar_pagada(
-            db, tenant_id=solicitud.tenant_id,
-            alumno_id=solicitud.alumno_id, plan_id=solicitud.plan_id)
-    except Exception as e:      # noqa: BLE001 — la oferta nunca corta la aprobación
-        logger.warning(
-            "No se pudo cerrar la oferta de plan de la solicitud %s: %s",
-            solicitud.id, e)
+    # pudo cerrar la oferta. Mismo cierre que en la rama EN COLA (helper único).
+    _cerrar_oferta_pagada(db, solicitud)
 
     return {
         "status": "approved",

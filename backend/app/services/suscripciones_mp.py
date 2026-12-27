@@ -486,6 +486,11 @@ def procesar_preapproval(db: Session, preapproval: dict) -> str:
                                 suscripcion.usuario_id) is not None:
         _encolar_recurrente(db, suscripcion)
         db.commit()
+        # El preapproval quedó AUTORIZADO: el cobro ya está comprometido aunque
+        # el plan vaya EN COLA, así que la oferta de plan promo se cierra igual
+        # que en la rama en cola de `activar_plan` (si no, quedaría `pendiente`
+        # para siempre con su aviso vivo en la campana).
+        _cerrar_oferta_pagada(db, suscripcion)
         logger.info(
             "MP suscripciones: suscripción #%s quedó EN COLA (preapproval %s "
             "status=%s, vínculo=%s): el alumno ya tiene otro plan vigente",
@@ -498,6 +503,10 @@ def procesar_preapproval(db: Session, preapproval: dict) -> str:
         # checkout: si pagó tres días después, esos tres días no se pierden.
         _abrir_periodo(db, suscripcion)
     db.commit()
+    if objetivo is EstadoSuscripcion.activo:
+        # Pago confirmado y plan activado: la oferta de plan promo se cierra
+        # como `pagada`, igual que en `activar_plan`.
+        _cerrar_oferta_pagada(db, suscripcion)
     logger.info(
         "MP suscripciones: suscripción #%s %s -> %s (preapproval %s status=%s, "
         "vínculo=%s)", suscripcion.id, valor_estado(anterior),
@@ -1927,6 +1936,30 @@ def _avisar_cobro_automatico_terminado(db: Session, suscripcion: Suscripcion,
             "MP suscripciones: aviso del fin del cobro automático de la "
             "suscripción #%s omitido: %s",
             getattr(suscripcion, "id", "?"), error)
+
+
+def _cerrar_oferta_pagada(db: Session, suscripcion: Suscripcion) -> int:
+    """Cierra como `pagada` la oferta de plan promo de este cobro recurrente.
+
+    El cobro automático de Mercado Pago confirma el pago igual que Checkout Pro
+    (`activar_plan`): cuando el preapproval queda autorizado —se active el plan
+    o quede EN COLA— la oferta tiene que cerrarse y su aviso salir de la
+    campana del alumno. BEST-EFFORT: un problema al cerrar la oferta nunca corta
+    el cobro (adentro `marcar_pagada` ya se traga los errores y acá se repite el
+    guard).
+    """
+    try:
+        # Import perezoso: `ofertas_plan` importa los modelos y la auditoría; no
+        # hace falta cargarlo para el resto del módulo.
+        from app.services import ofertas_plan
+        return ofertas_plan.marcar_pagada(
+            db, tenant_id=suscripcion.tenant_id,
+            alumno_id=suscripcion.usuario_id, plan_id=suscripcion.plan_id)
+    except Exception as e:      # noqa: BLE001 — la oferta nunca corta el cobro
+        logger.warning(
+            "No se pudo cerrar la oferta de plan del alumno %s: %s",
+            suscripcion.usuario_id, e)
+        return 0
 
 
 def _encolar_recurrente(db: Session, suscripcion: Suscripcion) -> int:

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from app.db.database import get_db
 from app.models.notificacion import Notificacion
+from app.models.oferta_plan import TIPO_AVISO_OFERTA
 from app.models.usuario import Usuario
 from app.core.dependencies import get_current_admin, get_current_user
 from app.core.rate_limit import limiter, LIMIT_CRITICO
@@ -30,11 +31,29 @@ def _vivas(db: Session, alumno_id: int):
     )
 
 
+def _es_aviso_de_oferta(tipo) -> bool:
+    """¿El aviso es el de una OFERTA de plan (`oferta_plan`)?
+
+    El aviso de oferta es el UNICO camino del alumno a su oferta (la hoja de
+    ofertas se abre tocándolo) y se borra solo cuando la oferta se paga o se
+    anula. "Borrar todas" NUNCA se lo lleva.
+    """
+    return str(tipo or "").strip().lower() == TIPO_AVISO_OFERTA
+
+
 def _filas_borrables(db: Session, alumno_id: int) -> list:
-    """Las filas que "Borrar todas" tocaría AHORA (mismo orden y tope que el listado)."""
-    return _vivas(db, alumno_id).order_by(
+    """Las filas que "Borrar todas" tocaría AHORA (mismo orden y tope que el listado).
+
+    Los avisos de oferta se sacan DESPUÉS de cortar la ventana de 50: así el N
+    que muestra el panel (lo que devuelve el listado, que sí los incluye, menos
+    los de tipo `oferta_plan`) es EXACTAMENTE el N que borra el backend. Si se
+    excluyeran antes del LIMIT, el backend contaría filas más viejas que el
+    panel no muestra y el 409 por cantidad nunca se resolvería.
+    """
+    ventana = _vivas(db, alumno_id).order_by(
         Notificacion.created_at.desc()
     ).limit(MAX_BORRAR_NOTIFICACIONES).all()
+    return [fila for fila in ventana if not _es_aviso_de_oferta(fila.tipo)]
 
 
 @router.get("")
@@ -156,6 +175,10 @@ def borrar_todas_las_notificaciones(
     vuelve a confirmar. Así un "borrar todas" nunca se lleva avisos que el usuario no vio.
 
     - No se borran filas: se marca `eliminada_en` (el listado y el badge filtran por eso).
+    - Los avisos de OFERTA de plan (`oferta_plan`) NO se borran nunca desde acá:
+      son el único camino del alumno a su oferta y se borran solos al pagarla o
+      al anularla. El panel los muestra, pero no los cuenta en el N que confirma
+      (`_filas_borrables` los excluye).
     - Tope: las mismas 50 filas que devuelve el listado; si había más, se repite la acción.
     - Idempotente: con la lista vacía y `confirmar=0` responde 200 con `eliminadas=0`.
     """

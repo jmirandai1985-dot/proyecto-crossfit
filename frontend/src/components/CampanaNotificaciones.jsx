@@ -306,12 +306,24 @@ const CampanaNotificaciones = () => {
         }
     };
 
+    // ── Cuántos avisos borraría "Borrar todas" ──
+    // Todos menos los de OFERTA de plan: el aviso de oferta es el único camino del
+    // alumno a su oferta y el backend no lo borra nunca desde acá (se borra solo al
+    // pagar o al anular la oferta). El N que se muestra y se confirma tiene que
+    // excluirlo — si no, el backend respondería 409.
+    const cantidadBorrable = useMemo(
+        () => notificaciones.filter((n) => n.tipo !== TIPO_AVISO_OFERTA).length,
+        [notificaciones],
+    );
+
     // ── Borrar todas (soft-delete con confirmación por N) ──
-    // `notificaciones` es EXACTAMENTE lo que devolvió el backend (hasta 50), así que su
-    // `length` es el N que el usuario ve y confirma. Si entre el diálogo y el click llegó un
-    // aviso nuevo, el backend responde 409 con el total real: se muestra y se recarga la lista.
+    // El panel muestra el N y pide confirmación; el request manda `confirmar=N`. Si entre el
+    // diálogo y el click llegó un aviso nuevo, el backend responde 409 con el total real: se
+    // muestra y se recarga la lista. Desde este arreglo, `cantidad` es `cantidadBorrable`
+    // (el listado menos los avisos de oferta de plan), porque el backend NUNCA borra ésos:
+    // así el N que se ve y se confirma es exactamente el N que el backend borra.
     const borrarTodas = async () => {
-        const cantidad = notificaciones.length;
+        const cantidad = cantidadBorrable;
         setAccionando(true);
         setError('');
         setAvisoBorrado('');
@@ -319,8 +331,9 @@ const CampanaNotificaciones = () => {
             const { data } = await api.delete('/api/v1/notificaciones', {
                 params: { confirmar: cantidad },
             });
-            setNotificaciones([]);
-            setNoLeidas(0);
+            // El aviso de oferta de plan NO se borra: se recarga la lista para que
+            // siga a la vista (y el badge cuente solo lo que quedó vivo).
+            await cargarLista();
             setConfirmandoBorrado(false);
             setAvisoBorrado(`Se borraron ${data?.eliminadas ?? cantidad} notificaciones.`);
         } catch (e) {
@@ -471,7 +484,7 @@ const CampanaNotificaciones = () => {
                                 <button
                                     type="button"
                                     onClick={() => { setConfirmandoBorrado(true); setAvisoBorrado(''); }}
-                                    disabled={accionando || notificaciones.length === 0}
+                                    disabled={accionando || cantidadBorrable === 0}
                                     title="Borrar todas"
                                     aria-label="Borrar todas las notificaciones"
                                     data-testid="borrar-todas-notificaciones"
@@ -519,12 +532,12 @@ const CampanaNotificaciones = () => {
                             </div>
                         )}
 
-                        {confirmandoBorrado && (
+                        {confirmandoBorrado && cantidadBorrable > 0 && (
                             <div className="px-4 py-3 border-b border-red-500/30 bg-red-500/10"
                                 data-testid="confirmar-borrar-todas">
                                 <p className="text-xs text-red-200">
-                                    ¿Borrar <strong>{notificaciones.length}</strong>{' '}
-                                    {notificaciones.length === 1 ? 'notificación' : 'notificaciones'}?
+                                    ¿Borrar <strong>{cantidadBorrable}</strong>{' '}
+                                    {cantidadBorrable === 1 ? 'notificación' : 'notificaciones'}?
                                     Dejan de mostrarse en tu panel (incluye las de más de 30 días).
                                 </p>
                                 <div className="mt-2 flex flex-wrap gap-2">
@@ -535,7 +548,7 @@ const CampanaNotificaciones = () => {
                                         data-testid="confirmar-borrar-todas-si"
                                         className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-bold hover:bg-red-500 disabled:opacity-50"
                                     >
-                                        Sí, borrar {notificaciones.length}
+                                        Sí, borrar {cantidadBorrable}
                                     </button>
                                     <button
                                         type="button"
