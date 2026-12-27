@@ -3,8 +3,8 @@ import ModalBase from '../ModalBase';
 import { useOfrecerPromo, usePlanesPromo } from '../../hooks/queries';
 import { CLASES_CAPA } from '../../utils/capas';
 import {
-    mensajeError, normalizarOfertas, textoClasesOferta, textoDuracionOferta,
-    textoFilaPlanPromo, textoPeriodoPromo, textoPrecioOferta,
+    mensajeError, normalizarOfertas, ordenarPlanesPromo, textoClasesOferta,
+    textoDuracionOferta, textoFilaPlanPromo, textoPeriodoPromo, textoPrecioOferta,
 } from '../../utils/ofertasPlan';
 
 /**
@@ -40,8 +40,10 @@ const HojaOfrecerPromo = ({ alumnoId, alumnoNombre, onCerrar, onOfrecida }) => {
     const [error, setError] = useState('');
 
     const planes = useMemo(
-        () => normalizarOfertas(planesQ.data)
-            .filter((p) => p.planId !== null && p.planId !== undefined),
+        () => ordenarPlanesPromo(
+            normalizarOfertas(planesQ.data)
+                .filter((p) => p.planId !== null && p.planId !== undefined),
+        ),
         [planesQ.data],
     );
     const nombreAlumno = String(alumnoNombre || '').trim() || 'este alumno';

@@ -15,6 +15,7 @@ import {
     TEXTO_CONFIRMAR_ANULACION, TIPO_AVISO_OFERTA,
     esAvisoOferta, etiquetaEstadoOferta, estadoOferta, mensajeError,
     normalizarOferta, normalizarOfertas, ofertaPendiente, ordenarOfertas,
+    ordenarPlanesPromo,
     textoClasesOferta, textoClasesPromo, textoConfirmarOferta, textoDuracionOferta,
     textoFechaOferta, textoFilaPlanPromo, textoPeriodoPromo, textoPrecioOferta,
 } from '../src/utils/ofertasPlan.js';
@@ -110,6 +111,64 @@ ok(MENSAJE_OFERTA_NO_DISPONIBLE.includes('anuló')
 eq(mensajeError({ response: { data: { detail: 'Deuda abierta' } } }, 'x'), 'Deuda abierta',
     'se muestra el mensaje del backend tal cual');
 eq(mensajeError({}, 'texto por defecto'), 'texto por defecto', 'sin detalle, el texto por defecto');
+
+// ── 1.1. Orden de la lista de planes promo: por clases y Full al final ───────
+console.log('1.1. Orden de los planes promo por cantidad de clases (ordenarPlanesPromo)');
+const promoOrden = (extra) => ({
+    planId: extra.planId, nombrePlan: extra.nombrePlan || `Plan ${extra.planId}`,
+    precioClp: 0, esIlimitado: false, clasesPorMes: null, ...extra,
+});
+const planesPromoDesordenados = [
+    promoOrden({ planId: 10, nombrePlan: 'Promo 10', clasesPorMes: 10, precioClp: 40000 }),
+    promoOrden({ planId: 12, nombrePlan: 'Promo 12', clasesPorMes: 12, precioClp: 45000 }),
+    promoOrden({ planId: 16, nombrePlan: 'Promo 16', clasesPorMes: 16, precioClp: 50000 }),
+    promoOrden({ planId: 5, nombrePlan: 'Promo 5', clasesPorMes: 5, precioClp: 30000 }),
+    promoOrden({ planId: 8, nombrePlan: 'Promo 8', clasesPorMes: 8, precioClp: 35000 }),
+    promoOrden({ planId: 99, nombrePlan: 'Full', esIlimitado: true, clasesPorMes: null, precioClp: 60000 }),
+];
+const planesPromoOrdenados = ordenarPlanesPromo(planesPromoDesordenados);
+eq(planesPromoOrdenados.map((p) => p.planId), [5, 8, 10, 12, 16, 99],
+    'planes promo ordenados 5, 8, 10, 12, 16 y el ilimitado (Full) al final');
+eq(planesPromoDesordenados.map((p) => p.planId), [10, 12, 16, 5, 8, 99],
+    'ordenarPlanesPromo NO muta el arreglo original (copia con [...planes])');
+eq(ordenarPlanesPromo([]), [], 'lista vacía devuelve []');
+eq(ordenarPlanesPromo(null), [], 'null devuelve []');
+eq(ordenarPlanesPromo(undefined), [], 'undefined devuelve []');
+eq(ordenarPlanesPromo([
+    promoOrden({ planId: 201, nombrePlan: 'Sin clases', clasesPorMes: null }),
+    promoOrden({ planId: 202, nombrePlan: 'Full', esIlimitado: true }),
+    promoOrden({ planId: 203, nombrePlan: 'Promo 5', clasesPorMes: 5 }),
+]).map((p) => p.planId), [203, 202, 201],
+'un plan sin clases (null) va al final, después del ilimitado');
+eq(ordenarPlanesPromo([
+    promoOrden({ planId: 302, nombrePlan: 'Caro', clasesPorMes: 8, precioClp: 40000 }),
+    promoOrden({ planId: 301, nombrePlan: 'Barato', clasesPorMes: 8, precioClp: 35000 }),
+]).map((p) => p.planId), [301, 302],
+'mismas clases: primero el de menor precio');
+eq(ordenarPlanesPromo([
+    promoOrden({ planId: 402, nombrePlan: 'Promo Z', clasesPorMes: 8, precioClp: 35000 }),
+    promoOrden({ planId: 401, nombrePlan: 'Promo A', clasesPorMes: 8, precioClp: 35000 }),
+]).map((p) => p.planId), [401, 402],
+'mismo precio y mismas clases: desempata por nombrePlan (localeCompare es)');
+eq(ordenarPlanesPromo([
+    promoOrden({ planId: 501, nombrePlan: 'Full', esIlimitado: true, clasesPorMes: 30 }),
+    promoOrden({ planId: 502, nombrePlan: 'Promo 16', clasesPorMes: 16 }),
+]).map((p) => p.planId), [502, 501],
+'un ilimitado (aunque traiga un número de clases) va después de los planes con clases');
+eq(ordenarPlanesPromo([
+    promoOrden({ planId: 602, nombrePlan: 'Sin clases B', clasesPorMes: null, precioClp: 20000 }),
+    promoOrden({ planId: 601, nombrePlan: 'Sin clases A', clasesPorMes: null, precioClp: 10000 }),
+]).map((p) => p.planId), [601, 602],
+'los planes sin clases también se desempatan por precio ascendente');
+
+// ── 1.2. La hoja "Ofrecer promo" aplica ese orden ────────────────────────────
+console.log('1.2. HojaOfrecerPromo ordena la lista de planes promo');
+ok(HOJA_ADMIN.includes('ordenarPlanesPromo'),
+    'HojaOfrecerPromo.jsx usa ordenarPlanesPromo');
+ok(/import \{[\s\S]{0,300}?ordenarPlanesPromo[\s\S]{0,300}?\} from '\.\.\/\.\.\/utils\/ofertasPlan';/.test(HOJA_ADMIN),
+    'HojaOfrecerPromo.jsx importa ordenarPlanesPromo de utils/ofertasPlan');
+ok(/ordenarPlanesPromo\(\s*normalizarOfertas\(planesQ\.data\)\s*\.filter\(/.test(HOJA_ADMIN),
+    'el useMemo de planes ordena con ordenarPlanesPromo después del filter');
 
 // ── 1b. Contrato de la Parte A (adenda): las formas EXACTAS que llegan ──────
 console.log('1b. Contrato de la Parte A: ofertas con plan anidado y planes promo pelados');

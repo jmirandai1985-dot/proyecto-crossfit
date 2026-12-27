@@ -155,6 +155,49 @@ export const ordenarOfertas = (ofertas) => {
     });
 };
 
+/**
+ * Orden de la LISTA de planes promo de la hoja "Ofrecer promo" (ficha admin):
+ *   1. los planes con clases (no ilimitados), de menor a mayor cantidad
+ *      (5, 8, 10, 12, 16...);
+ *   2. los ilimitados (Full);
+ *   3. los que no traen clases informadas (`clasesPorMes` null).
+ * Dentro de cada grupo se desempata por precio ascendente y, si siguen
+ * empatados, por `nombrePlan` (`localeCompare('es')`).
+ *
+ * Es OTRO orden que `ordenarOfertas` (ese es el de las ofertas ya hechas:
+ * pendientes primero y la más nueva arriba). Acá sólo se ordena la lista que se
+ * ofrece en la hoja: no decide precios, clases ni si el plan existe.
+ *
+ * Puro: NO muta el arreglo recibido (copia con `[...planes]`). `[]`, null y
+ * undefined devuelven [].
+ */
+export const ordenarPlanesPromo = (planes) => {
+    const lista = Array.isArray(planes) ? [...planes] : [];
+    // Cantidad de clases para ordenar: sólo un número > 0 y no ilimitado; si no, null.
+    const clases = (plan) => {
+        if (plan?.esIlimitado) return null;
+        const n = aNumero(plan?.clasesPorMes);
+        return n !== null && n > 0 ? n : null;
+    };
+    // 0 = con clases, 1 = ilimitado (Full), 2 = sin clases informadas.
+    const grupo = (plan) => {
+        if (plan?.esIlimitado) return 1;
+        return clases(plan) === null ? 2 : 0;
+    };
+    const precio = (plan) => aNumero(
+        primerValor(plan?.precioClp, plan?.precio, plan?.precio_clp),
+    ) ?? 0;
+    return lista.sort((a, b) => {
+        const porGrupo = grupo(a) - grupo(b);
+        if (porGrupo !== 0) return porGrupo;
+        const porClases = (clases(a) ?? 0) - (clases(b) ?? 0);
+        if (porClases !== 0) return porClases;
+        const porPrecio = precio(a) - precio(b);
+        if (porPrecio !== 0) return porPrecio;
+        return String(a?.nombrePlan || '').localeCompare(String(b?.nombrePlan || ''), 'es');
+    });
+};
+
 /** Texto de "Clases por mes": el número o la palabra "ilimitado". */
 export const textoClasesOferta = (oferta) => {
     if (oferta?.esIlimitado) return 'ilimitado';
