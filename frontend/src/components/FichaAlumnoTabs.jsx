@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Clock } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+    ArrowLeft, BadgeCheck, CalendarCheck, CirclePause, Clock, Gift, Layers,
+    PlusCircle, Share2, ShoppingBag, Tag, Trophy, User, Wallet,
+} from 'lucide-react';
 import api from '../services/api';
 // Programado/Vigente/Finalizado de la pestaña Planes (una sola regla pura,
 // testeada en `test-ficha-alumno.mjs`) y copy del aviso/recuadro del Resumen.
@@ -10,6 +13,9 @@ import {
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
 import { planEsIlimitado } from '../utils/alumnos';
+// `behavior` del scroll: 'auto' con prefers-reduced-motion, 'smooth' en el resto
+// (misma regla que usan Fidelización, el carrusel y Solicitar plan).
+import { comportamientoScroll } from '../utils/scrollAlFiltro';
 import { useAuth } from '../context/AuthContext';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
 // Promociones por oferta (Parte B): sección "Ofertas" de la ficha (pestaña
@@ -86,6 +92,31 @@ const TABS = [
     { key: 'beneficios', label: 'Beneficios' },
     { key: 'referidos', label: 'Referidos' },
     { key: 'suspension', label: 'Suspensión' },
+];
+
+/**
+ * Menú de SECCIONES en tarjetas para el CELULAR (sólo < md).
+ *
+ * En pantallas chicas la fila de pestañas se oculta (`max-md:hidden`) y el
+ * Resumen termina con esta grilla: cada tarjeta abre la MISMA sección que su
+ * pestaña (`setTab(key)`), así que no hay dos navegaciones distintas. El detalle
+ * de cada tarjeta sale de datos que la ficha YA tiene cargados (ninguna consulta
+ * nueva). `soloAdmin` oculta Promociones al resto de los roles, igual que en
+ * las pestañas.
+ */
+const TARJETAS_MOVIL = [
+    { key: 'datos', label: 'Datos', detalle: 'Contacto y RUT', Icono: User },
+    { key: 'planes', label: 'Planes', detalle: 'Historial de planes', Icono: Layers },
+    { key: 'membresias', label: 'Membresías', detalle: 'Membresías del alumno', Icono: BadgeCheck },
+    { key: 'promociones', label: 'Promociones', detalle: 'Ofertas del alumno', Icono: Tag, soloAdmin: true },
+    { key: 'cargar', label: 'Cargar plan', detalle: 'Cobro, pago diferido o cortesía', Icono: PlusCircle },
+    { key: 'pagos', label: 'Pagos', detalle: 'Cobros del alumno', Icono: Wallet },
+    { key: 'bazar', label: 'Bazar', detalle: 'Compras del Bazar', Icono: ShoppingBag },
+    { key: 'asistencia', label: 'Asistencia', detalle: 'Clases y asistencia', Icono: CalendarCheck },
+    { key: 'rms', label: 'RMs', detalle: 'Marcas personales', Icono: Trophy },
+    { key: 'beneficios', label: 'Beneficios', detalle: 'Descuentos activos', Icono: Gift },
+    { key: 'referidos', label: 'Referidos', detalle: 'Código y referidos', Icono: Share2 },
+    { key: 'suspension', label: 'Suspensión', detalle: 'Pausas del plan', Icono: CirclePause },
 ];
 
 // Pestañas que se resuelven con `usePanelHistorial` (la fuente del alumno). El resto
@@ -1479,6 +1510,24 @@ const FichaAlumnoTabs = ({
     // se ofrecen las opciones sin cobro (solo si nunca tuvo plan real) y "Con cobro".
     const tabsVisibles = [...TABS, { key: 'cargar', label: 'Cargar plan' }];
 
+    // ── Celular: al cambiar de sección la vista parte ARRIBA ──────────────────
+    // `contenidoRef` es el contenedor que hace scroll (`overflow-y-auto flex-1
+    // min-h-0`, el de siempre). En el celular el menú de tarjetas reemplaza a la
+    // fila de pestañas y la sección nueva tiene que empezar desde arriba; en
+    // escritorio el scroll NO se toca (las pestañas se comportan igual que hoy).
+    // El corte `max-width: 767px` es el mismo de Tailwind (`md` = 768 px) y
+    // `comportamientoScroll` respeta `prefers-reduced-motion`.
+    const contenidoRef = useRef(null);
+    useEffect(() => {
+        const caja = contenidoRef.current;
+        if (!caja) return;
+        const esCelular = typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia('(max-width: 767px)').matches;
+        if (!esCelular) return;
+        caja.scrollTo({ top: 0, behavior: comportamientoScroll() });
+    }, [tab]);
+
     // Al cargar el plan: se agrega a la lista local; se deja un aviso de éxito.
     // Si el nuevo plan empieza al vencer el actual, no se reemplaza la membresía
     // vigente que muestra el Resumen.
@@ -1549,6 +1598,8 @@ const FichaAlumnoTabs = ({
     const planEnCola = panel?.datos?.plan_en_cola || null;
     const detalleCola = planEnCola ? detallePlanEnCola(planEnCola) : '';
     const filasBeneficios = filasBeneficiosVigentes(panel?.datos?.beneficios_vigentes);
+    // Nombre de la sección abierta: lo muestra la fila "Volver" del celular.
+    const etiquetaSeccion = tabsVisibles.find((t) => t.key === tab)?.label || '';
 
     return (
         <div className="flex flex-col flex-1 min-h-0 bg-zinc-900" data-testid="ficha-alumno-contenido">
@@ -1667,10 +1718,11 @@ const FichaAlumnoTabs = ({
                 </div>
             )}
 
-            {/* Pestañas: en escritorio es la grilla auto-fit de siempre; en celular se acomodan
-                en VARIAS FILAS (flex-wrap) con botones un poco más chicos, sin scroll horizontal
-                ni snap: ninguna pestaña queda escondida a la derecha. */}
-            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-wrap max-md:gap-1.5 max-md:px-3 max-md:pt-2 max-md:pb-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(116px, 1fr))' }}>
+            {/* Pestañas: en escritorio es la grilla auto-fit de siempre. En CELULAR esta
+                fila se OCULTA (`max-md:hidden`): ahí navega el menú de tarjetas del Resumen
+                (`TARJETAS_MOVIL`). Las clases `max-md:*` se conservan (con `display:none`
+                no se aplican) y el escritorio queda idéntico. */}
+            <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:hidden max-md:flex-wrap max-md:gap-1.5 max-md:px-3 max-md:pt-2 max-md:pb-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(116px, 1fr))' }}>
                 {tabsVisibles.map((t) => {
                     // Las pestañas marcadas `soloAdmin` (Promociones) no se pintan
                     // para el coach ni para ningún otro rol. Igual la rama del
@@ -1689,7 +1741,27 @@ const FichaAlumnoTabs = ({
                 })}
             </div>
 
-            <div className="p-5 max-md:p-3 overflow-y-auto flex-1 min-h-0">
+            <div className="p-5 max-md:p-3 overflow-y-auto flex-1 min-h-0" ref={contenidoRef}>
+                {/* Celular: arriba de la sección abierta, "Volver" (vuelve al Resumen con
+                    el menú de tarjetas) y el nombre de la sección. En escritorio no se
+                    pinta: ahí la navegación son las pestañas de arriba. */}
+                {tab !== 'resumen' && (
+                    <div className="mb-3 flex items-center gap-3 md:hidden" data-testid="ficha-volver-seccion">
+                        <button
+                            type="button"
+                            onClick={() => { setPagina(1); setTab('resumen'); }}
+                            data-testid="ficha-volver"
+                            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border border-zinc-600 px-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+                        >
+                            <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+                            Volver
+                        </button>
+                        <span className="min-w-0 truncate text-sm font-semibold text-zinc-100"
+                            data-testid="ficha-seccion-actual">
+                            {etiquetaSeccion}
+                        </span>
+                    </div>
+                )}
                 {loading ? (
                     <div className="flex justify-center py-10">
                         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500" />
@@ -1837,6 +1909,47 @@ const FichaAlumnoTabs = ({
                         <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
                             <SeccionGestion datos={panel?.datos || {}} />
                         </SeccionPanel>
+
+                        {/* ── CELULAR: menú de SECCIONES en tarjetas ────────────────────
+                            Reemplaza a la fila de pestañas en pantallas chicas: cada
+                            tarjeta abre la MISMA sección que su pestaña (`setTab`). El
+                            detalle sale de datos que la ficha ya tiene cargados (en
+                            Membresías, si hay un plan en cola, lo nombra). En escritorio
+                            no se pinta: ahí navegan las pestañas de arriba. */}
+                        <div className="md:hidden" data-testid="ficha-secciones-movil">
+                            <p className="text-xs font-bold uppercase tracking-wide text-zinc-400">
+                                Secciones
+                            </p>
+                            <div className="mt-2 grid grid-cols-2 gap-2">
+                                {TARJETAS_MOVIL.map((t) => {
+                                    // Promociones es del admin, igual que en las pestañas.
+                                    if (t.soloAdmin && !esAdmin) return null;
+                                    const { key, label, Icono } = t;
+                                    // Membresías: si hay un plan en cola, se nombra acá.
+                                    const detalle = (key === 'membresias' && planEnCola?.plan_nombre)
+                                        ? `Plan en cola: ${planEnCola.plan_nombre}`
+                                        : t.detalle;
+                                    return (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            onClick={() => { setPagina(1); setTab(key); }}
+                                            aria-label={label}
+                                            data-testid={`ficha-tarjeta-${key}`}
+                                            className="flex min-h-[44px] flex-col items-start gap-2 rounded-xl border border-zinc-700 bg-zinc-900/60 p-3 text-left transition-colors hover:border-zinc-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+                                        >
+                                            <Icono aria-hidden="true" className="h-5 w-5 text-orange-400" />
+                                            <span className="text-sm font-medium text-zinc-100">
+                                                {label}
+                                            </span>
+                                            <span className="w-full truncate text-xs text-zinc-400">
+                                                {detalle}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
                     </div>
                 ) : tab === 'datos' ? (
                     <div className="grid grid-cols-2 gap-3 text-sm">

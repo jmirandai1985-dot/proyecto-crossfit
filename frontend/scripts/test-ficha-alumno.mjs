@@ -370,6 +370,114 @@ ok(tablaCss.includes('nth-child(odd)') && tablaCss.includes('nth-child(even)'),
     'filas alternadas (zebra)');
 ok(tablaCss.includes('tbody tr:hover'), 'la fila se resalta al pasar el mouse');
 
+// ── Celular: menú de SECCIONES en tarjetas (reemplaza a la fila de pestañas) ──
+// En < md la fila de pestañas se oculta y el Resumen termina con una grilla de
+// tarjetas que abren las MISMAS secciones (`setTab(key)`). En escritorio (md y
+// más) no cambia nada: pestañas de siempre y ni la grilla ni el "Volver" se pintan.
+console.log('\n== Celular: menú de secciones en tarjetas (en escritorio no cambia nada) ==');
+const inicioTarjetas = fichaSrc.indexOf('const TARJETAS_MOVIL = [');
+const finTarjetas = fichaSrc.indexOf('];', inicioTarjetas);
+const bloqueTarjetas = inicioTarjetas >= 0 && finTarjetas > inicioTarjetas
+    ? fichaSrc.slice(inicioTarjetas, finTarjetas) : '';
+ok(bloqueTarjetas.length > 0, 'existe el arreglo TARJETAS_MOVIL junto a TABS');
+eq((bloqueTarjetas.match(/\{ key: '/g) || []).length, 12,
+    'TARJETAS_MOVIL tiene 12 entradas (una por sección)');
+for (const [clave, rotulo, detalle] of [
+    ['datos', 'Datos', 'Contacto y RUT'],
+    ['planes', 'Planes', 'Historial de planes'],
+    ['membresias', 'Membresías', 'Membresías del alumno'],
+    ['promociones', 'Promociones', 'Ofertas del alumno'],
+    ['cargar', 'Cargar plan', 'Cobro, pago diferido o cortesía'],
+    ['pagos', 'Pagos', 'Cobros del alumno'],
+    ['bazar', 'Bazar', 'Compras del Bazar'],
+    ['asistencia', 'Asistencia', 'Clases y asistencia'],
+    ['rms', 'RMs', 'Marcas personales'],
+    ['beneficios', 'Beneficios', 'Descuentos activos'],
+    ['referidos', 'Referidos', 'Código y referidos'],
+    ['suspension', 'Suspensión', 'Pausas del plan'],
+]) {
+    ok(bloqueTarjetas.includes(`key: '${clave}'`) && bloqueTarjetas.includes(`label: '${rotulo}'`)
+        && bloqueTarjetas.includes(`detalle: '${detalle}'`),
+        `tarjeta de ${rotulo} con su detalle "${detalle}"`);
+}
+const ORDEN_TARJETAS = ['datos', 'planes', 'membresias', 'promociones', 'cargar', 'pagos',
+    'bazar', 'asistencia', 'rms', 'beneficios', 'referidos', 'suspension'];
+const posicionesTarjetas = ORDEN_TARJETAS.map((c) => bloqueTarjetas.indexOf(`key: '${c}'`));
+ok(posicionesTarjetas.every((p, i) => p > 0 && (i === 0 || p > posicionesTarjetas[i - 1])),
+    'las 12 tarjetas van en el orden acordado (Datos, Planes, Membresías, Promociones, Cargar plan, Pagos, Bazar, Asistencia, RMs, Beneficios, Referidos, Suspensión)');
+ok(bloqueTarjetas.includes('soloAdmin: true'),
+    'Promociones es soloAdmin: la grilla usa el MISMO esAdmin que las pestañas');
+const iconosTarjetas = (bloqueTarjetas.match(/Icono: ([A-Z][A-Za-z]+)/g) || [])
+    .map((t) => t.replace('Icono: ', ''));
+const importLucide = (fichaSrc.match(/import \{([\s\S]*?)\} from 'lucide-react';/) || [])[1] || '';
+ok(iconosTarjetas.length === 12 && iconosTarjetas.every((n) => importLucide.includes(n)),
+    'cada tarjeta trae su ícono de lucide-react y todos están importados');
+ok(importLucide.includes('ArrowLeft'),
+    'el botón Volver usa el ícono ArrowLeft de lucide-react (sin emojis)');
+
+// La fila de pestañas se OCULTA en celular sin tocar su contrato (escritorio igual).
+console.log('\n== Celular: la fila de pestañas se oculta (max-md:hidden) ==');
+const aperturaBarra = fichaSrc.slice(fichaSrc.lastIndexOf('<div', inicioTabs),
+    fichaSrc.indexOf('>', inicioTabs));
+const tokensBarra = ((aperturaBarra.match(/className="([^"]*)"/) || [])[1] || '').split(/\s+/);
+ok(inicioTabs > 0 && tokensBarra.includes('max-md:hidden'),
+    'la fila de pestañas lleva max-md:hidden (en celular no se ve)');
+ok(tokensBarra.includes('grid')
+    && aperturaBarra.includes("gridTemplateColumns: 'repeat(auto-fit, minmax(116px, 1fr))'"),
+'la grilla auto-fit de escritorio sigue intacta (sin cambios para md y más)');
+ok(!tokensBarra.includes('max-md:flex'),
+    'la barra no pelea con display:flex en celular (hidden tiene que ganar sin empate)');
+ok(/const tabsVisibles = \[\.\.\.TABS, \{ key: 'cargar', label: 'Cargar plan' \}\];/.test(fichaSrc)
+    && fichaSrc.includes('{tabsVisibles.map(') && fichaSrc.includes('const TABS = ['),
+    'tabsVisibles, TABS y {tabsVisibles.map( siguen intactos');
+
+// Grilla de tarjetas y fila "Volver" (sólo celular).
+console.log('\n== Celular: tarjetas de secciones y botón Volver ==');
+ok(fichaSrc.includes('className="md:hidden" data-testid="ficha-secciones-movil"'),
+    'la grilla de tarjetas es sólo de celular (md:hidden)');
+ok(fichaSrc.includes('Secciones') && fichaSrc.includes('grid grid-cols-2 gap-2'),
+    'el título "Secciones" y la grilla de 2 columnas están en el Resumen');
+ok(fichaSrc.includes('{TARJETAS_MOVIL.map((t) => {'),
+    'la grilla se pinta con TARJETAS_MOVIL.map (una sola fuente de textos)');
+ok(fichaSrc.includes('data-testid={`ficha-tarjeta-${key}`}'),
+    'cada tarjeta tiene data-testid="ficha-tarjeta-<key>"');
+ok(fichaSrc.includes('aria-label={label}') && fichaSrc.includes('type="button"')
+    && fichaSrc.includes('onClick={() => { setPagina(1); setTab(key); }}'),
+'cada tarjeta es un botón con aria-label igual a su nombre y abre la MISMA sección que su pestaña');
+const claseTarjeta = (fichaSrc.match(/className="(flex min-h-\[44px\] flex-col[^"]*)"/) || [])[1] || '';
+const tokensTarjeta = claseTarjeta.split(/\s+/);
+ok(tokensTarjeta.includes('min-h-[44px]') && tokensTarjeta.includes('rounded-xl')
+    && tokensTarjeta.includes('border-zinc-700') && tokensTarjeta.includes('bg-zinc-900/60')
+    && tokensTarjeta.includes('p-3') && tokensTarjeta.includes('text-left')
+    && tokensTarjeta.includes('focus-visible:ring-2'),
+'tarjeta: borde zinc-700, rounded-xl, fondo zinc-900/60, p-3, text-left, foco visible y 44px mínimo');
+ok(fichaSrc.includes('className="h-5 w-5 text-orange-400"'),
+    'el ícono de la tarjeta va arriba a la izquierda en orange-400');
+ok(fichaSrc.includes('text-sm font-medium text-zinc-100')
+    && fichaSrc.includes('w-full truncate text-xs text-zinc-400'),
+    'nombre en text-sm font-medium y detalle corto truncado en text-xs zinc-400');
+ok(fichaSrc.includes('`Plan en cola: ${planEnCola.plan_nombre}`'),
+    'Membresías nombra el plan en cola si existe (dato ya cargado, sin consultas nuevas)');
+const idxVolverSeccion = fichaSrc.indexOf('data-testid="ficha-volver-seccion"');
+const bloqueVolver = idxVolverSeccion >= 0
+    ? fichaSrc.slice(fichaSrc.lastIndexOf('<div', idxVolverSeccion),
+        fichaSrc.indexOf('{loading ? (', idxVolverSeccion))
+    : '';
+ok(bloqueVolver.includes('md:hidden') && bloqueVolver.includes('data-testid="ficha-volver"')
+    && bloqueVolver.includes('<ArrowLeft') && bloqueVolver.includes('Volver'),
+    'en celular, arriba de la sección: fila "Volver" (ArrowLeft + Volver) y el nombre de la sección');
+ok(bloqueVolver.includes("onClick={() => { setPagina(1); setTab('resumen'); }}")
+    && bloqueVolver.includes('{etiquetaSeccion}') && fichaSrc.includes("{tab !== 'resumen' && ("),
+'Volver vuelve al Resumen (menú de tarjetas) y la fila sólo se pinta fuera del Resumen');
+ok(fichaSrc.includes("tab === 'datos' ? (") && fichaSrc.includes("tab === 'promociones' ? ("),
+    'las ramas del contenido por sección siguen igual (no se tocó ninguna sección)');
+
+// Scroll al inicio del contenido al cambiar de sección en celular (escritorio no).
+ok(fichaSrc.includes("window.matchMedia('(max-width: 767px)')")
+    && fichaSrc.includes('caja.scrollTo({ top: 0, behavior: comportamientoScroll() })')
+    && fichaSrc.includes("import { comportamientoScroll } from '../utils/scrollAlFiltro';"),
+'el celular vuelve arriba al cambiar de sección (con comportamientoScroll: respeta prefers-reduced-motion) y el escritorio no mueve el scroll');
+
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);
     process.exit(1);
