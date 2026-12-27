@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-    ArrowLeft, BadgeCheck, CalendarCheck, CirclePause, Clock, Gift, Layers,
-    PlusCircle, Share2, ShoppingBag, Tag, Trophy, User, Wallet,
+    ArrowLeft, BadgeCheck, CalendarCheck, CheckCircle2, CirclePause, Clock, Gift,
+    Layers, PlusCircle, Share2, ShoppingBag, Tag, Trophy, User, Wallet,
 } from 'lucide-react';
 import api from '../services/api';
 // Programado/Vigente/Finalizado de la pestaña Planes (una sola regla pura,
@@ -58,9 +58,10 @@ import {
     OPCIONES_ESPECIALES_MIGRACION, PERIODOS_EXTENDIDOS,
     agruparPlanesCargaConCobro, agruparPlanesSelect, calcularCargaManualExtendida,
     clasesEspecialesDeSeleccion,
-    clasesPorMesDelPlan, esSeleccionEspecial,
+    clasesPorMesDelPlan, claveClasesCargaConCobro, esSeleccionEspecial,
     etiquetaPeriodoPlan, nombrePlanEspecialMigracion,
-    normalizarClasesEspeciales, periodoMesesDelPlan, planesBaseParaExtendidos,
+    normalizarClasesEspeciales, pasosSelectorCargaConCobro, periodoMesesDelPlan,
+    planesBaseParaExtendidos,
     seleccionEspecialFull, seleccionEspecialOtro,
 } from '../utils/planes';
 // Las secciones del PanelHistorial (la MISMA pantalla que ve el alumno) se reutilizan
@@ -712,6 +713,11 @@ const ETIQUETAS_MEDIO_PAGO = {
     paga_despues: 'Paga después',
 };
 
+// Clases del `<select>` de cada paso del selector de plan en CELULAR: 52px de
+// alto, esquinas de 12px, fondo zinc-800, borde zinc-700 y foco visible. Las
+// comparten los tres pasos (clases, periodo y plan).
+const SELECT_PASO_MOVIL = 'h-[52px] w-full rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-base text-zinc-100 focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed';
+
 const CargarPlanConCobroForm = ({
     alumnoId, alumnoNombre, planes = [], suscripciones = [], onExito, onCancelar,
 }) => {
@@ -730,6 +736,12 @@ const CargarPlanConCobroForm = ({
     const [errores, setErrores] = useState({});
     const [confirmando, setConfirmando] = useState(false);
     const [idempotencia, setIdempotencia] = useState(null);
+    // Selector de plan en CELULAR (< md): estado LOCAL sólo de interfaz (qué
+    // clases y qué periodo se eligieron en los pasos). El plan elegido sigue
+    // pasando por `elegirPlan`, que es quien completa el valor cobrado, el
+    // descuento, la cortesía y el "Paga después".
+    const [clasesSel, setClasesSel] = useState('');
+    const [periodoSel, setPeriodoSel] = useState('');
     const cargar = useCargarPlanConCobro();
 
     const planesCobrables = useMemo(
@@ -748,6 +760,43 @@ const CargarPlanConCobroForm = ({
         (grupo) => grupo.id === tipoActivo)?.opciones || [];
     const planElegido = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
     const precioLista = planElegido ? Number(planElegido.precio_clp) || 0 : 0;
+    // Planes COMPLETOS del tipo activo para los pasos del celular: las opciones
+    // del tipo ya vienen clasificadas por `agruparPlanesCargaConCobro`; acá sólo
+    // se busca el objeto completo de cada `planId` (no se duplica la regla de tipos).
+    const planesPorId = new Map(planesCobrables.map((p) => [String(p.id), p]));
+    const planesTipoActivo = opcionesPlan
+        .map((opcion) => planesPorId.get(String(opcion.planId)))
+        .filter(Boolean);
+    // Plan elegido para los pasos del celular (mismo `planId` que `planElegido`,
+    // en su propia variable: así no se toca la memoización del resto del form).
+    const planSel = planesCobrables.find((p) => String(p.id) === String(planId)) || null;
+    // Pasos del celular: si hay un plan elegido mandan SUS clases y SU periodo
+    // (también con un plan ya cargado o elegido en escritorio); si no, manda lo
+    // que se eligió en los pasos.
+    const clasesEnSelector = planSel ? claveClasesCargaConCobro(planSel) : clasesSel;
+    const periodoPlanElegido = periodoMesesDelPlan(planSel);
+    const periodoEnSelector = planSel
+        ? (periodoPlanElegido && periodoPlanElegido > 1 ? String(periodoPlanElegido) : '')
+        : periodoSel;
+    const pasos = pasosSelectorCargaConCobro({
+        planes: planesTipoActivo, tipo: tipoActivo,
+        clases: clasesEnSelector, periodo: periodoEnSelector,
+    });
+    // Número del paso "Plan": 2 en normales/estudiantiles, 3 en extendidos, 1 en "otros".
+    const numeroPasoPlan = 1 + (pasos.mostrarClases ? 1 : 0) + (pasos.mostrarPeriodo ? 1 : 0);
+    // Línea secundaria del resultado en celular: clases (o "Full ilimitado") y,
+    // si el plan es extendido, su periodo ("3 meses").
+    const clasesPlanElegido = planSel && !planEsIlimitado(planSel)
+        ? clasesPorMesDelPlan(planSel) : 0;
+    const detallePlanElegido = [
+        planEsIlimitado(planSel)
+            ? 'Full ilimitado'
+            : (clasesPlanElegido > 0
+                ? `${clasesPlanElegido} ${clasesPlanElegido === 1 ? 'clase' : 'clases'}`
+                : null),
+        periodoPlanElegido && periodoPlanElegido > 1
+            ? etiquetaPeriodoPlan(periodoPlanElegido) : null,
+    ].filter(Boolean).join(' · ');
     const valorNum = valorCobrado === '' ? null : Number(valorCobrado);
     const calc = useMemo(
         () => calcularDescuento({ precioLista, valorCobrado: valorNum }),
@@ -796,6 +845,13 @@ const CargarPlanConCobroForm = ({
     const elegirPlan = (valor) => {
         setIdempotencia(null);
         setPlanId(String(valor));
+        // Sin plan (lo dejó vacío el <select>, un paso del celular o quedó así
+        // desde afuera, p. ej. tras guardar con éxito) se limpian también las
+        // clases y el periodo elegidos en los pasos del celular.
+        if (String(valor) === '') {
+            setClasesSel('');
+            setPeriodoSel('');
+        }
         if (cortesia) {
             setValorCobrado('0');
             return;
@@ -804,11 +860,29 @@ const CargarPlanConCobroForm = ({
         setValorCobrado(plan ? String(Number(plan.precio_clp) || 0) : '');
     };
 
+    // Pasos del selector de plan en CELULAR: al elegir clases se limpia el
+    // periodo y el plan; al elegir periodo se limpia el plan. Se apoya en
+    // `elegirPlan('')` (misma regla de cobro que el <select> de escritorio y
+    // limpia los pasos) y después fija lo recién elegido.
+    const elegirClasesMovil = (valor) => {
+        elegirPlan('');
+        setClasesSel(valor);
+        setPeriodoSel('');
+    };
+
+    const elegirPeriodoMovil = (valor) => {
+        elegirPlan('');
+        setClasesSel(clasesEnSelector);
+        setPeriodoSel(valor);
+    };
+
     const cambiarTipoPlan = (siguienteTipo) => {
         if (siguienteTipo === tipoActivo) return;
         setIdempotencia(null);
         setTipoPlan(siguienteTipo);
         setPlanId('');
+        setClasesSel('');
+        setPeriodoSel('');
         setValorCobrado('');
         setCortesia(false);
         setGuardarDescuento(true);
@@ -923,7 +997,10 @@ const CargarPlanConCobroForm = ({
 
             <div>
                 <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Tipo de plan</label>
-                <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de plan">
+                {/* Los MISMOS chips se reutilizan en escritorio (una fila) y en
+                    celular (grilla de 2 columnas, cada chip de 44px de alto): no
+                    se duplican. */}
+                <div className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2" role="group" aria-label="Tipo de plan">
                     {tiposDisponibles.map((tipo) => {
                         const activo = tipo.id === tipoActivo;
                         return (
@@ -934,7 +1011,7 @@ const CargarPlanConCobroForm = ({
                                 aria-pressed={activo}
                                 data-testid={TEST_ID_TIPO_PLAN[tipo.id] || `cargar-cobro-tipo-${tipo.id}`}
                                 onClick={() => cambiarTipoPlan(tipo.id)}
-                                className={`px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${activo
+                                className={`px-3 py-1.5 rounded-full border text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed max-md:flex max-md:min-h-[44px] max-md:items-center max-md:justify-center max-md:text-center ${activo
                                     ? 'border-orange-500 bg-orange-500/10 text-orange-400'
                                     : 'border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:border-zinc-500'}`}
                             >
@@ -945,14 +1022,17 @@ const CargarPlanConCobroForm = ({
                 </div>
             </div>
 
-            <div>
-                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Plan</label>
+            {/* Escritorio (md y más): el <select> de plan de siempre con su
+                resumen (sin cambios). En celular se oculta (max-md:hidden) porque
+                lo reemplaza la tarjeta con pasos de abajo. */}
+            <div className="max-md:hidden">
+                <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1 max-md:hidden">Plan</label>
                 <select
                     value={planId}
                     disabled={confirmando}
                     onChange={(e) => elegirPlan(e.target.value)}
                     data-testid="cargar-cobro-plan"
-                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 max-md:hidden"
                 >
                     <option value="">-- Elige un plan --</option>
                     {opcionesPlan.map((opcion) => (
@@ -961,10 +1041,10 @@ const CargarPlanConCobroForm = ({
                         </option>
                     ))}
                 </select>
-                {errores.plan && <p className="text-xs text-red-400 mt-1">{errores.plan}</p>}
+                {errores.plan && <p className="text-xs text-red-400 mt-1 max-md:hidden">{errores.plan}</p>}
                 {planElegido && (
                     <div
-                        className="mt-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-sm"
+                        className="mt-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-sm max-md:hidden"
                         data-testid="cargar-cobro-resumen-elegido"
                     >
                         <p className="font-medium text-zinc-100">{planElegido.nombre}</p>
@@ -975,6 +1055,132 @@ const CargarPlanConCobroForm = ({
                         </p>
                     </div>
                 )}
+            </div>
+
+            {/* Celular (< md): tarjeta elevada con pasos numerados (Variante A).
+                Los chips de "Tipo de plan" son los de arriba (no se duplican) y
+                el plan elegido sale SIEMPRE de `elegirPlan`, así que el valor
+                cobrado, el descuento, la cortesía y "Paga después" no cambian. */}
+            <div
+                className="md:hidden rounded-2xl border border-zinc-700 bg-zinc-900 p-4 space-y-3"
+                data-testid="cargar-cobro-movil"
+            >
+                <p className="border-b border-zinc-700 pb-3 text-[15px] font-medium text-zinc-100">
+                    Cargar plan con cobro
+                </p>
+
+                {pasos.mostrarClases && (
+                    <div>
+                        <div className="mb-1.5 flex items-center gap-2">
+                            <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-orange-500 text-xs font-medium text-zinc-900">
+                                1
+                            </span>
+                            <label
+                                htmlFor="cargar-cobro-movil-clases"
+                                className="text-xs text-zinc-400"
+                            >
+                                Clases al mes
+                            </label>
+                        </div>
+                        <select
+                            id="cargar-cobro-movil-clases"
+                            data-testid="cargar-cobro-paso-clases"
+                            value={clasesEnSelector}
+                            disabled={confirmando}
+                            onChange={(e) => elegirClasesMovil(e.target.value)}
+                            className={SELECT_PASO_MOVIL}
+                        >
+                            <option value="">-- Elige cuántas clases --</option>
+                            {pasos.opcionesClases.map((opcion) => (
+                                <option key={opcion.valor} value={opcion.valor}>
+                                    {opcion.etiqueta}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                {pasos.mostrarPeriodo && (
+                    <div>
+                        <div className="mb-1.5 flex items-center gap-2">
+                            <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-orange-500 text-xs font-medium text-zinc-900">
+                                2
+                            </span>
+                            <label
+                                htmlFor="cargar-cobro-movil-periodo"
+                                className="text-xs text-zinc-400"
+                            >
+                                Periodo
+                            </label>
+                        </div>
+                        <select
+                            id="cargar-cobro-movil-periodo"
+                            data-testid="cargar-cobro-paso-periodo"
+                            value={periodoEnSelector}
+                            disabled={confirmando}
+                            onChange={(e) => elegirPeriodoMovil(e.target.value)}
+                            className={SELECT_PASO_MOVIL}
+                        >
+                            <option value="">-- Elige el periodo --</option>
+                            {pasos.opcionesPeriodo.map((opcion) => (
+                                <option key={opcion.valor} value={opcion.valor}>
+                                    {opcion.etiqueta}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                )}
+
+                <div>
+                    <div className="mb-1.5 flex items-center gap-2">
+                        <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-orange-500 text-xs font-medium text-zinc-900">
+                            {numeroPasoPlan}
+                        </span>
+                        <label
+                            htmlFor="cargar-cobro-movil-plan"
+                            className="text-xs text-zinc-400"
+                        >
+                            Plan
+                        </label>
+                    </div>
+                    <select
+                        id="cargar-cobro-movil-plan"
+                        data-testid="cargar-cobro-paso-plan"
+                        value={planId}
+                        disabled={confirmando}
+                        onChange={(e) => elegirPlan(e.target.value)}
+                        className={SELECT_PASO_MOVIL}
+                    >
+                        <option value="">-- Elige un plan --</option>
+                        {pasos.opcionesPlan.map((opcion) => (
+                            <option key={opcion.planId} value={opcion.planId}>
+                                {`${opcion.nombre} - $ ${opcion.precio.toLocaleString('es-CL')}`}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+
+                <div data-testid="cargar-cobro-resultado">
+                    {planElegido ? (
+                        <div className="flex items-center gap-3 rounded-xl border border-orange-500 bg-orange-500/10 px-3 py-3">
+                            <CheckCircle2 className="h-5 w-5 shrink-0 text-orange-400" aria-hidden="true" />
+                            <div className="min-w-0 flex-1">
+                                <p className="font-medium text-zinc-100 truncate">{planElegido.nombre}</p>
+                                <p className="text-xs text-zinc-400">{detallePlanElegido}</p>
+                            </div>
+                            <p className="shrink-0 text-lg font-medium text-orange-400">
+                                $ {precioLista.toLocaleString('es-CL')}
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="rounded-xl border border-dashed border-zinc-700 px-3 py-3 text-sm text-zinc-400">
+                            Aún no eliges un plan.
+                        </div>
+                    )}
+                    {errores.plan && (
+                        <p className="mt-1 text-xs text-red-400">{errores.plan}</p>
+                    )}
+                </div>
             </div>
 
             <div>

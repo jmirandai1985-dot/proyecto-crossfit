@@ -618,6 +618,128 @@ export const agruparPlanesCargaConCobro = (planes = [], { conPrecio = false } = 
     }));
 };
 
+// ── Pasos del selector de plan de "Cargar plan con cobro" (CELULAR) ──────────
+// En pantallas chicas (< md) el `<select>` único de escritorio se reemplaza por
+// una tarjeta con pasos numerados: Clases al mes → (Periodo, sólo extendidos)
+// → Plan. Este helper es PURO: recibe los planes COMPLETOS del tipo activo (los
+// que la ficha ya clasificó con `agruparPlanesCargaConCobro`) y las elecciones,
+// y devuelve qué pasos mostrar y las opciones de cada uno. NO elige el plan: el
+// plan sigue pasando por `elegirPlan` de la ficha (misma lógica de cobro).
+export const CLAVE_CLASES_FULL = 'full';
+
+/** Clave de "clases al mes" de un plan: `'full'` (ilimitado) o el número como texto. */
+export const claveClasesCargaConCobro = (plan) => (planEsIlimitado(plan)
+    ? CLAVE_CLASES_FULL
+    : String(clasesPorMesDelPlan(plan)));
+
+/** Opción del paso "Plan": `{ planId, nombre, precio }` (el precio es de lista). */
+const _opcionPlanCargaConCobro = (plan) => ({
+    planId: plan.id,
+    nombre: plan.nombre,
+    precio: Number(plan.precio_clp) || 0,
+});
+
+/** Cantidades de clases que existen en esos planes, ascendentes y Full al final. */
+const _opcionesClasesCargaConCobro = (planes) => {
+    const numeros = new Set();
+    let hayIlimitado = false;
+    for (const plan of planes) {
+        if (planEsIlimitado(plan)) {
+            hayIlimitado = true;
+            continue;
+        }
+        const clases = clasesPorMesDelPlan(plan);
+        if (clases > 0) numeros.add(clases);
+    }
+    const opciones = [...numeros].sort((a, b) => a - b).map((clases) => ({
+        valor: String(clases),
+        etiqueta: `${clases} ${clases === 1 ? 'clase' : 'clases'}`,
+    }));
+    if (hayIlimitado) opciones.push({ valor: CLAVE_CLASES_FULL, etiqueta: 'Full (ilimitado)' });
+    return opciones;
+};
+
+/** Periodos (3/6/12) que existen en esos planes, ascendentes y con su etiqueta. */
+const _opcionesPeriodoCargaConCobro = (planes) => {
+    const meses = new Set();
+    for (const plan of planes) {
+        const periodo = periodoMesesDelPlan(plan);
+        if (periodo && periodo > 1) meses.add(periodo);
+    }
+    return [...meses].sort((a, b) => a - b).map((periodo) => ({
+        valor: String(periodo),
+        etiqueta: etiquetaPeriodoPlan(periodo),
+    }));
+};
+
+const _coincideClasesCargaConCobro = (plan, clases) => {
+    const valor = String(clases ?? '');
+    if (!valor) return false;
+    if (valor === CLAVE_CLASES_FULL) return planEsIlimitado(plan);
+    if (planEsIlimitado(plan)) return false;
+    return String(clasesPorMesDelPlan(plan)) === valor;
+};
+
+/**
+ * Pasos del selector de plan de "Cargar plan con cobro" en CELULAR (< md).
+ *
+ * `planes` son los objetos COMPLETOS del tipo activo. Devuelve:
+ *  - `mostrarClases`: hay paso "Clases al mes" (normales, estudiantiles y extendidos);
+ *  - `opcionesClases`: `[{ valor, etiqueta }]` con las cantidades de clases que
+ *    existen en ESE tipo, ascendentes y "Full (ilimitado)" al final;
+ *  - `mostrarPeriodo`: hay paso "Periodo" (sólo extendidos);
+ *  - `opcionesPeriodo`: `[{ valor, etiqueta }]` con los periodos de esa cantidad;
+ *  - `opcionesPlan`: `[{ planId, nombre, precio }]` que cumplen lo elegido.
+ *
+ * `otros` (Pase diario, Open Box, Musculación...) NO se ordena por clases:
+ * devuelve `mostrarClases: false` y TODOS los planes del tipo, sin filtrar.
+ */
+export const pasosSelectorCargaConCobro = ({
+    planes = [], tipo = 'normales', clases = '', periodo = '',
+} = {}) => {
+    const lista = (Array.isArray(planes) ? planes : []).filter(Boolean);
+    const tipoActivo = String(tipo || 'normales');
+    const esExtendido = tipoActivo === 'extendidos';
+    const mostrarClases = esExtendido
+        || tipoActivo === 'normales' || tipoActivo === 'estudiantiles';
+    if (!mostrarClases) {
+        return {
+            mostrarClases: false,
+            opcionesClases: [],
+            mostrarPeriodo: false,
+            opcionesPeriodo: [],
+            opcionesPlan: lista.map(_opcionPlanCargaConCobro),
+        };
+    }
+    const opcionesClases = _opcionesClasesCargaConCobro(lista);
+    const clasesTexto = String(clases ?? '');
+    const planesDeClases = clasesTexto === ''
+        ? []
+        : lista.filter((plan) => _coincideClasesCargaConCobro(plan, clasesTexto));
+    if (!esExtendido) {
+        return {
+            mostrarClases: true,
+            opcionesClases,
+            mostrarPeriodo: false,
+            opcionesPeriodo: [],
+            opcionesPlan: planesDeClases.map(_opcionPlanCargaConCobro),
+        };
+    }
+    const opcionesPeriodo = _opcionesPeriodoCargaConCobro(planesDeClases);
+    const periodoTexto = String(periodo ?? '');
+    const planesDePeriodo = periodoTexto === ''
+        ? []
+        : planesDeClases.filter(
+            (plan) => String(periodoMesesDelPlan(plan) ?? '') === periodoTexto);
+    return {
+        mostrarClases: true,
+        opcionesClases,
+        mostrarPeriodo: true,
+        opcionesPeriodo,
+        opcionesPlan: planesDePeriodo.map(_opcionPlanCargaConCobro),
+    };
+};
+
 /**
  * Línea bajo la tarjeta cuando hay un periodo elegido:
  *  * plan con clases:  "Recarga N clases cada 30 días. Pago único."

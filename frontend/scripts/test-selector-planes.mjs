@@ -9,10 +9,12 @@
 // puros + contrato de fuente, como el resto de `scripts/test-*.mjs`.
 import { readFileSync } from 'node:fs';
 import {
-    ETIQUETA_REQUIERE_CERTIFICADO, NOTA_OTROS_PLANES, TABS_SELECTOR_PLANES,
-    agruparPlanesCargaConCobro, agruparPlanesSelect, agruparPlanesSelector,
-    cuadroClasesPlan, esPlanVisibleSelector, etiquetaPeriodoPlan, grupoPlanNormal,
-    planVaAOtros, tabInicialSelectorPlanes, textoRecargaPlan, textoSubtituloPlan,
+    CLAVE_CLASES_FULL, ETIQUETA_REQUIERE_CERTIFICADO, NOTA_OTROS_PLANES,
+    TABS_SELECTOR_PLANES, agruparPlanesCargaConCobro, agruparPlanesSelect,
+    agruparPlanesSelector, claveClasesCargaConCobro, cuadroClasesPlan,
+    esPlanVisibleSelector, etiquetaPeriodoPlan, grupoPlanNormal,
+    pasosSelectorCargaConCobro, planVaAOtros, tabInicialSelectorPlanes,
+    textoRecargaPlan, textoSubtituloPlan,
 } from '../src/utils/planes.js';
 import { esPlanDePrueba } from '../src/utils/descuentoConvenio.js';
 
@@ -423,6 +425,202 @@ ok(!/planesSinExtendidos/.test(bloqueConCobro),
     '(b) Con cobro NO filtra extendidos');
 ok(!/cargar-plan-nota-extendidos/.test(bloqueConCobro),
     'la nota de extendidos es solo del formulario sin cobro');
+
+console.log('\n== 9. "Con cobro" en celular: pasos del selector (helper puro) ==');
+const cobro5 = plan({ id: 811, nombre: 'Plan 5', genero: 'femenino', creditos: 5, precio_clp: 28000 });
+const cobro8 = plan({ id: 812, nombre: 'Plan 8', genero: 'masculino', creditos: 8, precio_clp: 36000 });
+const cobro10 = plan({ id: 813, nombre: 'Plan 10', genero: 'femenino', creditos: 10, precio_clp: 42000 });
+const cobroFull = plan({
+    id: 814, nombre: 'Full', genero: 'masculino', es_ilimitado: true, creditos: 0, precio_clp: 64000,
+});
+const cobroEst = plan({
+    id: 815, nombre: 'Estudiante 8', genero: 'femenino',
+    requiere_certificado_estudiante: true, creditos: 8, precio_clp: 32000,
+});
+
+// Normales: paso de clases y luego el plan de ESA cantidad (Full al final).
+const normalesCobro = [cobro10, cobroFull, cobro5, cobro8];   // desordenados a proposito
+const pasosNormales = pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales' });
+eq(pasosNormales.mostrarClases, true, 'normales: muestra el paso "Clases al mes"');
+eq(pasosNormales.mostrarPeriodo, false, 'normales: no muestra el paso "Periodo"');
+eq(pasosNormales.opcionesClases, [
+    { valor: '5', etiqueta: '5 clases' },
+    { valor: '8', etiqueta: '8 clases' },
+    { valor: '10', etiqueta: '10 clases' },
+    { valor: 'full', etiqueta: 'Full (ilimitado)' },
+], 'normales: clases ascendentes (5, 8, 10) y Full (ilimitado) al final');
+eq(pasosNormales.opcionesPeriodo, [], 'normales: sin paso de periodo no hay opciones de periodo');
+eq(pasosNormales.opcionesPlan, [], 'normales: sin clases elegidas todavia no hay planes');
+eq(pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales', clases: '8' }).opcionesPlan,
+    [{ planId: 812, nombre: 'Plan 8', precio: 36000 }],
+    'normales: elegidas 8 clases, el paso Plan solo ofrece los planes de 8 clases');
+eq(pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales', clases: '5' }).opcionesPlan,
+    [{ planId: 811, nombre: 'Plan 5', precio: 28000 }],
+    'normales: elegidas 5 clases, solo el plan de 5 clases');
+eq(pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales', clases: '10' }).opcionesPlan,
+    [{ planId: 813, nombre: 'Plan 10', precio: 42000 }],
+    'normales: elegidas 10 clases, solo el plan de 10 clases');
+eq(pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales', clases: 'full' }).opcionesPlan,
+    [{ planId: 814, nombre: 'Full', precio: 64000 }],
+    'normales: elegido Full, el paso Plan ofrece el ilimitado');
+eq(pasosSelectorCargaConCobro({ planes: normalesCobro, tipo: 'normales', clases: '7' }).opcionesPlan,
+    [], 'normales: una cantidad de clases que no existe no inventa planes');
+
+// Estudiantiles: misma mecanica de clases, con los planes de ese tipo.
+const pasosEst = pasosSelectorCargaConCobro({ planes: [cobroEst], tipo: 'estudiantiles' });
+eq(pasosEst.mostrarClases, true, 'estudiantiles: muestra el paso "Clases al mes"');
+eq(pasosEst.opcionesClases, [{ valor: '8', etiqueta: '8 clases' }],
+    'estudiantiles: clases que existen en ese tipo');
+eq(pasosSelectorCargaConCobro({ planes: [cobroEst], tipo: 'estudiantiles', clases: '8' }).opcionesPlan,
+    [{ planId: 815, nombre: 'Estudiante 8', precio: 32000 }],
+    'estudiantiles: filtrado por clases');
+
+// Extendidos: clases -> periodo -> plan.
+const tri8 = extendido(cobro8, 3, { id: 821, nombre: 'Plan 8 trimestral', precio_clp: 100000 });
+const sem8 = extendido(cobro8, 6, { id: 822, nombre: 'Plan 8 semestral', precio_clp: 190000 });
+const anual8 = extendido(cobro8, 12, { id: 823, nombre: 'Plan 8 anual', precio_clp: 360000 });
+const tri5 = extendido(cobro5, 3, { id: 824, nombre: 'Plan 5 trimestral', precio_clp: 80000 });
+const extendidosCobro = [anual8, tri8, sem8, tri5];
+const pasosExt = pasosSelectorCargaConCobro({ planes: extendidosCobro, tipo: 'extendidos' });
+eq(pasosExt.mostrarClases, true, 'extendidos: muestra el paso "Clases al mes"');
+eq(pasosExt.mostrarPeriodo, true, 'extendidos: muestra el paso "Periodo"');
+eq(pasosExt.opcionesClases, [
+    { valor: '5', etiqueta: '5 clases' }, { valor: '8', etiqueta: '8 clases' },
+], 'extendidos: clases por ciclo que existen (5 y 8)');
+eq(pasosExt.opcionesPeriodo, [], 'extendidos: sin clases elegidas no hay periodos');
+eq(pasosExt.opcionesPlan, [], 'extendidos: sin clases ni periodo no hay planes');
+const pasosExt8 = pasosSelectorCargaConCobro({ planes: extendidosCobro, tipo: 'extendidos', clases: '8' });
+eq(pasosExt8.opcionesPeriodo, [
+    { valor: '3', etiqueta: '3 meses' },
+    { valor: '6', etiqueta: '6 meses' },
+    { valor: '12', etiqueta: '12 meses' },
+], 'extendidos: periodos de 8 clases, ascendentes (3, 6, 12) y con etiquetaPeriodoPlan');
+eq(pasosExt8.opcionesPlan, [], 'extendidos: elegidas las clases, todavia falta el periodo');
+eq(pasosSelectorCargaConCobro({
+    planes: extendidosCobro, tipo: 'extendidos', clases: '8', periodo: '3',
+}).opcionesPlan, [{ planId: 821, nombre: 'Plan 8 trimestral', precio: 100000 }],
+'extendidos: 8 clases + 3 meses -> solo el trimestral');
+eq(pasosSelectorCargaConCobro({
+    planes: extendidosCobro, tipo: 'extendidos', clases: '8', periodo: '6',
+}).opcionesPlan, [{ planId: 822, nombre: 'Plan 8 semestral', precio: 190000 }],
+'extendidos: 8 clases + 6 meses -> solo el semestral');
+eq(pasosSelectorCargaConCobro({
+    planes: extendidosCobro, tipo: 'extendidos', clases: '8', periodo: '12',
+}).opcionesPlan, [{ planId: 823, nombre: 'Plan 8 anual', precio: 360000 }],
+'extendidos: 8 clases + 12 meses -> solo el anual');
+eq(pasosSelectorCargaConCobro({
+    planes: extendidosCobro, tipo: 'extendidos', clases: '5', periodo: '3',
+}).opcionesPlan, [{ planId: 824, nombre: 'Plan 5 trimestral', precio: 80000 }],
+'extendidos: 5 clases + 3 meses -> el trimestral de 5 clases');
+
+// Otros (Pase diario, Open Box, Musculacion...): sin paso de clases.
+const paseDiario = plan({
+    id: 831, nombre: 'Pase diario', genero: null, disciplina_id: 9, creditos: 1, precio_clp: 8000,
+});
+const openBox = plan({
+    id: 832, nombre: 'Open Box', genero: null, disciplina_id: 4,
+    es_ilimitado: true, creditos: 0, precio_clp: 20000,
+});
+const musculacion = plan({
+    id: 833, nombre: 'Musculación', genero: null, disciplina_id: 5, creditos: 12, precio_clp: 30000,
+});
+const otrosCobro = [paseDiario, openBox, musculacion];
+const pasosOtros = pasosSelectorCargaConCobro({ planes: otrosCobro, tipo: 'otros' });
+eq(pasosOtros.mostrarClases, false, 'otros: NO muestra el paso "Clases al mes"');
+eq(pasosOtros.mostrarPeriodo, false, 'otros: no muestra el paso "Periodo"');
+eq(pasosOtros.opcionesClases, [], 'otros: sin opciones de clases');
+eq(pasosOtros.opcionesPeriodo, [], 'otros: sin opciones de periodo');
+eq(pasosOtros.opcionesPlan, [
+    { planId: 831, nombre: 'Pase diario', precio: 8000 },
+    { planId: 832, nombre: 'Open Box', precio: 20000 },
+    { planId: 833, nombre: 'Musculación', precio: 30000 },
+], 'otros: el paso Plan lista TODOS los planes del tipo');
+eq(pasosSelectorCargaConCobro({
+    planes: otrosCobro, tipo: 'otros', clases: '8', periodo: '3',
+}).opcionesPlan.map((p) => p.planId), [831, 832, 833],
+'otros: ni clases ni periodo filtran sus planes');
+
+// Clave de clases por plan (la usa la ficha para precargar los pasos).
+eq(CLAVE_CLASES_FULL, 'full', 'clave de Full');
+eq(claveClasesCargaConCobro(cobro8), '8', 'clave de clases de un plan de 8');
+eq(claveClasesCargaConCobro(cobroFull), 'full', 'clave de clases de un plan ilimitado');
+eq(claveClasesCargaConCobro(null), '0', 'sin plan no hay clases');
+eq(pasosSelectorCargaConCobro(), {
+    mostrarClases: true, opcionesClases: [], mostrarPeriodo: false,
+    opcionesPeriodo: [], opcionesPlan: [],
+}, 'sin planes devuelve pasos vacios y seguros');
+
+console.log('\n== 10. "Con cobro" en celular: contrato de fuente de la ficha ==');
+const iSelectPlan = fichaSrc.indexOf('data-testid="cargar-cobro-plan"');
+const tagSelectPlan = fichaSrc.slice(
+    fichaSrc.lastIndexOf('<select', iSelectPlan),
+    fichaSrc.indexOf('>', iSelectPlan));
+ok(iSelectPlan > 0 && tagSelectPlan.includes('data-testid="cargar-cobro-plan"'),
+    'el <select> original de Con cobro conserva data-testid="cargar-cobro-plan"');
+ok(tagSelectPlan.includes('max-md:hidden'),
+    'el <select> original se oculta en celular (max-md:hidden)');
+coincide(tagSelectPlan, /className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800/,
+    'el <select> original conserva su clase visual de escritorio');
+const iResumenElegido = fichaSrc.indexOf('data-testid="cargar-cobro-resumen-elegido"');
+const tagResumenElegido = fichaSrc.slice(
+    fichaSrc.lastIndexOf('<div', iResumenElegido),
+    fichaSrc.indexOf('>', iResumenElegido));
+ok(tagResumenElegido.includes('max-md:hidden'),
+    'el resumen original del plan elegido se oculta en celular (max-md:hidden)');
+for (const testid of [
+    'cargar-cobro-movil', 'cargar-cobro-paso-clases', 'cargar-cobro-paso-periodo',
+    'cargar-cobro-paso-plan', 'cargar-cobro-resultado',
+]) {
+    ok(fichaSrc.includes(`data-testid="${testid}"`), `esta el testid "${testid}" de la tarjeta movil`);
+}
+const iMovil = fichaSrc.indexOf('data-testid="cargar-cobro-movil"');
+const tagMovil = fichaSrc.slice(fichaSrc.lastIndexOf('<div', iMovil), fichaSrc.indexOf('>', iMovil));
+ok(tagMovil.includes('md:hidden'), 'la tarjeta movil se muestra solo en celular (md:hidden)');
+ok(tagMovil.includes('rounded-2xl border border-zinc-700 bg-zinc-900 p-4'),
+    'tarjeta elevada: rounded-2xl border border-zinc-700 bg-zinc-900 p-4');
+coincide(fichaSrc, /flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2/,
+    'los chips de Tipo de plan siguen en fila en escritorio y pasan a grilla de 2 columnas en celular');
+coincide(fichaSrc, /max-md:min-h-\[44px\]/, 'cada chip de tipo mide al menos 44px en celular');
+coincide(fichaSrc,
+    /const SELECT_PASO_MOVIL = 'h-\[52px\] w-full rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-base/,
+    'los pasos usan selects de 52px, rounded-xl, bg-zinc-800, border-zinc-700 y text-base');
+eq((fichaSrc.match(/className=\{SELECT_PASO_MOVIL\}/g) || []).length, 3,
+    'los tres pasos (clases, periodo y plan) comparten el <select> de 52px');
+coincide(fichaSrc, /import \{[\s\S]{0,400}?CheckCircle2[\s\S]{0,400}?\} from 'lucide-react';/,
+    'el resultado usa el icono CheckCircle2 de lucide-react');
+
+const bloqueMovil = fichaSrc.slice(iMovil, fichaSrc.indexOf('Valor cobrado (CLP)', iMovil));
+ok(bloqueMovil.includes('Cargar plan con cobro'), 'la tarjeta movil tiene titulo "Cargar plan con cobro"');
+coincide(bloqueMovil, /text-\[15px\] font-medium/, 'titulo de la tarjeta en text-[15px] font-medium');
+for (const rotulo of ['Clases al mes', 'Periodo', 'Plan']) {
+    ok(bloqueMovil.includes(rotulo), `paso con etiqueta "${rotulo}"`);
+}
+for (const id of [
+    'cargar-cobro-movil-clases', 'cargar-cobro-movil-periodo', 'cargar-cobro-movil-plan',
+]) {
+    ok(bloqueMovil.includes(`id="${id}"`) && bloqueMovil.includes(`htmlFor="${id}"`),
+        `el <select> #${id} tiene su <label htmlFor> y su id`);
+}
+eq((bloqueMovil.match(/disabled=\{confirmando\}/g) || []).length, 3,
+    'los tres <select> se deshabilitan solo mientras se confirma');
+ok(bloqueMovil.includes("onChange={(e) => elegirPlan(e.target.value)}"),
+    'el plan elegido en celular pasa por elegirPlan (misma logica de cobro)');
+ok(bloqueMovil.includes('Aún no eliges un plan.'), 'estado sin plan: "Aún no eliges un plan."');
+ok(bloqueMovil.includes('border-dashed border-zinc-700'), 'sin plan: recuadro punteado');
+ok(bloqueMovil.includes('rounded-xl border border-orange-500 bg-orange-500/10'),
+    'con plan: recuadro naranja del resultado');
+coincide(bloqueMovil, /`\$\{opcion\.nombre\} - \$ \$\{opcion\.precio\.toLocaleString\('es-CL'\)\}`/,
+    'opcion del paso Plan: "Nombre - $precio" con formato chileno');
+coincide(fichaSrc, /const \[clasesSel, setClasesSel\] = useState\(''\)/,
+    'estado local de interfaz: clasesSel');
+coincide(fichaSrc, /const \[periodoSel, setPeriodoSel\] = useState\(''\)/,
+    'estado local de interfaz: periodoSel');
+coincide(fichaSrc, /const elegirClasesMovil = \(valor\) => \{[\s\S]{0,160}?elegirPlan\(''\)[\s\S]{0,120}?setPeriodoSel\(''\)/,
+    'al elegir clases se limpian el plan y el periodo');
+coincide(fichaSrc, /const elegirPeriodoMovil = \(valor\) => \{[\s\S]{0,160}?elegirPlan\(''\)/,
+    'al elegir periodo se limpia el plan');
+coincide(fichaSrc, /const cambiarTipoPlan = \(siguienteTipo\) => \{[\s\S]{0,500}?setClasesSel\(''\)[\s\S]{0,120}?setPeriodoSel\(''\)/,
+    'al cambiar de tipo se limpian las clases y el periodo de los pasos');
 
 console.log('\n' + (fallos === 0 ? 'TODO OK' : `${fallos} FALLO(S)`));
 process.exit(fallos === 0 ? 0 : 1);
