@@ -179,10 +179,20 @@ ok(CAMPANA.includes('data-testid="oferta-aviso-error"'),
 
 // ── 3. Hoja del alumno: hoja inferior / modal centrado ──────────────────────
 console.log('3. Hoja del alumno: inferior en el celular, centrada en escritorio');
+ok(HOJA.includes("import { createPortal } from 'react-dom';"),
+    'la hoja se monta con un PORTAL (createPortal de react-dom)');
+ok(HOJA.includes('return createPortal(') && HOJA.includes('document.body,'),
+    'el portal va a document.body: el z-[60] compite en la raiz y no queda atrapado en el header z-30 (barra inferior .ub-nav z-40)');
+ok(HOJA.indexOf('if (!isOpen) return null;') > 0
+    && HOJA.indexOf('if (!isOpen) return null;') < HOJA.indexOf('return createPortal('),
+'cerrada no renderiza nada: el portal ni se arma');
 ok(HOJA.includes('fixed inset-0 flex items-end justify-center bg-black/70 md:items-center md:p-4'),
     'movil: anclada abajo (items-end); escritorio: centrada (md:items-center)');
 ok(HOJA.includes('mx-auto mb-3 h-1.5 w-10 rounded-full bg-zinc-700 md:hidden'),
     'la manilla de hoja inferior se oculta desde 768 px (md:hidden)');
+ok(HOJA.includes('pb-[max(1rem,env(safe-area-inset-bottom))]'),
+    'el contenedor scrolleable deja aire abajo (safe-area): el boton Pagar no queda pegado al borde');
+ok(HOJA.includes('md:pb-5'), 'en escritorio se conserva el padding inferior de siempre');
 ok(HOJA.includes('rounded-t-2xl') && HOJA.includes('md:rounded-2xl'),
     'movil: esquinas de arriba; escritorio: las cuatro esquinas');
 ok(HOJA.includes('role="dialog"') && HOJA.includes('aria-modal="true"'),
@@ -242,17 +252,48 @@ ok(SOLICITAR.includes("api.get('/api/v1/pagos/disponibilidad')") === false
     && QUERIES.includes("api.post('/api/v1/pagos/membresia', payload)"),
 'el cobro real sigue siendo el mismo endpoint de Mercado Pago de siempre');
 
-// ── 6. Admin: sección "Ofertas" y botón "Ofrecer promo" ─────────────────────
-console.log('6. Ficha del alumno: sección Ofertas y botón Ofrecer promo');
+// ── 6. Admin: pestaña "Promociones" y botón "Ofrecer promo" ─────────────────
+console.log('6. Ficha del alumno: pestaña Promociones y botón Ofrecer promo');
+// La rama de una pestaña del selector: desde `tab === '<clave>' ? (` hasta el
+// siguiente `) : tab === '` (o el final si es la última).
+const ramaDeTab = (clave) => {
+    const inicio = FICHA.indexOf(`tab === '${clave}' ? (`);
+    if (inicio < 0) return '';
+    const siguiente = FICHA.indexOf(") : tab === '", inicio + 1);
+    return FICHA.slice(inicio, siguiente > inicio ? siguiente : undefined);
+};
+const ramaMembresias = ramaDeTab('membresias');
+const ramaPromociones = ramaDeTab('promociones');
+
 ok(FICHA.includes("import OfertasAlumnoSeccion from './admin/OfertasAlumnoSeccion'"),
     'la ficha monta la sección Ofertas');
-ok(/<OfertasAlumnoSeccion alumnoId=\{alumnoId\} alumnoNombre=\{nombreAlumno\} \/>/.test(FICHA),
-    'la sección recibe el alumno de la ficha');
-ok(/\{esAdmin && \(\s*<OfertasAlumnoSeccion/.test(FICHA),
-    'sólo el admin (no el coach ni el alumno) ve la sección');
-ok(FICHA.includes("tab === 'membresias' ? (")
-    && FICHA.indexOf('OfertasAlumnoSeccion alumnoId') > FICHA.indexOf("tab === 'membresias' ? ("),
-'la sección vive en la pestaña Membresías');
+ok(/\{ key: 'promociones', label: 'Promociones', soloAdmin: true \}/.test(FICHA),
+    'existe la pestaña "Promociones" (key promociones, label Promociones)');
+ok(FICHA.indexOf("{ key: 'promociones'") > FICHA.indexOf("{ key: 'membresias'")
+    && FICHA.indexOf("{ key: 'promociones'") < FICHA.indexOf("{ key: 'asistencia'"),
+'la pestaña Promociones va justo despues de Membresias');
+ok(FICHA.includes('if (t.soloAdmin && !esAdmin) return null;'),
+    'la pestaña se oculta a los no admin (solo el admin la ve)');
+ok(FICHA.includes('{tabsVisibles.map(')
+    && /const tabsVisibles = \[\.\.\.TABS, \{ key: 'cargar', label: 'Cargar plan' \}\];/.test(FICHA),
+'la barra de pestañas sigue armandose con tabsVisibles (sin tocar su contrato)');
+const setPanel = (FICHA.match(/const SECCIONES_PANEL = new Set\(\[([\s\S]*?)\]\);/) || [])[1] || '';
+ok(setPanel.length > 0 && !setPanel.includes("'promociones'"),
+    'Promociones NO entra en SECCIONES_PANEL (no usa usePanelHistorial)');
+ok(ramaPromociones.length > 0
+    && /<OfertasAlumnoSeccion alumnoId=\{alumnoId\} alumnoNombre=\{nombreAlumno\} \/>/.test(ramaPromociones),
+'la seccion Ofertas se renderiza en la rama de la pestaña Promociones');
+ok(/\{esAdmin && \(\s*<OfertasAlumnoSeccion/.test(ramaPromociones),
+    'dentro de la rama Promociones, solo el admin (no el coach ni el alumno) la ve');
+ok(ramaPromociones.includes('<div className="space-y-5">'),
+    'la rama Promociones envuelve la seccion en un contenedor space-y-5');
+ok(ramaMembresias.length > 0 && !ramaMembresias.includes('OfertasAlumnoSeccion'),
+    'Membresias ya NO renderiza la seccion Ofertas');
+ok(ramaMembresias.includes('<SeccionMembresias'),
+    'Membresias vuelve a ser solo la seccion de membresias');
+ok(ramaPromociones.includes('OfertasAlumnoSeccion')
+    && FICHA.indexOf("tab === 'promociones' ? (") > FICHA.indexOf("tab === 'membresias' ? ("),
+'la pestana Promociones va despues de Membresias en el selector de contenido');
 ok(SECCION.includes('data-testid="oferta-ofrecer"') && SECCION.includes('Ofrecer promo'),
     'la ficha tiene el botón "Ofrecer promo" (data-testid="oferta-ofrecer")');
 ok(SECCION.includes('<HojaOfrecerPromo') && HOJA_ADMIN.includes('usePlanesPromo()'),
@@ -301,6 +342,34 @@ ok(SECCION.includes('{textoPrecioOferta(o)}') && SECCION.includes('{textoFechaOf
 ok(SECCION.includes('md:hidden') && SECCION.includes('hidden md:block')
     && SECCION.includes('<table className="w-full">') && !SECCION.includes('overflow-x-auto'),
 'celular en tarjetas (md:hidden) y escritorio en tabla sin scroll lateral');
+// Estado vacío: el texto de promociones y el botón "Ofrecer promo" siempre visible.
+ok(SECCION.includes('Este alumno no tiene promociones'),
+    'sin ofertas se lee "Este alumno no tiene promociones"');
+ok(!SECCION.includes('Este alumno no tiene ofertas'),
+    'ya no queda el texto viejo "Este alumno no tiene ofertas"');
+ok(SECCION.indexOf('data-testid="oferta-ofrecer"') < SECCION.indexOf('ofertas-alumno-vacia'),
+    'el boton "Ofrecer promo" esta visible aunque no haya promociones');
+// Tarjeta compacta del celular: plan y precio arriba, estado y fecha en una
+// linea, y el boton Anular al pie. Sin tabla ni scroll lateral.
+const inicioMovil = SECCION.indexOf('<ul className="mt-4 space-y-3 md:hidden">');
+const finMovil = SECCION.indexOf('</ul>', inicioMovil);
+const tarjetaMovil = inicioMovil >= 0 && finMovil > inicioMovil
+    ? SECCION.slice(inicioMovil, finMovil) : '';
+ok(tarjetaMovil.length > 0, 'la lista del celular son tarjetas apiladas (ul md:hidden)');
+ok(tarjetaMovil.indexOf('{textoPrecioOferta(o)}') > 0
+    && tarjetaMovil.indexOf('{textoPrecioOferta(o)}') < tarjetaMovil.indexOf('{etiquetaEstadoOferta(o.estado)}'),
+'la tarjeta del celular pone el precio arriba, junto al plan');
+ok(tarjetaMovil.includes('{etiquetaEstadoOferta(o.estado)}')
+    && tarjetaMovil.includes('{textoFechaOferta(o)}')
+    && Math.abs(tarjetaMovil.indexOf('{etiquetaEstadoOferta(o.estado)}')
+        - tarjetaMovil.indexOf('{textoFechaOferta(o)}')) < 400,
+'estado y fecha van juntos en una linea de la tarjeta');
+ok(tarjetaMovil.indexOf('data-testid="oferta-anular"') > tarjetaMovil.indexOf('{textoFechaOferta(o)}'),
+'el boton Anular va al pie de la tarjeta');
+ok(!tarjetaMovil.includes('<table') && !tarjetaMovil.includes('overflow-x-auto'),
+'la tarjeta del celular no es una tabla ni scrollea de lado');
+ok(!SECCION.includes('const Campo ='),
+    'la tarjeta del celular ya no usa los campos etiquetados Precio/Fecha');
 
 // ── 8. "Tarjeta" en el selector de medios de Cargar plan ────────────────────
 console.log('8. Modal "Cargar plan": Tarjeta como medio de pago');

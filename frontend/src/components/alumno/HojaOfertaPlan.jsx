@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
@@ -26,6 +27,14 @@ import {
  * anularla o el pago pudo confirmarse en otra pestaña). Si ya no existe, se
  * muestra el mensaje claro y la hoja se cierra: el aviso tampoco está en la
  * campana porque el backend lo borra al pagar o al anular.
+ *
+ * POR QUÉ UN PORTAL: la hoja se abre desde la CAMPANA, que vive en el
+ * `<header className="relative z-30">` de Layout.jsx. Ese header es un contexto
+ * de apilamiento: un `z-[60]` adentro queda atrapado en el nivel 30 y la barra
+ * inferior del alumno (`.ub-nav`, `position: fixed; z-index: 40`) se pintaba
+ * ENCIMA y tapaba el botón "Pagar". Montándola en `document.body` (igual que
+ * `dashboard/ModalComprobanteDiferido.jsx`) la capa `modalAviso` compite en la
+ * raíz y queda arriba de todo, sin tocar el header ni la barra.
  */
 const HojaOfertaPlan = ({ isOpen, onCerrar }) => {
     const navigate = useNavigate();
@@ -111,7 +120,7 @@ const HojaOfertaPlan = ({ isOpen, onCerrar }) => {
         }
     };
 
-    return (
+    return createPortal(
         <div
             className={`fixed inset-0 flex items-end justify-center bg-black/70 md:items-center md:p-4 ${CLASES_CAPA.modalAviso}`}
             data-testid="oferta-hoja"
@@ -122,7 +131,7 @@ const HojaOfertaPlan = ({ isOpen, onCerrar }) => {
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="titulo-oferta-hoja"
-                className="max-h-[92dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-2xl border border-zinc-700 bg-zinc-900 p-4 shadow-2xl md:rounded-2xl md:p-5"
+                className="max-h-[92dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-2xl border border-zinc-700 bg-zinc-900 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl md:rounded-2xl md:p-5 md:pb-5"
             >
                 {/* Manilla de la hoja inferior: sólo en el celular. */}
                 <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-zinc-700 md:hidden"
@@ -271,7 +280,8 @@ const HojaOfertaPlan = ({ isOpen, onCerrar }) => {
                     </ul>
                 )}
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 };
 

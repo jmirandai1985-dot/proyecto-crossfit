@@ -75,6 +75,10 @@ const TABS = [
     { key: 'datos', label: 'Datos' },
     { key: 'planes', label: 'Planes' },
     { key: 'membresias', label: 'Membresías' },
+    // Promociones por oferta: pestaña PROPIA (antes la sección vivía dentro de
+    // Membresías). `soloAdmin` la oculta al resto de los roles (coach, etc.):
+    // la ficha la comparten admin y coach, pero ofrecer/anular es del admin.
+    { key: 'promociones', label: 'Promociones', soloAdmin: true },
     { key: 'asistencia', label: 'Asistencia' },
     { key: 'pagos', label: 'Pagos' },
     { key: 'bazar', label: 'Bazar' },
@@ -85,7 +89,9 @@ const TABS = [
 ];
 
 // Pestañas que se resuelven con `usePanelHistorial` (la fuente del alumno). El resto
-// (Datos/Planes/Referidos/Suspensión) sigue con los datos que ya carga esta ficha.
+// (Datos/Planes/Referidos/Suspensión/Promociones) sigue con los datos que ya carga
+// esta ficha: `promociones` NO va acá (su única consulta es la del propio panel de
+// ofertas, `useOfertasAlumno`).
 const SECCIONES_PANEL = new Set([
     'resumen', 'asistencia', 'membresias', 'pagos', 'bazar', 'rms', 'beneficios',
 ]);
@@ -1665,7 +1671,12 @@ const FichaAlumnoTabs = ({
                 en VARIAS FILAS (flex-wrap) con botones un poco más chicos, sin scroll horizontal
                 ni snap: ninguna pestaña queda escondida a la derecha. */}
             <div className="grid gap-2 px-3 pt-3 border-b border-zinc-800 shrink-0 max-md:flex max-md:flex-wrap max-md:gap-1.5 max-md:px-3 max-md:pt-2 max-md:pb-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(90px, 1fr))' }}>
-                {tabsVisibles.map((t) => (
+                {tabsVisibles.map((t) => {
+                    // Las pestañas marcadas `soloAdmin` (Promociones) no se pintan
+                    // para el coach ni para ningún otro rol. Igual la rama del
+                    // contenido vuelve a exigir `esAdmin`.
+                    if (t.soloAdmin && !esAdmin) return null;
+                    return (
                     <button
                         key={t.key}
                         type="button"
@@ -1674,7 +1685,8 @@ const FichaAlumnoTabs = ({
                     >
                         {t.label}
                     </button>
-                ))}
+                    );
+                })}
             </div>
 
             <div className="p-5 max-md:p-3 overflow-y-auto flex-1 min-h-0">
@@ -1948,22 +1960,23 @@ const FichaAlumnoTabs = ({
                         )}
                     </div>
                 ) : tab === 'membresias' ? (
+                    <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
+                        {/* La marca del plan diferido viaja sólo desde la ficha del
+                            admin: el alumno (PanelHistorial) ve su deuda en su inicio. */}
+                        <SeccionMembresias
+                            datos={panel?.datos || {}}
+                            onPagina={setPagina}
+                            marcaDiferida={marcaDiferida}
+                        />
+                    </SeccionPanel>
+                ) : tab === 'promociones' ? (
                     <div className="space-y-5">
-                        {/* Ofertas de plan del alumno (Parte B): arriba de las membresías,
-                            con el botón "Ofrecer promo". Es de la ficha del admin: el
-                            alumno no la ve (su aviso vive en la campana). */}
+                        {/* Promociones por oferta: pestaña propia del ADMIN (la pestaña
+                            ya se oculta a los demás roles; el guard se repite acá por si
+                            la clave llegara de otro lado). No usa `usePanelHistorial`. */}
                         {esAdmin && (
                             <OfertasAlumnoSeccion alumnoId={alumnoId} alumnoNombre={nombreAlumno} />
                         )}
-                        <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
-                            {/* La marca del plan diferido viaja sólo desde la ficha del
-                                admin: el alumno (PanelHistorial) ve su deuda en su inicio. */}
-                            <SeccionMembresias
-                                datos={panel?.datos || {}}
-                                onPagina={setPagina}
-                                marcaDiferida={marcaDiferida}
-                            />
-                        </SeccionPanel>
                     </div>
                 ) : tab === 'asistencia' ? (
                     <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>

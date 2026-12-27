@@ -14,17 +14,8 @@ const CLASE_ESTADO = {
     anulada: 'border-zinc-600 bg-zinc-800 text-zinc-300',
 };
 
-// Un campo etiquetado de la tarjeta: la etiqueta visible arriba y el valor
-// debajo, en tamaño normal (nunca gris minúsculo).
-const Campo = ({ etiqueta, children }) => (
-    <div className="min-w-0">
-        <p className="text-sm text-zinc-400">{etiqueta}</p>
-        <p className="mt-0.5 text-sm text-zinc-100 break-words">{children}</p>
-    </div>
-);
-
 /**
- * Sección "Ofertas" de la ficha del alumno (admin), en la pestaña Membresías.
+ * Sección "Ofertas" de la ficha del alumno (admin), en la pestaña Promociones.
  *
  * Lista las ofertas del alumno (`GET /ofertas-plan?alumno_id=`) con plan,
  * precio, estado (Pendiente / Pagada / Anulada) y fecha, y ofrece el botón
@@ -33,8 +24,10 @@ const Campo = ({ etiqueta, children }) => (
  * Sólo las PENDIENTES tienen botón "Anular", con confirmación explícita: anular
  * quita el aviso de la campana del alumno. Una pagada o anulada es historial.
  *
- * MOBILE FIRST: en el celular, una tarjeta por oferta con campos etiquetados;
- * desde 768 px, una tabla con las mismas columnas y sin scroll lateral.
+ * MOBILE FIRST: en el celular (hasta md) cada oferta es una TARJETA COMPACTA
+ * apilada — plan y precio arriba, estado y fecha en una línea y el botón Anular
+ * al pie, sin tabla ni scroll lateral —; desde 768 px es una tabla con las
+ * mismas columnas.
  */
 const OfertasAlumnoSeccion = ({ alumnoId, alumnoNombre }) => {
     const ofertasQ = useOfertasAlumno(alumnoId);
@@ -121,11 +114,13 @@ const OfertasAlumnoSeccion = ({ alumnoId, alumnoNombre }) => {
                 </div>
             ) : ofertas.length === 0 ? (
                 <p className="mt-4 text-sm text-zinc-300" data-testid="ofertas-alumno-vacia">
-                    Este alumno no tiene ofertas.
+                    Este alumno no tiene promociones.
                 </p>
             ) : (
                 <>
-                    {/* CELULAR: una tarjeta por oferta, con los campos etiquetados. */}
+                    {/* CELULAR (hasta md): una tarjeta COMPACTA por oferta, apilada —
+                        plan y precio arriba, estado y fecha en una línea y el botón
+                        Anular al pie. Nada de tabla ni scroll lateral. */}
                     <ul className="mt-4 space-y-3 md:hidden">
                         {ofertas.map((o) => {
                             // `clave` = id de la oferta (o el del plan si el backend no
@@ -136,20 +131,24 @@ const OfertasAlumnoSeccion = ({ alumnoId, alumnoNombre }) => {
                                 && String(confirmando) === String(clave);
                             return (
                                 <li key={clave}
-                                    className="rounded-xl border border-zinc-700 bg-zinc-900/60 p-4"
+                                    className="rounded-xl border border-zinc-700 bg-zinc-900/60 p-3"
                                     data-testid={`oferta-fila-${clave}`}>
                                     <div className="flex items-start justify-between gap-2">
                                         <p className="min-w-0 text-base font-bold text-zinc-100 break-words">
                                             {o.nombrePlan}
                                         </p>
+                                        <p className="shrink-0 text-base font-bold text-zinc-100">
+                                            {textoPrecioOferta(o)}
+                                        </p>
+                                    </div>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
                                         <span className={`shrink-0 rounded-full border px-2 py-0.5 text-sm font-semibold ${CLASE_ESTADO[o.estado]}`}
                                             data-testid="oferta-estado">
                                             {etiquetaEstadoOferta(o.estado)}
                                         </span>
-                                    </div>
-                                    <div className="mt-3 grid grid-cols-2 gap-3">
-                                        <Campo etiqueta="Precio">{textoPrecioOferta(o)}</Campo>
-                                        <Campo etiqueta="Fecha">{textoFechaOferta(o)}</Campo>
+                                        <span className="text-sm text-zinc-300">
+                                            {textoFechaOferta(o)}
+                                        </span>
                                     </div>
                                     {pendiente && (confirmandoEsta ? (
                                         <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3"
