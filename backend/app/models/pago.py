@@ -89,7 +89,8 @@ class Pago(Base):
     # ── Origen del cobro (migración 102) ─────────────────────────────────────
     # 'mercadopago' = pasarela (Checkout Pro o cobro recurrente).
     # 'manual_admin' = cobro registrado a mano desde la ficha del alumno
-    # ("Cargar plan con cobro"): transferencia, efectivo u otro.
+    # ("Cargar plan con cobro"): transferencia, efectivo, otro o una CORTESIA
+    # (plan regalado: `Pago` de $0 con metodo/tipo de pago 'cortesia', migracion 108).
     origen = Column(String(20), nullable=False, server_default="mercadopago",
                     default="mercadopago")
     # Administrador que registró un cobro manual (NULL en los cobros de MP).
@@ -129,8 +130,11 @@ class Pago(Base):
         CheckConstraint(
             "concepto IN ('membresia', 'bazar', 'emergencia', 'pago_diferido')",
             name="ck_pagos_concepto"),
+        # `>= 0` (migracion 108): una CORTESIA de la ficha es un `Pago` de $0 con
+        # `metodo_pago`/`tipo_pago` = 'cortesia', para que quede quien la cargo.
+        # El nombre de la restriccion es el mismo de siempre.
         CheckConstraint(
-            "monto_clp > 0",
+            "monto_clp >= 0",
             name="ck_pagos_monto_positivo"),
         CheckConstraint(
             "estado IN ('iniciado', 'pendiente', 'en_proceso', 'aprobado', "

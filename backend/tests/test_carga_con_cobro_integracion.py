@@ -220,7 +220,7 @@ def test_carga_con_cobro_punta_a_punta_y_todas_las_superficies(
         _borrar_tenant(db, tenant)
 
 
-def test_cortesia_cero_no_crea_pago_ni_transaccion_y_no_aporta_mrr(
+def test_cortesia_cero_crea_pago_de_cero_sin_transaccion_y_no_aporta_mrr(
         cliente, db):
     tenant = _crear_tenant(db, "cortesia")
     try:
@@ -236,12 +236,23 @@ def test_cortesia_cero_no_crea_pago_ni_transaccion_y_no_aporta_mrr(
         )
         assert resp.status_code == 201, resp.text
         assert resp.json()["es_cortesia"] is True
-        assert db.query(Pago).filter(Pago.tenant_id == tenant).count() == 0
+        # La cortesía deja su Pago de $0 (migración 108): queda quién la cargó.
+        pagos = db.query(Pago).filter(Pago.tenant_id == tenant).all()
+        assert len(pagos) == 1, "la cortesía registra un Pago de $0"
+        pago = pagos[0]
+        db.refresh(pago)
+        assert pago.monto_clp == 0
+        assert pago.estado == "aprobado"
+        assert pago.metodo_pago == "cortesia" and pago.tipo_pago == "cortesia"
+        assert pago.registrado_por == admin.id
+        assert pago.precio_lista_clp == plan.precio_clp
+        assert pago.descuento_clp == plan.precio_clp
         assert db.query(TransaccionFinanciera).filter(
             TransaccionFinanciera.tenant_id == tenant).count() == 0
         sus = db.query(Suscripcion).filter(
             Suscripcion.id == resp.json()["id"]).one()
         assert sus.precio_pagado_clp == 0
+        assert sus.pago_id == pago.id
         _, anio, mes = _hoy_sql()
         r = cliente.get("/api/v1/kpis/desglose/mrr",
                         params={"year": anio, "month": mes}, headers=headers)

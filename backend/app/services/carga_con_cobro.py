@@ -14,7 +14,11 @@ Una sola pieza para el endpoint `POST /suscripciones/cargar-con-cobro`:
   con `origen='manual_admin'`, `registrado_por`, medio de pago, precio de lista
   y descuento; ademas crea la `TransaccionFinanciera` de membresia.
 * Si el valor cobrado es 0 es una CORTESIA: crea la suscripcion con
-  `precio_pagado_clp=0`, NO crea `Pago` ni transaccion, y el MRR la excluye.
+  `precio_pagado_clp=0` y un `Pago` `aprobado` de $0 (migracion 108) con
+  `metodo_pago`/`tipo_pago='cortesia'`, `precio_lista_clp` y `descuento_clp` =
+  precio de lista, `registrado_por` y `es_cortesia` en `detalle_json`: asi queda
+  QUIEN la cargo. NO crea `TransaccionFinanciera` (no hay ingreso) y el MRR la
+  excluye (aporta 0).
 * Si `guardar_descuento` esta marcado y hay descuento > 0, guarda en el alumno
   el porcentaje EXACTO (4 decimales) que lleva de la lista al valor cobrado.
 * Con el medio `paga_despues` (plan diferido, migracion 106): la suscripcion se
@@ -80,6 +84,11 @@ MEDIO_PAGA_DESPUES = "paga_despues"
 # Es un medio MANUAL mas: crea su `Pago` aprobado como transferencia/efectivo y
 # su etiqueta legible es "Tarjeta" (`pagos_del_dia.TIPOS_COBRO`).
 MEDIOS_PAGO = ("transferencia", "tarjeta", "efectivo", "otro", MEDIO_PAGA_DESPUES)
+# CORTESIA (valor cobrado 0, migracion 108): NO es un medio elegible, es la marca
+# del `Pago` de $0 que deja constancia de que admin regalo el plan. Se guarda en
+# `pagos.metodo_pago` y `pagos.tipo_pago`, y su etiqueta legible es "Cortesia"
+# (`pagos_del_dia.TIPOS_COBRO`). No genera ingreso (`TransaccionFinanciera`).
+MEDIO_CORTESIA = "cortesia"
 VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 _CLAVE_IDEMPOTENCIA = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ESTADOS_RECURRENTE_CERRADO = (
@@ -357,7 +366,11 @@ def _resultado(suscripcion, plan, pago=None, *, alumno=None, correo_enviado=Fals
 
 
 def _resultado_existente_suscripcion(db: Session, suscripcion: Suscripcion) -> dict:
-    """Reintento idempotente de una cortesía (sin `Pago`) o de un cobro ya atado."""
+    """Reintento idempotente de una carga ya atada a su `Pago` (cobro o cortesía).
+
+    El camino SIN `Pago` queda para los planes diferidos ("Paga después") y para
+    las cortesías anteriores a la migración 108, que no tenían fila en `pagos`.
+    """
     pago = None
     if getattr(suscripcion, "pago_id", None):
         pago = db.query(Pago).filter(
@@ -458,8 +471,10 @@ def cargar_plan_con_cobro(
     if alumno is None or alumno.rol != RolUsuario.alumno:
         raise ErrorCargaConCobro("Alumno no encontrado", 404, "alumno_no_encontrado")
 
-    # Idempotencia explicita: la clave queda en la suscripcion (sirve tambien
-    # para cortesias, que no crean `Pago`). Un reintento devuelve ese resultado.
+    # Idempotencia explicita: la clave queda en la suscripcion y, cuando hay
+    # `Pago`, en su `external_reference` (`manual:<clave>`). Un reintento devuelve
+    # ese resultado (tambien en las cortesias, que desde la migracion 108 tienen
+    # su `Pago` de $0).
     external_ref = f"manual:{clave}" if clave else f"manual:{uuid.uuid4().hex}"
     if clave:
         existente = db.query(Suscripcion).filter(
@@ -608,7 +623,29 @@ def cargar_plan_con_cobro(
         )
         db.add(pago_diferido)
         db.flush()
-    elif desglose["valor_cobrado_clp"] > 0:
+    else:
+        # PAGO de la carga: el cobro normal y la CORTESIA ($0) pasan por el MISMO
+        # registro, asi que en los dos queda el medio, el precio de lista, el
+        # descuento y quien lo cargo (`registrado_por`). La cortesia es un `Pago`
+        # de $0 (migracion 108: `ck_pagos_monto_positivo` ahora es `>= 0`) con
+        # `metodo_pago`/`tipo_pago` = 'cortesia' y NO genera ingreso: no entro
+        # plata, asi que no se crea `TransaccionFinanciera`.
+        es_cortesia = desglose["valor_cobrado_clp"] == 0
+        detalle_pago = {
+            "origen": ORIGEN_MANUAL_ADMIN,
+            "registrado_por": actor_id,
+            "medio_pago": medio,
+            "nota": nota_limpia,
+            "precio_lista_clp": desglose["precio_lista_clp"],
+            "descuento_clp": desglose["descuento_clp"],
+            "descuento_pct": desglose["descuento_pct"],
+            "descuento_guardado": descuento_guardado,
+            "motivo_inicio": motivo_inicio,
+            "vigente_hasta": (inicio["vigente_hasta"].isoformat()
+                              if inicio["vigente_hasta"] else None),
+        }
+        if es_cortesia:
+            detalle_pago["es_cortesia"] = True
         pago = Pago(
             tenant_id=tenant_id,
             usuario_id=alumno_id,
@@ -624,38 +661,29 @@ def cargar_plan_con_cobro(
             precio_lista_clp=desglose["precio_lista_clp"],
             descuento_clp=desglose["descuento_clp"],
             external_reference=external_ref,
-            metodo_pago=medio,
-            tipo_pago=tipo_pago_manual(medio),
-            estado_detalle="cobro_manual_admin",
+            metodo_pago=(MEDIO_CORTESIA if es_cortesia else medio),
+            tipo_pago=(MEDIO_CORTESIA if es_cortesia
+                       else tipo_pago_manual(medio)),
+            estado_detalle=("cortesia_admin" if es_cortesia
+                            else "cobro_manual_admin"),
             pagado_en=ahora_santiago(),
-            detalle_json={
-                "origen": ORIGEN_MANUAL_ADMIN,
-                "registrado_por": actor_id,
-                "medio_pago": medio,
-                "nota": nota_limpia,
-                "precio_lista_clp": desglose["precio_lista_clp"],
-                "descuento_clp": desglose["descuento_clp"],
-                "descuento_pct": desglose["descuento_pct"],
-                "descuento_guardado": descuento_guardado,
-                "motivo_inicio": motivo_inicio,
-                "vigente_hasta": (inicio["vigente_hasta"].isoformat()
-                                  if inicio["vigente_hasta"] else None),
-            },
+            detalle_json=detalle_pago,
         )
         db.add(pago)
         db.flush()
         suscripcion.pago_id = pago.id
-        nombre_alumno = alumno.nombre or f"usuario #{alumno_id}"
-        db.add(TransaccionFinanciera(
-            tenant_id=tenant_id,
-            tipo="ingreso",
-            categoria="membresia",
-            monto=desglose["valor_cobrado_clp"],
-            descripcion=f"Suscripcion plan {plan.nombre} ({nombre_alumno})",
-            referencia_tipo="suscripcion",
-            referencia_id=suscripcion.id,
-            fecha=hoy_santiago(),
-        ))
+        if not es_cortesia:
+            nombre_alumno = alumno.nombre or f"usuario #{alumno_id}"
+            db.add(TransaccionFinanciera(
+                tenant_id=tenant_id,
+                tipo="ingreso",
+                categoria="membresia",
+                monto=desglose["valor_cobrado_clp"],
+                descripcion=f"Suscripcion plan {plan.nombre} ({nombre_alumno})",
+                referencia_tipo="suscripcion",
+                referencia_id=suscripcion.id,
+                fecha=hoy_santiago(),
+            ))
 
     # Al igual que los otros altas pagas, el plan Prueba activo se expira SOLO si
     # el nuevo plan empieza hoy. Si empieza al vencer el actual, el plan vigente

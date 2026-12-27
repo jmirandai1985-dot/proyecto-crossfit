@@ -205,7 +205,13 @@ def test_guardar_descuento_guarda_el_porcentaje_exacto_en_el_alumno(monkeypatch)
     assert alumno2.descuento_convenio_pct is None
 
 
-def test_cortesia_cero_crea_plan_sin_pago_ni_transaccion(monkeypatch):
+def test_cortesia_cero_crea_pago_de_cero_con_quien_la_cargo(monkeypatch):
+    """La cortesía es un `Pago` de $0 (migración 108): queda quién la cargó.
+
+    Antes no creaba `Pago` (el CHECK `monto_clp > 0` no lo permitía) y no había
+    forma de saber qué admin regaló el plan. Sigue SIN `TransaccionFinanciera`:
+    no entró plata, así que no hay ingreso.
+    """
     db, auditorias = _contexto(
         monkeypatch, alumno=_alumno(), plan=_plan(), suscripciones=[])
     resultado = _cargar(db, valor_cobrado_clp=0, guardar_descuento=False,
@@ -216,9 +222,32 @@ def test_cortesia_cero_crea_plan_sin_pago_ni_transaccion(monkeypatch):
     suscripciones = [o for o in db.added if isinstance(o, Suscripcion)]
     assert len(suscripciones) == 1
     assert suscripciones[0].precio_pagado_clp == 0
-    assert not [o for o in db.added if isinstance(o, Pago)]
+
+    pagos = [o for o in db.added if isinstance(o, Pago)]
+    assert len(pagos) == 1, "la cortesía deja su Pago de $0"
+    pago = pagos[0]
+    assert pago.monto_clp == 0
+    assert pago.estado == "aprobado"
+    assert pago.concepto == "membresia"
+    assert pago.referencia_tipo == "suscripcion"
+    assert pago.referencia_id == suscripciones[0].id
+    assert pago.origen == "manual_admin" and pago.proveedor == "manual_admin"
+    assert pago.registrado_por == ADMIN_ID
+    assert pago.metodo_pago == "cortesia" and pago.tipo_pago == "cortesia"
+    assert pago.estado_detalle == "cortesia_admin"
+    assert pago.precio_lista_clp == 60000
+    assert pago.descuento_clp == 60000, "cortesía = 100 % de descuento"
+    assert pago.external_reference == "manual:clave_1"
+    assert pago.detalle_json["es_cortesia"] is True
+    assert pago.detalle_json["registrado_por"] == ADMIN_ID
+    assert pago.detalle_json["nota"] == "acuerdo"
+    assert suscripciones[0].pago_id == pago.id
+    assert resultado["pago_id"] == pago.id
+
+    # Sin plata no hay ingreso: la cortesía NO crea TransaccionFinanciera.
     assert not [o for o in db.added if isinstance(o, TransaccionFinanciera)]
     assert auditorias[-1]["detalle"]["es_cortesia"] is True
+    assert auditorias[-1]["detalle"]["pago_id"] == pago.id
 
 
 def test_inicio_al_dia_siguiente_del_vencimiento_del_plan_vigente(monkeypatch):
@@ -324,6 +353,45 @@ def test_misma_clave_de_cortesia_no_duplica_y_devuelve_la_existente(monkeypatch)
     assert resultado["id"] == 12
     assert resultado["es_cortesia"] is True
     assert resultado["pago_id"] is None
+    assert not db.added
+
+
+def test_misma_clave_de_cortesia_con_pago_cero_devuelve_cortesia(monkeypatch):
+    """Reintento de una cortesía NUEVA (con su Pago de $0, migración 108).
+
+    `_resultado_existente` resuelve la suscripción por `suscripciones.pago_id` y
+    recalcula el valor como `precio_lista - descuento` (0): la respuesta sigue
+    siendo de cortesía y trae el `pago_id`.
+    """
+    monkeypatch.setattr(svc, "hoy_santiago", lambda: HOY)
+    pago = SimpleNamespace(
+        id=32, tenant_id=TENANT, usuario_id=7, referencia_id=13,
+        precio_lista_clp=60000, descuento_clp=60000,
+        metodo_pago="cortesia", origen="manual_admin",
+        detalle_json={"es_cortesia": True, "motivo_inicio": "hoy",
+                      "descuento_pct": 100.0, "descuento_guardado": False})
+    existente = _suscripcion(
+        id=13, precio_pagado_clp=0, pago_id=32,
+        idempotencia_carga="clave_cortesia_pago",
+        fecha_inicio=datetime(2026, 12, 16, 0, 0),
+        fecha_expiracion=datetime(2027, 1, 15, 23, 59))
+    alumno = _alumno()
+    db = _Sesion({
+        svc.Usuario: [alumno, alumno],
+        svc.Pago: [pago],
+        svc.Suscripcion: [existente, existente],
+        svc.Plan: [_plan()],
+    })
+    resultado = _cargar(db, valor_cobrado_clp=0,
+                        idempotencia="clave_cortesia_pago")
+
+    assert resultado["idempotente"] is True
+    assert resultado["id"] == 13
+    assert resultado["pago_id"] == 32
+    assert resultado["es_cortesia"] is True
+    assert resultado["medio_pago"] == "cortesia"
+    assert resultado["precio_final_clp"] == 0
+    assert resultado["descuento_clp"] == 60000
     assert not db.added
 
 

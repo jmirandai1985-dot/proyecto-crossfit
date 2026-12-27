@@ -128,6 +128,9 @@ TIPOS_COBRO = {
     "tarjeta": ("tarjeta", "Tarjeta"),
     "efectivo": ("efectivo", "Efectivo"),
     "otro": ("otro", "Otro"),
+    # CORTESIA de la ficha (`carga_con_cobro.MEDIO_CORTESIA`): el plan se cargo con
+    # valor 0. Es un cobro MANUAL (origen `manual_admin`) de $0, no de Mercado Pago.
+    "cortesia": ("cortesia", "Cortesía"),
 }
 CLAVE_CANAL = "canal"
 
@@ -147,8 +150,9 @@ PAGADOR_ALUMNO = "Pagó el alumno"
 MEDIO_MERCADO_PAGO = "Mercado Pago"
 MEDIO_TRANSFERENCIA = "Transferencia"
 # Medios que el admin elige a mano en la ficha (`carga_con_cobro.MEDIOS_PAGO`,
-# sin `paga_despues`: ese no crea `Pago`). Cualquier otro valor no se traduce.
-MEDIOS_MANUALES = ("transferencia", "tarjeta", "efectivo", "otro")
+# sin `paga_despues`: ese no crea `Pago`), mas `cortesia` (el `Pago` de $0 de una
+# cortesia). Cualquier otro valor no se traduce.
+MEDIOS_MANUALES = ("transferencia", "tarjeta", "efectivo", "otro", "cortesia")
 
 
 def _clave(valor) -> str:
