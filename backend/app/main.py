@@ -11,7 +11,7 @@
     finanzas, configuracion, alumnos, asistencia, ranking, kpis,
     kpis_populate, ml, segmentacion, historial_alumno, fidelizacion_plantillas,
     beneficios, marketing, referidos, pagos, mp_webhook, matricula,
-    planes_extendidos, pagos_diferidos
+    planes_extendidos, pagos_diferidos, ofertas_plan
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, status
@@ -342,6 +342,11 @@ app.include_router(pagos.router, prefix="/api/v1/pagos", tags=["Pagos"])
 # tarjeta y comprobante) y el panel del admin (lista, resumen, aprobar/rechazar).
 app.include_router(pagos_diferidos.router, prefix="/api/v1/pagos-diferidos",
                    tags=["Pagos diferidos"])
+# Ofertas de plan (promociones por oferta): el admin ofrece un plan promo
+# (`solo_oferta`) a un alumno y el alumno lo paga con el flujo de compra que ya
+# existe. Ver `api/v1/ofertas_plan.py` y `services/ofertas_plan.py`.
+app.include_router(ofertas_plan.router, prefix="/api/v1/ofertas-plan",
+                   tags=["Ofertas de plan"])
 # Webhook de MP para Planes y suscripciones. Es el que se configura en el panel
 # de Mercado Pago y también es PÚBLICO: relee el `preapproval` / cobro autorizado
 # en MP con el token del servidor, aplica el estado a `suscripciones` y registra

@@ -122,6 +122,10 @@ TIPOS_COBRO = {
     "atm": ("efectivo", "Efectivo"),
     # Cobros manuales de la ficha (`pagos.tipo_pago` = medio elegido).
     "transferencia": ("transferencia", "Transferencia"),
+    # "Tarjeta" = cobro manual con tarjeta (medio `tarjeta` de "Cargar plan con
+    # cobro"). No se confunde con las tarjetas de Mercado Pago: esas traen
+    # `credit_card` / `debit_card` y se etiquetan "Tarjeta de credito/debito".
+    "tarjeta": ("tarjeta", "Tarjeta"),
     "efectivo": ("efectivo", "Efectivo"),
     "otro": ("otro", "Otro"),
 }
@@ -144,7 +148,7 @@ MEDIO_MERCADO_PAGO = "Mercado Pago"
 MEDIO_TRANSFERENCIA = "Transferencia"
 # Medios que el admin elige a mano en la ficha (`carga_con_cobro.MEDIOS_PAGO`,
 # sin `paga_despues`: ese no crea `Pago`). Cualquier otro valor no se traduce.
-MEDIOS_MANUALES = ("transferencia", "efectivo", "otro")
+MEDIOS_MANUALES = ("transferencia", "tarjeta", "efectivo", "otro")
 
 
 def _clave(valor) -> str:

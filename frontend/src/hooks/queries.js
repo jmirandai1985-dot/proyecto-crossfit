@@ -46,6 +46,17 @@ export const claves = {
     // aprobar/rechazar o el alumno subiendo su comprobante refrescan todo junto.
     pagosDiferidosAdmin: ['pagos-diferidos', 'admin'],
     resumenPagosDiferidos: ['pagos-diferidos', 'resumen'],
+    // ── Promociones por oferta (Parte A: `/ofertas-plan`) ──────────────────────
+    // Familia propia `['ofertas-plan']`: ofrecer, anular o pagar una oferta
+    // invalida el prefijo y se refrescan a la vez la lista del alumno en la ficha
+    // (`ofertasAlumno`), la del propio alumno (`misOfertas`) y el catálogo promo
+    // (`planesPromo`). Sin esto, el admin seguía viendo "Anular" en una oferta ya
+    // pagada y el alumno, la oferta de otro alumno.
+    planesPromo: ['ofertas-plan', 'planes-promo'],
+    ofertasAlumno: (alumnoId) => ['ofertas-plan', 'alumno', alumnoId],
+    // Las del PROPIO alumno (`GET /ofertas-plan/mias`): el endpoint deriva el
+    // `alumno_id` del token, así que la clave no lleva id.
+    misOfertas: ['ofertas-plan', 'mias'],
     // Cobros de planes del DÍA (tarjeta y pantalla "Pagos del día" del admin).
     // `dia` vacío = hoy en Chile: lo resuelve el backend.
     pagosDelDia: (dia) => ['admin', 'pagos-del-dia', dia || 'hoy'],
@@ -1423,12 +1434,16 @@ export function useSolicitarPlan() {
 // el backend: un precio en el cliente es un precio que se puede manipular).
 
 /** ¿Se puede ofrecer "Pagar con Mercado Pago" en esta instalación? */
-export function usePagoDisponible() {
+export function usePagoDisponible({ enabled = true } = {}) {
     return useQuery({
         queryKey: claves.pagoDisponible,
         queryFn: async () => (await api.get('/api/v1/pagos/disponibilidad')).data,
         // El interruptor cambia con un deploy, no con el uso: 5 minutos alcanzan.
         staleTime: 300_000,
+        // `enabled` permite preguntarlo SÓLO cuando hace falta (la hoja de
+        // ofertas lo pide al abrirse; sin esto, la campana de admin y coach
+        // —que montan la hoja cerrada— lo consultarían de gusto).
+        enabled,
     });
 }
 
@@ -1771,6 +1786,91 @@ export function useRechazarPagoDiferido() {
         ).then((r) => r.data),
         onSuccess: () => qc.invalidateQueries({ queryKey: ['pagos-diferidos'] }),
     });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// OFERTAS DE PLAN (promociones por oferta) — Parte B
+// ══════════════════════════════════════════════════════════════════════════════
+// Endpoints de la Parte A:
+//   GET  /ofertas-plan/planes-promo   catálogo de planes que se pueden ofrecer
+//   POST /ofertas-plan                crea la oferta de UN alumno
+//   GET  /ofertas-plan?alumno_id=     ofertas de un alumno (admin)
+//   POST /ofertas-plan/{id}/anular    anula una oferta pendiente
+//   GET  /ofertas-plan/mias           ofertas del PROPIO alumno (token)
+//
+// TODAS las mutaciones invalidan la familia `['ofertas-plan']`: ofrecer o anular
+// refresca la lista de la ficha y la del alumno con una sola invalidación (ver
+// `claves.planesPromo`). `['usuarios']` y `['historial-alumno']` son las claves
+// de la ficha del alumno (padrón + panel), así que la ficha también se refresca.
+
+/** `GET /ofertas-plan/planes-promo`: planes que el admin puede ofrecer. */
+export function usePlanesPromo({ enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.planesPromo,
+        queryFn: async () => (await api.get('/api/v1/ofertas-plan/planes-promo')).data,
+        staleTime: 60_000,
+        enabled,
+    });
+}
+
+/** `GET /ofertas-plan?alumno_id=`: las ofertas de UN alumno (ficha del admin). */
+export function useOfertasAlumno(alumnoId, { enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.ofertasAlumno(alumnoId),
+        queryFn: async () => (await api.get('/api/v1/ofertas-plan', {
+            params: { alumno_id: alumnoId },
+        })).data,
+        // El estado lo mueven el pago del alumno y el admin al anular: no se
+        // guarda mucho rato para no pintar "Anular" en una oferta ya pagada.
+        staleTime: 10_000,
+        enabled: Boolean(alumnoId) && enabled,
+    });
+}
+
+/**
+ * `GET /ofertas-plan/mias`: las ofertas del PROPIO alumno (hoja de la campana).
+ * El backend saca el `alumno_id` del token: acá nunca viaja un id ajeno.
+ */
+export function useMisOfertas({ enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.misOfertas,
+        queryFn: async () => (await api.get('/api/v1/ofertas-plan/mias')).data,
+        // Si el admin anula la oferta mientras el alumno tiene la hoja abierta,
+        // el siguiente abrir tiene que traer la lista real.
+        staleTime: 0,
+        enabled,
+    });
+}
+
+/** `POST /ofertas-plan`: ofrece un plan promo a un alumno (admin). */
+export function useOfrecerPromo() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.post('/api/v1/ofertas-plan', payload).then((r) => r.data),
+        onSuccess: () => invalidarOfertas(qc),
+    });
+}
+
+/** `POST /ofertas-plan/{id}/anular`: quita el aviso de una oferta pendiente. */
+export function useAnularOferta() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (ofertaId) => api.post(
+            `/api/v1/ofertas-plan/${ofertaId}/anular`,
+        ).then((r) => r.data),
+        onSuccess: () => invalidarOfertas(qc),
+    });
+}
+
+/**
+ * Invalidación compartida de las mutaciones de ofertas: la familia
+ * `['ofertas-plan']` (lista del alumno, lista del admin y catálogo promo) más
+ * las dos claves de las que sale la ficha del alumno.
+ */
+function invalidarOfertas(qc) {
+    qc.invalidateQueries({ queryKey: ['ofertas-plan'] });
+    qc.invalidateQueries({ queryKey: ['usuarios'] });
+    qc.invalidateQueries({ queryKey: ['historial-alumno'] });
 }
 
 // ── Bloque 3 (alumno): Ajustes (perfil propio y contraseña) ───────────────────

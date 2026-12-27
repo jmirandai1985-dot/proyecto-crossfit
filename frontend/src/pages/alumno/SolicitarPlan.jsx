@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import BotonVolver from '../../components/BotonVolver';
 import SelectorPlanes from '../../components/planes/SelectorPlanes';
@@ -25,6 +26,16 @@ const FUENTE_TITULO_PLAN = "'Barlow Condensed', 'Roboto Condensed', 'Arial Narro
 
 const SolicitarPlan = () => {
     const { usuario_id, tenant_id } = useAuth();
+
+    // ─── Oferta de plan (Parte B) ────────────────────────────────────────────
+    // La hoja "Ofertas" de la campana llega acá con `?plan_id=<id>&medio=tarjeta|
+    // transferencia`. Es la MISMA compra de siempre (mismos montos, mismo Mercado
+    // Pago, misma transferencia con comprobante): lo único que agrega es el plan
+    // ya elegido y el bloque del medio elegido desplegado. No hay lógica de pago
+    // nueva ni endpoint nuevo.
+    const [searchParams] = useSearchParams();
+    const planOfertaId = searchParams.get('plan_id');
+    const medioOferta = searchParams.get('medio');
 
     // ─── Datos (React Query) ───────────────────────────────────────────
     // Planes, perfil, datos bancarios y descuento vigente salen de la caché compartida:
@@ -92,8 +103,12 @@ const SolicitarPlan = () => {
     // transferencia se muestra como una fila que se expande (accordion), igual que
     // en el mockup aprobado. `null` = automático: se abre sola SÓLO si la pasarela
     // está apagada, así la pantalla nunca queda sin ningún botón de pago. Si el
-    // alumno toca la fila, su elección manda.
-    const [transferenciaAbierta, setTransferenciaAbierta] = useState(null);
+    // alumno toca la fila, su elección manda. Con `?medio=` (oferta de plan) la
+    // elección del alumno en la hoja es la que manda desde el primer render.
+    const [transferenciaAbierta, setTransferenciaAbierta] = useState(
+        medioOferta === 'transferencia'
+            ? true
+            : (medioOferta === 'tarjeta' ? false : null));
     // `isPending` = todavía no sabemos si hay pasarela: mientras tanto la fila queda
     // cerrada. Si la consulta FALLA también la abrimos: es preferible ofrecer la
     // transferencia de más que dejar la pantalla sin ningún botón de pago.
@@ -194,6 +209,18 @@ const SolicitarPlan = () => {
         setPaso(2);
         setMensajeError('');
     };
+
+    // Oferta de plan (Parte B): en cuanto llegan los planes se elige el de la
+    // oferta y se salta al paso de pago — el MISMO paso 2, con sus dos medios de
+    // pago y su resumen de montos. Si el plan ya no está en el catálogo activo no
+    // se fuerza nada: la pantalla queda en el paso 1, como siempre.
+    useEffect(() => {
+        if (!planOfertaId || planSeleccionado || planes.length === 0) return;
+        const plan = planes.find((p) => String(p.id) === String(planOfertaId));
+        if (!plan) return;
+        setPlanSeleccionado(plan);
+        setPaso(2);
+    }, [planOfertaId, planes, planSeleccionado]);
 
     const handleEnviarSolicitud = async () => {
         if (!archivoVoucher) {

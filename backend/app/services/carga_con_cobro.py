@@ -58,6 +58,7 @@ from app.models.suscripcion import EstadoSuscripcion, Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import RolUsuario, Usuario
 from app.services import descuento_convenio
+from app.services import ofertas_plan
 from app.services import pagos_diferidos
 from app.services.auditoria_service import registrar_auditoria
 from app.services.metricas_service import es_plan_de_prueba
@@ -75,7 +76,10 @@ ORIGEN_MANUAL_ADMIN = "manual_admin"
 # `paga_despues` = plan diferido: el plan queda ACTIVO y la deuda se guarda en
 # `pagos_diferidos` (ver `services/pagos_diferidos.py`).
 MEDIO_PAGA_DESPUES = "paga_despues"
-MEDIOS_PAGO = ("transferencia", "efectivo", "otro", MEDIO_PAGA_DESPUES)
+# `tarjeta` = cobro manual con tarjeta (el alumno pago en el box con su tarjeta).
+# Es un medio MANUAL mas: crea su `Pago` aprobado como transferencia/efectivo y
+# su etiqueta legible es "Tarjeta" (`pagos_del_dia.TIPOS_COBRO`).
+MEDIOS_PAGO = ("transferencia", "tarjeta", "efectivo", "otro", MEDIO_PAGA_DESPUES)
 VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 _CLAVE_IDEMPOTENCIA = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 ESTADOS_RECURRENTE_CERRADO = (
@@ -267,8 +271,8 @@ def _validar_medio(medio_pago):
     medio = str(medio_pago or "").strip().lower()
     if medio not in MEDIOS_PAGO:
         raise ErrorCargaConCobro(
-            "Medio de pago invalido: usa transferencia, efectivo, otro o "
-            "paga_despues.", 422, "medio_invalido")
+            "Medio de pago invalido: usa transferencia, tarjeta, efectivo, otro "
+            "o paga_despues.", 422, "medio_invalido")
     return medio
 
 
@@ -737,6 +741,20 @@ def cargar_plan_con_cobro(
             "recargas_pendientes": suscripcion.recargas_pendientes,
         },
     )
+
+    # ── Oferta de plan (Parte A) ─────────────────────────────────────────────
+    # Si el plan cargado es el de una OFERTA pendiente y el cobro NO quedó
+    # diferido ("Paga después" no es plata cobrada), la oferta se cierra como
+    # `pagada` y su aviso sale de la campana del alumno. BEST-EFFORT: nunca
+    # corta la carga.
+    if pago_diferido is None:
+        try:
+            ofertas_plan.marcar_pagada(
+                db, tenant_id=tenant_id, alumno_id=alumno_id, plan_id=plan.id)
+        except Exception as e:      # noqa: BLE001 — la oferta nunca corta la carga
+            logger.warning(
+                "No se pudo cerrar la oferta de plan del alumno %s: %s",
+                alumno_id, e)
 
     correo_enviado = False
     if pago_diferido is not None:

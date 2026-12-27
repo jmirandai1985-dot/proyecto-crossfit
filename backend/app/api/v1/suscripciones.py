@@ -932,7 +932,7 @@ class CargarPlanConCobroIn(BaseModel):
     plan_id: int = Field(..., gt=0)
     valor_cobrado_clp: int = Field(..., ge=0)
     medio_pago: str = Field(
-        ..., pattern="^(transferencia|efectivo|otro|paga_despues)$")
+        ..., pattern="^(transferencia|tarjeta|efectivo|otro|paga_despues)$")
     fecha_pago: Optional[str] = Field(None, max_length=10)
     nota: Optional[str] = Field(None, max_length=200)
     guardar_descuento: bool = False

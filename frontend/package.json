@@ -100,7 +100,8 @@
     "test:landing": "node scripts/test-landing-registro.mjs",
     "test:instalar": "node scripts/test-instalar-app.mjs",
     "test:pago-diferido": "node scripts/test-pago-diferido.mjs",
-    "test:pago-diferido-admin": "node scripts/test-pago-diferido-admin.mjs"
+    "test:pago-diferido-admin": "node scripts/test-pago-diferido-admin.mjs",
+    "test:ofertas-plan": "node scripts/test-ofertas-plan.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.1",

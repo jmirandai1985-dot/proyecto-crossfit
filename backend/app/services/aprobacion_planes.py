@@ -43,6 +43,7 @@ from app.core.estados import plan_es_prueba, vigente_hoy
 from app.services import beneficios_service as beneficios  # noqa: F401
 from app.services import churn_service
 from app.services import matricula_service
+from app.services import ofertas_plan
 from app.services import referidos_service as referidos
 from app.services.auditoria_service import registrar_auditoria
 from app.utils.planes import datos_suscripcion_plan
@@ -469,6 +470,20 @@ def activar_plan(db: Session, solicitud_id: int, *, tenant_id: Optional[int] = N
                     cant, fecha_vigencia, link_app, alumno_obj.id)
     except Exception as e:
         logger.warning(f"No se pudo enviar correo de confirmación de plan: {e}")
+
+    # ── Oferta de plan (Parte A): el pago se confirmó ────────────────────────
+    # Si el plan venía de una OFERTA (promo por oferta), la oferta queda `pagada`
+    # y su aviso desaparece de la campana del alumno. Es BEST-EFFORT (adentro ya
+    # se traga cualquier error): un cobro confirmado no puede fallar porque no se
+    # pudo cerrar la oferta.
+    try:
+        ofertas_plan.marcar_pagada(
+            db, tenant_id=solicitud.tenant_id,
+            alumno_id=solicitud.alumno_id, plan_id=solicitud.plan_id)
+    except Exception as e:      # noqa: BLE001 — la oferta nunca corta la aprobación
+        logger.warning(
+            "No se pudo cerrar la oferta de plan de la solicitud %s: %s",
+            solicitud.id, e)
 
     return {
         "status": "approved",

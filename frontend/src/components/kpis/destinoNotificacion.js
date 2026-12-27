@@ -52,6 +52,10 @@ export const DESTINOS = {
     acompanamiento: { path: '/admin/alumnos', conAlumno: true, label: 'Alumnos' },
     // Supervisión
     emergencia_cobertura: { path: '/admin/supervision-clases', label: 'Supervisión' },
+    // Oferta de plan (Parte A/B): es un aviso para el ALUMNO y no tiene pantalla
+    // de destino: el alumno lo abre desde la campana (hoja inferior con el
+    // detalle y el botón Pagar). Acá no se fuerza ningún link.
+    oferta_plan: { path: null, label: null },
     // Sin destino propio (no se fuerza ninguno)
     reset_password: { path: null, label: null },
 };
@@ -103,6 +107,9 @@ export const ETIQUETAS = {
     // aprobado). Sin entrada acá la tabla mostraba el slug crudo.
     pago_diferido_cargado: 'Plan diferido cargado',
     pago_diferido_pagado: 'Plan diferido pagado',
+    // Oferta de plan (Parte A): sin esta etiqueta la tabla de Notificaciones
+    // Enviadas mostraba el slug crudo del aviso del alumno.
+    oferta_plan: 'Oferta de plan',
 };
 
 /** "hito_racha_N" -> "Hito de racha (N)"; el resto, fallback al slug. */

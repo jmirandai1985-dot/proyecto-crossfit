@@ -15,6 +15,8 @@ from app.core.estados import vigente_hoy   # vigencia por DÍA CHILENO (no por i
 from app.utils.santiago import dias_para_vencer, fecha_chile, hoy_santiago
 # Auditoría 1.1: un choque de UNIQUE/FK/CHECK es un 400/409 del cliente, no un 500.
 from app.utils.db_commit import commit_o_4xx
+# Ofertas de plan (Parte A): regla `solo_oferta` de visibilidad para el alumno.
+from app.services import ofertas_plan
 
 router = APIRouter()
 
@@ -48,6 +50,9 @@ class PlanCreate(BaseModel):
     requiere_certificado_estudiante: bool = False
     # Comparación de ahorro contra un mensual del mismo box (null = sin comparación).
     plan_referencia_id: Optional[int] = None
+    # Plan PROMO (`solo_oferta`, migración 107): sólo lo ve el alumno con una
+    # oferta pendiente de ese plan. `false` = plan normal de siempre.
+    solo_oferta: bool = False
     activo: Optional[bool] = None
     # El tenant SIEMPRE sale del token. Se acepta e ignora por compatibilidad con
     # el panel anterior (mandaba `tenant_id` al crear).
@@ -69,6 +74,9 @@ class PlanUpdate(BaseModel):
     es_estudiante: Optional[bool] = None
     requiere_certificado_estudiante: Optional[bool] = None
     plan_referencia_id: Optional[int] = None
+    # Plan PROMO: `true` lo esconde de todos los alumnos menos de quien tenga una
+    # oferta pendiente (ver `services/ofertas_plan.py`).
+    solo_oferta: Optional[bool] = None
     activo: Optional[bool] = None
     tenant_id: Optional[int] = None
 
@@ -160,6 +168,8 @@ def crear_plan(
             data.requiere_certificado_estudiante or data.es_estudiante),
         duracion_dias=data.duracion_dias,
         activo=True if data.activo is None else bool(data.activo),
+        # Plan PROMO (migración 107): por defecto `false` (plan normal).
+        solo_oferta=bool(data.solo_oferta),
         plan_referencia_id=_referencia_valida(
             db, tenant_id, None, data.plan_referencia_id),
     )
@@ -195,6 +205,15 @@ def listar_planes(
     # (Plan es la pantalla de administración).
     if current_user.get("rol") not in ("administrador", "admin", "coach"):
         query = query.filter(Plan.activo.is_(True), Plan.es_comercial.is_(True))
+        # ── Ofertas de plan (Parte A) ────────────────────────────────────────
+        # Un plan `solo_oferta` (promo) lo ve UNICAMENTE el alumno que tiene una
+        # OFERTA PENDIENTE de ESE plan en SU box (`solo_oferta = false OR
+        # plan_id IN (ofertas pendientes de ese alumno en ese tenant)`). Asi la
+        # pantalla de compra encuentra el plan de la oferta y puede cobrarlo, y
+        # el resto de los alumnos no ve la promo. El staff ve todo.
+        query = ofertas_plan.filtro_plan_visible(
+            query, tenant_id=tenant_id,
+            alumno_id=current_user["usuario_id"])
     if activo is not None:
         query = query.filter(Plan.activo == activo)
     if genero is not None:
@@ -395,6 +414,18 @@ def obtener_plan(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Plan {plan_id} no encontrado"
         )
+    # ── Ofertas de plan (Parte A) ────────────────────────────────────────────
+    # Un plan `solo_oferta` (promo) solo lo ve el alumno con una OFERTA PENDIENTE
+    # de ese plan en su box. Para el resto se responde el MISMO 404 de "no
+    # existe": no se revela que la promo existe. El staff ve todo.
+    if current_user.get("rol") not in ("administrador", "admin", "coach"):
+        if not ofertas_plan.alumno_ve_plan(
+                db, tenant_id=tenant_id,
+                alumno_id=current_user["usuario_id"], plan=plan):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Plan {plan_id} no encontrado"
+            )
     return plan
 
 
@@ -471,6 +502,10 @@ def actualizar_plan(
     if "plan_referencia_id" in campos:
         plan.plan_referencia_id = _referencia_valida(
             db, tenant_id, plan.id, data.plan_referencia_id)
+    if "solo_oferta" in campos:
+        # Plan PROMO: al apagarlo, sus ofertas pendientes dejan de habilitarlo
+        # para el alumno (la regla vive en `services/ofertas_plan.py`).
+        plan.solo_oferta = bool(data.solo_oferta)
 
     commit_o_4xx(
         db,

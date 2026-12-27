@@ -8,6 +8,10 @@ import {
     leerOcultarLeidas, ordenarPorSeveridad,
 } from '../utils/notificacionesPanel';
 import { CLASES_CAPA } from '../utils/capas';
+// Ofertas de plan (Parte B): el aviso de oferta no navega a una pantalla, abre
+// la HOJA con el detalle de la oferta y su botón Pagar.
+import HojaOfertaPlan from './alumno/HojaOfertaPlan';
+import { esAvisoOferta, TIPO_AVISO_OFERTA } from '../utils/ofertasPlan';
 
 // ══════════════════════════════════════════════════════════════════════════
 //  N-2 — Campana de notificaciones del ALUMNO (Layout del panel alumno)
@@ -79,6 +83,9 @@ const ETIQUETAS_TIPO = {
     clase_asignada: 'Clase asignada',
     clase_reasignada: 'Clase reasignada',
     clase_liberada: 'Clase liberada',
+    // Oferta de plan (Parte A): el box le ofrece un plan promo al alumno. El
+    // aviso se borra solo cuando el alumno paga o el admin anula la oferta.
+    [TIPO_AVISO_OFERTA]: 'Oferta de plan',
 };
 
 // Pantalla propia de cada tipo de aviso: la fila navega al hacer click. El
@@ -151,7 +158,13 @@ const ROLES_POR_TIPO = {
     clase_asignada: ['coach'],
     clase_reasignada: ['coach'],
     clase_liberada: ['coach'],
+    // La oferta de plan es del ALUMNO: se le ofrece a él y la hoja usa su token
+    // (`GET /ofertas-plan/mias`). Otro rol no ve la hoja ni el link.
+    [TIPO_AVISO_OFERTA]: ['alumno'],
 };
+
+// Tipos de aviso que NO navegan a una pantalla: abren la hoja de ofertas.
+const abreHojaDeOfertas = (tipo) => esAvisoOferta(tipo);
 
 /** Ruta del aviso para el rol actual (null = la fila NO navega).
  *
@@ -184,6 +197,12 @@ const CampanaNotificaciones = () => {
     const [avisoBorrado, setAvisoBorrado] = useState('');
     // "Sólo pendientes": preferencia de la vista, no del servidor (no hay DELETE).
     const [ocultarLeidas, setOcultarLeidas] = useState(() => leerOcultarLeidas());
+    // Hoja de ofertas (Parte B): se abre al tocar el aviso de oferta. El aviso
+    // sigue en la campana mientras el backend no lo borre (al pagar o al anular).
+    const [hojaOferta, setHojaOferta] = useState(false);
+    // Mensaje que deja la hoja al cerrarse (p. ej. la oferta ya no existe). Vive
+    // acá para que el alumno lo lea aunque la hoja ya no esté en pantalla.
+    const [avisoOferta, setAvisoOferta] = useState('');
     const navigate = useNavigate();
 
     // ── Contador: consulta al montar + refresco de fondo (ver el efecto de abajo) ──
@@ -350,6 +369,21 @@ const CampanaNotificaciones = () => {
         if (!destino) return;
         setAbierto(false);
         navigate(destino);
+    };
+
+    // Aviso de OFERTA: no hay pantalla de destino; se abre la hoja con el
+    // detalle (nombre, precio, clases por mes y duración) y el botón Pagar.
+    const abrirHojaOferta = () => {
+        setAbierto(false);
+        setAvisoOferta('');
+        setHojaOferta(true);
+    };
+
+    // La hoja devuelve el mensaje con el que se cerró (si lo hay) para poder
+    // mostrarlo aunque la hoja ya no esté montada.
+    const cerrarHojaOferta = (mensaje) => {
+        setHojaOferta(false);
+        if (mensaje) setAvisoOferta(mensaje);
     };
 
     return (
@@ -544,21 +578,29 @@ const CampanaNotificaciones = () => {
                         ) : (
                             <ul className="divide-y divide-zinc-800">
                                 {visibles.map((n) => {
-                                    const destino = destinoDe(n.tipo, rol);
+                                    // Oferta de plan: abre la hoja (no navega a una
+                                    // pantalla). El resto sigue yendo a su destino.
+                                    const oferta = abreHojaDeOfertas(n.tipo);
+                                    const destino = oferta ? null : destinoDe(n.tipo, rol);
+                                    const accionable = oferta || Boolean(destino);
+                                    const abrir = oferta
+                                        ? abrirHojaOferta
+                                        : () => abrirDestino(n.tipo);
                                     return (
                                     <li key={n.id}
-                                        {...(destino ? {
-                                            onClick: () => abrirDestino(n.tipo),
+                                        {...(oferta ? { 'data-testid': 'oferta-aviso' } : {})}
+                                        {...(accionable ? {
+                                            onClick: abrir,
                                             role: 'button',
                                             tabIndex: 0,
                                             onKeyDown: (e) => {
                                                 if (e.key === 'Enter' || e.key === ' ') {
                                                     e.preventDefault();
-                                                    abrirDestino(n.tipo);
+                                                    abrir();
                                                 }
                                             },
                                         } : {})}
-                                        className={`px-4 py-3 ${n.leida ? 'opacity-60' : ''} ${destino ? 'cursor-pointer hover:bg-zinc-800/60 transition-colors' : ''}`}>
+                                        className={`px-4 py-3 ${n.leida ? 'opacity-60' : ''} ${accionable ? 'cursor-pointer hover:bg-zinc-800/60 transition-colors' : ''}`}>
                                         <div className="flex items-start justify-between gap-2">
                                             <div className="min-w-0">
                                                 <p className="text-[11px] uppercase tracking-wide text-orange-400 font-semibold">
@@ -595,6 +637,32 @@ const CampanaNotificaciones = () => {
                         )}
                     </div>
                 </>
+            )}
+
+            {/* Hoja de ofertas (Parte B). Vive FUERA del panel: el panel se cierra
+                al abrirla y la hoja se queda con la oferta que el alumno tocó.
+                Cuando la hoja se cierra con un mensaje (la oferta ya no existe),
+                éste se lee en el aviso de abajo. */}
+            <HojaOfertaPlan isOpen={hojaOferta} onCerrar={cerrarHojaOferta} />
+
+            {avisoOferta && (
+                <div
+                    role="status"
+                    data-testid="oferta-aviso-error"
+                    className={`fixed inset-x-3 bottom-4 rounded-lg border-l-4 border-amber-500 bg-zinc-900 px-3 py-2 text-sm text-amber-200 shadow-2xl ${CLASES_CAPA.modalAviso}`}
+                >
+                    <div className="flex items-start justify-between gap-3">
+                        <p className="min-w-0 break-words">{avisoOferta}</p>
+                        <button
+                            type="button"
+                            onClick={() => setAvisoOferta('')}
+                            aria-label="Cerrar aviso"
+                            className="shrink-0 rounded px-1 text-zinc-400 hover:text-zinc-100"
+                        >
+                            ×
+                        </button>
+                    </div>
+                </div>
             )}
         </div>
     );

@@ -49,6 +49,16 @@ class Plan(Base):
     # (`shared.estados.sql_plan_comercial()`, migración 037). Hoy: el "Pase de regreso" de
     # Fidelización. El plan "Prueba" sigue en `true` (no se movió ninguna métrica a propósito).
     es_comercial = Column(Boolean, nullable=False, default=True)
+    # ── Plan SOLO POR OFERTA (promociones por oferta, migracion 107) ──────────
+    # `false` = plan normal (lo ve todo el mundo que cumpla el resto de las
+    # reglas). `true` = plan PROMO: en `GET /planes` y en `GET /planes/{id}` lo
+    # ve UNICAMENTE el alumno que tiene una OFERTA PENDIENTE de ESE plan en su
+    # box (`services/ofertas_plan.filtro_plan_visible`); el resto de los alumnos
+    # y cualquier listado publico no lo ven. El staff (admin/coach) lo ve igual
+    # que siempre. Asi la pantalla de compra del alumno encuentra el plan de su
+    # oferta y puede cobrarlo sin exponer la promo a todo el box.
+    solo_oferta = Column(Boolean, nullable=False, default=False,
+                         server_default="false")
     # ── Plan de prueba (registro de alumno nuevo) ──
     primera_clase_tomada = Column(Boolean, nullable=False, default=False)
     created_at = Column(TIMESTAMP(timezone=True),

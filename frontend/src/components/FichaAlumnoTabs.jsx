@@ -12,6 +12,10 @@ import { formatearRut } from '../utils/rut';
 import { planEsIlimitado } from '../utils/alumnos';
 import { useAuth } from '../context/AuthContext';
 import SuspensionSaludPanel from './admin/SuspensionSaludPanel';
+// Promociones por oferta (Parte B): sección "Ofertas" de la ficha (pestaña
+// Membresías) con su botón "Ofrecer promo". La sección vive en su propio
+// archivo para no inflar esta ficha.
+import OfertasAlumnoSeccion from './admin/OfertasAlumnoSeccion';
 // Calendario de la fecha de pago del plan diferido ("Paga después") + reglas
 // puras de la ventana hoy .. hoy + 90 días (testeadas en `test:pago-diferido-admin`).
 import CalendarioFechaPago from './admin/CalendarioFechaPago';
@@ -659,6 +663,18 @@ const TEST_ID_TIPO_PLAN = {
     otros: 'cargar-cobro-tipo-otros',
 };
 
+// Etiqueta legible del medio de pago de "Cargar plan con cobro". El backend
+// guarda la CLAVE (`transferencia`, `tarjeta`, `efectivo`, `otro`,
+// `paga_despues`) y es él quien traduce el medio en sus pantallas; esta copia
+// es sólo para el resumen de la confirmación que ve el admin ANTES de guardar.
+const ETIQUETAS_MEDIO_PAGO = {
+    transferencia: 'Transferencia',
+    tarjeta: 'Tarjeta',
+    efectivo: 'Efectivo',
+    otro: 'Otro',
+    paga_despues: 'Paga después',
+};
+
 const CargarPlanConCobroForm = ({
     alumnoId, alumnoNombre, planes = [], suscripciones = [], onExito, onCancelar,
 }) => {
@@ -856,15 +872,16 @@ const CargarPlanConCobroForm = ({
                   + (descuentoVisible
                       ? ` (lista $${precioLista.toLocaleString('es-CL')}, descuento $${calc.descuentoClp.toLocaleString('es-CL')} / ${calc.porcentajeMostrado} %)`
                       : '')
-                  + ` · ${medioPago}`
+                  + ` · ${ETIQUETAS_MEDIO_PAGO[medioPago] || medioPago}`
                   + ` · inicia ${fechaCortaISO(inicioPlan.fechaInicio)}`
                   + (fechaFin ? ` y termina ${fechaCortaISO(fechaFin)}` : '')))
         : '';
     return (
         <div className="space-y-4" data-testid="form-cargar-plan-con-cobro">
             <p className="text-sm text-zinc-400">
-                Registra un plan con cobro real (transferencia, efectivo u otro), un plan con
-                &quot;Paga después&quot; (se activa hoy y el alumno paga más adelante) o una cortesía con valor 0.
+                Registra un plan con cobro real (transferencia, tarjeta, efectivo u otro), un plan
+                con &quot;Paga después&quot; (se activa hoy y el alumno paga más adelante) o una
+                cortesía con valor 0.
             </p>
 
             <div>
@@ -992,6 +1009,7 @@ const CargarPlanConCobroForm = ({
                         className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                         <option value="transferencia">Transferencia</option>
+                        <option value="tarjeta">Tarjeta</option>
                         <option value="efectivo">Efectivo</option>
                         <option value="otro">Otro</option>
                         <option value="paga_despues">Paga después</option>
@@ -1930,15 +1948,23 @@ const FichaAlumnoTabs = ({
                         )}
                     </div>
                 ) : tab === 'membresias' ? (
-                    <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
-                        {/* La marca del plan diferido viaja sólo desde la ficha del
-                            admin: el alumno (PanelHistorial) ve su deuda en su inicio. */}
-                        <SeccionMembresias
-                            datos={panel?.datos || {}}
-                            onPagina={setPagina}
-                            marcaDiferida={marcaDiferida}
-                        />
-                    </SeccionPanel>
+                    <div className="space-y-5">
+                        {/* Ofertas de plan del alumno (Parte B): arriba de las membresías,
+                            con el botón "Ofrecer promo". Es de la ficha del admin: el
+                            alumno no la ve (su aviso vive en la campana). */}
+                        {esAdmin && (
+                            <OfertasAlumnoSeccion alumnoId={alumnoId} alumnoNombre={nombreAlumno} />
+                        )}
+                        <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
+                            {/* La marca del plan diferido viaja sólo desde la ficha del
+                                admin: el alumno (PanelHistorial) ve su deuda en su inicio. */}
+                            <SeccionMembresias
+                                datos={panel?.datos || {}}
+                                onPagina={setPagina}
+                                marcaDiferida={marcaDiferida}
+                            />
+                        </SeccionPanel>
+                    </div>
                 ) : tab === 'asistencia' ? (
                     <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
                         <SeccionAsistencia datos={panel?.datos || {}} onPagina={setPagina} />

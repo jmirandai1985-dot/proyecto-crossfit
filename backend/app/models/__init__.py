@@ -15,6 +15,10 @@ from app.models.pago import Pago, PagoEvento
 # Deuda de un plan cargado con "Paga despues" (migracion 106). Se importa aca
 # para que `create_all()` (TEST) y Alembic la conozcan igual que al resto.
 from app.models.pago_diferido import PagoDiferido
+# Oferta de un plan promo a un alumno (promociones por oferta, migracion 107).
+# Se importa aca para que `create_all()` (TEST) y Alembic la conozcan igual que
+# al resto.
+from app.models.oferta_plan import OfertaPlan
 from app.models.suscripcion import Suscripcion
 from app.models.cobertura_emergencia import CoberturaEmergencia
 from app.models.transaccion_financiera import TransaccionFinanciera
@@ -55,7 +59,7 @@ from app.models.referidos import (
 __all__ = ["Tenant", "Usuario", "RolUsuario",
            "Wod", "EstadoWod", "WodMovimiento", "WodBloque", "WodResultado", "Notificacion",
            "NotificacionEnviada",
-           "Movimiento", "Plan", "PagoDiferido", "Suscripcion", "CoberturaEmergencia",
+           "Movimiento", "Plan", "PagoDiferido", "OfertaPlan", "Suscripcion", "CoberturaEmergencia",
            "TransaccionFinanciera", "ConfiguracionNegocio",
            "Clase", "CoachDisciplina", "Disciplina", "HistorialRM",
            "HorarioBase", "HorarioCoach", "Pedido", "Producto",
