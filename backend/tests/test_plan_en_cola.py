@@ -421,8 +421,12 @@ def test_g_activar_cola_marca_vencido_el_plan_anterior(monkeypatch, creditos,
                             fecha_expiracion=_fecha(dias_expiracion))
     plan = SimpleNamespace(id=2, nombre="Plan nuevo", creditos=12, duracion_dias=30,
                            es_ilimitado=False, precio_clp=40000)
+    # `precio_clp_snapshot` y `precio_final_clp` son columnas de la solicitud que el
+    # modelo SIEMPRE trae (NULL cuando la compra no tuvo descuento): `activar_planes_en_cola`
+    # los lee para congelar `precio_pagado_clp` de la suscripción nueva (`precio_lista`).
     solicitud = SimpleNamespace(id=7, tenant_id=TENANT_ID, alumno_id=9, plan_id=2,
-                                estado="en_cola", pago_id=None)
+                                estado="en_cola", pago_id=None,
+                                precio_clp_snapshot=None, precio_final_clp=None)
     db = _SesionSinBD(solicitud=solicitud, plan=plan, vieja=vieja)
     monkeypatch.setattr(aprobacion_planes, "_plan_vigente_usable",
                         lambda *a, **k: None)
