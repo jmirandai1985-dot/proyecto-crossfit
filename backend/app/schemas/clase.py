@@ -100,3 +100,14 @@ class ClaseListItem(BaseModel):
 class AmpliarCupoRequest(BaseModel):
     """Body de POST /clases/{id}/ampliar-cupo (1 a 10 cupos extra)."""
     cupos_extra: int = Field(..., ge=1, le=10, description="Cupos extra a habilitar (1-10)")
+
+
+class AsistenteClase(BaseModel):
+    """Quién reservó una clase: SOLO id y nombre (sin correo, teléfono ni RUT)."""
+    alumno_id: int
+    nombre: str
+
+
+class AsistentesClasesResponse(BaseModel):
+    """Respuesta de GET /clases/asistentes: mapa clase_id -> asistentes."""
+    asistentes: dict[int, list[AsistenteClase]]

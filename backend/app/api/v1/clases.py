@@ -21,6 +21,10 @@ from app.services.asignaciones_clases import (
     marca_cobertura,
 )
 from app.services.auditoria_service import registrar_auditoria
+from app.services.asistentes_clases import (
+    asistentes_por_clase,
+    validar_rango_asistentes,
+)
 from app.schemas import clase as schemas
 from app.core.dependencies import (
     verificar_coach_disciplina, get_current_coach, get_current_user,
@@ -325,6 +329,37 @@ def listar_clases(
                                      bool(row.cobertura_emergencia)),
         })
     return result
+
+
+@router.get("/asistentes", response_model=schemas.AsistentesClasesResponse)
+def asistentes_clases(
+    fecha_desde: date = Query(..., description="Primer día del rango (YYYY-MM-DD)"),
+    fecha_hasta: date = Query(..., description="Último día del rango (YYYY-MM-DD)"),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """Quién reservó cada clase del rango (grilla móvil de reserva).
+
+    Lo puede consultar CUALQUIER usuario autenticado del box. El `tenant_id`
+    sale SIEMPRE del token (nunca de la query). Cada asistente viaja SOLO con
+    `alumno_id` y `nombre`: el `response_model` descarta cualquier campo extra.
+
+    Rango máximo: 14 días. Si `fecha_hasta` es anterior a `fecha_desde` o el
+    rango se pasa del tope, responde 422 con el motivo en español.
+    """
+    # 🔒 SEGURIDAD: tenant_id SIEMPRE del token JWT.
+    tenant_id = current_user["tenant_id"]
+    try:
+        validar_rango_asistentes(fecha_desde, fecha_hasta)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+    return {
+        "asistentes": asistentes_por_clase(
+            db, tenant_id, fecha_desde, fecha_hasta,
+            current_user["usuario_id"],
+        )
+    }
 
 
 @router.get("/{clase_id}", response_model=schemas.ClaseResponse)
