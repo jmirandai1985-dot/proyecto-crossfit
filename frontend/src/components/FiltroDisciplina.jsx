@@ -2,13 +2,14 @@
  * FiltroDisciplina — chips "Todas" + cada disciplina.
  *
  * POR QUÉ EXISTE: el mismo control lo usan "Mis Reservas" (variante `claro`,
- * Tailwind) y las dos pantallas móviles que pintan clases: "Clases disponibles"
- * del Inicio del alumno y la "Asistencia" del panel del admin (variante `ub`,
- * estilos de `inicioMobile.css` / `inicioMobileAdmin.css`, según el ancestro).
+ * Tailwind) y las pantallas móviles que pintan clases: "Clases disponibles"
+ * del Inicio del alumno (variante `grilla`, grilla de 3 columnas con "Todas"
+ * primero, estilos en `inicioMobile.css`) y la "Asistencia" del panel del admin
+ * (variante `ub`, estilos de `inicioMobileAdmin.css`, según el ancestro).
  *
  * Reglas del mockup que respeta:
  *   · objetivos táctiles ≥44px de alto (`min-h-11` / `min-height: 44px`);
- *   · la fila scrollea en horizontal si hay muchas disciplinas;
+ *   · las variantes `claro`/`ub` scrollean en horizontal si hay muchas disciplinas;
  *   · con UNA sola disciplina no se pinta nada (`hayQueFiltrar`): no hay nada
  *     que filtrar y "Todas" sería un chip inútil.
  *
@@ -37,6 +38,17 @@ const VARIANTES = {
         inactivo: '',
         insignia: 'insignia',
     },
+    // Grilla móvil de "Clases disponibles": 3 columnas, sin scroll horizontal y
+    // con "Todas" PRIMERO. El estado manda (activo naranja): la insignia no se
+    // pinta aparte para no dejar dos botones naranjas al mismo tiempo.
+    grilla: {
+        contenedor: 'filtro-grilla',
+        boton: '',
+        activo: 'on',
+        inactivo: '',
+        insignia: '',
+        todasPrimero: true,
+    },
 };
 
 const FiltroDisciplina = ({
@@ -49,11 +61,18 @@ const FiltroDisciplina = ({
     const piel = VARIANTES[variante] || VARIANTES.claro;
     if (!hayQueFiltrar(disciplinas)) return null;
 
+    // `ordenarChips` deja la insignia (CrossFit) primero y "Todas" al final;
+    // la grilla móvil necesita "Todas" primero y el resto en ese mismo orden.
+    const orden = ordenarChips(disciplinas);
+    const chips = piel.todasPrimero
+        ? [TODAS, ...orden.filter((d) => d !== TODAS)]
+        : orden;
+
     return (
         <div className={piel.contenedor} data-testid={testid}>
-            {ordenarChips(disciplinas).map((disciplina) => {
+            {chips.map((disciplina) => {
                 const activo = valor === disciplina;
-                const insignia = esInsignia(disciplina);
+                const insignia = Boolean(piel.insignia) && esInsignia(disciplina);
                 const clases = insignia
                     ? [piel.boton, piel.insignia]
                     : [piel.boton, activo ? piel.activo : piel.inactivo];
@@ -64,6 +83,7 @@ const FiltroDisciplina = ({
                         onClick={() => onCambiar && onCambiar(disciplina)}
                         aria-pressed={activo}
                         className={clases.filter(Boolean).join(' ')}
+                        title={disciplina}
                     >
                         {disciplina}
                     </button>

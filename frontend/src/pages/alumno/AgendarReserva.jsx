@@ -9,7 +9,8 @@ import GrillaReservaClasesMobile from '../../components/GrillaReservaClasesMobil
 import WodDetalleModal from '../../components/WodDetalleModal';
 import { useAuth } from '../../context/AuthContext';
 import {
-    useClasesRango, useCrearReserva, useReservasConfirmadas, useWodDetalle,
+    useAsistentesClases, useClasesRango, useCrearReserva, useReservasConfirmadas,
+    useWodDetalle,
 } from '../../hooks/queries';
 import { agruparClasesPorDia, getProximosDias } from '../../utils/grillaReserva';
 
@@ -36,6 +37,9 @@ const AgendarReserva = () => {
     const fechaHasta = proximosDias[proximosDias.length - 1]?.fecha || proximosDias[0]?.fecha;
 
     const clasesQ = useClasesRango(proximosDias[0]?.fecha, fechaHasta);
+    // Quién reservó cada clase del MISMO rango de fechas de la grilla. Si falla,
+    // el hook devuelve {} y la grilla sigue funcionando igual.
+    const asistentesQ = useAsistentesClases(proximosDias[0]?.fecha, fechaHasta);
     const reservasQ = useReservasConfirmadas();
     const crearReserva = useCrearReserva();
 
@@ -88,6 +92,8 @@ const AgendarReserva = () => {
                             <GrillaReservaClasesMobile
                                 proximosDias={proximosDias}
                                 clasesPorDia={clasesPorDia}
+                                asistentesPorClase={asistentesQ.data || {}}
+                                usuarioId={usuario_id}
                                 onReservar={setClaseSeleccionada}
                                 onVerWod={setClaseWod}
                                 suelto

@@ -69,6 +69,76 @@ export const agruparClasesRepetidas = (clases) => {
     return Object.values(grupos).map((c) => ({ ...c }));
 };
 
+// ── Asistentes (quién reservó) por grupo de clases repetidas ────────────────
+// La grilla pinta UNA clase por (disciplina, hora_inicio, hora_fin), pero las
+// reservas pueden estar repartidas entre las clases del grupo (una por coach).
+// `asistentesDeGrupo` une los asistentes de TODAS las clases del grupo sin
+// duplicar por `alumno_id`. Clave de grupo: la MISMA que usa
+// `agruparClasesRepetidas` (si cambia una, cambia la otra).
+const claveDeGrupo = (clase) =>
+    `${clase?.disciplina_nombre || ''}|${clase?.hora_inicio || ''}|${clase?.hora_fin || ''}`;
+
+const esUsuarioPropio = (asistente, usuarioId) =>
+    usuarioId != null && asistente != null
+    && String(asistente.alumno_id) === String(usuarioId);
+
+export const asistentesDeGrupo = (clasesDelDiaSinAgrupar = [], representante = null,
+    asistentesPorClase = {}, usuarioId = null) => {
+    if (!representante) return [];
+    const clave = claveDeGrupo(representante);
+    const delGrupo = (clasesDelDiaSinAgrupar || [])
+        .filter((clase) => clase && claveDeGrupo(clase) === clave);
+    const clases = delGrupo.length > 0 ? delGrupo : [representante];
+    const mapa = asistentesPorClase || {};
+    const vistos = new Set();
+    const propios = [];
+    const resto = [];
+    clases.forEach((clase) => {
+        const lista = mapa[clase.id];
+        (Array.isArray(lista) ? lista : []).forEach((asistente) => {
+            if (!asistente) return;
+            const id = String(asistente.alumno_id);
+            if (vistos.has(id)) return;
+            vistos.add(id);
+            const copia = { ...asistente };
+            if (esUsuarioPropio(copia, usuarioId)) propios.push(copia);
+            else resto.push(copia);
+        });
+    });
+    // "Tú" primero; el resto queda en el orden de llegada que trae la API.
+    return [...propios, ...resto];
+};
+
+// Frase corta de la fila de asistentes bajo la barra de ocupación:
+//   0 -> "Sé el primero en reservar"
+//   1 -> "Camila Rojas va"  | si es el propio usuario: "Tú vas"
+//   2 -> "Camila Rojas y Diego Soto"
+//   3+ -> "Camila Rojas, Diego Soto y N más"
+// Si el usuario está en la lista, la frase empieza con "Tú".
+export const fraseAsistentes = (lista = [], usuarioId = null) => {
+    const asistentes = (Array.isArray(lista) ? lista : []).filter(Boolean);
+    if (asistentes.length === 0) return 'Sé el primero en reservar';
+    const propios = asistentes.filter((a) => esUsuarioPropio(a, usuarioId));
+    const resto = asistentes.filter((a) => !esUsuarioPropio(a, usuarioId));
+    const nombres = [...propios, ...resto].map((a) => {
+        if (esUsuarioPropio(a, usuarioId)) return 'Tú';
+        const nombre = String(a?.nombre || '').trim();
+        return nombre || 'Alumno';
+    });
+    const total = nombres.length;
+    if (total === 1) return propios.length > 0 ? 'Tú vas' : `${nombres[0]} va`;
+    if (total === 2) return `${nombres[0]} y ${nombres[1]}`;
+    return `${nombres[0]}, ${nombres[1]} y ${total - 2} más`;
+};
+
+// Iniciales para el avatar circular de la lista de asistentes
+// ("Camila Rojas" -> "CR"; con un solo nombre, su primera letra).
+export const inicialesNombre = (nombre = '') => {
+    const palabras = String(nombre || '').trim().split(/\s+/).filter(Boolean);
+    if (palabras.length === 0) return '?';
+    return palabras.slice(0, 2).map((p) => p.charAt(0).toUpperCase()).join('');
+};
+
 // Helper: separa las clases del día en Mañana (<14:00) / Tarde (>=14:00),
 // aplicado DESPUÉS de agrupar las filas repetidas.
 export const separarClasesPorFranja = (clases) => {

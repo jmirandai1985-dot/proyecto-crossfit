@@ -487,57 +487,78 @@
     overflow-wrap: anywhere;
 }
 
-/* ── Clases disponibles: selector de día (7 columnas, objetivos ≥44px) ── */
+/* ── Clases disponibles (grilla móvil): encabezado con barra naranja ── */
+.ub-inicio .grilla-mobile {
+    padding: 14px;
+}
+
+.ub-inicio .grilla-head h2 {
+    padding-left: 10px;
+    border-left: 3px solid var(--ub-orange);
+    line-height: 1.05;
+}
+
+/* ── Clases disponibles: selector de día (7 columnas, tira de ~56px) ── */
 .ub-inicio .days {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 2px;
+    gap: 3px;
     /* Sangra el padding de la tarjeta para que cada día mida ≥44px a 360px */
-    margin: 0 -18px;
+    margin: 0 -14px;
 }
 
 .ub-inicio .days .day {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    padding: 8px 0;
+    justify-content: center;
+    gap: 0;
+    min-height: 56px;
+    padding: 4px 0;
     border: 1.5px solid var(--ub-line);
-    border-radius: var(--ub-r-md);
+    border-radius: var(--ub-r-sm);
     color: var(--ub-muted);
 }
 
 .ub-inicio .days .day .dn {
-    font-size: 12px;
+    font-size: 10px;
     font-weight: 700;
     letter-spacing: .04em;
+    line-height: 1.2;
 }
 
 .ub-inicio .days .day .dd {
     font-family: var(--ub-cond);
     font-weight: 800;
-    font-size: 22px;
+    font-size: 19px;
     line-height: 1;
     color: var(--ub-text);
 }
 
 .ub-inicio .days .day .dc {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
+    line-height: 1.2;
 }
 
 .ub-inicio .days .day .dc.has {
     color: var(--ub-ok);
 }
 
+/* Día activo: naranja sólido con un degradado sutil (misma variable). */
 .ub-inicio .days .day.on {
     border-color: var(--ub-orange);
-    background: rgba(234, 118, 48, .12);
-    color: var(--ub-text);
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, 0)),
+        var(--ub-orange);
+    color: #160b03;
 }
 
-.ub-inicio .days .day.on .dd {
-    color: var(--ub-orange);
+.ub-inicio .days .day.on .dn,
+.ub-inicio .days .day.on .dd,
+.ub-inicio .days .day.on .dc,
+.ub-inicio .days .day.on .dc.has {
+    color: #160b03;
 }
 
 /* ── Clases disponibles: lista de clases del día ── */
@@ -583,53 +604,131 @@
     color: #160b03;
 }
 
-/* Texto chico bajo los chips de franja: "Mostrando HH:MM–HH:MM · N de M horarios". */
-.ub-inicio .franja-info {
-    margin-top: 8px;
-    font-size: 12px;
+/* ── Clases disponibles: disciplinas en GRILLA de 3 columnas ──
+   Variante "grilla" de FiltroDisciplina: siempre visibles, sin deslizar y sin
+   cortar el texto (nombre largo -> ellipsis + atributo title). */
+.ub-inicio .filtro-grilla {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.ub-inicio .filtro-grilla button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 8px;
+    border: 1.5px solid var(--ub-line);
+    border-radius: var(--ub-r-sm);
     color: var(--ub-muted);
+    font-size: 13px;
+    font-weight: 700;
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ub-inicio .filtro-grilla button.on {
+    border-color: var(--ub-orange);
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, 0)),
+        var(--ub-orange);
+    color: #160b03;
+}
+
+/* ── Clases disponibles: UNA fila de franja (4 botones segmentados) ── */
+.ub-inicio .franja-seg {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    margin-top: 10px;
+    padding: 3px;
+    background: rgba(0, 0, 0, .28);
+    border: 1px solid var(--ub-line);
+    border-radius: var(--ub-r-sm);
+}
+
+.ub-inicio .franja-seg button {
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 4px;
+    border-radius: 7px;
+    color: var(--ub-muted);
+    font-size: 13px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ub-inicio .franja-seg button.on {
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, 0)),
+        var(--ub-orange);
+    color: #160b03;
+}
+
+/* Texto chico bajo la franja: "Mostrando HH:MM–HH:MM · N de M horarios". */
+.ub-inicio .franja-info {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--ub-muted);
+    opacity: .85;
 }
 
 .ub-inicio .clases {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-top: 14px;
+    gap: 8px;
+    margin-top: 10px;
 }
 
+/* Tarjeta de clase: borde izquierdo naranja de 3px y más compacta (para ver
+   unas 5 tarjetas sin hacer scroll). */
 .ub-inicio .clase {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    flex-direction: column;
+    gap: 6px;
     background: #1e2028;                      /* sutil, para que el marco destaque */
-    border: 2px solid #4a4d59;                /* marco más marcado (neobrutalism) */
-    border-radius: var(--ub-r-md);
-    box-shadow: 4px 4px 0 rgba(0, 0, 0, .4);  /* sombra dura, sin desenfoque */
-    padding: 12px 14px;
+    border: 1px solid var(--ub-line);
+    border-left: 3px solid var(--ub-orange);
+    border-radius: var(--ub-r-sm);
+    padding: 8px 10px;
+}
+
+.ub-inicio .clase-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
 }
 
 .ub-inicio .clase .ci {
     min-width: 0;
+    flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
 }
 
 .ub-inicio .clase .ch {
     font-family: var(--ub-cond);
     font-weight: 800;
-    font-size: 22px;
+    font-size: 24px;
     line-height: 1;
+    color: var(--ub-orange);
 }
 
 .ub-inicio .clase .cd {
     font-weight: 700;
-    font-size: 15px;
+    font-size: 14px;
+    line-height: 1.15;
 }
 
 .ub-inicio .clase .cc {
-    font-size: 13px;
+    font-size: 12px;
+    line-height: 1.2;
     color: var(--ub-muted);
 }
 
@@ -663,7 +762,7 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 6px;
+    gap: 4px;
 }
 
 .ub-inicio .clase .cupos {
@@ -690,19 +789,136 @@
 }
 
 .ub-inicio .clase .res {
-    min-height: 44px;
-    padding: 0 16px;
+    min-height: 40px;
+    padding: 0 14px;
     border-radius: var(--ub-r-sm);
-    background: var(--ub-orange);
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, 0)),
+        var(--ub-orange);
     color: #160b03;
     font-weight: 700;
-    font-size: 14px;
+    font-size: 13px;
 }
 
 .ub-inicio .clase .res:disabled {
     background: #2b2d35;
     color: var(--ub-muted);
     cursor: not-allowed;
+}
+
+/* Barra fina de ocupación (solo con cupo máximo): naranja y roja desde 80%. */
+.ub-inicio .clase .ocup {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .08);
+    overflow: hidden;
+}
+
+.ub-inicio .clase .ocup i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--ub-orange);
+    transition: width .2s ease;
+}
+
+.ub-inicio .clase .ocup.alta i {
+    background: #d64545;                      /* mismo rojo de "pocos cupos" */
+}
+
+/* ── Asistentes de la clase (fila de la frase + lista desplegable) ── */
+.ub-inicio .clase .casist {
+    border-top: 1px solid var(--ub-line);
+    padding-top: 6px;
+}
+
+.ub-inicio .clase .asist-fila {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 24px;
+    padding: 0;
+    text-align: left;
+    color: var(--ub-muted);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.ub-inicio .clase .asist-fila.vacia {
+    font-weight: 500;
+    font-style: italic;
+}
+
+.ub-inicio .clase .asist-frase {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ub-inicio .clase .asist-flecha {
+    flex: none;
+    font-size: 15px;
+    line-height: 1;
+    color: var(--ub-muted);
+    transition: transform .18s ease, color .18s ease;
+}
+
+.ub-inicio .clase .asist-flecha.up {
+    transform: rotate(90deg);
+    color: var(--ub-orange);
+}
+
+.ub-inicio .clase .asist-lista {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ub-inicio .clase .asist {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--ub-text);
+}
+
+.ub-inicio .clase .asist.propio .asist-nombre {
+    color: var(--ub-orange);
+    font-weight: 700;
+}
+
+.ub-inicio .clase .asist-avatar {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--ub-line);
+    color: var(--ub-text);
+    font-family: var(--ub-cond);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .02em;
+}
+
+.ub-inicio .clase .asist.propio .asist-avatar {
+    background: rgba(234, 118, 48, .2);
+    color: var(--ub-orange);
+}
+
+.ub-inicio .clase .asist-nombre {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .ub-inicio .vacio {

@@ -192,6 +192,10 @@ export const claves = {
     // `planes/membresia-activa` es el plan/créditos del alumno: usa la MISMA familia
     // `['membresia']` que ya invalidan reservar/cancelar y la aprobación del plan.
     clasesRango: (desde, hasta, limite) => ['clases', 'rango', desde, hasta, limite],
+    // Quién reservó cada clase del rango (grilla móvil). Cuelga de `['clases']`
+    // A PROPÓSITO: reservar/cancelar invalida esa familia y la lista de
+    // asistentes se refresca sola, sin una invalidación extra.
+    asistentesClases: (desde, hasta) => ['clases', 'asistentes', desde, hasta],
     wodHoy: ['wods', 'hoy'],
     reservasConfirmadas: ['reservas', 'confirmadas'],
     asistenciaMes: ['asistencia', 'mes'],
@@ -1184,6 +1188,29 @@ export function useClasesRango(desde, hasta, limite = 500) {
         },
         // El horario cambia poco; el cupo lo refresca la invalidación al reservar.
         staleTime: 60_000,
+        enabled: Boolean(desde) && Boolean(hasta),
+    });
+}
+
+// Quién reservó cada clase del rango (grilla móvil de reserva): mapa
+// `{ clase_id: [{ alumno_id, nombre }] }`. Si el endpoint falla o responde algo
+// raro se devuelve `{}`: la grilla nunca se rompe (solo no muestra asistentes).
+// La clave cuelga de `['clases']`, así reservar/cancelar la refresca.
+export function useAsistentesClases(desde, hasta) {
+    return useQuery({
+        queryKey: claves.asistentesClases(desde, hasta),
+        queryFn: async () => {
+            try {
+                const data = (await api.get(
+                    `/api/v1/clases/asistentes?fecha_desde=${desde}&fecha_hasta=${hasta}`,
+                )).data;
+                const mapa = data?.asistentes;
+                return mapa && typeof mapa === 'object' ? mapa : {};
+            } catch {
+                return {};
+            }
+        },
+        staleTime: 30_000,
         enabled: Boolean(desde) && Boolean(hasta),
     });
 }

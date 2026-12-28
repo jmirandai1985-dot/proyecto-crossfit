@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+// Sesión del alumno: el id propio marca la fila "Tú" en los asistentes de cada clase.
+import { useAuth } from '../../context/AuthContext';
 // TZ Chile: "hoy" en el calendario chileno (no el del navegador), misma fuente
 // que el Dashboard (utils/fecha.js): así la reserva de hoy coincide con las clases.
 import { hoyChileStr, fechaSolaAInstante } from '../../utils/fecha';
@@ -9,7 +11,7 @@ import { horaCorta } from '../../utils/grillaReserva';
 // de hoy" según el momento del día en Chile (no el del teléfono).
 import { copyClaseHoy, momentoDelDia, saludoDelMomento } from '../../utils/momentoDia';
 import {
-    useAvisoPagoDiferidoVisto, useCancelarReserva, useMiPagoDiferido,
+    useAvisoPagoDiferidoVisto, useAsistentesClases, useCancelarReserva, useMiPagoDiferido,
     useMiResumenAsistencia, useProductos, usePublicIdBox, useReservasAlumno,
 } from '../../hooks/queries';
 // Plan diferido ("paga después"): la deuda del alumno, su etiqueta y el aviso.
@@ -194,6 +196,15 @@ const InicioMobile = ({
     const { data: resumenAsistencia = null } = useMiResumenAsistencia();
     const { data: productos = [], isError: errorProductos } = useProductos({ activo: true });
     const { data: boxPublicId = null } = usePublicIdBox();
+    // Quién reservó cada clase del rango visible: MISMA ventana de 7 días que
+    // `proximosDias` (la grilla muestra la frase y la lista de asistentes).
+    // `usuarioId` marca la fila propia como "Tú".
+    const { usuario_id: usuarioActualId } = useAuth();
+    const fechaDesdeClases = proximosDias[0]?.fecha;
+    const fechaHastaClases = proximosDias[proximosDias.length - 1]?.fecha;
+    const { data: asistentesPorClase = {} } = useAsistentesClases(
+        fechaDesdeClases, fechaHastaClases,
+    );
     // Overlay del lector QR (abre la cámara de inmediato al tocar "Marcar").
     const [escanerAbierto, setEscanerAbierto] = useState(false);
     // Cancelar la reserva de hoy: la reserva elegida (null = modal cerrado), el
@@ -764,6 +775,8 @@ const InicioMobile = ({
                 <GrillaReservaClasesMobile
                     proximosDias={proximosDias}
                     clasesPorDia={clasesPorDia}
+                    asistentesPorClase={asistentesPorClase}
+                    usuarioId={usuarioActualId}
                     onReservar={onReservar}
                     onVerWod={onVerWod}
                 />

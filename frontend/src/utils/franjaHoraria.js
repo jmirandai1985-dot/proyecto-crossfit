@@ -23,8 +23,9 @@ export const NOCHE = 'noche';
 // Los 4 chips del mockup, en orden. `label` es lo que se pinta; `id` es lo que se
 // guarda en el estado y lo que devuelven las funciones puras de acá.
 // Sin emojis (criterio del Bloque 1): el chip activo ya se distingue por color.
+// El primero se muestra "Todo" (la fila segmentada no tiene ancho para más).
 export const FRANJAS = [
-    { id: TODO_EL_DIA, label: 'Todo el día' },
+    { id: TODO_EL_DIA, label: 'Todo' },
     { id: MANANA, label: 'Mañana' },
     { id: TARDE, label: 'Tarde' },
     { id: NOCHE, label: 'Noche' },

@@ -3,15 +3,19 @@ import React, { useEffect, useState } from 'react';
 // `.ub-inicio` (ver inicioMobile.css). El CSS se importa acá para que el bloque
 // se vea igual cuando se monta fuera del Inicio (pestaña "Agendar Reserva").
 import '../pages/alumno/inicioMobile.css';
-// Chips de disciplina: el MISMO componente, hook y criterio que "Mis Reservas"
-// y el Inicio móvil (no se duplica ni el control ni su memoria de sesión).
+// Disciplinas: el MISMO componente, hook y criterio que "Mis Reservas" y el
+// Inicio móvil (no se duplica ni el control ni su memoria de sesión). Acá se
+// pinta en su variante "grilla" (3 columnas, "Todas" primero).
 import FiltroDisciplina from './FiltroDisciplina';
 import { useFiltroDisciplina } from '../hooks/useFiltroDisciplina';
 import { CLAVE_FILTRO_INICIO, filtrarPorDisciplina } from '../utils/filtroDisciplina';
-// Filtro por franja horaria (debajo del de disciplina). La franja se
-// preselecciona con la hora de Chile (misma fuente que el resto de la app).
+// Filtro por franja horaria. La franja se preselecciona con la hora de Chile
+// (misma fuente que el resto de la app).
 import { franjaActual, filtrarPorFranja, rangoFranja, TODO_EL_DIA, FRANJAS } from '../utils/franjaHoraria';
-import { agruparClasesRepetidas, horaCorta } from '../utils/grillaReserva';
+import {
+    agruparClasesRepetidas, asistentesDeGrupo, fraseAsistentes, horaCorta,
+    inicialesNombre,
+} from '../utils/grillaReserva';
 
 // Título con el que la sección se ve en el Inicio del alumno.
 const TITULO_POR_DEFECTO = 'Clases disponibles';
@@ -23,28 +27,34 @@ const UMBRAL_POCOS_CUPOS = 3;
 
 /**
  * Grilla de reserva para TOMAR una clase en móvil (<768px): selector de día,
- * chips de disciplina/franja y las clases del día en TARJETAS, con su botón
- * Reservar. Es el bloque que vivía inline en `pages/alumno/InicioMobile.jsx`
+ * disciplinas en grilla, franja segmentada y las clases del día en TARJETAS
+ * (hora + disciplina + coach/cupos, barra de ocupación, quién va y botón
+ * Reservar). Es el bloque que vivía inline en `pages/alumno/InicioMobile.jsx`
  * y ahora comparten el Inicio móvil y la pestaña "Agendar Reserva".
  *
  * Genérica: no consulta la API ni conoce el rol ni la membresía. Recibe los
- * días, las clases ya agrupadas por día y `onReservar(clase)`. La confirmación
- * vive en `ModalConfirmarReserva` (`GrillaReservaClases`), igual para las dos
- * vistas.
+ * días, las clases ya agrupadas por día, el mapa de asistentes y
+ * `onReservar(clase)`. La confirmación vive en `ModalConfirmarReserva`
+ * (`GrillaReservaClases`), igual para las dos vistas.
  *
  * Props:
- *   proximosDias  — [{ fecha, nombreDia, diaNum }] (utils/grillaReserva)
- *   clasesPorDia  — { [fecha]: clase[] } (utils/grillaReserva)
- *   onReservar    — (clase) => void; abre el modal compartido
- *   titulo        — encabezado de la tarjeta
- *   id            — ancla del bloque (el Inicio móvil la usa en "Reservar otra clase")
- *   suelto        — true cuando se monta fuera del Inicio (hereda la paleta, sin
- *                   el marco de pantalla completa del Inicio)
- *   testid        — data-testid de la tarjeta (tests E2E)
+ *   proximosDias       — [{ fecha, nombreDia, diaNum }] (utils/grillaReserva)
+ *   clasesPorDia       — { [fecha]: clase[] } (utils/grillaReserva)
+ *   asistentesPorClase — { [clase_id]: [{ alumno_id, nombre }] } (useAsistentesClases)
+ *   usuarioId          — id del alumno conectado: su fila se marca "Tú"
+ *   onReservar         — (clase) => void; abre el modal compartido
+ *   onVerWod           — (clase) => void; abre el detalle del WOD publicado
+ *   titulo             — encabezado de la tarjeta
+ *   id                 — ancla del bloque (el Inicio móvil la usa en "Reservar otra clase")
+ *   suelto             — true cuando se monta fuera del Inicio (hereda la paleta, sin
+ *                        el marco de pantalla completa del Inicio)
+ *   testid             — data-testid de la tarjeta (tests E2E)
  */
 const GrillaReservaClasesMobile = ({
     proximosDias = [],
     clasesPorDia = {},
+    asistentesPorClase = {},
+    usuarioId = null,
     onReservar,
     onVerWod,
     titulo = TITULO_POR_DEFECTO,
@@ -61,10 +71,21 @@ const GrillaReservaClasesMobile = ({
         if (primero) setDiaSeleccionado(primero.fecha);
     }, [proximosDias, clasesPorDia, diaSeleccionado]);
 
+    // Clases del día elegido SIN agrupar: con ellas se unen los asistentes de
+    // TODO el grupo de clases repetidas (las reservas pueden estar repartidas
+    // entre las clases del grupo, una por coach).
+    const clasesDiaSinAgrupar = clasesPorDia[diaSeleccionado] || [];
     // Clases del día elegido: deduplicadas (varias sedes comparten disciplina y
     // hora) y ordenadas por horario.
-    const clasesDelDia = agruparClasesRepetidas(clasesPorDia[diaSeleccionado] || [])
+    const clasesDelDia = agruparClasesRepetidas(clasesDiaSinAgrupar)
         .sort((a, b) => (a.hora_inicio || '').localeCompare(b.hora_inicio || ''));
+
+    // Lista de asistentes abierta por clase: abrir una tarjeta no cierra las otras.
+    const [asistentesAbiertos, setAsistentesAbiertos] = useState({});
+    const alternarAsistentes = (claseId) => setAsistentesAbiertos((previos) => ({
+        ...previos,
+        [claseId]: !previos[claseId],
+    }));
 
     // ── Filtro por disciplina ──
     // Filtra la LISTA del día elegido (con varias disciplinas la lista se hace
@@ -81,7 +102,7 @@ const GrillaReservaClasesMobile = ({
 
     // ── Filtro por franja horaria (se combina con el de disciplina) ──
     // Arranca preseleccionado en la franja del momento (hora de Chile); el alumno
-    // puede cambiarlo libremente. "Todo el día" no filtra por franja.
+    // puede cambiarlo libremente. "Todo" no filtra por franja.
     const [franjaFiltro, setFranjaFiltro] = useState(franjaActual);
     const clasesFiltradasPorFranja = filtrarPorFranja(clasesFiltradas, franjaFiltro);
 
@@ -90,8 +111,8 @@ const GrillaReservaClasesMobile = ({
         // Inicio móvil; `.ub-inicio-suelto` anula sólo el marco de pantalla
         // completa cuando la grilla se monta en otra pantalla.
         <div className={suelto ? 'ub-inicio ub-inicio-suelto' : undefined}>
-            <section className="card sec" id={id} aria-label={titulo} data-testid={testid}>
-                <div className="head">
+            <section className="card sec grilla-mobile" id={id} aria-label={titulo} data-testid={testid}>
+                <div className="head grilla-head">
                     <h2>{titulo}</h2>
                 </div>
 
@@ -118,12 +139,13 @@ const GrillaReservaClasesMobile = ({
                     </div>
                 )}
 
-                {/* Filtro por disciplina del día elegido, sobre la MISMA lista
-                    filtrada de abajo. Si hay una sola disciplina no se pinta:
-                    "Todas" y esa disciplina darían la misma lista. */}
+                {/* Disciplinas del día elegido, SIEMPRE visibles: grilla de 3
+                    columnas con "Todas" primero (los nombres salen de los datos).
+                    Si hay una sola disciplina no se pinta: "Todas" y esa
+                    disciplina darían la misma lista. */}
                 {mostrarFiltroClases && (
                     <FiltroDisciplina
-                        variante="ub"
+                        variante="grilla"
                         disciplinas={disciplinasClases}
                         valor={filtroClases}
                         onCambiar={cambiarFiltroClases}
@@ -131,10 +153,10 @@ const GrillaReservaClasesMobile = ({
                     />
                 )}
 
-                {/* Filtro por franja horaria (debajo del de disciplina): fila de 4
-                    chips fijos con el MISMO estilo `.filtro`/`.on`. No reusa el
-                    componente de disciplinas (esas son dinámicas). */}
-                <div className="filtro" data-testid="ub-filtro-franja" aria-label="Filtrar por franja horaria">
+                {/* Franja horaria: UNA fila de 4 botones segmentados (Todo,
+                    Mañana, Tarde, Noche). Conserva los ids de `FRANJAS` y la
+                    preselección por la hora de Chile. */}
+                <div className="franja-seg" data-testid="ub-filtro-franja" role="group" aria-label="Filtrar por franja horaria">
                     {FRANJAS.map((f) => (
                         <button
                             key={f.id}
@@ -174,37 +196,115 @@ const GrillaReservaClasesMobile = ({
                             // tarjeta ofrece SIEMPRE el botón "Ver WOD" (nunca el título del
                             // WOD) y el detalle lo abre la pantalla que pasa `onVerWod`. Sin
                             // `onVerWod` no se pinta nada: no queda un texto sin acción.
+                            //
+                            // Barra fina de ocupación: solo con cupo máximo real (NULL =
+                            // acceso libre). Pasa a rojo desde el 80% de ocupación.
+                            const ocupacion = sinTope || !clase.cupo_maximo
+                                ? 0
+                                : Math.min(100, Math.round(
+                                    ((clase.asistentes_confirmados || 0) / clase.cupo_maximo) * 100,
+                                ));
+                            const ocupacionAlta = ocupacion >= 80;
+                            // Asistentes de TODO el grupo de clases repetidas: la grilla
+                            // pinta un representante, pero las reservas pueden estar
+                            // repartidas entre las clases del grupo (una por coach).
+                            const asistentes = asistentesDeGrupo(
+                                clasesDiaSinAgrupar, clase, asistentesPorClase, usuarioId,
+                            );
+                            const frase = fraseAsistentes(asistentes, usuarioId);
+                            const abierta = Boolean(asistentesAbiertos[clase.id]);
+                            const coachTexto = clase.coach_nombre
+                                ? `Con ${clase.coach_nombre}`
+                                : 'Sin coach asignado';
+                            const cupoTexto = sinTope
+                                ? 'acceso libre'
+                                : `${cupos} ${cupos === 1 ? 'cupo' : 'cupos'}`;
                             return (
                                 <div className="clase" key={clase.id} data-testid="ub-clase">
-                                    <div className="ci">
-                                        <span className="ch">{horaCorta(clase.hora_inicio)}</span>
-                                        <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
-                                        <span className="cc">{clase.coach_nombre ? `Con ${clase.coach_nombre}` : 'Sin coach asignado'}</span>
-                                        {clase.wod_id && onVerWod && (
+                                    <div className="clase-top">
+                                        <div className="ci">
+                                            <span className="ch">{horaCorta(clase.hora_inicio)}</span>
+                                            <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
+                                            <span className="cc">{coachTexto} · {cupoTexto}</span>
+                                            {clase.wod_id && onVerWod && (
+                                                <button
+                                                    type="button"
+                                                    className="cw"
+                                                    data-testid={`ver-wod-${clase.id}`}
+                                                    onClick={() => onVerWod(clase)}
+                                                >
+                                                    Ver WOD
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="cq">
+                                            {(!libre || pocosCupos) && (
+                                                <span className={`cupos${!libre ? ' no' : ' pocos'}`}>
+                                                    {!libre ? 'Lleno' : `¡Quedan ${cupos}!`}
+                                                </span>
+                                            )}
                                             <button
                                                 type="button"
-                                                className="cw"
-                                                data-testid={`ver-wod-${clase.id}`}
-                                                onClick={() => onVerWod(clase)}
+                                                className="res"
+                                                disabled={!libre}
+                                                onClick={() => onReservar && onReservar(clase)}
                                             >
-                                                Ver WOD
+                                                {libre ? 'Reservar' : 'Lleno'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {!sinTope && (
+                                        <div className={`ocup${ocupacionAlta ? ' alta' : ''}`} aria-hidden="true">
+                                            <i style={{ width: `${ocupacion}%` }} />
+                                        </div>
+                                    )}
+
+                                    <div className="casist">
+                                        {asistentes.length === 0 ? (
+                                            <span className="asist-fila vacia" data-testid={`ub-asistentes-${clase.id}`}>
+                                                {frase}
+                                            </span>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className="asist-fila"
+                                                data-testid={`ub-asistentes-${clase.id}`}
+                                                aria-expanded={abierta}
+                                                aria-controls={`ub-asistentes-lista-${clase.id}`}
+                                                onClick={() => alternarAsistentes(clase.id)}
+                                            >
+                                                <span className="asist-frase">{frase}</span>
+                                                <span className={`asist-flecha${abierta ? ' up' : ''}`} aria-hidden="true">
+                                                    ›
+                                                </span>
                                             </button>
                                         )}
-                                    </div>
-                                    <div className="cq">
-                                        <span className={`cupos${!libre ? ' no' : pocosCupos ? ' pocos' : ' ok'}`}>
-                                            {sinTope
-                                                ? 'Acceso libre'
-                                                : (!libre ? 'Lleno' : pocosCupos ? `¡Quedan ${cupos}!` : `${cupos} cupos`)}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            className="res"
-                                            disabled={!libre}
-                                            onClick={() => onReservar && onReservar(clase)}
-                                        >
-                                            {libre ? 'Reservar' : 'Lleno'}
-                                        </button>
+                                        {abierta && asistentes.length > 0 && (
+                                            <ul
+                                                className="asist-lista"
+                                                id={`ub-asistentes-lista-${clase.id}`}
+                                                data-testid={`ub-asistentes-lista-${clase.id}`}
+                                            >
+                                                {asistentes.map((asistente) => {
+                                                    const propio = usuarioId != null
+                                                        && String(asistente.alumno_id) === String(usuarioId);
+                                                    return (
+                                                        <li
+                                                            key={asistente.alumno_id}
+                                                            className={propio ? 'asist propio' : 'asist'}
+                                                        >
+                                                            <span className="asist-avatar" aria-hidden="true">
+                                                                {inicialesNombre(asistente.nombre)}
+                                                            </span>
+                                                            <span className="asist-nombre">
+                                                                {propio ? 'Tú' : asistente.nombre}
+                                                            </span>
+                                                        </li>
+                                                    );
+                                                })}
+                                            </ul>
+                                        )}
                                     </div>
                                 </div>
                             );
