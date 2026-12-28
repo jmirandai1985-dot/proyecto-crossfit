@@ -113,6 +113,16 @@ class Usuario(Base):
     origen_adquisicion = Column(String(20), nullable=True)
     canal_entrada = Column(String(20), nullable=True)
     campana = Column(String(60), nullable=True)
+    # ── Quién dio de alta al usuario desde el panel (migración 109) ─────────────
+    # FK a la MISMA tabla (`usuarios.id`): el administrador que creó la cuenta con
+    # `POST /usuarios/`. NULL = alta anterior a la columna, registro público del
+    # alumno o cualquier camino que no sea ese endpoint. `SET NULL`: borrar al
+    # administrador no borra al alumno ni su historia.
+    # Usuario no declara `relationship()` (están comentadas más abajo), así que la
+    # FK a sí misma no vuelve ambiguo ningún mapeo; si alguna vez se agrega una
+    # relación, va con `foreign_keys` explícito.
+    creado_por = Column(Integer, ForeignKey(
+        "usuarios.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True),
                         nullable=False, server_default=func.now())
 

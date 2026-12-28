@@ -177,6 +177,14 @@ class UsuarioResponse(UsuarioBase):
     acepta_salud_en: Optional[datetime] = None
     acepta_salud_version: Optional[str] = None
     created_at: datetime
+    # ── Quién creó al usuario desde el panel (migración 109) ───────────────────
+    # NOMBRE del administrador que hizo el alta con `POST /usuarios/`; NULL si la
+    # cuenta no viene de ese alta o si el registro es anterior a la columna. Es
+    # OPCIONAL: las demás respuestas con `UsuarioResponse` no lo llenan y quedan
+    # en None sin fallar. `GET /usuarios/{id}` lo resuelve SOLO para personal del
+    # box (administrador/coach); al alumno no se le expone.
+    # La fecha de alta es `created_at` (ya está acá): no se agrega `creado_en`.
+    creado_por_nombre: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

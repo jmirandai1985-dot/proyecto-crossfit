@@ -43,6 +43,14 @@ from app.services.alertas_email_service import ultimos_envios_invitacion
 from app.services.prueba_vigente import condicion_prueba_vigente
 from app.services import descuento_convenio
 from app.services.auditoria_service import registrar_auditoria
+# Campana del panel: el alta de un ALUMNO desde el panel avisa a TODOS los
+# administradores activos del box (incluido el que lo creó).
+from app.services.notificaciones_panel import notificar_admins_del_tenant
+# Reglas puras del alta: texto del aviso y quién puede ver al autor (`creado_por`).
+from app.services.avisos_alta_usuario import (
+    mensaje_alumno_creado_por_admin,
+    puede_ver_creado_por,
+)
 # Regla ÚNICA de "plan de prueba" por nombre (prueba/test/trial): la misma que usa
 # el Dashboard. La baja diferida la necesita para no programar la baja sobre la
 # clase de prueba (gratis). `metricas_service` no importa nada de `app.api`, así
@@ -527,6 +535,8 @@ def crear_usuario(
         # D2: perfil para el nivel (el formulario del box los exige para rol alumno).
         peso_kg=usuario_data.peso_kg,
         genero=usuario_data.genero,
+        # Migración 109: QUIÉN creó la cuenta desde el panel (el admin del token).
+        creado_por=current_user["usuario_id"],
     )
 
     db.add(db_usuario)
@@ -591,6 +601,25 @@ def crear_usuario(
 
     db.commit()
     db.refresh(db_usuario)
+
+    # ── Campana: alumno nuevo creado desde el panel ─────────────────────────
+    # SOLO cuando el rol creado es alumno. Avisa a TODOS los administradores
+    # activos del box, incluido el que hizo el alta (`notificar_admins_del_tenant`
+    # filtra por `usuarios.tenant_id` + `rol = administrador` + `estado = activo`).
+    # Va DESPUÉS del commit y el helper maneja el aviso en su propia transacción
+    # (best-effort): si falla, el alta ya quedó guardada y el flujo no se cae.
+    # Los coaches y otros roles NO avisan.
+    if es_alumno:
+        notificar_admins_del_tenant(
+            db,
+            db_usuario.tenant_id,
+            "alumno_nuevo",
+            mensaje_alumno_creado_por_admin(
+                nombre_mostrado(current_user.get("nombre") or ""),
+                nombre_mostrado(db_usuario.nombre),
+                db_usuario.correo,
+            ),
+        )
 
     # ── Email con las credenciales del ALUMNO ──
     # Va DESPUÉS del commit: si el alta falla, no se envía el correo.
@@ -1034,7 +1063,21 @@ def obtener_usuario(
             detail=f"Usuario con ID {usuario_id} no encontrado"
         )
 
-    return usuario
+    # ── Quién creó a este usuario (migración 109) ────────────────────────────
+    # El NOMBRE del administrador que hizo el alta se expone SOLO al personal
+    # del box (administrador o coach, ver `puede_ver_creado_por`); si alguna vez
+    # consulta el propio alumno, el campo queda vacío. Se resuelve con UNA
+    # consulta y solo cuando `creado_por` tiene valor (usuarios anteriores
+    # quedan en None sin consultar nada).
+    respuesta = UsuarioResponse.model_validate(usuario)
+    if usuario.creado_por and puede_ver_creado_por(current_user.get("rol")):
+        creador = db.query(Usuario.nombre).filter(
+            Usuario.id == usuario.creado_por,
+            Usuario.tenant_id == tenant_id,
+        ).first()
+        if creador is not None:
+            respuesta.creado_por_nombre = nombre_mostrado(creador.nombre)
+    return respuesta
 
 
 class DescuentoConvenioUpdate(BaseModel):
