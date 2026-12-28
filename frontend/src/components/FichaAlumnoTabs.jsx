@@ -8,7 +8,7 @@ import api from '../services/api';
 // testeada en `test-ficha-alumno.mjs`) y copy del aviso/recuadro del Resumen.
 import {
     detallePlanEnCola, estadoPlanFicha, etiquetaEstadoPlanFicha,
-    filasBeneficiosVigentes, planCerradoFicha, textoParteEl,
+    filasBeneficiosVigentes, planCerradoFicha, textoCreadoPor, textoParteEl,
 } from '../utils/fichaAlumno';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
 import { formatearRut } from '../utils/rut';
@@ -1712,6 +1712,11 @@ const FichaAlumnoTabs = ({
 
     const fmtFecha = (v) => (v ? (fmtFechaChile(v) || '—') : '—');
 
+    // Fila "Creado por" (pestaña Datos): texto "<nombre> el <fecha corta>" o
+    // null. Solo existe cuando el backend expone `creado_por_nombre` (personal
+    // del box); sin nombre la fila no se pinta.
+    const creadoPorTexto = textoCreadoPor(data, fmtFecha);
+
     // La pestaña "Cargar plan" está SIEMPRE visible para cualquier alumno: dentro
     // se ofrecen las opciones sin cobro (solo si nunca tuvo plan real) y "Con cobro".
     const tabsVisibles = [...TABS, { key: 'cargar', label: 'Cargar plan' }];
@@ -2174,6 +2179,14 @@ const FichaAlumnoTabs = ({
                                 <p className="text-zinc-200 capitalize">{valor || '—'}</p>
                             </div>
                         ))}
+                        {/* Creado por: solo si el backend expone `creado_por_nombre`
+                            (personal del box). Sin nombre no hay fila. */}
+                        {creadoPorTexto && (
+                            <div data-testid="ficha-creado-por">
+                                <p className="text-xs text-zinc-500">Creado por</p>
+                                <p className="text-zinc-200">{creadoPorTexto}</p>
+                            </div>
+                        )}
                     </div>
 
                 ) : tab === 'planes' ? (

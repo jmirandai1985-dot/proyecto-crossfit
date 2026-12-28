@@ -235,3 +235,23 @@ export function filasBeneficiosVigentes(beneficios) {
     }
     return filas;
 }
+
+// ── "Creado por" de la ficha (pestaña Datos) ─────────────────────────────────
+/**
+ * Texto de la fila "Creado por": "<nombre> el <fecha corta>".
+ *
+ * SOLO cuando el backend expone `creado_por_nombre` (migración 109: lo recibe
+ * únicamente el personal del box; al alumno le llega vacío). La fecha usa
+ * `creado_en` si viene y, si no, la fecha de alta que ya trae la ficha
+ * (`created_at`), formateada con el MISMO formateador de la ficha (se le pasa
+ * `fmtFecha`). Sin nombre devuelve `null`: la fila NO se pinta (nada de
+ * "Sin dato").
+ */
+export function textoCreadoPor(usuario, formatearFecha = fmtFechaChile) {
+    const nombre = String(usuario?.creado_por_nombre || '').trim();
+    if (!nombre) return null;
+    const fecha = usuario?.creado_en || usuario?.created_at;
+    const fechaCorta = fecha && formatearFecha ? formatearFecha(fecha) : '';
+    if (!fechaCorta || fechaCorta === '—') return nombre;
+    return `${nombre} el ${fechaCorta}`;
+}

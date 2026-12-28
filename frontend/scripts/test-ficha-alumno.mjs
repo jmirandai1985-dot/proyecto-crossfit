@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import {
     esSuscripcionVigente, estadoPlanFicha, etiquetaEstadoPlanFicha,
-    planCerradoFicha, textoParteEl,
+    planCerradoFicha, textoCreadoPor, textoParteEl,
 } from '../src/utils/fichaAlumno.js';
 
 let fallos = 0;
@@ -477,6 +477,39 @@ ok(fichaSrc.includes("window.matchMedia('(max-width: 767px)')")
     && fichaSrc.includes('caja.scrollTo({ top: 0, behavior: comportamientoScroll() })')
     && fichaSrc.includes("import { comportamientoScroll } from '../utils/scrollAlFiltro';"),
 'el celular vuelve arriba al cambiar de sección (con comportamientoScroll: respeta prefers-reduced-motion) y el escritorio no mueve el scroll');
+
+// ── "Creado por" en la pestaña Datos ─────────────────────────────────────────
+// La fila aparece SOLO si el backend expone `creado_por_nombre` (lo recibe el
+// personal del box; al alumno no le llega). Texto: "<nombre> el <fecha corta>";
+// sin fecha, solo el nombre. Sin nombre -> null y la fila no se pinta.
+console.log('\n== "Creado por" en la ficha (Datos) ==');
+const fmt = (v) => (v ? '28-12-2026' : '—');
+eq(textoCreadoPor(
+    { creado_por_nombre: 'Admin Uno', creado_en: '2026-12-28T12:00:00Z' }, fmt),
+    'Admin Uno el 28-12-2026',
+    'con creado_por_nombre y fecha -> "<nombre> el <fecha corta>"');
+eq(textoCreadoPor(
+    { creado_por_nombre: 'Admin Uno', created_at: '2026-12-28T12:00:00Z' }, fmt),
+    'Admin Uno el 28-12-2026',
+    'si no viene creado_en usa la fecha de alta de la ficha (created_at)');
+eq(textoCreadoPor({ creado_por_nombre: 'Admin Uno' }, fmt), 'Admin Uno',
+    'sin fecha -> solo el nombre');
+eq(textoCreadoPor(
+    { creado_por_nombre: 'Admin Uno', creado_en: '2026-12-28T12:00:00Z' }),
+    'Admin Uno el 28-12-2026',
+    'el formateador por defecto da la fecha corta de Chile');
+eq(textoCreadoPor({}, fmt), null,
+    'sin creado_por_nombre -> null (la fila no aparece)');
+eq(textoCreadoPor({ creado_por_nombre: '   ' }, fmt), null,
+    'nombre vacío -> null (no se pinta "Sin dato")');
+eq(textoCreadoPor(null, fmt), null, 'data nula no rompe');
+ok(fichaSrc.includes('data-testid="ficha-creado-por"'),
+    'la fila lleva data-testid="ficha-creado-por"');
+ok(fichaSrc.includes('const creadoPorTexto = textoCreadoPor(data, fmtFecha);')
+    && fichaSrc.includes('{creadoPorTexto && ('),
+    'la ficha pinta la fila solo cuando textoCreadoPor devuelve texto');
+ok(fichaSrc.includes("['Fecha de registro', fmtFecha(data.created_at)]"),
+    'los pares existentes de la ficha se conservan');
 
 if (fallos > 0) {
     console.log(`\n${fallos} chequeo(s) fallido(s)`);
