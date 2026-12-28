@@ -15,6 +15,7 @@ from shared import estados
 from shared.estados import (  # noqa: F401  (re-export: punto de importación de la app)
     COLUMNA_ES_COMERCIAL,
     ESTADO_CANCELADO,
+    ESTADO_CANCELADA_POR_ANULACION,
     ESTADO_CANCELADA_POR_SUSPENSION,
     ESTADOS_CANCELADA,
     ESTADOS_PAGO_BAZAR,
@@ -192,7 +193,7 @@ def es_alumno_vencido(suscripciones, hoy=None) -> bool:
 
     Un alumno está VENCIDO si:
       * tiene al menos una suscripción REAL (estado ∉ `ESTADOS_SUSCRIPCION_NUNCA_VIGENTES`,
-        es decir, no es `pendiente` ni `rechazado`) cuyo día chileno de
+        es decir, no es `pendiente`, `rechazado` ni `anulada`) cuyo día chileno de
         `fecha_expiracion` ya pasó (anterior a `hoy`; el día de vencimiento vale
         completo), y
       * NO tiene ninguna suscripción vigente hoy (estado `activo` y

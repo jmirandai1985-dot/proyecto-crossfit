@@ -11,6 +11,7 @@ import api from '../services/api';
 // la vista móvil del padrón son exactamente el mismo.
 import { paramsAlumnos, paramsConteoPlan } from '../utils/alumnos';
 import { nivelDesdeBackend } from '../utils/niveles';
+import { cuerpoAnulacion } from '../utils/anularPlan';
 
 // Array vacío ESTABLE: es el fallback de las listas que devuelven las consultas. Un
 // `|| []` nuevo en cada render invalidaría los `useMemo` que dependen de esos datos.
@@ -316,6 +317,11 @@ export const claves = {
     // periodo) y sigue siendo recurrente. La invalidación por prefijo
     // `['suscripciones']` (cancelar, editar, alta) la refresca igual.
     suscripcionesRecurrentes: ['suscripciones', 'recurrentes'],
+    // Cuántas reservas futuras tiene un plan antes de anularlo
+    // (`GET /suscripciones/{id}/anulacion-previa`): alimenta el aviso naranja
+    // del modal "Anular plan". Cuelga de `['suscripciones']`, igual que el resto.
+    anulacionPrevia: (suscripcionId) =>
+        ['suscripciones', 'anulacion-previa', suscripcionId],
     // ── Suspensión de plan (supervisión y suspensión por salud, ambas del admin) ──
     // FAMILIA del listado y del resumen de la pantalla Suspensiones: es el prefijo que
     // se invalida cuando se crea o se cancela una suspensión por salud (la fila nueva
@@ -3258,6 +3264,55 @@ export function useEditarSuscripcion() {
             qc.invalidateQueries({ queryKey: ['reportes'] });
             qc.invalidateQueries({ queryKey: ['historial-alumno'] });
             qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+        },
+    });
+}
+
+// PREVIA de "Anular plan" (`GET /suscripciones/{id}/anulacion-previa`):
+// `{reservas_futuras: N}` para el aviso naranja del modal. Se pide recién al
+// abrir el modal (`habilitado`); si falla devuelve 0 (el aviso no se pinta y el
+// POST igual valida todo en el backend).
+export function useAnulacionPrevia(suscripcionId, habilitado = true) {
+    return useQuery({
+        queryKey: claves.anulacionPrevia(suscripcionId),
+        queryFn: async () => {
+            if (!suscripcionId) return { reservas_futuras: 0 };
+            try {
+                const data = (await api.get(
+                    `/api/v1/suscripciones/${suscripcionId}/anulacion-previa`,
+                )).data;
+                return { reservas_futuras: Number(data?.reservas_futuras) || 0 };
+            } catch {
+                return { reservas_futuras: 0 };
+            }
+        },
+        staleTime: 0,
+        enabled: Boolean(habilitado && suscripcionId),
+    });
+}
+
+// ANULAR un plan desde la ficha (`POST /suscripciones/{id}/anular`): anulación
+// DEFINITIVA. NO toca el dinero (pago, ingreso y `precio_pagado_clp` intactos)
+// y no avisa a la alumna; sí cancela las reservas futuras de ESE plan. Se
+// invalida lo mismo que `useEditarSuscripcion` MÁS `['reservas']` y
+// `['clases']` (se cancelaron reservas y bajó el aforo) y `['kpis']`.
+export function useAnularSuscripcion() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: ({ suscripcionId, motivo, motivoTexto }) => api.post(
+            `/api/v1/suscripciones/${suscripcionId}/anular`,
+            cuerpoAnulacion(motivo, motivoTexto),
+        ).then((r) => r.data),
+        onSuccess: () => {
+            qc.invalidateQueries({ queryKey: ['suscripciones'] });
+            qc.invalidateQueries({ queryKey: ['usuarios'] });
+            qc.invalidateQueries({ queryKey: claves.membresia });
+            qc.invalidateQueries({ queryKey: ['reportes'] });
+            qc.invalidateQueries({ queryKey: ['historial-alumno'] });
+            qc.invalidateQueries({ queryKey: ['migracion-boxmagic'] });
+            qc.invalidateQueries({ queryKey: ['reservas'] });
+            qc.invalidateQueries({ queryKey: ['clases'] });
+            qc.invalidateQueries({ queryKey: ['kpis'] });
         },
     });
 }

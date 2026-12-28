@@ -192,7 +192,7 @@ def _sql(expr) -> str:
 
 def test_sql_de_vencido_exige_plan_real_no_pase_y_expiracion_pasada():
     sql = _sql(_plan_vencido_existe(1, HOY))
-    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado', 'anulada')" in sql
     assert "Pase de regreso" in sql
     assert "America/Santiago" in sql
     assert "'2026-12-24'" in sql
@@ -204,5 +204,5 @@ def test_sql_de_plan_futuro_exige_inicio_posterior_y_no_vencido():
     sql = _sql(_plan_futuro_existe(1, HOY))
     assert "timezone('America/Santiago', suscripciones.fecha_inicio)) > '2026-12-24'" in sql
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)) >= '2026-12-24'" in sql
-    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado', 'anulada')" in sql
     assert "Pase de regreso" in sql

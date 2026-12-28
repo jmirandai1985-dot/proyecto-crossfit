@@ -29,6 +29,8 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.api.v1 import suscripciones as api_suscripciones       # noqa: E402
+from app.models.auditoria import Auditoria                      # noqa: E402
+from app.models.pago import Pago                                # noqa: E402
 from app.models.plan import Plan                                # noqa: E402
 from app.models.suscripcion import (                            # noqa: E402
     EstadoSuscripcion, Suscripcion,
@@ -61,6 +63,26 @@ class _Consulta:
         return self._filas
 
 
+class _ConsultaVacia:
+    """Query de apoyo (pago aprobado, auditoría del alta, nombres): vacía.
+
+    No se registra: no forma parte del listado (`joins`/`filtros` son los del
+    listado de suscripciones) y devuelve cero filas.
+    """
+
+    def outerjoin(self, *args, **kwargs):
+        return self
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def all(self):
+        return []
+
+
 class _SesionFalsa:
     def __init__(self, filas):
         self.filas = filas
@@ -68,6 +90,11 @@ class _SesionFalsa:
                          "order_by": []}
 
     def query(self, *entidades):
+        modelos = {getattr(e, "class_", e) for e in entidades}
+        # Las consultas por lote que alimentan "Cargado por / Monto / Medio /
+        # Origen" (`services/origen_suscripcion.py`) no son el listado.
+        if Pago in modelos or Auditoria in modelos or modelos == {Usuario}:
+            return _ConsultaVacia()
         self.registro["entidades"].extend(entidades)
         return _Consulta(self.filas, self.registro)
 
@@ -122,6 +149,27 @@ def test_hace_join_con_usuarios_y_planes():
     assert sesion.registro["joins"] == [Usuario, Plan]
     assert Suscripcion in sesion.registro["entidades"]
     assert sesion.registro["order_by"], "el listado mantiene su orden"
+
+
+def test_la_fila_suma_como_se_cargo_el_plan():
+    """Los campos opcionales de `OrigenSuscripcionOut` viajan en cada fila.
+
+    Sin pago aprobado ni auditoría de alta no se adivina: `origen` es `sin_dato`
+    y los datos quedan vacíos (la ficha pinta "Sin dato" / "Sin cobro registrado").
+    """
+    sesion = _SesionFalsa(_filas())
+
+    fila = api_suscripciones.listar_suscripciones(
+        db=sesion, current_user=_admin())[0]
+
+    for clave in ("cargado_por_nombre", "cargado_en", "monto_clp",
+                  "medio_pago", "origen", "en_cola"):
+        assert clave in fila, f"falta la clave {clave}"
+    assert fila["origen"] == "sin_dato"
+    assert fila["cargado_por_nombre"] is None
+    assert fila["monto_clp"] is None
+    assert fila["medio_pago"] is None
+    assert fila["en_cola"] is False
 
 
 @pytest.mark.parametrize("recurrente", [None, True, False])

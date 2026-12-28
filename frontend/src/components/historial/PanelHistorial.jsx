@@ -18,6 +18,12 @@ import { porcentajeDesdeResumen } from '../../utils/porcentajeAsistencia';
 import {
     cargadoPorHistorial, medioPagoHistorial, notaPago,
 } from '../../utils/historialPagos';
+// "Cómo se cargó cada plan" (Cargado por, Monto cobrado, Medio de pago y Origen):
+// las MISMAS etiquetas que la tarjeta "Planes activos" del Resumen, en un solo
+// helper puro (`utils/fichaPlanes.js`, testeado en `test-ficha-planes.mjs`).
+import {
+    tieneDatosOrigen, textoCargadoPor, textoMedioPago, textoMontoCobrado, textoOrigen,
+} from '../../utils/fichaPlanes';
 // Rótulo ÚNICO del cupo de créditos (mismo que el Dashboard y la ficha del coach).
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
 // Plan diferido: la marca del detalle de una suscripción viene SÓLO desde la
@@ -91,8 +97,8 @@ const Dato = ({ label, valor, testid, destacado = false }) => (
  * dato debajo, en `text-sm`). "Medio de pago" y "Cargado por" se leen así: son datos que el
  * admin tiene que poder leer, no una línea gris de 11 px. Sin dato se pinta "—".
  */
-const CampoDato = ({ etiqueta, testid, children }) => (
-    <div className="min-w-0">
+const CampoDato = ({ etiqueta, testid, children, className = '' }) => (
+    <div className={`min-w-0 ${className}`}>
         <p className="text-xs font-semibold text-zinc-400">{etiqueta}</p>
         <p className="mt-0.5 text-sm text-zinc-100 break-words" data-testid={testid}>
             {children}
@@ -742,6 +748,15 @@ const pagadoDe = (suscripcion) => {
     return Number.isFinite(pagado) && pagado > 0 ? clp(pagado) : '—';
 };
 
+/**
+ * Origen del plan: "Sin dato" cuando el box no tiene el dato (fila del staff con
+ * `origen: 'sin_dato'`) y "—" cuando la fila no trae los campos (vista del
+ * alumno), igual que las otras columnas privadas de esta tabla.
+ */
+const origenDe = (suscripcion) => (
+    tieneDatosOrigen(suscripcion) ? textoOrigen(suscripcion) : '—'
+);
+
 export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = null }) => {
     const r = datos.resumen || {};
     const actual = datos.membresia_actual;
@@ -810,12 +825,20 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
 
             <Card titulo="Suscripciones registradas">
                 {/* Mobile first: en el celular cada membresía es una TARJETA con sus campos
-                    etiquetados (plan, estado, vigencia, créditos, precio de lista, pagado,
-                    medio de pago y cargada por). "Medio de pago" y "Cargado por" van en
-                    tamaño normal, no en una línea gris chica. Desde 768 px es la tabla. */}
+                    etiquetados en grilla de 2 columnas (desde, hasta, créditos, precio de
+                    lista, pagado, medio de pago, origen y cuenta como vigente) y "Cargado
+                    por" a ancho completo. "Medio de pago" y "Cargado por" van en tamaño
+                    normal, no en una línea gris chica. Desde 768 px es la tabla. */}
                 <div className="md:hidden space-y-3" data-testid="membresias-tarjetas">
                     {suscripciones.map((s) => {
                         const estadoPlan = estadoPlanFicha(s, hoy);
+                        // "Pagado / Medio de pago / Cargado por / Origen" salen del origen
+                        // que manda el backend al staff (`OrigenSuscripcionOut`); sin ese
+                        // dato (payload viejo o vista del alumno) se usa el respaldo de
+                        // siempre: nunca se inventa un monto ni un administrador.
+                        const pagado = textoMontoCobrado(s) ?? pagadoDe(s);
+                        const medio = textoMedioPago(s) ?? medioPagoHistorial(s);
+                        const cargadoPor = textoCargadoPor(s) ?? cargadoPorHistorial(s);
                         return (
                             <div
                                 key={s.id}
@@ -830,25 +853,29 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                                         <EstadoSuscripcion suscripcion={s} estadoPlan={estadoPlan} />
                                     </span>
                                 </div>
-                                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                    <CampoDato etiqueta="Vigencia">
-                                        {fechaCorta(s.fecha_inicio)} · {fechaCorta(s.fecha_expiracion)}
-                                    </CampoDato>
+                                {/* Celular: campos en grilla de 2 columnas. "Cargado por"
+                                    ocupa el ancho completo (es el texto más largo). */}
+                                <div className="mt-2 grid grid-cols-2 gap-2">
+                                    <CampoDato etiqueta="Desde">{fechaCorta(s.fecha_inicio)}</CampoDato>
+                                    <CampoDato etiqueta="Hasta">{fechaCorta(s.fecha_expiracion)}</CampoDato>
                                     <CampoDato etiqueta="Créditos">{textoCreditos(s)}</CampoDato>
                                     <CampoDato etiqueta="Precio de lista">{clp(s.precio_clp)}</CampoDato>
                                     <CampoDato etiqueta="Pagado" testid="historial-membresia-pagado">
-                                        {pagadoDe(s)}
+                                        {pagado}
                                     </CampoDato>
                                     <CampoDato etiqueta="Medio de pago"
                                         testid="historial-membresia-medio-pago">
-                                        {medioPagoHistorial(s)}
+                                        {medio}
                                     </CampoDato>
-                                    <CampoDato etiqueta="Cargado por"
-                                        testid="historial-membresia-cargado-por">
-                                        {cargadoPorHistorial(s)}
+                                    <CampoDato etiqueta="Origen" testid="historial-membresia-origen">
+                                        {origenDe(s)}
                                     </CampoDato>
                                     <CampoDato etiqueta="Cuenta como vigente">
                                         {textoCuentaComoVigente(s, estadoPlan)}
+                                    </CampoDato>
+                                    <CampoDato etiqueta="Cargado por" className="col-span-2"
+                                        testid="historial-membresia-cargado-por">
+                                        {cargadoPor}
                                     </CampoDato>
                                 </div>
                                 {esSuscripcionDiferida(marcaDiferida, s.id) && (
@@ -862,7 +889,7 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                     )}
                 </div>
                 <div className="hidden md:block">
-                    <Tabla columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Cargado por']}>
+                    <Tabla columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Origen', 'Cargado por']}>
                         {suscripciones.map((s) => {
                             const estadoPlan = estadoPlanFicha(s, hoy);
                             return (
@@ -890,22 +917,26 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                                         {clp(s.precio_clp)}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100">
-                                        {pagadoDe(s)}
+                                        {textoMontoCobrado(s) ?? pagadoDe(s)}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
                                         data-testid="historial-membresia-tabla-medio-pago">
-                                        {medioPagoHistorial(s)}
+                                        {textoMedioPago(s) ?? medioPagoHistorial(s)}
+                                    </td>
+                                    <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
+                                        data-testid="historial-membresia-tabla-origen">
+                                        {origenDe(s)}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
                                         data-testid="historial-membresia-tabla-cargado-por">
-                                        {cargadoPorHistorial(s)}
+                                        {textoCargadoPor(s) ?? cargadoPorHistorial(s)}
                                     </td>
                                 </tr>
                             );
                         })}
                         {suscripciones.length === 0 && (
                             <tr>
-                                <td colSpan="8" className="py-6 text-center text-zinc-500 border border-zinc-500">
+                                <td colSpan="9" className="py-6 text-center text-zinc-500 border border-zinc-500">
                                     Sin suscripciones
                                 </td>
                             </tr>

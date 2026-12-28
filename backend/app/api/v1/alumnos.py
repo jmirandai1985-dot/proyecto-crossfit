@@ -648,11 +648,13 @@ def activar_alumno(
     # (ver registrar_alumno_nuevo), por lo que sin este filtro el conteo daba
     # >0 y su PRIMERA activación se trataba como renovación (email equivocado).
     # `inactiva` (Mercado Pago canceló o pausó el cobro, migración 068) también
-    # cuenta: el alumno SÍ tuvo un plan pago.
+    # cuenta: el alumno SÍ tuvo un plan pago. La lista es la compartida
+    # `ESTADOS_SUSCRIPCION_VIGENTES`: `pendiente`, `rechazado` y `anulada`
+    # (migración 110) quedan fuera.
     es_renovacion = db.query(Suscripcion).join(Plan, Suscripcion.plan_id == Plan.id).filter(
         Suscripcion.usuario_id == alumno_id,
         Suscripcion.tenant_id == tenant_id,
-        Suscripcion.estado.in_(("activo", "vencido", "inactiva")),
+        Suscripcion.estado.in_(ESTADOS_SUSCRIPCION_VIGENTES),
         plan_no_es_prueba(Plan.nombre),
     ).count() > 0
 

@@ -87,15 +87,17 @@ def test_a_el_predicado_se_arma_con_la_lista_de_nunca_vigentes():
         " AND (s.fecha_expiracion AT TIME ZONE 'America/Santiago')::date"
         " >= (now() AT TIME ZONE 'America/Santiago')::date")
     assert estados.sql_suscripcion_vigente("s", "'{fin_ant}'::date") == (
-        "s.estado NOT IN ('pendiente', 'rechazado')"
+        "s.estado NOT IN ('pendiente', 'rechazado', 'anulada')"
         " AND (s.fecha_inicio AT TIME ZONE 'America/Santiago')::date <= '{fin_ant}'::date"
         " AND (s.fecha_expiracion AT TIME ZONE 'America/Santiago')::date >= '{fin_ant}'::date")
     assert estados.sql_suscripcion_vigente("s2", ":hasta") == (
-        "s2.estado NOT IN ('pendiente', 'rechazado')"
+        "s2.estado NOT IN ('pendiente', 'rechazado', 'anulada')"
         " AND (s2.fecha_inicio AT TIME ZONE 'America/Santiago')::date <= :hasta"
         " AND (s2.fecha_expiracion AT TIME ZONE 'America/Santiago')::date >= :hasta")
 
-    assert estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES == ("pendiente", "rechazado")
+    # La 110 sumó `anulada`: una anulación es definitiva y nunca cuenta.
+    assert estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES == (
+        "pendiente", "rechazado", "anulada")
     # La migración 068 agregó `inactiva` (Mercado Pago cancelado/pausado): sí estuvo
     # vigente históricamente, así que cuenta en ESTADOS_SUSCRIPCION_VIGENTES aunque
     # hoy no dé acceso (eso lo corta ESTADOS_SUSCRIPCION_SIN_ACCESO, aparte).

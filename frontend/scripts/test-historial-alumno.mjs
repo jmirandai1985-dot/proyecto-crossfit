@@ -160,8 +160,15 @@ eq(PANEL.includes('dangerouslySetInnerHTML'), false, 'nunca se inyecta HTML para
 // Tablas de escritorio (>=768 px): columnas propias, y tarjetas en el celular.
 eq(PANEL.includes("columnas={['Fecha', 'Tipo', 'Detalle', 'Monto', 'Medio de pago', 'Cargado por', 'Nota']}"),
     true, 'la tabla "Detalle de pagos" tiene columnas propias para medio de pago, cargado por y nota');
-eq(PANEL.includes("columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Cargado por']}"),
-    true, 'la tabla de Membresías muestra créditos, precio de lista, pagado, medio de pago y cargado por');
+eq(PANEL.includes("columnas={['Plan', 'Vigencia', 'Estado y vigencia', 'Créditos', 'Precio de lista', 'Pagado', 'Medio de pago', 'Origen', 'Cargado por']}"),
+    true, 'la tabla de Membresías muestra créditos, precio de lista, pagado, medio de pago, origen y cargado por');
+eq(PANEL.includes('testid="historial-membresia-origen"')
+    && PANEL.includes('data-testid="historial-membresia-tabla-origen"'),
+    true, 'Membresías: el Origen tiene su campo en la tarjeta del celular y su columna en la tabla');
+eq(PANEL.includes('textoMontoCobrado(s) ?? pagadoDe(s)')
+    && PANEL.includes('textoMedioPago(s) ?? medioPagoHistorial(s)')
+    && PANEL.includes('textoCargadoPor(s) ?? cargadoPorHistorial(s)'),
+    true, 'Membresías: Pagado, Medio de pago y Cargado por usan el origen del backend con su respaldo');
 eq(PANEL.includes('data-testid="historial-pagos-tarjetas"')
     && PANEL.includes('data-testid="membresias-tarjetas"'), true,
     'las dos pestañas tienen su lista de tarjetas para el celular');

@@ -178,7 +178,8 @@ def test_los_estados_abiertos_bloquean(estado):
 
 @pytest.mark.parametrize("estado", [EstadoSuscripcion.vencido,
                                     EstadoSuscripcion.inactiva,
-                                    EstadoSuscripcion.rechazado])
+                                    EstadoSuscripcion.rechazado,
+                                    EstadoSuscripcion.anulada])
 def test_los_estados_cerrados_no_bloquean(estado):
     """La guarda NO frena: el alta sigue y el que corta es otra validación.
 
@@ -205,11 +206,11 @@ def test_la_busqueda_solo_mira_cobros_recurrentes_del_mismo_box():
     assert "suscripciones.tenant_id = 1" in texto
     assert "suscripciones.usuario_id = 55" in texto
     assert "suscripciones.mp_preapproval_id IS NOT NULL" in texto
-    assert "estado NOT IN ('vencido', 'inactiva', 'rechazado')" in texto
+    assert "estado NOT IN ('vencido', 'inactiva', 'rechazado', 'anulada')" in texto
 
 
-def test_los_estados_cerrados_son_exactamente_tres():
+def test_los_estados_cerrados_son_exactamente_cuatro():
     assert set(api_suscripciones.ESTADOS_RECURRENTE_CERRADO) == {
-        "vencido", "inactiva", "rechazado"}
+        "vencido", "inactiva", "rechazado", "anulada"}
     assert "activo" not in api_suscripciones.ESTADOS_RECURRENTE_CERRADO
     assert "pendiente" not in api_suscripciones.ESTADOS_RECURRENTE_CERRADO

@@ -68,8 +68,9 @@ def test_c1_el_predicado_descarta_lo_que_nunca_dio_acceso_y_no_es_el_estado_come
     """El `activo` COMERCIAL deja de ser el criterio; queda la vigencia + los dos estados de corte."""
     sql = _sql(_predicado())
 
-    assert "NOT IN ('pendiente', 'rechazado')" in sql, sql
-    assert app_estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES == ("pendiente", "rechazado")
+    assert "NOT IN ('pendiente', 'rechazado', 'anulada')" in sql, sql
+    assert app_estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES == (
+        "pendiente", "rechazado", "anulada")
     assert "= 'activo'" not in sql, f"el estado comercial sigue decidiendo: {sql}"
 
 

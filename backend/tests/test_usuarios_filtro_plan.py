@@ -199,8 +199,8 @@ def test_a7b_plan_vencido_exige_plan_real_pasado_sin_vigente_ni_futuro():
     assert "EXISTS (SELECT" in sql, "tuvo un plan real con expiración pasada"
     assert "suscripciones.usuario_id = usuarios.id" in sql
     assert "suscripciones.tenant_id = 1" in sql
-    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql, (
-        "pendiente/rechazado no son un plan real")
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado', 'anulada')" in sql, (
+        "pendiente/rechazado/anulada no son un plan real")
     assert "timezone('America/Santiago', suscripciones.fecha_expiracion)) < " in sql, (
         "la expiración ya pasó (día chileno anterior a hoy)")
     assert sql.count("EXISTS (SELECT") == 3, (
@@ -218,7 +218,7 @@ def test_a7c_plan_sin_no_cambia_y_sigue_incluyendo_vencidos():
     sql_sin = _filtros_sql(filtros_sin)
     assert "NOT (EXISTS" in sql_sin or "NOT EXISTS" in sql_sin or "NOT (" in sql_sin
     assert "fecha_inicio) > " not in sql_sin, "Sin plan no agrega el filtro Vencidos"
-    assert "estado NOT IN ('pendiente', 'rechazado')" not in sql_sin
+    assert "estado NOT IN ('pendiente', 'rechazado', 'anulada')" not in sql_sin
 
 
 def test_a8_vencidos_ordena_por_la_expiracion_mas_reciente():
@@ -356,7 +356,7 @@ def test_b2_una_sola_consulta_con_agregados_condicionales():
         "el conteo de los chips usa la misma vigencia completa que el listado")
     assert "CASE WHEN (" in sql_vencidos and "EXISTS" in sql_vencidos, (
         "vencidos es otro agregado condicional en la MISMA consulta")
-    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado')" in sql_vencidos
+    assert "suscripciones.estado NOT IN ('pendiente', 'rechazado', 'anulada')" in sql_vencidos
     assert "NOT (EXISTS (SELECT" in sql_vencidos
     assert "timezone('America/Santiago', suscripciones.fecha_inicio)) > " in sql_vencidos
     assert "CASE WHEN (" in sql_con_beneficio, (

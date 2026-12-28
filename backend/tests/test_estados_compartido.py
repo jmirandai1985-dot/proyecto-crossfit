@@ -80,9 +80,11 @@ def test_a_las_constantes_se_definen_solo_en_shared_estados():
     assert list(definiciones) == ["shared/estados.py"], definiciones
     assert definiciones["shared/estados.py"] == sorted(nombres)
     assert estados.ESTADOS_CANCELADA == (
-        "cancelled", "cancelada", "cancelada_por_suspension")
+        "cancelled", "cancelada", "cancelada_por_suspension",
+        "cancelada_por_anulacion")
     assert estados.ESTADO_CANCELADO == "cancelled"
     assert estados.ESTADO_CANCELADO in estados.ESTADOS_CANCELADA
+    assert estados.ESTADO_CANCELADA_POR_ANULACION == "cancelada_por_anulacion"
 
 
 def test_b_shared_no_importa_nada():
@@ -106,7 +108,8 @@ def test_c_los_helpers_son_exactos_y_derivan_de_la_constante(monkeypatch):
     **exacto** (nada de `lower()` ni de `LIKE` "por parecido": eso es justamente lo que hacía
     imposible ver una variante nueva)."""
     assert estados.lista_sql() == (
-        "'cancelled', 'cancelada', 'cancelada_por_suspension'")
+        "'cancelled', 'cancelada', 'cancelada_por_suspension', "
+        "'cancelada_por_anulacion'")
     assert estados.es_cancelada("cancelled") is True
     assert estados.es_cancelada("cancelada") is True
     for otro in (None, "", "confirmada", "cancelled_x", "Cancelled", "CANCELADA", "reserved"):
@@ -219,8 +222,8 @@ def test_g_el_predicado_de_vigencia_por_fecha_parte_el_enum_en_dos():
     Antes se filtraba por `estado = 'activo'` (el estado de HOY): vencida una suscripción hoy,
     desaparecía de los meses en los que sí estuvo vigente, así que la variación de MRR y el churn se
     reescribían solos (fix 2026-09-27). Como el filtro se invirtió, la lista de "nunca vigentes"
-    tiene que estar cerrada y ser exacta: `pendiente` y `rechazado` NUNCA suman (aunque sus fechas
-    caigan en la ventana) y una `vencido` SÍ suma para los meses en que lo estuvo.
+    tiene que estar cerrada y ser exacta: `pendiente`, `rechazado` y `anulada` NUNCA suman (aunque
+    sus fechas caigan en la ventana) y una `vencido` SÍ suma para los meses en que lo estuvo.
 
     El enum nativo `estado_suscripcion` (migración 023) se parte en dos sin solapamiento ni huecos:
     un estado nuevo no puede quedar clasificado en silencio (sumaría MRR por error), y este test lo
@@ -229,7 +232,7 @@ def test_g_el_predicado_de_vigencia_por_fecha_parte_el_enum_en_dos():
     nunca = set(estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES)
     vigentes = set(estados.ESTADOS_SUSCRIPCION_VIGENTES)
 
-    assert nunca == {"pendiente", "rechazado"}
+    assert nunca == {"pendiente", "rechazado", "anulada"}
     # `inactiva` (MP canceló/pausó, migración 068) SÍ estuvo vigente hasta ese día:
     # va con las "vigentes por fecha" para que los meses anteriores sigan contando
     # en MRR/cohortes. Que no dé ACCESO hoy es otro criterio, más abajo.

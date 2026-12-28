@@ -171,7 +171,8 @@ from maintenance.backup_cloud import (  # helpers existentes: no se duplican
 )
 # Paquete neutral (sin imports) compartido con la app: la lista de estados "cancelada" es UNA.
 # `app/` sigue sin importarse: `shared/estados.py` no arrastra nada (lo copia Dockerfile.cron).
-from shared.estados import (ESTADOS_USUARIO_SIN_MRR, lista_sql, sql_fecha_en_chile,
+from shared.estados import (ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
+                            ESTADOS_USUARIO_SIN_MRR, lista_sql, sql_fecha_en_chile,
                             sql_plan_comercial,
                             sql_suscripcion_vigente)
 # Margen de la cancelación (A.3): la MISMA regla que la app (`DELETE /reservas` y el
@@ -1003,7 +1004,9 @@ def sql_reserva_imputable(reserva: str = "r", suscripcion: str = "s",
     antes de su suscripción (backfill) y las 116 suscripciones quedarían marcadas como descuadre.
     Por eso la condición se envuelve en `NOT EXISTS`: si no hubo otra suscripción que pudiera
     cobrarla, la reserva sigue imputándose a la actual (backfill legítimo). Una suscripción
-    `pendiente`/`rechazado` no da acceso, así que no se considera que pudiera cobrarla.
+    que NUNCA estuvo vigente (`ESTADOS_SUSCRIPCION_NUNCA_VIGENTES`: `pendiente`,
+    `rechazado`, `anulada`) no da acceso, así que no se considera que pudiera
+    cobrarla. La lista se arma desde `shared.estados` (una sola definición).
     """
     return (
         f"({reserva}.fecha_reserva >= {suscripcion}.created_at OR NOT EXISTS ("
@@ -1011,7 +1014,7 @@ def sql_reserva_imputable(reserva: str = "r", suscripcion: str = "s",
         f"WHERE sp.usuario_id = {suscripcion}.usuario_id AND sp.id <> {suscripcion}.id "
         f"AND sp.tenant_id = {suscripcion}.tenant_id "
         f"AND sp.created_at <= {reserva}.fecha_reserva "
-        "AND sp.estado NOT IN ('pendiente', 'rechazado') "
+        f"AND sp.estado NOT IN ({lista_sql(ESTADOS_SUSCRIPCION_NUNCA_VIGENTES)}) "
         f"AND ({reserva}.fecha_reserva AT TIME ZONE '{TZ_CLT}')::date "
         "BETWEEN sp.fecha_inicio::date AND sp.fecha_expiracion::date "
         f"AND {clase}.fecha BETWEEN sp.fecha_inicio::date AND sp.fecha_expiracion::date))"

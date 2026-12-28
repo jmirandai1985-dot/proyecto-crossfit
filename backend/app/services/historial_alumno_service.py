@@ -29,10 +29,13 @@ y `None` si el alumno no existe en el tenant (el router lo traduce a 404).
 (`arquetipo`, `riesgo_nivel`, `riesgo_probabilidad`, `estado_gestion`, `dias_sin_asistir`):
 son insumo de gestión del box, no información del alumno. También omite los datos del cobro
 de las membresías (`nota`, `medio_pago`, `medio_pago_etiqueta` y `cargado_por` en la sección
-Pagos; `pagado_clp`, `medio_pago_etiqueta` y `cargado_por` en `suscripciones` de
-Membresías): son anotaciones internas del box y esas claves NO viajan cuando el historial es
-del propio alumno. El medio legible y quién cargó el cobro salen del ÚNICO resolvedor
-`pagos_del_dia.medio_y_cargado_por` (el mismo de la pantalla "Pagos del día").
+Pagos; `pagado_clp`, `medio_pago_etiqueta`, `cargado_por` y los campos de
+`origen_suscripcion.datos_origen` —`cargado_por_nombre`, `cargado_en`, `monto_clp`,
+`medio_pago`, `origen` y `en_cola`— en `suscripciones` de Membresías): son anotaciones
+internas del box y esas claves NO viajan cuando el historial es del propio alumno. El medio
+legible y quién cargó el cobro salen del ÚNICO resolvedor
+`pagos_del_dia.medio_y_cargado_por` (el mismo de la pantalla "Pagos del día"); el origen de
+cada plan (cómo se cargó) sale de `services/origen_suscripcion.py`.
 
 Reglas de negocio (UNA definición por número, todas acá)
 --------------------------------------------------------
@@ -103,6 +106,7 @@ from app.models.suscripcion import Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
 from app.services import descuento_convenio
+from app.services import origen_suscripcion
 from app.services.beneficios_service import esta_vivo as beneficio_esta_vivo
 from app.services.beneficios_service import etiqueta as beneficio_etiqueta
 from app.services.beneficios_service import vivos as beneficios_vivos
@@ -633,6 +637,12 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
     EXISTEN en el JSON. Una membresía sin cobro (cortesía / plan de prueba / pago
     diferido aún impago) trae `pagado_clp` en 0 y las otras dos en None: no se inventa
     medio ni administrador.
+
+    Además, sólo para el staff, cada fila suma los campos de
+    `origen_suscripcion.datos_origen` (`cargado_por_nombre`, `cargado_en`, `monto_clp`,
+    `medio_pago`, `origen`, `en_cola`): quién cargó el plan, cuándo, cuánto se cobró,
+    con qué medio y de dónde viene (traspaso, carga manual, cortesía, app…). Esa
+    definición es la MISMA que usa el Resumen de la ficha (`GET /suscripciones`).
     """
     hoy = hoy_santiago()
     suscripciones = _suscripciones(db, alumno.id, tenant_id)
@@ -681,6 +691,11 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
         ids = [s.id for s in suscripciones]
         transacciones = _transacciones_por_suscripcion(db, tenant_id, ids)
         pagos = _pagos_aprobados_por_suscripcion(db, tenant_id, ids)
+        # Cómo se cargó cada plan (quién, monto, medio y origen): UNA definición
+        # compartida con el Resumen de la ficha (`GET /suscripciones`), en dos
+        # consultas por lote (auditoría del alta y nombres).
+        origenes = origen_suscripcion.origenes_por_suscripcion(
+            db, tenant_id, suscripciones, pagos)
         for fila, suscripcion in zip(lista, suscripciones):
             pago, nombre_admin = pagos.get(suscripcion.id, (None, None))
             cobro = _privado_de_pago(pago, nombre_admin)
@@ -688,6 +703,7 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
             fila["pagado_clp"] = monto_cobrado(transacciones.get(suscripcion.id, []))
             fila["medio_pago_etiqueta"] = cobro["medio_pago_etiqueta"]
             fila["cargado_por"] = cobro["cargado_por"]
+            fila.update(origenes.get(suscripcion.id) or {})
 
     return {
         "resumen": {

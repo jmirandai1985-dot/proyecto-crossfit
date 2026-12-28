@@ -55,15 +55,23 @@ ESTADO_CANCELADO: Final[str] = "cancelled"
 # baja manual: por eso acá nace un estado nuevo y distinguible.
 ESTADO_CANCELADA_POR_SUSPENSION: Final[str] = "cancelada_por_suspension"
 
+# ── Cancelación automática por ANULACIÓN del plan (migración 110) ─────────────
+# Cuando el admin anula un plan desde la ficha, las reservas FUTURAS de ESE plan
+# se cancelan solas con esta causa. Es una cancelación más (la reserva deja de
+# estar viva), distinguible de la manual y de la suspensión en el historial.
+ESTADO_CANCELADA_POR_ANULACION: Final[str] = "cancelada_por_anulacion"
+
 # Todo lo que se LEE como "cancelada": la misma lista para la app y para el SQL del job.
-# `cancelada_por_suspension` SÍ entra acá: ES una cancelación (la reserva deja de
-# estar viva), sólo que con una causa distinguible. Si no estuviera, la reserva
-# cancelada por suspensión seguiría "viva" para el índice parcial único
-# (`uq_reservas_clase_alumno_viva`) y para el SQL del mantenimiento: el alumno no
-# podría volver a reservar la clase cancelada y los reportes la contarían como
-# activa. Como el estado se escribe sólo con la causa nueva, los reportes que
-# quieren distinguir "manual vs suspensión" filtran por el literal exacto.
-ESTADOS_CANCELADA: Final[tuple] = ("cancelled", "cancelada", "cancelada_por_suspension")
+# `cancelada_por_suspension` y `cancelada_por_anulacion` SÍ entran acá: SON
+# cancelaciones (la reserva deja de estar viva), sólo que con una causa
+# distinguible. Si no estuvieran, la reserva cancelada seguiría "viva" para el
+# índice parcial único (`uq_reservas_clase_alumno_viva`) y para el SQL del
+# mantenimiento: el alumno no podría volver a reservar la clase cancelada y los
+# reportes la contarían como activa. Como cada estado se escribe sólo con su
+# causa, los reportes que quieren distinguir "manual vs suspensión vs anulación"
+# filtran por el literal exacto.
+ESTADOS_CANCELADA: Final[tuple] = (
+    "cancelled", "cancelada", "cancelada_por_suspension", "cancelada_por_anulacion")
 
 
 def lista_sql(estados: tuple | None = None) -> str:
@@ -95,9 +103,10 @@ def es_cancelada(valor) -> bool:
 # dos, sin solapamiento ni huecos (test_g del test compartido lo verifica
 # contra `EstadoSuscripcion` para que un estado nuevo no se clasifique en silencio):
 #
-#   * nunca vigentes → `pendiente` (todavía no se aprobó) y `rechazado` (no se aprobó nunca). Una
-#     fila así puede tener fechas que caigan dentro de la ventana, pero NUNCA contó: no suma MRR ni
-#     entra a la cohorte de retención de ningún mes.
+#   * nunca vigentes → `pendiente` (todavía no se aprobó), `rechazado` (no se aprobó nunca) y
+#     `anulada` (el admin anuló el plan desde la ficha, migración 110: la anulación es definitiva y
+#     nunca cuenta como plan). Una fila así puede tener fechas que caigan dentro de la ventana,
+#     pero NUNCA contó: no suma MRR ni entra a la cohorte de retención de ningún mes.
 #   * vigentes → `activo` (lo está hoy), `vencido` (lo estuvo hasta su `fecha_expiracion`) e
 #     `inactiva` (baja del BOX / caso manual; migración 068). Una `vencido` o una
 #     `inactiva` SÍ cuentan para los meses en los que estuvieron vigentes: es justamente lo que se
@@ -106,7 +115,7 @@ def es_cancelada(valor) -> bool:
 # El prefijo `ESTADOS_SUSCRIPCION_` no es decorativo: `app/api/v1/asistencia.py` tiene su propio
 # `ESTADOS_VIGENTES` local (estados de RESERVA: confirmada/completada) y el test compartido falla si
 # alguno de estos nombres se define fuera de acá (una sola definición por criterio).
-ESTADOS_SUSCRIPCION_NUNCA_VIGENTES: Final[tuple] = ("pendiente", "rechazado")
+ESTADOS_SUSCRIPCION_NUNCA_VIGENTES: Final[tuple] = ("pendiente", "rechazado", "anulada")
 ESTADOS_SUSCRIPCION_VIGENTES: Final[tuple] = ("activo", "vencido", "inactiva")
 
 
@@ -156,7 +165,7 @@ def sql_suscripcion_vigente(alias: str = "s", fecha: str | None = None) -> str:
 
     Sin argumentos devuelve:
 
-        s.estado NOT IN ('pendiente', 'rechazado')
+        s.estado NOT IN ('pendiente', 'rechazado', 'anulada')
           AND (s.fecha_inicio AT TIME ZONE 'America/Santiago')::date
               <= (now() AT TIME ZONE 'America/Santiago')::date
           AND (s.fecha_expiracion AT TIME ZONE 'America/Santiago')::date

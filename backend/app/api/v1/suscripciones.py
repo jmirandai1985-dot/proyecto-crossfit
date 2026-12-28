@@ -4,7 +4,7 @@ from typing import Optional
 from datetime import date, datetime, timedelta, timezone
 import logging
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from app.db.database import get_db
 from app.models.suscripcion import EstadoSuscripcion, Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
@@ -12,12 +12,15 @@ from app.models.usuario import RolUsuario, Usuario
 from app.core.dependencies import get_current_admin
 from app.core.estados import da_acceso_hoy, es_plan_prueba, plan_es_prueba
 from app.core.rate_limit import limiter, LIMIT_CRITICO
+from app.services import anulacion_suscripcion
 from app.services import carga_con_cobro as carga_cobro
 from app.services import churn_service
 from app.services import email_service
 from app.services import referidos_service
 from app.services import mercadopago_cliente as mp
+from app.services import origen_suscripcion
 from app.services import planes_extendidos_service as planes_ext_service
+from app.services.historial_alumno_service import pagos_aprobados_por_suscripcion
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
 from app.utils.planes import (PERIODOS_EXTENDIDOS,
@@ -47,13 +50,15 @@ VENTANA_IDEMPOTENCIA = timedelta(minutes=10)
 # (`mp_preapproval_id`) que todavía NO está cerrada, un alta manual le deja DOS
 # fuentes de plan: el cargo mensual de MP sigue cobrando y el admin, además, le
 # carga un plan a mano. El resultado es un cobro que el alumno no esperaba (o un
-# acceso que no corresponde a lo que paga). Esos tres estados son los que
-# "cierran" el cobro automático; en cualquier otro (`pendiente`, `activo`) el
-# alta manual se rechaza con 409 y un mensaje que dice qué hacer.
+# acceso que no corresponde a lo que paga). Esos estados son los que
+# "cierran" el cobro automático (una `anulada` nunca queda con preapproval vivo,
+# pero se lista igual que `rechazado`); en cualquier otro (`pendiente`, `activo`)
+# el alta manual se rechaza con 409 y un mensaje que dice qué hacer.
 ESTADOS_RECURRENTE_CERRADO = (
     EstadoSuscripcion.vencido.value,
     EstadoSuscripcion.inactiva.value,
     EstadoSuscripcion.rechazado.value,
+    EstadoSuscripcion.anulada.value,
 )
 MENSAJE_RECURRENTE_VIVO = (
     "Este alumno tiene un cobro automático de Mercado Pago vivo "
@@ -105,11 +110,13 @@ class SuscripcionUpdate(BaseModel):
 
     Todos los campos son OPCIONALES: se actualiza únicamente lo que venga en el
     body (`model_dump(exclude_unset=True)` distingue "no vino" de "vino en null").
-    `fecha_expiracion` viaja como ISO: si es una fecha sin hora ('YYYY-MM-DD') se
-    interpreta como el DÍA chileno de vencimiento y se guarda a las 23:59:59 de
-    Chile, la misma regla de `fin_de_plan_chile`.
+    `fecha_inicio` y `fecha_expiracion` viajan como ISO: si es una fecha sin hora
+    ('YYYY-MM-DD') se interpreta como el DÍA chileno y se guarda en el borde
+    chileno de ese día (inicio 00:00 horas para el inicio, 23:59:59 para el
+    vencimiento, la misma regla de `fin_de_plan_chile`).
     """
     plan_id: Optional[int] = None
+    fecha_inicio: Optional[str] = None
     fecha_expiracion: Optional[str] = None
     creditos_totales: Optional[int] = None
     creditos_disponibles: Optional[int] = None
@@ -992,15 +999,18 @@ def editar_suscripcion(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Edita una suscripción YA existente: plan, vencimiento y créditos.
+    """Edita una suscripción YA existente: plan, inicio, vencimiento y créditos.
 
     Se actualiza SÓLO lo que viene en el body (todos los campos son opcionales).
     Reglas:
 
       * la suscripción tiene que ser del box del token (404 si no existe allá);
+      * una suscripción ANULADA es definitiva: 409 (no se edita);
       * `mp_preapproval_id` no nulo = alta automática de Mercado Pago: 409, porque
         el webhook de MP volvería a escribir esos campos y la desincronizaría;
       * si viene `plan_id`, el plan tiene que existir en el MISMO box (404 si no);
+      * `fecha_inicio` (nuevo) se guarda a las 00:00 del día chileno si viene sin
+        hora, y el inicio no puede quedar después del vencimiento resultante (400);
       * el estado final de créditos tiene que ser coherente:
         `creditos_disponibles <= creditos_totales` (salvo plan ilimitado);
       * si el plan resultante es EXTENDIDO (trimestral / semestral / anual) y
@@ -1027,6 +1037,15 @@ def editar_suscripcion(
     )
     if suscripcion is None:
         raise HTTPException(status_code=404, detail="Suscripción no encontrada")
+
+    # Una anulada es DEFINITIVA: no se edita (para corregir, el admin carga el
+    # plan de nuevo sin cobro con "cargar-existente").
+    estado_actual = getattr(suscripcion.estado, "value", suscripcion.estado)
+    if estado_actual == EstadoSuscripcion.anulada.value:
+        raise HTTPException(
+            status_code=409,
+            detail="Este plan ya está anulado.",
+        )
 
     if suscripcion.mp_preapproval_id is not None:
         raise HTTPException(
@@ -1065,6 +1084,35 @@ def editar_suscripcion(
             fecha_exp = fin_del_dia_chile(fecha_exp.date())
         cambios["fecha_expiracion"] = fecha_exp
 
+    # ── Inicio: fecha sola ('YYYY-MM-DD') = 00:00 del día chileno ──
+    if "fecha_inicio" in cambios:
+        valor = cambios["fecha_inicio"]
+        if not valor:
+            raise HTTPException(status_code=400,
+                                detail="Formato de fecha_inicio inválido.")
+        try:
+            fecha_ini = datetime.fromisoformat(str(valor).replace('Z', '+00:00'))
+        except Exception:
+            raise HTTPException(status_code=400,
+                                detail="Formato de fecha_inicio inválido.")
+        if fecha_ini.tzinfo is None:
+            # Sin zona: es un DÍA de Chile (lo que elige el admin en el date
+            # picker). Se guarda a las 00:00 de ese día (arranque del día).
+            fecha_ini = inicio_del_dia_chile(fecha_ini.date())
+        cambios["fecha_inicio"] = fecha_ini
+
+    # ── El inicio no puede quedar después del vencimiento resultante ──
+    inicio_resultante = cambios.get("fecha_inicio", suscripcion.fecha_inicio)
+    expiracion_resultante = cambios.get(
+        "fecha_expiracion", suscripcion.fecha_expiracion)
+    if (inicio_resultante is not None and expiracion_resultante is not None
+            and inicio_resultante > expiracion_resultante):
+        raise HTTPException(
+            status_code=400,
+            detail=("La fecha de inicio no puede ser posterior a la fecha de "
+                    "vencimiento."),
+        )
+
     # ── Coherencia de créditos sobre el estado FINAL (no sólo el campo que vino) ──
     totales = cambios.get("creditos_totales", suscripcion.creditos_totales)
     disponibles = cambios.get("creditos_disponibles", suscripcion.creditos_disponibles)
@@ -1083,7 +1131,11 @@ def editar_suscripcion(
     # la MISMA función de la carga manual (`calcular_carga_manual_extendida`):
     # ahí también se valida el rango de la fecha (ni anterior a hoy ni más allá
     # de `periodo_meses * 30` días → 400). Sólo se recalcula cuando cambió el
-    # plan o la fecha; un resultado que NO es extendido queda sin recargas.
+    # plan o el vencimiento; un resultado que NO es extendido queda sin recargas.
+    # OJO: `fecha_inicio` NO entra en esta cuenta: los ciclos se calculan hacia
+    # atrás desde el vencimiento, así que mover el inicio no cambia
+    # `proxima_recarga` ni `recargas_pendientes` (sólo se valida inicio <=
+    # vencimiento, arriba).
     plan_resultante = cambios.get("plan_id", suscripcion.plan_id)
     fecha_resultante = cambios.get("fecha_expiracion", suscripcion.fecha_expiracion)
     if (plan_resultante != suscripcion.plan_id
@@ -1246,8 +1298,91 @@ def cancelar_pago_recurrente(
     }
 
 
+# ── "Anular plan" desde la ficha del alumno (solo admin del box) ──────────────
+class AnularSuscripcionIn(BaseModel):
+    """Body de POST /suscripciones/{id}/anular.
+
+    `motivo` es obligatorio y de lista cerrada (fuera de la lista = 422 en
+    español). `motivo_texto` SOLO se exige con `otro` (el servicio lo valida:
+    recortado y máximo 300 caracteres; con los otros motivos se ignora).
+    """
+
+    motivo: str
+    motivo_texto: Optional[str] = None
+
+    @field_validator("motivo")
+    @classmethod
+    def _motivo_valido(cls, valor):
+        normalizado = str(valor or "").strip().lower()
+        if normalizado not in anulacion_suscripcion.MOTIVOS_ANULACION:
+            raise ValueError(
+                "Motivo de anulación inválido: usa plan_equivocado, "
+                "alumno_equivocado, fecha_equivocada u otro.")
+        return normalizado
+
+
+@router.get("/suscripciones/{suscripcion_id}/anulacion-previa")
+def anulacion_previa(
+    suscripcion_id: int,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Cuántas reservas futuras tiene el plan antes de anularlo.
+
+    Respuesta: `{"reservas_futuras": N}`. 404 si la suscripción no es del box
+    del token. El modal lo usa para el recuadro naranja de aviso.
+    """
+    # 🔒 SEGURIDAD: tenant_id SIEMPRE del token JWT.
+    tenant_id = current_user["tenant_id"]
+    try:
+        return anulacion_suscripcion.previa(db, tenant_id, suscripcion_id)
+    except anulacion_suscripcion.ErrorAnulacionSuscripcion as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
+
+
+@router.post("/suscripciones/{suscripcion_id}/anular")
+@limiter.limit(LIMIT_CRITICO)
+def anular_suscripcion(
+    suscripcion_id: int,
+    request: Request,
+    data: AnularSuscripcionIn,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_admin),
+):
+    """Anula un plan ACTIVO del alumno (definitivo; no toca el dinero).
+
+    Reglas en `services/anulacion_suscripcion.py`: solo estado `activo`, 409 si
+    tiene cobro automático de MP o si ya está anulada, motivo de lista fija,
+    cancela las reservas futuras de ESE plan con `cancelada_por_anulacion` y NO
+    modifica pagos, transacciones ni `precio_pagado_clp`. No avisa a la alumna.
+
+    Respuesta: `{"suscripcion_id", "reservas_canceladas"}`.
+    """
+    # 🔒 SEGURIDAD: tenant y actor SIEMPRE del token JWT.
+    tenant_id = current_user["tenant_id"]
+    try:
+        resultado = anulacion_suscripcion.anular(
+            db, tenant_id, current_user["usuario_id"], suscripcion_id,
+            data.motivo, data.motivo_texto)
+    except anulacion_suscripcion.ErrorAnulacionSuscripcion as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail)
+
+    # El plan anulado deja de dar acceso: se encola el recálculo de churn del
+    # alumno, igual que `editar_suscripcion`.
+    dueno = db.query(Suscripcion.usuario_id).filter(
+        Suscripcion.id == suscripcion_id,
+        Suscripcion.tenant_id == tenant_id,
+    ).first()
+    churn_service.programar_recalculo(
+        background_tasks, tenant_id,
+        dueno.usuario_id if dueno is not None else None)
+    return resultado
+
+
 def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
-                         plan_nombre=None) -> dict:
+                         plan_nombre=None, anulada_por_nombre=None,
+                         origen=None) -> dict:
     """Una fila de `suscripciones` + el alumno y el plan (hallazgo #30).
 
     Se emiten TODAS las columnas del modelo (leídas de la tabla, así nunca se
@@ -1259,6 +1394,18 @@ def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
     que antes el panel tenía que cruzar por su cuenta contra `GET /usuarios`
     (traía TODOS los alumnos del box para pintar una fila). `estado` sale como
     texto (`activo`, `pendiente`, ...), igual que antes.
+
+    Además: `anulada_por_nombre` (el admin que anuló el plan, resuelto en UNA
+    consulta en lote por `listar_suscripciones`; None si no está anulada o si el
+    admin ya no existe). Las columnas de la anulación (`anulada_en`,
+    `motivo_anulacion`, `motivo_anulacion_texto`, `anulada_por`) y `precio_pagado_clp`
+    ya viajan porque se emiten TODAS las columnas del modelo.
+
+    `origen` son los campos opcionales de `schemas/suscripcion.OrigenSuscripcionOut`
+    (`cargado_por_nombre`, `cargado_en`, `monto_clp`, `medio_pago`, `origen`,
+    `en_cola`) que la ficha muestra por plan ("Cargado por", "Monto cobrado",
+    "Medio de pago" y "Origen"): los calcula `services/origen_suscripcion.py` por
+    lote. Se SUMAN como claves nuevas; ningún cliente que no las lea se rompe.
     """
     fila = {columna.name: getattr(suscripcion, columna.name, None)
             for columna in Suscripcion.__table__.columns}
@@ -1266,6 +1413,8 @@ def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
     fila["alumno_nombre"] = alumno_nombre
     fila["alumno_correo"] = alumno_correo
     fila["plan_nombre"] = plan_nombre
+    fila["anulada_por_nombre"] = anulada_por_nombre
+    fila.update(origen or {})
     return fila
 
 
@@ -1312,8 +1461,33 @@ def listar_suscripciones(
             else Suscripcion.mp_preapproval_id.is_(None))
 
     filas = query.order_by(Suscripcion.created_at.desc()).all()
+
+    # Nombre de quien anuló: UNA consulta en lote para todos los ids distintos
+    # de `anulada_por` (sin N+1). Si el admin ya no existe queda None.
+    ids_anuladores = {s.anulada_por for s, *_ in filas if s.anulada_por}
+    nombres_anulador = {}
+    if ids_anuladores:
+        nombres_anulador = {
+            uid: nombre for uid, nombre in (
+                db.query(Usuario.id, Usuario.nombre)
+                .filter(Usuario.id.in_(ids_anuladores),
+                        Usuario.tenant_id == tenant_id)
+                .all()
+            )
+        }
+    # Cómo se cargó cada plan (quién, monto, medio y origen) para la ficha: el pago
+    # APROBADO sale de las tres vías cobro↔membresía en UNA consulta y el origen se
+    # resuelve por lote (auditoría del alta + nombres). Nada de consultas por fila.
+    suscripciones = [s for s, *_ in filas]
+    pagos = pagos_aprobados_por_suscripcion(
+        db, tenant_id, [s.id for s in suscripciones])
+    origenes = origen_suscripcion.origenes_por_suscripcion(
+        db, tenant_id, suscripciones, pagos)
     return [
-        _suscripcion_publica(suscripcion, alumno_nombre=nombre,
-                             alumno_correo=correo, plan_nombre=plan_nombre)
+        _suscripcion_publica(
+            suscripcion, alumno_nombre=nombre,
+            alumno_correo=correo, plan_nombre=plan_nombre,
+            anulada_por_nombre=nombres_anulador.get(suscripcion.anulada_por),
+            origen=origenes.get(suscripcion.id))
         for suscripcion, nombre, correo, plan_nombre in filas
     ]

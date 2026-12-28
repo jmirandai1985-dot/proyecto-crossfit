@@ -12,7 +12,9 @@
  */
 import { hoyChileStr, toChileFechaStr } from './fecha.js';
 
-export const ESTADOS_SUSCRIPCION_NUNCA_VIGENTES = ['pendiente', 'rechazado'];
+// Espejo de `shared/estados.ESTADOS_SUSCRIPCION_NUNCA_VIGENTES`: la 110 sumó
+// `anulada` (una anulación es definitiva y nunca cuenta como plan real/futuro).
+export const ESTADOS_SUSCRIPCION_NUNCA_VIGENTES = ['pendiente', 'rechazado', 'anulada'];
 export const ESTADOS_SUSCRIPCION_SIN_ACCESO = ['inactiva'];
 
 const numero = (valor) => {

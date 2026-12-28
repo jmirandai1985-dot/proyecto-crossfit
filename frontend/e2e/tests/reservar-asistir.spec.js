@@ -12,7 +12,7 @@ const DIAS_GRILLA = 7;
 const FRANJA_MANANA_HASTA = 14;
 // Mismos estados de cancelación que el backend (`shared/estados.py` →
 // ESTADOS_CANCELADA): una reserva en estos estados no bloquea volver a reservar.
-const ESTADOS_CANCELADA = new Set(['cancelled', 'cancelada', 'cancelada_por_suspension']);
+const ESTADOS_CANCELADA = new Set(['cancelled', 'cancelada', 'cancelada_por_suspension', 'cancelada_por_anulacion']);
 
 // Día de HOY en el calendario chileno (mismo criterio que el Dashboard:
 // `hoyChileStr`), independiente de la zona horaria del navegador.

@@ -44,16 +44,30 @@ export const ESTADO_PLAN_FINALIZADO = 'finalizado';
 export const ESTADO_PLAN_PENDIENTE = 'pendiente';
 export const ESTADO_PLAN_RECHAZADO = 'rechazado';
 export const ESTADO_PLAN_INACTIVA = 'inactiva';
+export const ESTADO_PLAN_ANULADA = 'anulada';
 
 // Estados del enum `estado_suscripcion` que NO dan acceso (mismo criterio que
-// `shared/estados.py`: `pendiente`/`rechazado` nunca existieron e `inactiva` es
-// la baja del box). `activo` y `vencido` sí dejan pasar: el acceso lo decide la
-// fecha de vencimiento (el día de vencimiento vale completo).
+// `shared/estados.py`: `pendiente`/`rechazado` nunca existieron, `inactiva` es
+// la baja del box y `anulada` la anulación del plan —migración 110—).
+// `activo` y `vencido` sí dejan pasar: el acceso lo decide la fecha de
+// vencimiento (el día de vencimiento vale completo).
 const ESTADOS_PLAN_SIN_ACCESO = {
     pendiente: ESTADO_PLAN_PENDIENTE,
     rechazado: ESTADO_PLAN_RECHAZADO,
     inactiva: ESTADO_PLAN_INACTIVA,
+    anulada: ESTADO_PLAN_ANULADA,
 };
+
+/**
+ * ¿La suscripción está ANULADA? (anulación del plan desde la ficha, migración
+ * 110). Mira el estado y también `anulada_en` por robustez. Una anulada es
+ * definitiva: no se edita, no da acceso y no cuenta como plan vigente/en cola.
+ */
+export function esSuscripcionAnulada(s) {
+    if (!s) return false;
+    const estado = String(s.estado ?? '').toLowerCase();
+    return estado === 'anulada' || Boolean(s.anulada_en);
+}
 
 /**
  * ¿El plan contratado ya no tiene clases? SÓLO cuenta cuando el cupo es FINITO:
@@ -95,6 +109,8 @@ export function tieneRecargasPendientes(s) {
  */
 export function planCerradoFicha(s, hoyStr = hoyChileStr(), plan = null) {
     if (!s) return true;
+    // Una ANULADA es definitiva: no se edita ni se reabre (siempre "cerrada").
+    if (esSuscripcionAnulada(s)) return true;
     const desde = s.fecha_inicio ? toChileFechaStr(s.fecha_inicio) : null;
     const hasta = s.fecha_expiracion ? toChileFechaStr(s.fecha_expiracion) : null;
     if (hasta && hasta < hoyStr) return true;
@@ -115,8 +131,8 @@ export function planCerradoFicha(s, hoyStr = hoyChileStr(), plan = null) {
  *   · `finalizado` — `fecha_expiracion` ya pasó, o está cerrado (clases
  *     agotadas, ver `planCerradoFicha`), o el estado no da acceso por una vía
  *     desconocida.
- *   · `pendiente` | `rechazado` | `inactiva` — estados del enum que NO dan
- *     acceso: nunca se rotulan "Vigente" ni "Programado".
+ *   · `pendiente` | `rechazado` | `inactiva` | `anulada` — estados del enum que
+ *     NO dan acceso: nunca se rotulan "Vigente" ni "Programado".
  *
  * `plan` (OPCIONAL) es la fila del catálogo (`GET /planes`): sirve para saber
  * si el plan es ilimitado. Sin catálogo decide `creditos_totales`.
@@ -144,6 +160,7 @@ const ETIQUETAS_ESTADO_PLAN = {
     [ESTADO_PLAN_PENDIENTE]: { texto: 'Pendiente', clase: 'bg-amber-500/15 text-amber-300' },
     [ESTADO_PLAN_RECHAZADO]: { texto: 'Rechazado', clase: 'bg-red-500/15 text-red-300' },
     [ESTADO_PLAN_INACTIVA]: { texto: 'Inactiva', clase: 'bg-red-500/15 text-red-300' },
+    [ESTADO_PLAN_ANULADA]: { texto: 'Anulado', clase: 'bg-zinc-700 text-zinc-400' },
 };
 
 /** Texto y clase del chip de estado para un código de `estadoPlanFicha`. */

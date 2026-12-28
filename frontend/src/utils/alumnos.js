@@ -60,6 +60,9 @@ const fechaExpiracionMs = (suscripcion) => {
  */
 export const suscripcionesParaMostrar = (activas = [], historicas = []) => {
     const porAlumno = new Map();
+    // Solo planes que existieron de verdad: `activo`, `vencido` e `inactiva`.
+    // `pendiente`, `rechazado` y `anulada` (migración 110) quedan fuera igual
+    // que `rechazado`: no son un plan para las columnas "Plan activo"/"Vence".
     const estadosReales = new Set(['activo', 'vencido', 'inactiva']);
     for (const sus of [...(activas || []), ...(historicas || [])]) {
         if (!sus || sus.usuario_id === null || sus.usuario_id === undefined) continue;

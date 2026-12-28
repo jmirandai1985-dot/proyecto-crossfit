@@ -120,8 +120,8 @@ def test_b_excluye_al_alumno_con_otra_suscripcion_futura():
     assert "suscripciones_1.usuario_id = suscripciones.usuario_id" in tramo
     assert "suscripciones_1.id != suscripciones.id" in tramo, (
         "tiene que ser OTRA fila: la propia se evalúa aparte (punto c)")
-    assert ("suscripciones_1.estado NOT IN ('pendiente', 'rechazado', 'inactiva')"
-            in tramo), "pendiente / rechazado / inactiva no son un plan cargado"
+    assert ("suscripciones_1.estado NOT IN ('pendiente', 'rechazado', 'anulada', 'inactiva')"
+            in tramo), "pendiente / rechazado / anulada / inactiva no son un plan cargado"
     assert ("date(timezone('America/Santiago', suscripciones_1.fecha_inicio)) > '"
             in tramo), "futura = empieza después de HOY en día de Chile"
     assert "FROM suscripciones AS suscripciones_1 WHERE" in sql, (

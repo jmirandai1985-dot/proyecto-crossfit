@@ -98,6 +98,7 @@ ESTADOS_RECURRENTE_CERRADO = (
     EstadoSuscripcion.vencido.value,
     EstadoSuscripcion.inactiva.value,
     EstadoSuscripcion.rechazado.value,
+    EstadoSuscripcion.anulada.value,
 )
 
 

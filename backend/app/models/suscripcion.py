@@ -58,6 +58,15 @@ class EstadoSuscripcion(str, enum.Enum):
     # que el enum nativo suma este label. Ver `shared/estados.py`: cuenta para las
     # métricas HISTÓRICAS (sí estuvo vigente) pero NO da acceso hoy.
     inactiva = "inactiva"
+    # ── `anulada` (migración 110) ──
+    # El admin anuló el plan desde la ficha del alumno: es DEFINITIVA (no existe
+    # restaurar), no toca el pago ni el ingreso y las reservas futuras de ese
+    # plan se cancelan con `cancelada_por_anulacion`. Ver `shared/estados.py`:
+    # va en `ESTADOS_SUSCRIPCION_NUNCA_VIGENTES`, así que NO da acceso, NO cuenta
+    # como plan futuro al cargar otro y NO suma en el historial de vigencia.
+    # (El alta previa bloquea anular si hay `mp_preapproval_id`: una anulada
+    # nunca queda con cobro recurrente vivo.)
+    anulada = "anulada"
 
 
 class Suscripcion(Base):
@@ -132,6 +141,18 @@ class Suscripcion(Base):
     # `recargas_pendientes` = ciclos que faltan recargar (periodo_meses - 1).
     proxima_recarga = Column(TIMESTAMP(timezone=True), nullable=True)
     recargas_pendientes = Column(Integer, nullable=True)
+    # ── Anulación del plan desde la ficha (migración 110) ─────────────────────
+    # Trazabilidad de la anulación (estado `anulada`). NULL en todo lo demás.
+    # `anulada_por` es el admin que anuló; SET NULL para que borrar al admin no
+    # borre la fila de la suscripción. La anulación NO toca `pago_id`,
+    # `precio_pagado_clp` ni ninguna tabla de plata.
+    anulada_en = Column(TIMESTAMP(timezone=True), nullable=True)
+    anulada_por = Column(Integer, ForeignKey(
+        "usuarios.id", ondelete="SET NULL"), nullable=True)
+    # Motivo de lista fija (20 chars): plan_equivocado | alumno_equivocado |
+    # fecha_equivocada | otro. El texto libre SOLO aplica con `otro` (300 max).
+    motivo_anulacion = Column(String(20), nullable=True)
+    motivo_anulacion_texto = Column(String(300), nullable=True)
     created_at = Column(TIMESTAMP(timezone=True),
                         nullable=False, server_default=func.now())
     updated_at = Column(TIMESTAMP(timezone=True), nullable=False,

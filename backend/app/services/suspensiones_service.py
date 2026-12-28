@@ -16,18 +16,18 @@ Reglas vigentes:
 """
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from app.core.estados import ESTADO_CANCELADA_POR_SUSPENSION, no_cancelada, vigente_hoy
+from app.core.estados import ESTADO_CANCELADA_POR_SUSPENSION, vigente_hoy
 from app.models.clase import Clase
 from app.models.reserva import Reserva
 from app.models.suscripcion import Suscripcion
 from app.models.suspension_plan import SuspensionPlan
 from app.models.usuario import Usuario
-from app.services.reservas_service import reembolsar_credito_reserva, ReembolsoTransitorio
+# Helper COMPARTIDO con la anulación del plan (mismo efecto sobre las reservas:
+# estado nuevo + aforo atómico `-1` con `WHERE > 0`).
+from app.services.cancelacion_reservas import cancelar_reservas_en_lote
 from app.utils.santiago import (
-    SANTIAGO,
     ahora_santiago,
     fin_del_dia_chile,
     inicio_del_dia_chile,
@@ -89,62 +89,23 @@ def _cancelar_reservas_del_rango(db: Session, tenant_id: int, usuario_id: int,
                                  fecha_inicio: date, fecha_fin: date) -> int:
     """Cancela las reservas VIVAS con `clase.fecha` en [fecha_inicio, fecha_fin].
 
-    Misma lógica que la cancelación manual: pasa el estado a
+    Usa el helper COMPARTIDO `cancelacion_reservas.cancelar_reservas_en_lote`
+    (el mismo que la anulación del plan): pasa el estado a
     `cancelada_por_suspension`, baja el aforo atómico (`-1` con `WHERE > 0`) y
     devuelve el crédito (`reembolsar_credito_reserva`, con su ventana P0-3 de
-    Chile). La usa la suspensión por salud del admin, con el MISMO efecto sobre las
-    reservas que la cancelación manual. No hace commit.
+    Chile). No hace commit.
     """
-    reservas_vivas = (
-        db.query(Reserva, Clase)
-        .join(Clase, Reserva.clase_id == Clase.id)
-        .filter(
-            Reserva.tenant_id == tenant_id,
+    return cancelar_reservas_en_lote(
+        db,
+        tenant_id=tenant_id,
+        condiciones=[
             Reserva.alumno_id == usuario_id,
-            no_cancelada(Reserva.estado),
             Clase.fecha >= fecha_inicio,
             Clase.fecha <= fecha_fin,
-        )
-        .all()
+        ],
+        estado_nuevo=ESTADO_CANCELADA_POR_SUSPENSION,
+        reembolsar_creditos=True,
     )
-
-    canceladas = 0
-    ahora = ahora_santiago()
-    for reserva, clase in reservas_vivas:
-        # Transición de estado (reserva que estaba viva pasa a la causa nueva).
-        reserva.estado = ESTADO_CANCELADA_POR_SUSPENSION
-
-        # Aforo atómico (mismo patrón que `_cancelar_reserva`): `- 1` en la base
-        # sobre la fila bloqueada y `WHERE > 0` para no bajar de cero.
-        db.execute(
-            update(Clase)
-            .where(Clase.id == clase.id)
-            .where(Clase.asistentes_confirmados > 0)
-            .values(asistentes_confirmados=Clase.asistentes_confirmados - 1)
-            .execution_options(synchronize_session=False)
-        )
-
-        # Devolución del crédito: MISMA lógica que la cancelación manual (P0-3 de
-        # Chile para la ventana de 6h + reembolso por `suscripcion_id`).
-        hora_inicio = clase.hora_inicio
-        inicio_clase = datetime(
-            clase.fecha.year, clase.fecha.month, clase.fecha.day,
-            hora_inicio.hour, hora_inicio.minute, tzinfo=SANTIAGO,
-        )
-        horas_restantes = (inicio_clase - ahora).total_seconds() / 3600
-        try:
-            reembolsar_credito_reserva(
-                db, tenant_id=tenant_id, reserva=reserva,
-                horas_restantes=horas_restantes,
-            )
-        except ReembolsoTransitorio:
-            # La devolución hizo rollback de TODO el request: la suspensión no se
-            # confirma a medias. El llamador traduce esta excepción a un 503.
-            db.rollback()
-            raise
-        canceladas += 1
-
-    return canceladas
 
 
 # ── Suspensión por salud (admin) ─────────────────────────────────────────────

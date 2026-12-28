@@ -927,22 +927,26 @@ def test_f_el_indice_del_modelo_es_unico_parcial_y_por_clase_alumno():
 def test_f2_el_modelo_y_la_migracion_del_indice_declaran_lo_mismo():
     """Si el modelo y la migración VIGENTE divergen, `create_all` y PROD no coinciden.
 
-    La 057 creó el índice; la 093 lo recrea con `cancelada_por_suspension` en el
-    predicado. El contrato con el modelo lo sostiene la última (la 057 queda
-    congelada con los dos estados de su momento).
+    La 057 creó el índice; la 093 lo recrea con `cancelada_por_suspension` y la
+    110 (anulación del plan) lo vuelve a recrear con
+    `cancelada_por_anulacion`. El contrato con el modelo lo sostiene la última
+    (la 057 y la 093 quedan congeladas con los estados de su momento).
     """
-    migracion = _migracion("093_reserva_suspension_viva")
+    migracion = _migracion("110_suscripcion_anulada")
     indice = _indice_del_modelo()
 
-    assert migracion.TABLA == Reserva.__tablename__ == "reservas"
+    assert migracion.TABLA_RESERVAS == Reserva.__tablename__ == "reservas"
     assert migracion.INDICE == indice.name == NOMBRE_INDICE_RESERVA_UNICA
     assert migracion.PREDICADO == indice.dialect_options["postgresql"]["where"].text
-    assert migracion.down_revision == "092_usuarios_es_prueba"
+    assert migracion.down_revision == "109_usuarios_creado_por"
 
     # La 057 es histórica: su predicado NO se edita (es el congelado de ese momento).
     original = _migracion("057_reserva_unica_viva")
     assert original.INDICE == NOMBRE_INDICE_RESERVA_UNICA
     assert "cancelada_por_suspension" not in original.PREDICADO
+    # La 093 también queda congelada: la anulación es de la 110.
+    anterior = _migracion("093_reserva_suspension_viva")
+    assert "cancelada_por_anulacion" not in anterior.PREDICADO
 
 
 def test_f3_la_057_es_la_unica_cabeza_sobre_la_056():
@@ -1266,7 +1270,11 @@ def test_i7_el_modelo_y_la_059_declaran_la_misma_columna_fk_e_indice():
     assert migracion.down_revision == "058_tarjeta_referidos"
 
     from shared.estados import ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
-    assert migracion.ESTADOS_NUNCA_VIGENTES == ESTADOS_SUSCRIPCION_NUNCA_VIGENTES
+    # La 059 es histórica: su lista congelada es la de ese momento (después la
+    # 110 sumó `anulada` a la lista compartida, sin tocar este backfill).
+    assert migracion.ESTADOS_NUNCA_VIGENTES == ("pendiente", "rechazado")
+    assert set(migracion.ESTADOS_NUNCA_VIGENTES) <= set(
+        ESTADOS_SUSCRIPCION_NUNCA_VIGENTES)
 
 
 def test_i8_el_backfill_solo_escribe_la_reserva_con_un_unico_candidato():

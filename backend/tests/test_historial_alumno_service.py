@@ -1299,6 +1299,16 @@ def test_f5_membresias_del_staff_trae_pagado_medio_y_cargado_por():
     assert fila["pagado_clp"] == 35000, "lo cobrado sale de las transacciones (regla 4)"
     assert fila["medio_pago_etiqueta"] == "Efectivo", "la etiqueta legible, no 'efectivo'"
     assert fila["cargado_por"] == "Carla Admin"
+    # Cómo se cargó el plan (mismo `services/origen_suscripcion.py` que el Resumen):
+    # pago manual en efectivo del admin -> carga manual, con su monto y su fecha.
+    for clave in ("cargado_por_nombre", "cargado_en", "monto_clp", "medio_pago",
+                  "origen", "en_cola"):
+        assert clave in fila, f"falta la clave '{clave}' en la fila de Membresías"
+    assert fila["origen"] == "carga_manual"
+    assert fila["medio_pago"] == "efectivo"
+    assert fila["cargado_por_nombre"] == "Carla Admin"
+    assert fila["cargado_en"] == date(2026, 1, 5), "fecha de creación, en hora de Chile"
+    assert fila["en_cola"] is False
 
 
 def test_f6_el_alumno_no_recibe_los_datos_del_cobro_de_sus_membresias():
@@ -1310,7 +1320,9 @@ def test_f6_el_alumno_no_recibe_los_datos_del_cobro_de_sus_membresias():
         sesion, alumno, TENANT_ID, 1, 25, incluir_privado=False)
 
     fila = datos["suscripciones"][0]
-    for clave in ("pagado_clp", "medio_pago_etiqueta", "cargado_por"):
+    for clave in ("pagado_clp", "medio_pago_etiqueta", "cargado_por",
+                  "cargado_por_nombre", "cargado_en", "monto_clp", "medio_pago",
+                  "origen", "en_cola"):
         assert clave not in fila, f"el alumno no recibe '{clave}': {fila}"
     # Y ni siquiera se consultan los pagos ni las transacciones del cobro.
     assert not any("FROM pagos" in sql for sql in sesion.sql)

@@ -50,6 +50,10 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
     const [planId, setPlanId] = useState(aTextoNumero(suscripcion?.plan_id));
     const [fecha, setFecha] = useState(
         toChileFechaStr(suscripcion?.fecha_expiracion) || hoyChileStr());
+    // Fecha de inicio (día de Chile): se manda SÓLO si cambió. El backend la
+    // guarda a las 00:00 de ese día y valida inicio <= vencimiento.
+    const [fechaInicio, setFechaInicio] = useState(
+        toChileFechaStr(suscripcion?.fecha_inicio) || hoyChileStr());
     const [clasesTotales, setClasesTotales] = useState(
         aTextoNumero(suscripcion?.creditos_totales));
     const [clasesDisponibles, setClasesDisponibles] = useState(
@@ -63,6 +67,7 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
     const esIlimitado = precarga.esIlimitado;
     const cambioPlan = String(planId) !== String(suscripcion?.plan_id);
     const fechaActual = toChileFechaStr(suscripcion?.fecha_expiracion);
+    const fechaInicioActual = toChileFechaStr(suscripcion?.fecha_inicio);
 
     const elegirPlan = (valor) => {
         setPlanId(valor);
@@ -91,6 +96,9 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
     const payload = {};
     if (cambioPlan) payload.plan_id = Number(planId);
     if (fecha && fecha !== fechaActual) payload.fecha_expiracion = fecha;
+    if (fechaInicio && fechaInicio !== fechaInicioActual) {
+        payload.fecha_inicio = fechaInicio;
+    }
     if (esIlimitado) {
         if (cambioPlan && (suscripcion?.creditos_totales !== null
                 || suscripcion?.creditos_disponibles !== null)) {
@@ -110,7 +118,11 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
 
     const validar = () => {
         if (!planId) return 'Elige un plan.';
+        if (!fechaInicio) return 'Elige la fecha de inicio.';
         if (!fecha) return 'Elige la fecha de vencimiento.';
+        if (fecha && fechaInicio > fecha) {
+            return 'La fecha de inicio no puede ser posterior a la fecha de vencimiento.';
+        }
         if (!esIlimitado) {
             if (totalesNum === null || !Number.isInteger(totalesNum) || totalesNum < 0) {
                 return 'Las clases totales deben ser un número entero.';
@@ -138,6 +150,13 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
             campo: 'Plan',
             antes: planNombreActual,
             despues: planElegido?.nombre || `Plan ID ${planId}`,
+        });
+    }
+    if (fechaInicio && fechaInicio !== fechaInicioActual) {
+        lineas.push({
+            campo: 'Inicio',
+            antes: fmtFechaChile(suscripcion?.fecha_inicio) || '—',
+            despues: fmtFechaChile(fechaInicio) || '—',
         });
     }
     if (fecha && fecha !== fechaActual) {
@@ -196,6 +215,9 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
                 Corrección de datos de una suscripción ya cargada. No registra un pago
                 ni cambia los ingresos del box.
             </p>
+            <p className="mt-1 text-xs text-zinc-500" data-testid="editar-suscripcion-ayuda-pago">
+                El pago no cambia al editar el plan.
+            </p>
 
             <div className="mt-4 space-y-4">
                 <div>
@@ -228,6 +250,24 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
                             </optgroup>
                         )}
                     </select>
+                </div>
+
+                <div>
+                    <label
+                        htmlFor="editar-suscripcion-fecha-inicio"
+                        className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1"
+                    >
+                        Fecha de inicio
+                    </label>
+                    <input
+                        id="editar-suscripcion-fecha-inicio"
+                        type="date"
+                        value={fechaInicio}
+                        disabled={editar.isPending}
+                        onChange={(e) => { setFechaInicio(e.target.value); setConfirmando(false); }}
+                        data-testid="editar-suscripcion-fecha-inicio"
+                        className={CLASE_INPUT}
+                    />
                 </div>
 
                 <div>

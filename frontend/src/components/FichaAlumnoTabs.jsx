@@ -7,10 +7,23 @@ import api from '../services/api';
 // Programado/Vigente/Finalizado de la pestaña Planes (una sola regla pura,
 // testeada en `test-ficha-alumno.mjs`) y copy del aviso/recuadro del Resumen.
 import {
-    detallePlanEnCola, estadoPlanFicha, etiquetaEstadoPlanFicha,
+    detallePlanEnCola, esSuscripcionAnulada, estadoPlanFicha, etiquetaEstadoPlanFicha,
     filasBeneficiosVigentes, planCerradoFicha, textoCreadoPor, textoParteEl,
 } from '../utils/fichaAlumno';
+// Textos/reglas puras de "Anular plan" (motivo, aviso de reservas y tarjeta
+// anulada), testeadas en `scripts/test-anular-plan.mjs`.
+import {
+    etiquetaMotivoAnulacion, montoPagoQueSeMantiene,
+    textoAnuladoPor, textoPagoSeMantiene,
+} from '../utils/anularPlan';
 import { fmtFechaChile, hoyChileStr } from '../utils/fecha';
+// "Cómo se cargó cada plan" (quién, monto, medio y origen) en la tarjeta del
+// Resumen: las MISMAS etiquetas que Membresías, en un solo helper puro
+// (testeado en `scripts/test-ficha-planes.mjs`).
+import {
+    etiquetaPlanEnFicha, ordenarPlanesFicha, tieneDatosOrigen, textoCargadoPor,
+    textoCreditosPlan, textoEmpiezaEl, textoMedioPago, textoMontoCobrado, textoOrigen,
+} from '../utils/fichaPlanes';
 import { formatearRut } from '../utils/rut';
 import { planEsIlimitado } from '../utils/alumnos';
 // `behavior` del scroll: 'auto' con prefers-reduced-motion, 'smooth' en el resto
@@ -36,6 +49,9 @@ import {
 import EditarSuscripcionModal, {
     TEXTO_COBRO_AUTOMATICO,
 } from './EditarSuscripcionModal';
+// Modal "Anular plan": anulación definitiva (no toca el dinero). Va aparte para
+// no inflar esta ficha.
+import AnularSuscripcionModal from './AnularSuscripcionModal';
 import {
     useActualizarDescuentoConvenio, useCargarPlanConCobro,
     useCargarPlanExistente, useCargarPlanExtendido, usePagosDiferidosAdmin,
@@ -1600,6 +1616,11 @@ const FichaAlumnoTabs = ({
     const [errores, setErrores] = useState({});
     // Suscripción que se está corrigiendo en el modal "Editar" (pestaña Planes).
     const [suscripcionAEditar, setSuscripcionAEditar] = useState(null);
+    // Suscripción que se está anulando en el modal "Anular plan" (pestaña Planes).
+    const [suscripcionAAnular, setSuscripcionAAnular] = useState(null);
+    // Contador para volver a cargar la ficha después de anular (el POST devuelve
+    // sólo id + reservas canceladas; la ficha recarga el estado real).
+    const [refresco, setRefresco] = useState(0);
     // El botón "Editar" es SOLO del admin/administrador del box: el coach y el
     // alumno pueden ver la ficha, pero no corregir una suscripción a mano (el
     // backend responde 403 igual: esto es la mitad visible de la regla).
@@ -1696,15 +1717,25 @@ const FichaAlumnoTabs = ({
             setLoading(false);
         };
         void carga();  // fire-and-forget: usa Promise.allSettled y pinta el error de cada bloque
-    }, [alumnoId]);
+    }, [alumnoId, refresco]);
 
     // Al cambiar de alumno se vuelve a la pestaña Resumen.
     // Al cambiar de alumno se vuelve a Resumen y se limpia el aviso de carga.
     useEffect(() => { setTab('resumen'); setMensajeCarga(null); }, [alumnoId]);
 
-    const planesVigentes = suscripcionesActivas.length > 0
-        ? suscripcionesActivas
-        : (suscripcion ? [suscripcion] : []);
+    // Planes que cuentan como vigentes en la ficha (Resumen y "Membresía
+    // activa"): una suscripción ANULADA no cuenta (se filtra por robustez,
+    // aunque el backend ya no la manda en `?estado=activo`).
+    const activasNoAnuladas = suscripcionesActivas.filter(
+        (s) => !esSuscripcionAnulada(s));
+    // Orden de la tarjeta "Planes activos": primero los vigentes y después los que
+    // están en cola, por fecha de inicio (regla pura en `utils/fichaPlanes.js`).
+    const planesVigentes = ordenarPlanesFicha(
+        activasNoAnuladas.length > 0
+            ? activasNoAnuladas
+            : (suscripcion && !esSuscripcionAnulada(suscripcion) ? [suscripcion] : []),
+        hoyISO,
+    );
     const suscripcionesOrdenadas = useMemo(
         () => [...suscripciones].sort((a, b) => new Date(b.fecha_inicio || 0) - new Date(a.fecha_inicio || 0)),
         [suscripciones],
@@ -1788,6 +1819,15 @@ const FichaAlumnoTabs = ({
         setSuscripcion((prev) => (prev && prev.id === actualizada.id
             ? { ...prev, ...actualizada } : prev));
         setMensajeCarga('Suscripción actualizada.');
+    };
+
+    // Anulación de un plan (modal "Anular plan"): la anulación es definitiva y
+    // el POST devuelve sólo `suscripcion_id` + `reservas_canceladas`, así que se
+    // recarga la ficha para traer el estado real (anulada_en, motivo, quién) y
+    // se deja un aviso corto. El hook ya invalidó las consultas de React Query.
+    const onSuscripcionAnulada = () => {
+        setMensajeCarga('Plan anulado. El pago no se modifica.');
+        setRefresco((n) => n + 1);
     };
 
     const etiquetaEstado = (d) => {
@@ -2059,12 +2099,71 @@ const FichaAlumnoTabs = ({
                                         const plan = planes.find((p) => p.id === sus.plan_id);
                                         // ¿Esta suscripción es la que debe el plan diferido?
                                         const diferida = esSuscripcionDiferida(marcaDiferida, sus.id);
+                                        // Rótulo y color del plan: la MISMA regla de la pestaña
+                                        // Planes (`estadoPlanFicha`). Un plan que todavía no parte
+                                        // se rotula "En cola" y muestra la fecha en que empieza.
+                                        const estadoPlan = estadoPlanFicha(sus, hoyISO, plan);
+                                        const enCola = sus.en_cola === true || estadoPlan === 'programado';
+                                        const sello = etiquetaEstadoPlanFicha(estadoPlan);
+                                        const empiezaEl = enCola ? textoEmpiezaEl(sus) : '';
+                                        // "Monto cobrado / Medio / Origen / Cargado por" viajan sólo
+                                        // para el staff (`OrigenSuscripcionOut` en `GET /suscripciones`):
+                                        // el bloque se pinta cuando el payload los trae.
+                                        const conOrigen = tieneDatosOrigen(sus);
                                         return (
-                                            <div key={sus.id} className="grid grid-cols-2 gap-3 text-sm border-b border-zinc-700/60 pb-3 last:border-b-0 last:pb-0">
-                                                <div><p className="text-xs text-zinc-500">Plan</p><p className="text-zinc-200">{plan ? plan.nombre : `Plan ID ${sus.plan_id}`}</p></div>
-                                                <div><p className="text-xs text-zinc-500">Créditos</p><p className="text-zinc-200">{sus.creditos_disponibles === null || sus.creditos_disponibles === undefined ? <span className="text-orange-500">∞</span> : sus.creditos_disponibles}</p></div>
-                                                <div><p className="text-xs text-zinc-500">Vence el</p><p className="text-zinc-200">{fmtFecha(sus.fecha_expiracion)}</p></div>
-                                                <div><p className="text-xs text-zinc-500">Estado</p><p className="text-zinc-200 capitalize">{sus.estado || '—'}</p></div>
+                                            <div
+                                                key={sus.id}
+                                                className="border-b border-zinc-700/60 pb-3 last:border-b-0 last:pb-0"
+                                                data-testid={`resumen-plan-${sus.id}`}
+                                            >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <p className="min-w-0 text-sm font-semibold text-zinc-100 break-words">
+                                                        {plan ? plan.nombre : (sus.plan_nombre || `Plan ID ${sus.plan_id}`)}
+                                                    </p>
+                                                    <span
+                                                        className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${sello.clase}`}
+                                                        data-testid={`resumen-plan-estado-${sus.id}`}
+                                                    >
+                                                        {etiquetaPlanEnFicha(estadoPlan)}
+                                                    </span>
+                                                </div>
+                                                {empiezaEl && (
+                                                    <p
+                                                        className="mt-0.5 text-xs text-sky-300"
+                                                        data-testid={`resumen-plan-empieza-${sus.id}`}
+                                                    >
+                                                        {empiezaEl}
+                                                    </p>
+                                                )}
+                                                <div className="mt-2 grid grid-cols-2 gap-3 text-sm">
+                                                    <div><p className="text-xs text-zinc-500">Desde</p><p className="text-zinc-200">{fmtFecha(sus.fecha_inicio)}</p></div>
+                                                    <div><p className="text-xs text-zinc-500">Hasta</p><p className="text-zinc-200">{fmtFecha(sus.fecha_expiracion)}</p></div>
+                                                    <div><p className="text-xs text-zinc-500">Créditos</p><p className="text-zinc-200">{textoCreditosPlan(sus, plan ? Boolean(plan.es_ilimitado) : null)}</p></div>
+                                                    {conOrigen && (
+                                                        <div>
+                                                            <p className="text-xs text-zinc-500">Monto cobrado</p>
+                                                            <p className="text-zinc-200" data-testid={`resumen-plan-monto-${sus.id}`}>{textoMontoCobrado(sus)}</p>
+                                                        </div>
+                                                    )}
+                                                    {conOrigen && (
+                                                        <div>
+                                                            <p className="text-xs text-zinc-500">Medio de pago</p>
+                                                            <p className="text-zinc-200" data-testid={`resumen-plan-medio-${sus.id}`}>{textoMedioPago(sus)}</p>
+                                                        </div>
+                                                    )}
+                                                    {conOrigen && (
+                                                        <div>
+                                                            <p className="text-xs text-zinc-500">Origen</p>
+                                                            <p className="text-zinc-200" data-testid={`resumen-plan-origen-${sus.id}`}>{textoOrigen(sus)}</p>
+                                                        </div>
+                                                    )}
+                                                    {conOrigen && (
+                                                        <div className="col-span-2" data-testid={`resumen-plan-cargado-por-${sus.id}`}>
+                                                            <p className="text-xs text-zinc-500">Cargado por</p>
+                                                            <p className="text-zinc-200 break-words">{textoCargadoPor(sus)}</p>
+                                                        </div>
+                                                    )}
+                                                </div>
                                                 {/* Plan diferido: naranja a tiempo, rojo vencido (sin
                                                     animación). Sólo en la suscripción que debe ese plan. */}
                                                 {diferida && (
@@ -2213,15 +2312,33 @@ const FichaAlumnoTabs = ({
                                 const cobroAutomatico = Boolean(s.mp_preapproval_id);
                                 // ¿Esta suscripción es la que debe el plan diferido?
                                 const diferida = esSuscripcionDiferida(marcaDiferida, s.id);
+                                // Anulada (migración 110): se pinta en gris, con el
+                                // nombre tachado y el detalle de la anulación. No se
+                                // edita ni se anula de nuevo.
+                                const anulada = esSuscripcionAnulada(s);
+                                const estadoS = String(s.estado || '').toLowerCase();
+                                const motivoAnulado = anulada
+                                    ? etiquetaMotivoAnulacion(s.motivo_anulacion, s.motivo_anulacion_texto)
+                                    : '';
+                                const anuladoPorTexto = anulada && s.anulada_en
+                                    ? textoAnuladoPor(s.anulada_por_nombre, fmtFecha(s.anulada_en))
+                                    : '';
+                                const pagoSeMantiene = anulada
+                                    ? textoPagoSeMantiene(montoPagoQueSeMantiene(s, plan))
+                                    : '';
                                 return (
                                     <div
                                         key={s.id}
-                                        className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-zinc-800/40 px-3 py-2.5 ${diferida
-                                            ? (marcaDiferida.vencida ? 'border-red-500/60' : 'border-orange-500/50')
-                                            : 'border-zinc-800'}`}
+                                        className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-zinc-800/40 px-3 py-2.5 ${anulada
+                                            ? 'border-zinc-800 opacity-70'
+                                            : diferida
+                                                ? (marcaDiferida.vencida ? 'border-red-500/60' : 'border-orange-500/50')
+                                                : 'border-zinc-800'}`}
                                     >
                                         <div className="min-w-0 flex-1">
-                                            <p className="text-zinc-200 font-medium truncate">{plan?.nombre || `Plan ID ${s.plan_id}`}</p>
+                                            <p className={`font-medium truncate ${anulada ? 'text-zinc-500 line-through' : 'text-zinc-200'}`}>
+                                                {plan?.nombre || `Plan ID ${s.plan_id}`}
+                                            </p>
                                             <p className="text-xs text-zinc-500">{fmtFecha(s.fecha_inicio)} → {fmtFecha(s.fecha_expiracion)}</p>
                                             {/* Plan que todavía no parte: la fecha en que empieza. */}
                                             {parteEl && (
@@ -2250,6 +2367,27 @@ const FichaAlumnoTabs = ({
                                                     )}
                                                 </p>
                                             )}
+                                            {/* Anulada: motivo, quién/cuándo y el pago
+                                                que se mantiene (si hay monto). */}
+                                            {anulada && (
+                                                <div className="mt-1 space-y-0.5" data-testid={`plan-anulado-${s.id}`}>
+                                                    {motivoAnulado && (
+                                                        <p className="text-xs text-zinc-400" data-testid={`plan-anulado-motivo-${s.id}`}>
+                                                            Motivo: {motivoAnulado}
+                                                        </p>
+                                                    )}
+                                                    {anuladoPorTexto && (
+                                                        <p className="text-xs text-zinc-400" data-testid={`plan-anulado-por-${s.id}`}>
+                                                            {anuladoPorTexto}
+                                                        </p>
+                                                    )}
+                                                    {pagoSeMantiene && (
+                                                        <p className="text-xs text-zinc-400" data-testid={`plan-anulado-pago-${s.id}`}>
+                                                            {pagoSeMantiene}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                         <div className="flex shrink-0 flex-wrap items-center gap-2">
                                             {diferida && (
@@ -2276,6 +2414,27 @@ const FichaAlumnoTabs = ({
                                                         className="px-3 py-1 rounded-lg border border-zinc-600 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:border-zinc-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                                                     >
                                                         Editar
+                                                    </button>
+                                                </span>
+                                            )}
+                                            {/* "Anular plan": solo admin, solo un plan
+                                                activo y nunca sobre una anulada. Con
+                                                cobro automático queda deshabilitado con
+                                                el mismo tooltip que Editar. */}
+                                            {esAdmin && estadoS === 'activo' && !anulada && (
+                                                <span
+                                                    title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
+                                                    className={cobroAutomatico ? 'cursor-not-allowed' : undefined}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSuscripcionAAnular(s)}
+                                                        disabled={cobroAutomatico}
+                                                        title={cobroAutomatico ? TEXTO_COBRO_AUTOMATICO : undefined}
+                                                        data-testid={`btn-anular-suscripcion-${s.id}`}
+                                                        className="px-3 py-1 rounded-lg border border-red-500/60 text-xs font-medium text-red-300 hover:bg-red-500/10 hover:border-red-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                                                    >
+                                                        Anular plan
                                                     </button>
                                                 </span>
                                             )}
@@ -2438,6 +2597,17 @@ const FichaAlumnoTabs = ({
                     planes={planes}
                     onCerrar={() => setSuscripcionAEditar(null)}
                     onGuardado={onSuscripcionEditada}
+                />
+            )}
+
+            {/* Modal "Anular plan" (pestaña Planes): anulación definitiva, no
+                toca el dinero. Se monta sólo mientras está abierto. */}
+            {suscripcionAAnular && (
+                <AnularSuscripcionModal
+                    suscripcion={suscripcionAAnular}
+                    planes={planes}
+                    onCerrar={() => setSuscripcionAAnular(null)}
+                    onAnulado={onSuscripcionAnulada}
                 />
             )}
         </div>
