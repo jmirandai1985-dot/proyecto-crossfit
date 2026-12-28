@@ -36,7 +36,8 @@ from app.models.usuario import RolUsuario, Usuario
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["notificar_alumno", "notificar_admins_del_tenant", "notificar_usuario"]
+__all__ = ["insertar_avisos_admins", "notificar_alumno",
+           "notificar_admins_del_tenant", "notificar_usuario"]
 
 
 def _rollback_si_propio(db: Session, commit: bool) -> None:
@@ -89,6 +90,35 @@ def notificar_alumno(
     return notificar_usuario(db, alumno_id, tipo, mensaje, commit=commit)
 
 
+def insertar_avisos_admins(db: Session, tenant_id: int, tipo: str, mensaje: str) -> int:
+    """Inserta el aviso de CADA administrador ACTIVO del box y hace `flush`.
+
+    Es la parte que ESCRIBE de `notificar_admins_del_tenant`, separada para que un
+    llamador que ya tiene una transacción abierta (el webhook de Mercado Pago,
+    `services/pagos._alertar_admins`) la meta en su PROPIO SAVEPOINT: si el INSERT
+    falla, se revierte SÓLO el aviso y el cobro sigue su curso.
+
+    NO captura excepciones y NO commitea: la excepción sube y el commit es del
+    llamador. Devuelve cuántos avisos se crearon (0 si el box no tiene admins
+    activos). Un admin de OTRO box nunca recibe nada: el destinatario se elige por
+    `usuarios.tenant_id` (la tabla `notificaciones` no tiene `tenant_id` propio,
+    así que la frontera del box vive acá).
+    """
+    if not tenant_id:
+        return 0
+    admins = db.query(Usuario).filter(
+        Usuario.tenant_id == tenant_id,
+        Usuario.rol == RolUsuario.administrador,
+        Usuario.estado == "activo",
+    ).all()
+    for admin in admins:
+        db.add(Notificacion(
+            alumno_id=admin.id, tipo=tipo, mensaje=mensaje, leida=False))
+    if admins:
+        db.flush()
+    return len(admins)
+
+
 def notificar_admins_del_tenant(
     db: Session, tenant_id: int, tipo: str, mensaje: str, *, commit: bool = True
 ) -> int:
@@ -98,24 +128,20 @@ def notificar_admins_del_tenant(
     algo falló). Un admin de OTRO box nunca recibe nada: el destinatario se elige
     por `usuarios.tenant_id` (la tabla `notificaciones` no tiene `tenant_id`
     propio, así que la frontera del box vive acá).
+
+    Best-effort: captura sus propias excepciones. Con `commit=True` (default) cierra
+    la transacción y, si falla, hace rollback; con `commit=False` deja la
+    transacción al llamador y NO revierte nada suyo (si el llamador necesita que un
+    fallo del aviso no invalide SU transacción, use `insertar_avisos_admins` dentro
+    de un savepoint: ver `services/pagos._alertar_admins`).
     """
     if not tenant_id:
         return 0
     try:
-        admins = db.query(Usuario).filter(
-            Usuario.tenant_id == tenant_id,
-            Usuario.rol == RolUsuario.administrador,
-            Usuario.estado == "activo",
-        ).all()
-        for admin in admins:
-            db.add(Notificacion(
-                alumno_id=admin.id, tipo=tipo, mensaje=mensaje, leida=False))
-        if admins:
-            if commit:
-                db.commit()
-            else:
-                db.flush()
-        return len(admins)
+        creados = insertar_avisos_admins(db, tenant_id, tipo, mensaje)
+        if creados and commit:
+            db.commit()
+        return creados
     except Exception as e:
         logger.warning(
             f"No se pudo notificar a los admins del box {tenant_id}: {e}")

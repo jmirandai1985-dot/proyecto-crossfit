@@ -5,14 +5,15 @@ de estado, no la consulta real.
 
   * `pago_vencido` es una función PURA: un pago REAL de membresía
     (`pendiente`/`en_proceso`) vence JUSTO a los 30 min; un intento `iniciado`
-    (sin ningún aviso de MP) vence a los 5 min. Son DOS umbrales separados.
+    (sin ningún aviso de MP) vence a los 10 min (`MINUTOS_LINK_MP`, lo que dura
+    el link de Mercado Pago). Son DOS umbrales separados.
   * El Bazar conserva 30 min; una intención abandonada no puede bloquear al
-    alumno (5 min) ni el stock del Bazar queda tomado más de 30 min.
+    alumno (10 min) ni el stock del Bazar queda tomado más de 30 min.
   * `expirar_pendientes` mira pagos abiertos (`iniciado`/`pendiente`/`en_proceso`):
     un pago `aprobado` no entra a la lista, así que no expira. `iniciado` es el
     checkout que nunca tuvo ningún aviso de MP: se cierra por housekeeping.
   * La solicitud pasa a `expirada` si seguía `iniciado` o `pending`; una ya
-    `rejected` no se toca. El comentario es distinto: 5 min para el intento y
+    `rejected` no se toca. El comentario es distinto: 10 min para el intento y
     30 min para el pago real.
   * Un pago aprobado DESPUÉS de expirar avisa a los admins (no se pierde plata).
 
@@ -76,30 +77,32 @@ def test_un_pago_real_de_membresia_no_vence_antes_de_los_30_minutos():
     assert servicio_pagos.pago_vencido(pago, ahora=AHORA) is False
 
 
-def test_un_intento_iniciado_vence_justo_a_los_5_minutos():
-    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=5))
+def test_un_intento_iniciado_vence_justo_a_los_10_minutos_del_link():
+    """El intento `iniciado` vence con el link de Mercado Pago (MINUTOS_LINK_MP)."""
+    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=10))
     assert servicio_pagos.pago_vencido(pago, ahora=AHORA) is True
 
 
-def test_un_intento_iniciado_no_vence_antes_de_los_5_minutos():
-    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=4))
+def test_un_intento_iniciado_no_vence_antes_de_los_10_minutos():
+    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=9))
     assert servicio_pagos.pago_vencido(pago, ahora=AHORA) is False
 
 
 def test_membresia_tiene_dos_umbrales_y_el_bazar_conserva_30():
-    """El guard/iniciado se acorta a 5 min; el pago REAL y el Bazar siguen en 30.
+    """El guard/iniciado dura lo que el link (10 min); el pago REAL y el Bazar, 30.
 
     Este test es el candado para que nadie vuelva a igualar los dos umbrales de
     membresía «porque eran el mismo número».
     """
-    assert servicio_pagos.MINUTOS_GUARD_MEMBRESIA == 5
+    assert servicio_pagos.MINUTOS_LINK_MP == 10
+    assert servicio_pagos.MINUTOS_GUARD_MEMBRESIA == servicio_pagos.MINUTOS_LINK_MP
     assert servicio_pagos.MINUTOS_MEMBRESIA == 30
     assert servicio_pagos.MINUTOS_BAZAR == 30
 
     pendiente = _pago(estado="pendiente")
     iniciado = _pago(estado="iniciado")
     bazar = _pago(concepto="bazar", estado="pendiente")
-    for pago, limite in ((pendiente, 30), (iniciado, 5), (bazar, 30)):
+    for pago, limite in ((pendiente, 30), (iniciado, 10), (bazar, 30)):
         vencido = _pago(concepto=pago.concepto, estado=pago.estado,
                         creado=AHORA - timedelta(minutes=limite))
         fresco = _pago(concepto=pago.concepto, estado=pago.estado,
@@ -211,11 +214,12 @@ def test_solicitud_pendiente_pasados_30_min_se_marca_expirada(monkeypatch):
     assert db.pago_valores and db.pago_valores[0].get("estado") == "expirado"
 
 
-def test_solicitud_iniciada_pasados_5_min_se_marca_expirada(monkeypatch):
-    """El checkout que nunca tuvo aviso de MP se cierra a los 5 min (housekeeping).
-    La fila era invisible para el admin, pero no se acumula para siempre."""
+def test_solicitud_iniciada_pasados_10_min_se_marca_expirada(monkeypatch):
+    """El checkout que nunca tuvo aviso de MP se cierra a los 10 min (lo que dura
+    el link de MP; housekeeping). La fila era invisible para el admin, pero no se
+    acumula para siempre."""
     monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
-    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=6))
+    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=11))
     solicitud = _solicitud(estado="iniciado")
     db = _FakeDBExpirar([pago], solicitud)
 
@@ -225,12 +229,12 @@ def test_solicitud_iniciada_pasados_5_min_se_marca_expirada(monkeypatch):
     assert resultado["solicitudes_expiradas"] == 1
     assert solicitud.estado == "expirada"
     assert solicitud.comentario_admin == servicio_pagos.COMENTARIO_EXPIRADA_INTENTO
-    assert solicitud.comentario_admin == "Expirada: intento de pago no completado en 5 min"
+    assert solicitud.comentario_admin == "Expirada: intento de pago no completado en 10 min"
 
 
 @pytest.mark.parametrize("estado_pago,minutos,estado_solicitud", [
     ("pendiente", 29, "pending"),
-    ("iniciado", 4, "iniciado"),
+    ("iniciado", 9, "iniciado"),
 ])
 def test_antes_del_umbral_no_se_toca_nada(monkeypatch, estado_pago, minutos,
                                           estado_solicitud):
@@ -306,7 +310,7 @@ def test_el_cron_sql_replica_los_mismos_umbrales_que_el_servicio():
     assert "interval '{MINUTOS_BAZAR} minutes'" in fuente
     assert "hours" not in fuente
     # El cron también cierra los `iniciado` (checkout sin ningún aviso de MP),
-    # usando el umbral de 5 min y su propio comentario.
+    # usando el umbral de 10 min (`MINUTOS_LINK_MP`) y su propio comentario.
     assert "estado = 'iniciado' AND concepto = 'membresia'" in fuente
     assert "c.estado_anterior = 'iniciado'" in fuente
     assert "s.estado IN ('iniciado', 'pending')" in fuente
@@ -316,7 +320,7 @@ def test_el_cron_sql_replica_los_mismos_umbrales_que_el_servicio():
     assert (servicio_pagos.COMENTARIO_EXPIRADA
             == "Expirada: pago online no completado en 30 min")
     assert (servicio_pagos.COMENTARIO_EXPIRADA_INTENTO
-            == "Expirada: intento de pago no completado en 5 min")
+            == "Expirada: intento de pago no completado en 10 min")
     # Y el cron es horario: el umbral nuevo se aplica con hasta ~1 h de retraso.
     render = (_BACKEND.parent / "render.yaml").read_text(encoding="utf-8")
     assert 'name: box-crossfit-expirar-pendientes' in render
@@ -373,7 +377,7 @@ def test_un_intento_iniciado_no_avisa_al_alumno(monkeypatch, avisos_alumno,
                                                 correos):
     """Un abandono que el alumno nunca vio no genera ni campana ni correo."""
     monkeypatch.setattr(servicio_pagos, "ahora_santiago", lambda: AHORA)
-    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=6))
+    pago = _pago(estado="iniciado", creado=AHORA - timedelta(minutes=11))
     solicitud = _solicitud(estado="iniciado", alumno_id=7, plan_id=3)
     db = _db_con_alumno(solicitud, pago)
 
@@ -468,6 +472,6 @@ def test_el_tipo_de_la_expiracion_entra_en_las_dos_columnas():
     largo_correo = NotificacionEnviada.__table__.c.tipo.type.length
 
     assert tipo == "plan_expirado"
-    assert len(tipo) <= largo_notificacion == 20
+    assert len(tipo) <= largo_notificacion == 60
     assert len(tipo) <= largo_correo == 50
 

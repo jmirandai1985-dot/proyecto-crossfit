@@ -8,6 +8,7 @@ Los logs locales rotan automáticamente (5MB por archivo, máx. 5 respaldos).
 import logging
 import os
 import re
+import sys
 from logging.handlers import RotatingFileHandler
 
 
@@ -79,5 +80,22 @@ def setup_logger(
         for h in root.handlers
     ):
         root.addHandler(handler)
+
+    # ── Espejo a STDOUT (Render): mismo nivel y mismo formato que el archivo ──
+    # El archivo local (`logs/app.log`) NO se ve desde el panel de Render (y en el
+    # deploy se pierde): un `logger.warning` de un servicio —por ejemplo una
+    # alerta de cobro que no se pudo crear— no dejaba NINGÚN rastro en los logs del
+    # servicio. Este handler escribe esos mismos registros a stdout.
+    # `logger.propagate = False`, así que el aviso del logger principal sale una
+    # sola vez por cada handler (no se duplica); los loggers de los módulos
+    # (propagate=True) llegan a la raíz, que tiene el mismo par archivo+stdout.
+    stream = logging.StreamHandler(sys.stdout)
+    stream.setFormatter(formatter)
+    stream.setLevel(logging.INFO)
+    stream.addFilter(PIISanitizer())
+    stream.es_stdout = True
+    logger.addHandler(stream)
+    if not any(getattr(h, "es_stdout", False) for h in root.handlers):
+        root.addHandler(stream)
 
     return logger

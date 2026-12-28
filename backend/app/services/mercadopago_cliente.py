@@ -23,11 +23,13 @@ viaja al frontend.
 """
 import logging
 
+from datetime import timedelta
 from typing import Optional
 
 from app.core.config import settings
 from app.core.urls import url_frontend
 from app.utils.rut import normalizar_rut, validar_rut
+from app.utils.santiago import ahora_santiago
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +272,7 @@ def _email_pagador(email: str, config: dict) -> str:
 
 
 def crear_preferencia(*, pago, titulo: str, email: str = "", rut: str = "",
-                      excluir_medios=()):
+                      excluir_medios=(), vigencia_minutos: Optional[int] = None):
     """Crea la preferencia de Checkout Pro y devuelve `(preference_id, init_point)`.
 
     `pago` es la fila de `models/pago.py` ya commiteada: su `id` y su
@@ -282,6 +284,13 @@ def crear_preferencia(*, pago, titulo: str, email: str = "", rut: str = "",
     (Checkout Pro la toma como identificación del comprador y el formulario de
     la tarjeta entra en conflicto). Con un RUT chileno válido se declara
     `type="RUT"`.
+
+    `vigencia_minutos` (OPCIONAL): si viene, la preferencia vence (`expires=true`)
+    a los N minutos, con `expiration_date_from` = ahora y `expiration_date_to` =
+    ahora + N, ambos ISO 8601 con la zona horaria de Chile (`America/Santiago`).
+    Lo usa SÓLO la membresía (`MINUTOS_LINK_MP`, 10): pasado ese plazo el link de
+    Mercado Pago deja de aceptar pagos. Sin el parámetro (Bazar) la preferencia
+    se manda igual que siempre, sin vencimiento.
     """
     config = configuracion()
     sdk = _sdk(config["access_token"])
@@ -297,6 +306,12 @@ def crear_preferencia(*, pago, titulo: str, email: str = "", rut: str = "",
         "external_reference": pago.external_reference,
         "statement_descriptor": "BOX CROSSFIT",
     }
+    if vigencia_minutos:
+        desde = ahora_santiago().replace(microsecond=0)
+        hasta = desde + timedelta(minutes=int(vigencia_minutos))
+        preferencia["expires"] = True
+        preferencia["expiration_date_from"] = desde.isoformat()
+        preferencia["expiration_date_to"] = hasta.isoformat()
     pagador = _payer(email=_email_pagador(email, config), rut=rut)
     if pagador:
         preferencia["payer"] = pagador

@@ -1,14 +1,15 @@
 """Expira pagos online que nunca se cobraron — Cron Job de Render (horario).
 
 `app/services/pagos.expirar_pendientes` cierra los cobros abandonados (membresía:
-5 min para el intento `iniciado` sin ningún aviso de MP y 30 min para un pago
-REAL `pendiente`/`en_proceso`; Bazar: 30 min), pero vive en la APP (SQLAlchemy) y
+10 min para el intento `iniciado` sin ningún aviso de MP —lo que dura el link de
+Mercado Pago, `MINUTOS_LINK_MP`— y 30 min para un pago REAL
+`pendiente`/`en_proceso`; Bazar: 30 min), pero vive en la APP (SQLAlchemy) y
 no puede correr en la imagen de cron (`Dockerfile.cron` es mínima). Este módulo
 replica la MISMA regla en SQL y habla con la base por `psql` (igual que
 `mantenimiento_cloud`).
 
 ⚠️ El cron corre cada HORA (`render.yaml`: `schedule: "0 * * * *"`), así que con
-el umbral de 5 min para el intento el cierre efectivo ocurre dentro de la hora
+el umbral de 10 min para el intento el cierre efectivo ocurre dentro de la hora
 siguiente a vencer (hasta ~60 min). El guard que ve el alumno (`iniciado_vigente`,
 en la app) es en TIEMPO REAL y no depende del cron. El camino rápido para el
 alumno que SÍ vuelve a la app es el botón "Cancelar"
@@ -18,7 +19,7 @@ Qué hace (UNA transacción, idempotente):
   * Membresía con aviso real (30 min): pago abierto viejo → `expirado` +
     solicitud `pending` → `expirada`.
     ⚠️ NO se notifica al alumno al expirar (mejora futura: aviso en su campana).
-  * Membresía `iniciado` (5 min): el alumno nunca hizo nada en MP; se cierra
+  * Membresía `iniciado` (10 min): el alumno nunca hizo nada en MP; se cierra
     igual (housekeeping) y la solicitud oculta pasa a `expirada`. El admin nunca
     la vio; NO es lo que mantiene limpia su cola.
   * Bazar (30 min): pago abierto viejo → `expirado` + pedido `pendiente` → `rechazado`
@@ -42,10 +43,15 @@ import sys
 # Regla de expiración (misma que `MINUTOS_BAZAR`/`MINUTOS_MEMBRESIA`/
 # `MINUTOS_GUARD_MEMBRESIA` y los `COMENTARIO_EXPIRADA*` en
 # app/services/pagos.py). Va en MINUTOS. **Dos umbrales de membresía**:
-#   • `MINUTOS_GUARD_MEMBRESIA` (5): intento `iniciado` sin ningún aviso de MP.
+#   • `MINUTOS_GUARD_MEMBRESIA` (10, `MINUTOS_LINK_MP` en la app): intento
+#     `iniciado` sin ningún aviso de MP = lo que dura el link de Mercado Pago.
 #   • `MINUTOS_MEMBRESIA` (30): pago REAL `pendiente`/`en_proceso` (ya hubo aviso).
 # El Bazar conserva 30 min porque reserva stock.
-MINUTOS_GUARD_MEMBRESIA = 5
+# El número tiene que ser el MISMO que el de la app (lo verifica
+# `tests/test_expirar_pendientes.py`): si el cron cerrara el intento antes de que
+# venciera el link, un pago hecho dentro de los 10 min caería en un cobro ya
+# expirado. El horario del cron (cada hora) no cambia.
+MINUTOS_GUARD_MEMBRESIA = 10
 MINUTOS_MEMBRESIA = 30
 MINUTOS_BAZAR = 30
 

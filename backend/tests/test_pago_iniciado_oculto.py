@@ -6,8 +6,9 @@ de intentos en curso y el cierre por rechazo, con una DB falsa.
 Qué congelan:
 
   * un clic en "Pagar con tarjeta" deja el pago en `iniciado`: NO reserva el
-    guard para siempre (la ventana es de 5 min) y NO se confunde con un pago
-    `pendiente` ni con el Bazar;
+    guard para siempre (la ventana es de 10 min, `MINUTOS_LINK_MP`, lo que dura
+    el link de Mercado Pago) y NO se confunde con un pago `pendiente` ni con el
+    Bazar;
   * el PRIMER webhook abre la solicitud oculta (`iniciado` -> `pending`) o la
     cierra (`rejected`) si MP rechaza/cancela/reembolsa;
   * un webhook repetido o un estado desconocido no vuelve a tocar nada;
@@ -85,9 +86,15 @@ def test_un_iniciado_de_4_minutos_sigue_reservando_el_guard():
         _pago(minutos=4), ahora=AHORA) is True
 
 
-def test_un_iniciado_de_6_minutos_ya_no_reserva_el_guard():
+def test_un_iniciado_dentro_de_los_10_minutos_sigue_reservando_el_guard():
+    """`MINUTOS_LINK_MP` (10): mientras el link de MP siga vivo no se abre otro."""
     assert servicio_pagos.iniciado_vigente(
-        _pago(minutos=6), ahora=AHORA) is False
+        _pago(minutos=9), ahora=AHORA) is True
+
+
+def test_un_iniciado_de_11_minutos_ya_no_reserva_el_guard():
+    assert servicio_pagos.iniciado_vigente(
+        _pago(minutos=11), ahora=AHORA) is False
 
 
 @pytest.mark.parametrize("pago", [
@@ -206,7 +213,7 @@ def test_el_guard_bloquea_un_segundo_checkout_con_un_iniciado_fresco():
 
 
 def test_el_guard_se_libera_cuando_el_iniciado_ya_vencio():
-    db = _DBGuard(pagos=[_pago(minutos=6)])
+    db = _DBGuard(pagos=[_pago(minutos=11)])
 
     assert servicio_pagos.bloqueo_solicitud_en_curso(
         db, tenant_id=1, alumno_id=2, ahora=AHORA) is None
@@ -417,7 +424,7 @@ def test_sin_correo_del_alumno_la_campana_sigue_saliendo(
 def test_los_tipos_nuevos_entran_en_notificaciones_y_en_el_log_de_correos():
     largo_notificacion = Notificacion.__table__.c.tipo.type.length
     largo_correo = NotificacionEnviada.__table__.c.tipo.type.length
-    assert largo_notificacion == 20
+    assert largo_notificacion == 60
     assert largo_correo == 50
 
     for tipo in (servicio_pagos.TIPO_AVISO_PLAN_RECHAZADO,

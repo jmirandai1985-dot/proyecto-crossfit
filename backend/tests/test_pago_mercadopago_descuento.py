@@ -43,12 +43,16 @@ if str(BACKEND) not in sys.path:
 from app.core.config import is_test_db_url, settings  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
 from app.services import mercadopago_cliente as mp  # noqa: E402
+from app.services.pagos import MINUTOS_LINK_MP  # noqa: E402
 
 TENANT_ID = 1
 PRECIO_LISTA = 50000
-# Matrícula del box en TEST (`tenants.matricula_monto_clp`): se suma COMPLETA al
-# total que cobra Mercado Pago, después del descuento del plan (decisión 2026-11-26).
-MATRICULA_CLP = 25000
+# La matrícula del box (`tenants.matricula_monto_clp`) se suma COMPLETA al total
+# que cobra Mercado Pago, después del descuento del plan (decisión 2026-11-26).
+# NO se fija acá: el monto es configuración del box y cambia (el test nació con
+# 25.000 y en TEST vale 10.000). La comparación usa la fixture `matricula_clp`,
+# que lee la base; este número queda sólo como referencia histórica.
+MATRICULA_CLP_DE_REFERENCIA = 25000
 PCT_INVITADO = Decimal("10.00")
 PCT_INVITADOR = Decimal("15.00")
 DESCUENTO_INVITADO = 5000                 # 50.000 * 10%
@@ -141,6 +145,26 @@ def cliente():
 
     from app.main import app
     return TestClient(app)
+
+
+@pytest.fixture(scope="module")
+def matricula_clp(db) -> int:
+    """Matrícula que el box 1 cobra EN ESTA CORRIDA (`tenants.matricula_monto_clp`).
+
+    Se lee de la base de TEST en vez de fijar un número: el monto del box es
+    configuración y cambia (el test se escribió con 25.000 y en TEST vale
+    10.000, por eso fallaba). Mismo criterio que `matricula_service.monto_vigente`:
+    con la matrícula APAGADA (`matricula_activa = false`) o un monto 0 / NULL el
+    box no cobra matrícula y el valor esperado es 0 (el test sigue siendo válido:
+    el alumno paga plan + 0).
+    """
+    db.rollback()
+    fila = db.execute(text(
+        "SELECT matricula_monto_clp, matricula_activa FROM tenants "
+        "WHERE id = :t"), {"t": TENANT_ID}).first()
+    if fila is None or not fila[1] or not fila[0]:
+        return 0
+    return int(fila[0])
 
 
 @pytest.fixture(scope="module")
@@ -447,7 +471,7 @@ def _ultima_tx(db, usuario_id: int):
 # ═════════════════════════════════════════════════════════════════════════════
 
 def test_mp_cobra_el_precio_con_descuento_de_referido(
-        cliente, db, admin_headers, escenario, mercadopago_falso):
+        cliente, db, admin_headers, escenario, mercadopago_falso, matricula_clp):
     _configurar(cliente, admin_headers, activo=True)
 
     a = _crear_usuario(cliente, admin_headers, escenario, "Invitador MP")
@@ -482,7 +506,7 @@ def test_mp_cobra_el_precio_con_descuento_de_referido(
     assert respuesta.status_code == 200, respuesta.text
     cobro = respuesta.json()
 
-    assert cobro["monto_clp"] == PRECIO_CON_CREDITO + MATRICULA_CLP, (
+    assert cobro["monto_clp"] == PRECIO_CON_CREDITO + matricula_clp, (
         "MP cobra el plan CON el crédito del referido y le suma la matrícula "
         "completa: la matrícula no lleva descuento")
     assert cobro["init_point"] == "https://mp/sandbox", \
@@ -492,14 +516,14 @@ def test_mp_cobra_el_precio_con_descuento_de_referido(
     preferencia = mercadopago_falso._preferencia.payload
     assert preferencia is not None, "se tiene que haber creado la preferencia"
     item = preferencia["items"][0]
-    assert item["unit_price"] == PRECIO_CON_CREDITO + MATRICULA_CLP, \
+    assert item["unit_price"] == PRECIO_CON_CREDITO + matricula_clp, \
         "el unit_price es lo que MP cobra de verdad (plan + matrícula)"
     assert isinstance(item["unit_price"], int), "CLP no tiene decimales"
     assert item["currency_id"] == "CLP"
 
     pago = _pago_de(db, cobro["pago_id"])
     assert pago is not None, "el pago tiene que quedar guardado"
-    assert pago.monto_clp == PRECIO_CON_CREDITO + MATRICULA_CLP
+    assert pago.monto_clp == PRECIO_CON_CREDITO + matricula_clp
     assert pago.concepto == "membresia"
     assert pago.estado == "iniciado", (
         "el clic no es un cobro: el pago queda 'iniciado' (invisible para el "
@@ -523,7 +547,7 @@ def test_mp_cobra_el_precio_con_descuento_de_referido(
     assert solicitud.beneficio_id is None, "un crédito de referido no es un F2"
     assert solicitud.pago_id == cobro["pago_id"]
     print(f"[A paga online] lista={PRECIO_LISTA} "
-          f"unit_price={item['unit_price']} "
+          f"unit_price={item['unit_price']} matricula={matricula_clp} "
           f"precio_final={solicitud.precio_final_clp} pago={pago.id}")
 
     # ── 4. Fijar el monto NO gastó el premio (preferencia abandonable) ──
@@ -570,7 +594,7 @@ def test_mp_cobra_el_precio_con_descuento_de_referido(
 # ═════════════════════════════════════════════════════════════════════════════
 
 def test_mp_cobra_precio_de_lista_sin_referido(
-        cliente, db, admin_headers, escenario, mercadopago_falso):
+        cliente, db, admin_headers, escenario, mercadopago_falso, matricula_clp):
     """El programa está ACTIVO, pero este alumno no tiene premio: precio de lista.
 
     Sin este caso, un descuento aplicado de más (o un `precio_final_clp` mal
@@ -590,14 +614,14 @@ def test_mp_cobra_precio_de_lista_sin_referido(
     assert respuesta.status_code == 200, respuesta.text
     cobro = respuesta.json()
 
-    assert cobro["monto_clp"] == PRECIO_LISTA + MATRICULA_CLP, \
+    assert cobro["monto_clp"] == PRECIO_LISTA + matricula_clp, \
         "sin referido MP cobra el precio de lista + la matrícula completa"
 
     preferencia = mercadopago_falso._preferencia.payload
-    assert preferencia["items"][0]["unit_price"] == PRECIO_LISTA + MATRICULA_CLP
+    assert preferencia["items"][0]["unit_price"] == PRECIO_LISTA + matricula_clp
 
     pago = _pago_de(db, cobro["pago_id"])
-    assert pago.monto_clp == PRECIO_LISTA + MATRICULA_CLP
+    assert pago.monto_clp == PRECIO_LISTA + matricula_clp
 
     solicitud = _solicitud_de(db, pago.referencia_id)
     assert solicitud.origen_pago == "mercadopago"
@@ -606,7 +630,8 @@ def test_mp_cobra_precio_de_lista_sin_referido(
     assert solicitud.descuento_pct is None, "sin premio no hay % que mostrar"
     assert solicitud.beneficio_id is None
     print(f"[C paga online] lista={PRECIO_LISTA} "
-          f"unit_price={preferencia['items'][0]['unit_price']} (sin descuento)")
+          f"unit_price={preferencia['items'][0]['unit_price']} "
+          f"matricula={matricula_clp} (sin descuento)")
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 3. El clic NO es una solicitud visible y el guard frena los intentos en curso
@@ -616,7 +641,8 @@ def test_el_clic_no_entra_en_la_cola_y_bloquea_otro_intento(
         cliente, db, admin_headers, escenario, mercadopago_falso):
     """Reproduce el abandono REAL: el backend crea pago+solicitud `iniciado` para
     pedir el `init_point`, pero el admin NO ve nada y el alumno no puede abrir
-    cinco checkouts en paralelo. A los 5 min el intento se libera solo."""
+    cinco checkouts en paralelo. El guard dura lo que el link de Mercado Pago
+    (`MINUTOS_LINK_MP`, 10 min): pasados esos minutos el intento se libera solo."""
     c = _crear_usuario(cliente, admin_headers, escenario, "Abandono MP")
     plan = _crear_plan(db, escenario)
     _quitar_modo_prueba(db, c["id"])
@@ -647,16 +673,20 @@ def test_el_clic_no_entra_en_la_cola_y_bloquea_otro_intento(
     assert transferencia.status_code == 400, transferencia.text
     assert "pago en curso" in transferencia.json()["detail"]
 
-    # Pasados los 5 min el guard se libera y el intento viejo se cierra.
-    db.execute(text("UPDATE pagos SET created_at = now() - interval '6 minutes' "
-                    "WHERE id = :p"), {"p": pago.id})
+    # Pasado el link (MINUTOS_LINK_MP) el guard se libera y el intento viejo se
+    # cierra. Se envejece el pago un minuto MÁS que la ventana, para no depender
+    # del borde exacto.
+    db.execute(text(
+        f"UPDATE pagos SET created_at = now() - "
+        f"interval '{MINUTOS_LINK_MP + 1} minutes' WHERE id = :p"),
+        {"p": pago.id})
     db.commit()
     tercero = _pagar_online(cliente, c, plan)
     assert tercero.status_code == 200, tercero.text
     assert _pago_de(db, pago.id).estado == "expirado"
     assert _solicitud_de(db, solicitud.id).estado == "expirada"
     print(f"[abandono] pago {pago.id} y solicitud {solicitud.id} no aparecieron "
-          "en la cola y se cerraron a los 5 min")
+          f"en la cola y se cerraron a los {MINUTOS_LINK_MP} min")
 
 
 # ═════════════════════════════════════════════════════════════════════════════

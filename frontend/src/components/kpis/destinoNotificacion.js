@@ -34,6 +34,14 @@ export const DESTINOS = {
     // Pago ONLINE de un plan (campana del admin, services/pagos.py): la tabla
     // de Notificaciones Enviadas también navega al listado de cobros del día.
     plan_pagado_online: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
+    // Alertas de un pago APROBADO que quedó sin plan (services/pagos.py,
+    // `_alertar_admins`): se revisan en "Pagos del día"; los del Bazar, en Pedidos.
+    pago_aprobado_solicitud_rechazada: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
+    pago_aprobado_en_cola: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
+    pago_monto_no_coincide: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
+    pago_aprobado_sin_plan: { path: '/admin/pagos-del-dia', label: 'Pagos del día' },
+    pago_bazar_sin_pedido: { path: '/admin/pendientes?tab=pedidos', label: 'Pendientes · Pedidos' },
+    pago_bazar_pedido_vencido: { path: '/admin/pendientes?tab=pedidos', label: 'Pendientes · Pedidos' },
     // Bazar
     confirmacion_pedido: { path: '/admin/bazar', label: 'Bazar' },
     // Pedido nuevo: es el aviso de CAMPANA del admin (pedidos.py). Va a la pestaña
@@ -76,6 +84,13 @@ export const ETIQUETAS = {
     promo_referido: 'Premio de referidos',
     tramo_referido: 'Premio por ciclo de referidos',
     plan_pagado_online: 'Pago online de plan',
+    // Alertas de cobro: sin etiqueta la tabla mostraba el slug crudo.
+    pago_aprobado_solicitud_rechazada: 'Pago aprobado sin plan (solicitud cerrada)',
+    pago_aprobado_en_cola: 'Pago aprobado sin plan (ya tiene plan en cola)',
+    pago_monto_no_coincide: 'Pago con monto distinto',
+    pago_aprobado_sin_plan: 'Pago aprobado sin plan',
+    pago_bazar_sin_pedido: 'Pago del Bazar sin pedido',
+    pago_bazar_pedido_vencido: 'Pago del Bazar con pedido vencido',
     confirmacion_pedido: 'Confirmación de pedido (bazar)',
     pedido_nuevo: 'Pedido nuevo (bazar)',
     alerta_stock_bajo: 'Alerta de stock bajo (admin)',

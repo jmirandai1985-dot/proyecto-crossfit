@@ -45,8 +45,8 @@ from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
 from app.services import referidos_service as referidos
 from app.services import suscripciones_mp
-from app.services.notificaciones_panel import notificar_admins_del_tenant
-from app.services.notificaciones_panel import (notificar_admins_del_tenant,
+from app.services.notificaciones_panel import (insertar_avisos_admins,
+                                               notificar_admins_del_tenant,
                                                notificar_alumno)
 from app.utils.santiago import ahora_santiago
 
@@ -92,7 +92,7 @@ def es_cobro_automatico(pago) -> bool:
 #    el botón atrás del teléfono antes de meter un dato). No hay webhook: el pago
 #    queda `iniciado` y la solicitud oculta, y el admin NO ve nada. No hace falta
 #    cron para este caso; el guard de intentos en curso se libera solo a los
-#    `MINUTOS_GUARD_MEMBRESIA` (5) y el siguiente intento limpia la fila vieja.
+#    `MINUTOS_LINK_MP` y el siguiente intento limpia la fila vieja.
 #
 # 2. **Sí hubo un aviso real de MP y el alumno abandonó a mitad de camino** (dejó
 #    el formulario a medio llenar, pagó en efectivo, etc.). Ahí la solicitud ya es
@@ -101,22 +101,31 @@ def es_cobro_automatico(pago) -> bool:
 #     para el alumno que SÍ vuelve a la app;
 #   • esta expiración automática para el que nunca vuelve.
 #
-# **DOS umbrales de membresía, a propósito** (no se igualan):
-#   • `MINUTOS_GUARD_MEMBRESIA` (5): cuánto bloquea un intento `iniciado` sin
-#     ningún aviso de MP y cuándo se limpia esa fila invisible. Es lo que ve el
-#     alumno al volver a tocar "Pagar".
+# **UN solo número para el link de pago y el guard** (`MINUTOS_LINK_MP`, 10): la
+# preferencia de Mercado Pago vence a los 10 min (`service/mercadopago_cliente.
+# crear_preferencia`) y ese MISMO plazo es (a) cuánto bloquea un intento `iniciado`
+# sin aviso de MP ("ya tienes un pago en curso") y (b) cuándo vence esa fila. Así,
+# mientras el link siga vivo no se puede abrir otro checkout, y al vencer el link
+# el alumno reintenta con un cobro NUEVO (no con el link viejo, que después de
+# expirar el intento ya no activa solo: ver `_aplicar_beneficio`).
 #   • `MINUTOS_MEMBRESIA` (30): cuánto se espera un pago REAL que MP ya reportó
 #     como `pendiente`/`en_proceso` (transferencia, efectivo, revisión) antes de
 #     expirarlo. Un aviso real merece margen: si el cron lo expira antes de la
 #     aprobación, el plan no se activa solo.
-# El Bazar conserva su ventana (`MINUTOS_BAZAR`, 30) porque reserva stock.
+# El Bazar conserva su ventana (`MINUTOS_BAZAR`, 30) porque reserva stock, y su
+# preferencia NO lleva vencimiento.
 # ⚠️ El cron de producción (`render.yaml`, job `box-crossfit-expirar-pendientes`)
-# corre cada HORA: con 5 min de umbral para el intento, el cierre efectivo ocurre
+# corre cada HORA: con 10 min de umbral para el intento, el cierre efectivo ocurre
 # dentro de la hora siguiente a vencer (hasta ~60 min); el guard en tiempo real no
 # depende del cron. El botón Cancelar es el camino rápido.
 MINUTOS_BAZAR = 30
 MINUTOS_MEMBRESIA = 30
-MINUTOS_GUARD_MEMBRESIA = 5
+# Vigencia del link de pago de Mercado Pago para una MEMBRESÍA. Es LA definición:
+# la usan la preferencia (`expires` + `expiration_date_from/to`), el guard de
+# "pago en curso" y el vencimiento del intento `iniciado`.
+MINUTOS_LINK_MP = 10
+# Alias histórico del mismo número (lo importan `pagos_diferidos` y los tests).
+MINUTOS_GUARD_MEMBRESIA = MINUTOS_LINK_MP
 # Comentario que ve el admin cuando la expiración automática cierra la solicitud
 # de un pago REAL (ya había un aviso de MP).
 COMENTARIO_EXPIRADA = f"Expirada: pago online no completado en {MINUTOS_MEMBRESIA} min"
@@ -124,7 +133,7 @@ COMENTARIO_EXPIRADA = f"Expirada: pago online no completado en {MINUTOS_MEMBRESI
 # admin; es trazabilidad interna).
 COMENTARIO_EXPIRADA_INTENTO = (
     "Expirada: intento de pago no completado en "
-    f"{MINUTOS_GUARD_MEMBRESIA} min"
+    f"{MINUTOS_LINK_MP} min"
 )
 # Comentario cuando es el PROPIO alumno el que cancela desde la app.
 COMENTARIO_CANCELADO_ALUMNO = "Cancelado por el alumno antes de completar el pago"
@@ -140,7 +149,7 @@ ESTADOS_WEBHOOK_QUE_CIERRAN = ("rechazado", "cancelado", "reembolsado")
 # Mensaje del guard cuando ya hay un checkout online abierto sin webhook.
 MENSAJE_PAGO_EN_CURSO = (
     "Ya tienes un pago en curso. Termínalo o espera "
-    f"{MINUTOS_GUARD_MEMBRESIA} minutos antes de intentar otra vez."
+    f"{MINUTOS_LINK_MP} minutos antes de intentar otra vez."
 )
 # Mensaje del bloqueo cuando el ALUMNO debe un plan diferido: no puede pedir ni
 # comprar otro plan hasta cerrarlo (sus clases siguen funcionando igual).
@@ -155,7 +164,8 @@ CODIGO_PAGO_DIFERIDO_PENDIENTE = "pago_diferido_pendiente"
 # panel ya avisa al alumno (api/v1/solicitudes_planes.py, tipo 'rechazado'). Lo
 # que faltaba es el camino automático: un rechazo/cancelación de Mercado Pago
 # (webhook) y una expiración por falta de pago. Tipos propios y cortos: la
-# columna `notificaciones.tipo` es VARCHAR(20).
+# columna `notificaciones.tipo` es VARCHAR(60) desde la migración 111 (era 20;
+# las alertas de cobro de `_alertar_admins` no cabían).
 TIPO_AVISO_PLAN_RECHAZADO = "plan_rechazado"
 TIPO_AVISO_PLAN_EXPIRADO = "plan_expirado"
 # Estado REAL de la solicitud que corresponde a cada aviso: se comprueba antes
@@ -190,15 +200,16 @@ class ErrorPago(Exception):
 # ── Guard de "solicitud en curso" (membresía) ────────────────────────────────
 # Dos cosas distintas bloquean abrir OTRO checkout/solicitud para el mismo
 # alumno: una solicitud `pending` (transferencia enviada u online ya avisada por
-# MP) o un pago `iniciado` con menos de `MINUTOS_GUARD_MEMBRESIA` (checkout
-# abierto sin ningún aviso todavía). El guard se libera por tiempo, sin depender
-# de un cron; los 5 min son sólo para el intento `iniciado`, no para un pago real.
+# MP) o un pago `iniciado` con menos de `MINUTOS_LINK_MP` (checkout abierto sin
+# ningún aviso todavía). El guard se libera por tiempo, sin depender de un cron;
+# los 10 min son el MISMO plazo que la vigencia del link de Mercado Pago, y son
+# sólo para el intento `iniciado`, no para un pago real (30 min).
 def iniciado_vigente(pago, *, ahora=None,
-                     minutos: int = MINUTOS_GUARD_MEMBRESIA) -> bool:
+                     minutos: int = MINUTOS_LINK_MP) -> bool:
     """¿Este pago `iniciado` todavía reserva el guard de intentos en curso?
 
     Puro (sin DB): un pago de membresía en `iniciado` con `created_at` dentro de
-    la ventana de `minutos` (por defecto `MINUTOS_GUARD_MEMBRESIA`, 5). Un
+    la ventana de `minutos` (por defecto `MINUTOS_LINK_MP`, 10). Un
     `created_at` NULL no reserva nada (se considera viejo): es preferible dejar
     pasar un intento a bloquear al alumno para siempre por una fila sin fecha.
     """
@@ -212,7 +223,7 @@ def iniciado_vigente(pago, *, ahora=None,
 
 def _payment_intent_vigente(db: Session, *, tenant_id: int, alumno_id: int,
                             ahora=None,
-                            minutos: int = MINUTOS_GUARD_MEMBRESIA):
+                            minutos: int = MINUTOS_LINK_MP):
     """Pago `iniciado` de membresía que todavía cuenta como intento en curso."""
     candidatos = db.query(Pago).filter(
         Pago.tenant_id == tenant_id,
@@ -261,7 +272,7 @@ def bloqueo_solicitud_en_curso(db: Session, *, tenant_id: int,
 
 def _cerrar_iniciados_vencidos(db: Session, *, tenant_id: int, alumno_id: int,
                                ahora=None,
-                               minutos: int = MINUTOS_GUARD_MEMBRESIA) -> int:
+                               minutos: int = MINUTOS_LINK_MP) -> int:
     """Cierra los checkouts `iniciado` que ya pasaron el umbral (housekeeping).
 
     No hace falta para que el admin deje de verlos (nunca los vio): es para que
@@ -309,12 +320,68 @@ def _datos_pagador(db: Session, usuario_id: int) -> tuple[str, str]:
 
 
 def _alertar_admins(db: Session, tenant_id: int, tipo: str, mensaje: str) -> None:
-    """Aviso en la campana del box (best-effort: nunca tumba el cobro)."""
+    """Aviso en la campana del box. NUNCA tumba NI revierte el cobro.
+
+    El INSERT va DENTRO de un SAVEPOINT (`db.begin_nested()`) y sin commit
+    propio: el commit es del llamador, que sigue siendo dueño de su transacción
+    (el `UPDATE pagos` a `aprobado` y el `pagos_eventos.pago_id` del webhook).
+    Si el aviso falla —p. ej. un `tipo` que no cabe en `notificaciones.tipo`— se
+    revierte SÓLO el aviso y queda el `logger.warning`: el pago sigue `aprobado`
+    y el evento con su `pago_id`. Antes este helper usaba
+    `notificar_admins_del_tenant(commit=True)`, que hacía `db.commit()`/`db.rollback()`
+    sobre la transacción del llamador: una alerta fallida revertía el cobro entero
+    (el pago volvía a `expirado`, el evento quedaba sin `pago_id` y nadie avisaba).
+    """
+    savepoint = None
     try:
-        notificar_admins_del_tenant(db, tenant_id, tipo, mensaje)
-    except Exception as error:  # pragma: no cover - best-effort
-        logger.warning("No se pudo avisar a los admins del box %s: %s",
-                       tenant_id, error)
+        savepoint = db.begin_nested()
+        insertar_avisos_admins(db, tenant_id, tipo, mensaje)
+        savepoint.commit()
+    except Exception as error:  # noqa: BLE001 - el aviso nunca corta el cobro
+        if savepoint is not None:
+            try:
+                savepoint.rollback()
+            except Exception as exc:  # noqa: BLE001 - el rollback tampoco rompe
+                logger.debug("No se pudo revertir el savepoint de la alerta: %s", exc)
+        logger.warning("No se pudo avisar a los admins del box %s (tipo=%s): %s",
+                       tenant_id, tipo, error)
+
+
+def _nombre_alumno(db: Session, usuario_id) -> str:
+    """Nombre del alumno del pago; `Alumno #<id>` si no se pudo leer (best-effort)."""
+    try:
+        alumno = db.query(Usuario).filter(Usuario.id == usuario_id).first()
+        if alumno is not None and getattr(alumno, "nombre", None):
+            return alumno.nombre
+    except Exception as error:  # noqa: BLE001 - la alerta no depende de esto
+        logger.debug("No se pudo leer el alumno %s del pago: %s", usuario_id, error)
+    return f"Alumno #{usuario_id}"
+
+
+def _monto_texto(monto) -> str:
+    """`$78.000` (CLP con separador de miles); `$0` si no es un número."""
+    try:
+        return f"${int(monto):,}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "$0"
+
+
+def _mensaje_pago_sin_activar(db: Session, pago: Pago, motivo: str) -> str:
+    """Alerta de un pago APROBADO que NO activó el plan.
+
+    Dice quién pagó, cuánto, con qué número de operación de Mercado Pago y qué
+    hacer. NO se activa solo: la acción es "activar el plan desde la ficha del
+    alumno" y la decide un humano (o devolver el dinero).
+    """
+    operacion = getattr(pago, "payment_id", None) or "sin número"
+    alumno = _nombre_alumno(db, getattr(pago, "usuario_id", None))
+    return (
+        f"Se aprobó el pago #{pago.id} de {alumno} "
+        f"por {_monto_texto(getattr(pago, 'monto_clp', None))} "
+        f"(operación MP {operacion}): {motivo}. "
+        "El plan NO se activó automáticamente: activa el plan desde la ficha "
+        "del alumno (o devuelve el dinero)."
+    )
 
 
 def _marcar_beneficio_usado(db: Session, alumno_id: int, beneficio_id: int,
@@ -551,7 +618,7 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
     if not plan:
         raise ErrorPago("Plan no encontrado", 404)
 
-    # Housekeeping: los checkouts que ya pasaron los 5 min no bloquean ni se
+    # Housekeeping: los checkouts que ya pasaron los 10 min (MINUTOS_LINK_MP) no bloquean ni se
     # acumulan (no hay cron dedicado para la intención invisible).
     _cerrar_iniciados_vencidos(db, tenant_id=tenant_id, alumno_id=alumno_id)
 
@@ -720,8 +787,14 @@ def _crear_preferencia(db: Session, pago: Pago, *, titulo: str,
     checkout, así que no tiene sentido dejar la solicitud pendiente (que además le
     bloquearía enviar el voucher) ni el stock del Bazar tomado por 30 minutos. El
     alumno recibe un 503 con "usa transferencia", nunca un error genérico.
+
+    La preferencia de una MEMBRESÍA lleva vencimiento (`MINUTOS_LINK_MP`, 10): el
+    link deja de servir al mismo tiempo que se libera el guard de "pago en curso"
+    y que vence el intento `iniciado`. El Bazar NO lleva vencimiento (su ventana
+    de stock es otra: `MINUTOS_BAZAR`).
     """
     email, rut = _datos_pagador(db, pago.usuario_id)
+    vigencia = MINUTOS_LINK_MP if pago.concepto == CONCEPTO_MEMBRESIA else None
     try:
         preference_id, init_point = mp.crear_preferencia(
             pago=pago,
@@ -729,6 +802,7 @@ def _crear_preferencia(db: Session, pago: Pago, *, titulo: str,
             email=email,
             rut=rut,
             excluir_medios=excluir_medios,
+            vigencia_minutos=vigencia,
         )
     except mp.ErrorMercadoPago as error:
         logger.warning("Pago %s: no se pudo crear la preferencia (%s)",
@@ -755,7 +829,7 @@ def _limpiar_cobro_fallido(db: Session, pago: Pago) -> None:
     solicitud `iniciado`/`pending` (y no podría ni mandar el voucher) o con el
     stock del Bazar reservado por un cobro imposible.
 
-    Best-effort: si falla, el job de expiración lo cierra igual (5 min si era
+    Best-effort: si falla, el job de expiración lo cierra igual (10 min si era
     `iniciado`; 30 min si ya había un aviso real de MP).
     """
     try:
@@ -1169,19 +1243,26 @@ def _aplicar_beneficio(db: Session, pago: Pago) -> None:
                 pago_id=pago.id,
             )
         except aprobacion_planes.SolicitudNoProcesable as error:
-            if error.motivo == "ya_procesada":
-                # El admin la aprobó (o rechazó) mientras el pago viajaba.
+            # El admin la aprobó o rechazó mientras el pago viajaba (o el alumno
+            # ya tiene otro plan en cola): el pago queda APROBADO (la plata
+            # existe) pero el plan NO se activa. NO se activa solo: un humano
+            # decide "activar el plan desde la ficha del alumno" o devolver el
+            # dinero. La alerta sale con nombre, monto y número de operación de MP.
+            if error.motivo == "ya_en_cola":
+                _alertar_admins(
+                    db, pago.tenant_id, "pago_aprobado_en_cola",
+                    _mensaje_pago_sin_activar(
+                        db, pago, "el alumno ya tiene otro plan en cola"))
+            elif error.motivo == "ya_procesada":
                 solicitud = db.query(SolicitudPlan).filter(
                     SolicitudPlan.id == pago.referencia_id).first()
-                if solicitud is not None and solicitud.estado in ("rejected", "expirada"):
-                    # El alumno pagó y la solicitud está rechazada o expirada:
-                    # plata sin contraprestación. Un humano tiene que devolverla.
+                estado = getattr(solicitud, "estado", None)
+                if estado in ("rejected", "expirada"):
+                    legible = "RECHAZADA" if estado == "rejected" else "EXPIRADA"
                     _alertar_admins(
                         db, pago.tenant_id, "pago_aprobado_solicitud_rechazada",
-                        (f"⚠️ Se aprobó el pago #{pago.id} "
-                         f"(${pago.monto_clp:,}) de una solicitud de plan que "
-                         "estaba RECHAZADA o EXPIRADA. Devuelve el dinero o activa "
-                         "el plan a mano."))
+                        _mensaje_pago_sin_activar(
+                            db, pago, f"su solicitud de plan está {legible}"))
             return
         except aprobacion_planes.PlanNoEncontrado:
             _alertar_admins(
@@ -1392,7 +1473,7 @@ def cancelar_pago(db: Session, pago: Pago, *,
     datos de la tarjeta. Mercado Pago no generó ningún pago, así que no hay
     webhook que rechace nada y hay que cerrarlo desde acá: la solicitud está
     oculta (el admin no la ve), pero el guard de "pago en curso" le impide
-    generar otra durante 5 minutos.
+    generar otra durante `MINUTOS_LINK_MP` (10 minutos, lo que dura el link).
 
     Reglas:
 
@@ -1458,7 +1539,7 @@ def cancelar_pago(db: Session, pago: Pago, *,
 
 def pago_vencido(pago, *, ahora, minutos_bazar: int = MINUTOS_BAZAR,
                  minutos_membresia: int = MINUTOS_MEMBRESIA,
-                 minutos_intento: int = MINUTOS_GUARD_MEMBRESIA) -> bool:
+                 minutos_intento: int = MINUTOS_LINK_MP) -> bool:
     """True si un pago abierto superó el umbral de expiración de su concepto.
 
     Puro (sin DB): decide por `created_at` contra `ahora`. `None` (fila sin
@@ -1466,10 +1547,12 @@ def pago_vencido(pago, *, ahora, minutos_bazar: int = MINUTOS_BAZAR,
     vencen. `<=` hace que el pago venza JUSTO en el límite (no un minuto después).
 
     **Dos umbrales de membresía** (no se igualan):
-      * `iniciado`: `minutos_intento` (5). No hay ningún aviso de MP.
+      * `iniciado`: `minutos_intento` (10, `MINUTOS_LINK_MP` = lo que dura el link
+        de Mercado Pago). No hay ningún aviso de MP.
       * `pendiente`/`en_proceso`: `minutos_membresia` (30). Hay un aviso real y
         se le da margen para completarlo; si se expira antes de la aprobación,
-        el plan no se activa solo.
+        el plan no se activa solo (el aviso a los admins lo cubre
+        `_aplicar_beneficio`).
       * Bazar: `minutos_bazar` (30), porque reserva stock.
     """
     if pago.created_at is None:
@@ -1491,7 +1574,7 @@ def pago_vencido(pago, *, ahora, minutos_bazar: int = MINUTOS_BAZAR,
 
 def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
                        minutos_membresia: int = MINUTOS_MEMBRESIA,
-                       minutos_intento: int = MINUTOS_GUARD_MEMBRESIA) -> dict:
+                       minutos_intento: int = MINUTOS_LINK_MP) -> dict:
     """Cierra los pagos que nunca se cobraron y libera lo que reservaban.
 
     * **Bazar (30 min)**: el stock vuelve por `rechazar_pedido` (el mismo camino
@@ -1504,13 +1587,16 @@ def expirar_pendientes(db: Session, *, minutos_bazar: int = MINUTOS_BAZAR,
       para el admin, así que puede volver a intentar el pago sin quedar en
       limbo. El aviso va en la misma transacción del cierre y el correo después
       del commit.
-    * **Membresía `iniciado` (5 min)**: el alumno nunca hizo nada en MP; la
-      solicitud nunca fue visible. Se cierra igual como `expirada` para no
-      acumular filas; NO es lo que mantiene limpia la cola del admin (esa fila
-      jamás entró) y NO se avisa al alumno: nunca supo que existía.
+    * **Membresía `iniciado` (10 min, lo que dura el link de MP)**: el alumno
+      nunca hizo nada en MP; la solicitud nunca fue visible. Se cierra igual como
+      `expirada` para no acumular filas; NO es lo que mantiene limpia la cola del
+      admin (esa fila jamás entró) y NO se avisa al alumno: nunca supo que
+      existía.
 
-    Un pago aprobado DESPUÉS de esto no revive nada: lo detecta `aplicar_pago`
-    y avisa a los admins (ver `_aplicar_beneficio`). Eso incluye un medio
+    Un pago aprobado DESPUÉS de esto NO revive la solicitud: lo detecta
+    `aplicar_pago` (el pago queda `aprobado`, con su `payment_id`) y
+    `_aplicar_beneficio` avisa a los admins para que activen el plan desde la
+    ficha del alumno (no se activa solo). Eso incluye un medio
     `ticket` (efectivo), que se acredita días después: la membresía NO excluye
     ese medio en la preferencia (el Bazar sí, `mp.MEDIOS_EXCLUIDOS_BAZAR`), así
     que si esos casos empiezan a aparecer, la salida es excluirlo igual.

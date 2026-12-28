@@ -97,7 +97,7 @@ def _avisar(detalle, *, primera_vez=True, pago=None):
 
 def test_el_tipo_entra_en_la_columna_de_notificaciones():
     largo = Notificacion.__table__.c.tipo.type.length
-    assert len(TIPO) <= largo == 20
+    assert len(TIPO) <= largo == 60
 
 
 def test_pago_aprobado_avisa_que_pago_con_el_monto_real(enviados):

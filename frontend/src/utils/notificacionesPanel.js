@@ -38,6 +38,15 @@ export const SEVERIDAD_NOTIFICACION = {
     // Cobro online de un plan: importante (hay plata), sin la urgencia de un
     // rechazo. Mismo nivel que la solicitud con voucher.
     plan_pagado_online: 1,
+    // Alertas de un pago APROBADO que quedó SIN plan (services/pagos.py,
+    // `_alertar_admins`): críticas, hay plata cobrada sin contraprestación y
+    // alguien tiene que activar el plan o devolver el dinero.
+    pago_aprobado_solicitud_rechazada: 0,
+    pago_aprobado_en_cola: 0,
+    pago_monto_no_coincide: 0,
+    pago_aprobado_sin_plan: 0,
+    pago_bazar_sin_pedido: 0,
+    pago_bazar_pedido_vencido: 0,
     pedido_nuevo: 1,
     config_bancaria: 1,
     clase_asignada: 1,

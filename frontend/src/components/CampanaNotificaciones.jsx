@@ -63,6 +63,16 @@ const ETIQUETAS_TIPO = {
     // `plan_solicitado`: acá no hay comprobante que revisar, hay un pago de
     // Mercado Pago que se mira en "Pagos del día".
     plan_pagado_online: 'Pago online de plan',
+    // Alertas de un pago APROBADO que NO activó el plan (services/pagos.py,
+    // `_alertar_admins`). Sin estas etiquetas la campana mostraba el slug crudo
+    // (`pago_aprobado_solicitud_rechazada`). El texto dice qué pasó y qué hacer:
+    // activar el plan desde la ficha del alumno o devolver el dinero.
+    pago_aprobado_solicitud_rechazada: 'Pago aprobado sin plan (solicitud cerrada)',
+    pago_aprobado_en_cola: 'Pago aprobado sin plan (ya tiene plan en cola)',
+    pago_monto_no_coincide: 'Pago con monto distinto',
+    pago_aprobado_sin_plan: 'Pago aprobado sin plan',
+    pago_bazar_sin_pedido: 'Pago del Bazar sin pedido',
+    pago_bazar_pedido_vencido: 'Pago del Bazar con pedido vencido',
     // Alta de alumno por autoservicio (alumnos.py -> admins del box).
     alumno_nuevo: 'Alumno nuevo',
     // Premio por ciclo de referidos (services/tramos_referidos_service.py): la
@@ -107,6 +117,15 @@ const DESTINOS_TIPO = {
     // `plan_solicitado` y abría la pestaña de vouchers, que para un cobro online
     // está vacía.
     plan_pagado_online: '/admin/pagos-del-dia',
+    // Pago aprobado que quedó sin activar: se revisa y se resuelve en "Pagos del
+    // día" (donde está el cobro con su estado real).
+    pago_aprobado_solicitud_rechazada: '/admin/pagos-del-dia',
+    pago_aprobado_en_cola: '/admin/pagos-del-dia',
+    pago_monto_no_coincide: '/admin/pagos-del-dia',
+    pago_aprobado_sin_plan: '/admin/pagos-del-dia',
+    // Los pagos del Bazar se revisan en la pestaña Pedidos de Pendientes.
+    pago_bazar_sin_pedido: '/admin/pendientes?tab=pedidos',
+    pago_bazar_pedido_vencido: '/admin/pendientes?tab=pedidos',
     aprobado: '/alumno/mi-historial?seccion=membresias',
     rechazado: '/alumno/mi-historial?seccion=membresias',
     // Cobro recurrente y baja del cobro automático (Mercado Pago): la pantalla
@@ -143,6 +162,13 @@ const ROLES_POR_TIPO = {
     pedido_entregado: ['alumno'],
     plan_solicitado: ['administrador', 'admin'],
     plan_pagado_online: ['administrador', 'admin'],
+    // Alertas de cobro (services/pagos.py): son para los admins del box.
+    pago_aprobado_solicitud_rechazada: ['administrador', 'admin'],
+    pago_aprobado_en_cola: ['administrador', 'admin'],
+    pago_monto_no_coincide: ['administrador', 'admin'],
+    pago_aprobado_sin_plan: ['administrador', 'admin'],
+    pago_bazar_sin_pedido: ['administrador', 'admin'],
+    pago_bazar_pedido_vencido: ['administrador', 'admin'],
     aprobado: ['alumno'],
     rechazado: ['alumno'],
     // Cobro recurrente y baja del cobro automático: son avisos del ALUMNO (el
