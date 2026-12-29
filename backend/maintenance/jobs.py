@@ -312,6 +312,19 @@ JOBS: tuple[Job, ...] = (
                      "y avanza proxima_recarga."),
         needs_app=True,
     ),
+    # 19b) Pagos APROBADOS en Mercado Pago que quedaron cerrados localmente sin
+    #      aplicar (expirado/rechazado/cancelado) en los últimos 3 días: consulta
+    #      MP y AVISA a los admins del box (campana). NO aplica ni activa planes.
+    #      CUBIERTO por el despachador `nocturno` (`box-crossfit-nocturno-prod`,
+    #      `1 3 * * *`): se registra SIN `schedule` (sin cron propio en Render).
+    Job(
+        name="box-crossfit-reconciliar-pagos-prod",
+        module="maintenance.reconciliar_pagos",
+        schedule=None,
+        description=("Avisa al admin de pagos aprobados en MP que el sistema no "
+                     "aplicó (últimos 3 días); no activa planes."),
+        needs_app=True,
+    ),
     # 20-22) DESPACHADOR (2026-12-18): agrupa en TRES Cron Jobs las tareas que
     #     corren en la misma franja y con las mismas credenciales (antes eran 12
     #     servicios sueltos). El módulo es `maintenance.despachador`; el grupo va

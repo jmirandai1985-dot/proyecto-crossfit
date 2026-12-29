@@ -4,16 +4,16 @@ POR QUÉ EXISTE
 --------------
 Los webhooks se pierden (deploy justo cuando MP notificaba, timeout, un 503
 nuestro). Si el único camino para aplicar un pago fuera el webhook, un alumno que
-pagó podría quedarse sin plan y nadie se enteraría. Este job hace dos cosas:
+pagó podría quedarse sin plan y nadie se enteraría. Este job hace tres cosas:
 
 1. **Expira** los pagos que nunca se cobraron (`services/pagos.expirar_pendientes`):
    a los **30 min** un pedido del Bazar se rechaza y su stock vuelve; la
-   membresía tiene DOS umbrales: **5 min** para el intento `iniciado` (el alumno
+   membresía tiene DOS umbrales: **10 min** para el intento `iniciado` (el alumno
    nunca hizo nada en MP) y **30 min** para un pago REAL
    `pendiente`/`en_proceso` (ya hubo aviso, merece margen). Sin esto, un pedido
    abandonado deja stock bloqueado para siempre. El umbral vive en
    `services/pagos.py` (`MINUTOS_BAZAR` / `MINUTOS_MEMBRESIA` /
-   `MINUTOS_GUARD_MEMBRESIA`): acá NO se repite.
+   `MINUTOS_LINK_MP`): acá NO se repite.
 2. **Reconcilia** los pagos `iniciado`/`pendiente`/`en_proceso` con más de 15 min:
    le pregunta a MP por `external_reference` y, si hay un pago real, lo aplica
    con la MISMA función del webhook (`services/pagos.aplicar_pago`). El evento
@@ -23,15 +23,26 @@ pagó podría quedarse sin plan y nadie se enteraría. Este job hace dos cosas:
    `iniciado` es el caso que más necesita esta red: el checkout existe pero el
    primer aviso de MP puede haberse perdido. Si MP no tiene ningún pago (el
    alumno nunca hizo nada), no se aplica nada y el pago sigue invisible.
+3. **Avisa** de los pagos de los últimos 3 días que quedaron CERRADOS y NO
+   aprobados localmente (`expirado`, `rechazado`, `cancelado`, `reembolsado`…)
+   pero que Mercado Pago ya muestra como `approved`:
+   `avisar_pagos_aprobados_no_aplicados` consulta MP por `external_reference`,
+   crea UN aviso en la campana de los admins del box (`tipo`
+   `pago_aprobado_no_aplicado`, token `[pago:<id>]`) y NO aplica ni activa nada
+   (no llama a `aplicar_pago` ni cambia el pago). Es idempotente (no repite el
+   aviso del mismo pago), aísla cada pago en su SAVEPOINT y corta a 50 pagos por
+   corrida. Esta pasada NO depende de `--aplicar`: corre siempre (sólo escribe
+   notificaciones, no toca plata ni planes).
 
 SEGURIDAD
 ---------
-Corre con `--dry-run` por DEFAULT: sólo informa lo que haría. Para aplicar de
-verdad hay que pasar `--aplicar`. Es dinero: el default nunca escribe.
+Los pasos 1 y 2 corren con `--dry-run` por DEFAULT: sólo informan lo que harían.
+Para aplicarlos de verdad hay que pasar `--aplicar`. Es dinero: el default nunca
+escribe pagos ni planes. El paso 3 (solo avisos) corre en ambos modos.
 
 Uso:
-    py -3.12 -m maintenance.reconciliar_pagos            (informe)
-    py -3.12 -m maintenance.reconciliar_pagos --aplicar  (aplica)
+    py -3.12 -m maintenance.reconciliar_pagos            (informe + avisos)
+    py -3.12 -m maintenance.reconciliar_pagos --aplicar  (aplica + avisos)
 """
 import argparse
 import logging
@@ -43,6 +54,7 @@ from sqlalchemy import or_
 from app.db.database import SessionLocal
 from app.models.pago import Pago
 from app.services import mercadopago_cliente as mp
+from app.services import notificaciones_panel
 from app.services import pagos as servicio_pagos
 from app.utils.santiago import ahora_santiago
 
@@ -52,6 +64,17 @@ logger = logging.getLogger(__name__)
 # consultar a MP (evita duplicar trabajo con el webhook que viene en camino).
 MINUTOS_ANTES_DE_RECONCILIAR = 15
 LIMITE_POR_CORRIDA = 50
+
+# ── Aviso de pagos aprobados en MP que quedaron cerrados sin aplicar ─────────
+DIAS_VENTANA_AVISOS = 3
+# Estos estados ya los cubre `reconciliar` (paso 2); la pasada de avisos mira
+# los CERRADOS no aprobados (expirado / rechazado / cancelado / reembolsado…).
+ESTADOS_ABIERTOS_RECONCILIACION = ("iniciado", "pendiente", "en_proceso")
+# Cobros manuales y cobros automáticos (`ap:`) no se buscan con
+# `mp.buscar_pagos(external_reference)`: no nacieron como Payment de Checkout
+# Pro (los manuales usan `manual:<uuid>` o un uuid propio; los automáticos
+# tienen su propia conciliación por `authorized_payments`).
+PREFIJOS_REFERENCIA_NO_CONSULTABLES = ("manual:", "ap:")
 
 
 def expirar(db, aplicar: bool) -> dict:
@@ -126,6 +149,134 @@ def reconciliar(db, aplicar: bool) -> dict:
     return informe
 
 
+def pagos_para_avisar(db, *, ahora, dias: int = DIAS_VENTANA_AVISOS) -> list:
+    """Pagos cerrados (no aprobados) de los últimos `dias` con referencia de MP.
+
+    Mira los estados que NO cubre `reconciliar` (expirado, rechazado, cancelado,
+    reembolsado…): quedaron cerrados localmente y MP pudo haberlos aprobado
+    después. Sólo pagos de la pasarela (`origen='mercadopago'`) con una
+    `external_reference` consultable en MP (se excluyen `manual:` y `ap:`).
+    """
+    corte = ahora - timedelta(days=max(int(dias), 1))
+    consulta = db.query(Pago).filter(
+        Pago.estado != "aprobado",
+        Pago.estado.notin_(ESTADOS_ABIERTOS_RECONCILIACION),
+        Pago.created_at >= corte,
+        Pago.created_at <= ahora,
+        Pago.origen == "mercadopago",
+        Pago.external_reference.isnot(None),
+    )
+    for prefijo in PREFIJOS_REFERENCIA_NO_CONSULTABLES:
+        consulta = consulta.filter(~Pago.external_reference.like(f"{prefijo}%"))
+    return consulta.order_by(Pago.created_at.desc()).all()
+
+
+def _resultado_approved(resultados) -> dict | None:
+    """Primer resultado de MP con `status == 'approved'`, o None."""
+    for resultado in resultados or []:
+        if isinstance(resultado, dict) and resultado.get("status") == "approved":
+            return resultado
+    return None
+
+
+def avisar_pagos_aprobados_no_aplicados(db, *, ahora=None,
+                                         limite: int = LIMITE_POR_CORRIDA) -> dict:
+    """Avisa a los admins de pagos aprobados en MP que el sistema no aplicó.
+
+    Pasada SOLO-AVISO (no depende de `--aplicar` y nunca toca `pagos` ni activa
+    planes/pedidos): por cada pago cerrado no aprobado de los últimos 3 días
+    consulta MP por `external_reference`; si MP lo muestra `approved`, crea el
+    aviso en la campana de los admins activos del box (`insertar_avisos_admins`
+    dentro de un SAVEPOINT por pago). Es idempotente por pago (marca `[pago:<id>]`
+    en el mensaje del aviso, tipo `pago_aprobado_no_aplicado`). Si MP falla o un
+    pago da error se loguea un warning y se sigue con el siguiente. Devuelve el
+    resumen `{candidatos, revisados, avisados, ya_avisados, sin_pago_aprobado,
+    sin_admins, omitidos_por_tope, errores}`.
+    """
+    ahora = ahora or ahora_santiago()
+    informe = {"candidatos": 0, "revisados": 0, "avisados": 0,
+               "ya_avisados": 0, "sin_pago_aprobado": 0, "sin_admins": 0,
+               "omitidos_por_tope": 0, "errores": 0}
+    try:
+        candidatos = pagos_para_avisar(db, ahora=ahora)
+    except Exception as error:  # noqa: BLE001 - el job nunca cae por la lectura
+        db.rollback()
+        logger.warning("Avisos MP: no se pudo leer los pagos: %s", error)
+        informe["errores"] += 1
+        return informe
+    informe["candidatos"] = len(candidatos)
+
+    for pago in candidatos:
+        if informe["revisados"] >= limite:
+            informe["omitidos_por_tope"] += 1
+            continue
+        try:
+            pago_id = pago.id
+            tenant_id = pago.tenant_id
+        except Exception as error:  # noqa: BLE001 - fila ilegible no frena el resto
+            logger.warning("Avisos MP: no se pudo leer un pago de la lista: %s",
+                           error)
+            informe["errores"] += 1
+            continue
+        try:
+            if servicio_pagos.aviso_pago_no_aplicado_ya_enviado(db, pago_id):
+                informe["ya_avisados"] += 1
+                continue
+        except Exception as error:  # noqa: BLE001 - una fila no frena el resto
+            db.rollback()
+            logger.warning("Avisos MP: no se pudo revisar el pago %s: %s",
+                           pago_id, error)
+            informe["errores"] += 1
+            continue
+
+        informe["revisados"] += 1
+        try:
+            resultados = mp.buscar_pagos(pago.external_reference)
+        except Exception as error:  # noqa: BLE001 - MP caído no tumba el job
+            logger.warning("Avisos MP: fallo al consultar MP para el pago %s: %s",
+                           pago_id, error)
+            informe["errores"] += 1
+            continue
+
+        aprobado = _resultado_approved(resultados)
+        if aprobado is None:
+            informe["sin_pago_aprobado"] += 1
+            continue
+
+        try:
+            motivo = f"en el sistema quedó '{pago.estado}'"
+            fecha_aprobacion = servicio_pagos._fecha_mp(
+                aprobado.get("date_approved"))
+            mensaje = servicio_pagos.mensaje_pago_aprobado_no_aplicado(
+                db, pago, motivo, fecha_aprobacion=fecha_aprobacion,
+                operacion=aprobado.get("id"))
+            with db.begin_nested():
+                creados = notificaciones_panel.insertar_avisos_admins(
+                    db, tenant_id,
+                    servicio_pagos.TIPO_AVISO_PAGO_APROBADO_NO_APLICADO,
+                    mensaje)
+            db.commit()
+        except Exception as error:  # noqa: BLE001 - SAVEPOINT por pago
+            db.rollback()
+            logger.warning("Avisos MP: falló el aviso del pago %s: %s",
+                           pago_id, error)
+            informe["errores"] += 1
+            continue
+        if creados:
+            informe["avisados"] += 1
+        else:
+            informe["sin_admins"] += 1
+            logger.info("Avisos MP: el box %s del pago %s no tiene admins activos",
+                        tenant_id, pago_id)
+
+    try:
+        db.commit()
+    except Exception as error:  # noqa: BLE001 - cierre best-effort
+        db.rollback()
+        logger.warning("Avisos MP: no se pudo cerrar la transacción: %s", error)
+    return informe
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--aplicar", action="store_true",
@@ -142,8 +293,11 @@ def main(argv=None) -> int:
     try:
         expirados = expirar(db, aplicar)
         informe = reconciliar(db, aplicar)
+        # Pasada solo-aviso: independiente de `--aplicar`, nunca activa nada.
+        avisos = avisar_pagos_aprobados_no_aplicados(db)
         logger.info("Vencidos: %s", expirados)
         logger.info("Reconciliación: %s", informe)
+        logger.info("Avisos de pagos aprobados sin aplicar: %s", avisos)
         return 0
     except Exception as error:  # pragma: no cover - proceso operativo
         db.rollback()

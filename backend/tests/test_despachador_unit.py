@@ -81,7 +81,7 @@ def _fake_cargar(ejecutadas, mapa=None):
 
 
 # ── orden de las tareas ───────────────────────────────────────────────────────
-def test_nocturno_corre_las_5_tareas_en_orden(monkeypatch):
+def test_nocturno_corre_las_6_tareas_en_orden(monkeypatch):
     ejecutadas = []
 
     def fake(nombre):
@@ -101,8 +101,9 @@ def test_nocturno_corre_las_5_tareas_en_orden(monkeypatch):
         "maintenance.recargar_planes_extendidos",
         "maintenance.ejecutar_bajas_programadas",
         "maintenance.avisar_suscripciones_atascadas",
+        "maintenance.reconciliar_pagos",
     ]
-    assert any("fin del grupo: 5 ok" in linea for linea in log)
+    assert any("fin del grupo: 6 ok" in linea for linea in log)
 
 
 def test_ops_dia_1_corre_las_4_tareas_en_orden(monkeypatch):
@@ -166,15 +167,16 @@ def test_aislamiento_una_tarea_que_falla_no_detiene_a_las_siguientes(monkeypatch
     rc = d.despachar("nocturno", ahora=datetime(2026, 12, 18, 0, 1, tzinfo=CHILE),
                      log=anotar)
     assert rc == d.EXIT_FALLO
-    # Las 5 se intentaron, aunque las 3 primeras fallaran.
+    # Las 6 se intentaron, aunque las 3 primeras fallaran.
     assert ejecutadas == [
         "maintenance.activar_planes_en_cola",
         "maintenance.marcar_plan_vencido",
         "maintenance.recargar_planes_extendidos",
         "maintenance.ejecutar_bajas_programadas",
         "maintenance.avisar_suscripciones_atascadas",
+        "maintenance.reconciliar_pagos",
     ]
-    assert any("fin del grupo: 2 ok · 0 omitida(s) · 3 fallida(s)" in l for l in log)
+    assert any("fin del grupo: 3 ok · 0 omitida(s) · 3 fallida(s)" in l for l in log)
     resumen = [l for l in log if "FALLIDAS:" in l]
     assert len(resumen) == 1
     assert "activar planes en cola" in resumen[0]
@@ -330,7 +332,7 @@ def test_main_nocturno_con_todo_ok_da_exit_0(monkeypatch):
     ejecutadas = []
     monkeypatch.setattr(d, "_cargar_modulo", _fake_cargar(ejecutadas, {}))
     assert d.main(["nocturno"]) == d.EXIT_OK
-    assert len(ejecutadas) == 5
+    assert len(ejecutadas) == 6
 
 
 def test_main_acepta_argv_explicito_y_no_depende_de_sys_argv(monkeypatch):

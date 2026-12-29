@@ -622,7 +622,7 @@ def buscar_pagos(external_reference: str) -> list:
             "external_reference": str(external_reference),
             "sort": "date_created",
             "criteria": "desc",
-        })
+        }, request_options=_opciones_request())
     except Exception as error:
         logger.warning("MP: fallo al buscar pagos de %s: %s",
                        external_reference, type(error).__name__)

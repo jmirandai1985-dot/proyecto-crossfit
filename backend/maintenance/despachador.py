@@ -9,7 +9,8 @@ agrupan en UN solo servicio que las ejecuta en orden, una tras otra:
 
   * `nocturno`   — `1 3 * * *` UTC (00:01 CLT): activa los planes en cola, marca
                    los vencidos, recarga los planes extendidos, aplica las bajas
-                   programadas y avisa las suscripciones atascadas.
+                   programadas, avisa las suscripciones atascadas y avisa los
+                   pagos aprobados en MP que el sistema no aplicó (solo aviso).
   * `ops`        — `0 6 * * *` UTC (03:00 CLT): backup a R2, KPIs/ML,
                    mantenimiento PROD (sólo días 1 y 15 de Chile) y restore drill
                    (sólo el día 1 de Chile).
@@ -100,6 +101,10 @@ GRUPOS: dict = {
         Tarea("recargar planes extendidos", "maintenance.recargar_planes_extendidos"),
         Tarea("ejecutar bajas programadas", "maintenance.ejecutar_bajas_programadas"),
         Tarea("avisar suscripciones atascadas", "maintenance.avisar_suscripciones_atascadas"),
+        # Solo aviso a los admins (no aplica ni activa nada): pagos cerrados
+        # localmente que MP ya muestra `approved` en los últimos 3 días.
+        Tarea("avisar pagos MP aprobados sin aplicar",
+              "maintenance.reconciliar_pagos"),
     ),
     "ops": (
         Tarea("backup a R2", "maintenance.backup_cloud"),

@@ -31,6 +31,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.notificacion import Notificacion
 from app.models.pago import Pago, PagoEvento
 from app.models.pedido import Pedido
 from app.models.plan import Plan
@@ -48,7 +49,7 @@ from app.services import suscripciones_mp
 from app.services.notificaciones_panel import (insertar_avisos_admins,
                                                notificar_admins_del_tenant,
                                                notificar_alumno)
-from app.utils.santiago import ahora_santiago
+from app.utils.santiago import ahora_santiago, fecha_chile
 
 logger = logging.getLogger(__name__)
 
@@ -381,6 +382,58 @@ def _mensaje_pago_sin_activar(db: Session, pago: Pago, motivo: str) -> str:
         f"(operación MP {operacion}): {motivo}. "
         "El plan NO se activó automáticamente: activa el plan desde la ficha "
         "del alumno (o devuelve el dinero)."
+    )
+
+
+# ── Aviso de un pago APROBADO en MP que el sistema NO aplicó ─────────────────
+# Lo usa la pasada solo-aviso de `maintenance/reconciliar_pagos.py`: detecta
+# pagos cerrados localmente (expirado/rechazado/cancelado) que MP ya muestra
+# como `approved` y avisa a los admins del box. NO activa ni cambia nada del
+# negocio (no llama a `aplicar_pago` ni a `activar_plan`).
+# El token `[pago:<id>]` dentro del mensaje es la marca de idempotencia (mismo
+# patrón que `avisar_suscripciones_atascadas` con `[sus:<id>]`): si ya existe
+# una notificación con ese tipo y token, no se repite el aviso.
+TIPO_AVISO_PAGO_APROBADO_NO_APLICADO = "pago_aprobado_no_aplicado"
+
+
+def token_aviso_pago_no_aplicado(pago_id) -> str:
+    """Token estable que identifica el pago DENTRO del mensaje del aviso."""
+    return f"[pago:{int(pago_id)}]"
+
+
+def aviso_pago_no_aplicado_ya_enviado(db: Session, pago_id) -> bool:
+    """¿Ya hay un aviso de pago aprobado sin aplicar para ESTE pago?
+
+    Cuenta cualquier fila de `notificaciones` (aunque el admin la haya leído o
+    eliminado del panel): el aviso ya se dio. No se filtra por destinatario para
+    que un cambio de admins no vuelva a disparar el mismo aviso.
+    """
+    return db.query(Notificacion.id).filter(
+        Notificacion.tipo == TIPO_AVISO_PAGO_APROBADO_NO_APLICADO,
+        Notificacion.mensaje.contains(
+            token_aviso_pago_no_aplicado(pago_id), autoescape=True),
+    ).first() is not None
+
+
+def mensaje_pago_aprobado_no_aplicado(db: Session, pago, motivo: str, *,
+                                      fecha_aprobacion=None,
+                                      operacion=None) -> str:
+    """Texto del aviso: token, alumno, monto, fecha, operación MP y motivo."""
+    alumno = _nombre_alumno(db, getattr(pago, "usuario_id", None))
+    pago_id = getattr(pago, "id", None)
+    operacion_txt = (operacion or getattr(pago, "payment_id", None)
+                     or "sin número")
+    instante = (fecha_aprobacion
+                or getattr(pago, "pagado_en", None)
+                or getattr(pago, "created_at", None))
+    fecha = fecha_chile(instante) if instante is not None else None
+    fecha_txt = fecha.strftime("%d/%m/%Y") if fecha else "sin fecha"
+    return (
+        f"{token_aviso_pago_no_aplicado(pago_id)} Mercado Pago aprobó el pago "
+        f"#{pago_id} de {alumno} por "
+        f"{_monto_texto(getattr(pago, 'monto_clp', None))} el {fecha_txt} "
+        f"(operación MP {operacion_txt}), pero {motivo}. El sistema no lo aplicó "
+        "automáticamente: revísalo y aplícalo a mano o devuelve el dinero."
     )
 
 
