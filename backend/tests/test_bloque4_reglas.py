@@ -82,7 +82,7 @@ def test_huecos_y_bordes_no_se_consideran_solapamiento():
     _validar_solapamiento_horario(db, 1, _disc(), 1, "09:00", "10:00")
 
 
-@pytest.mark.parametrize("nombre", ["Musculación", "Open Box", "Levantamiento Olímpico"])
+@pytest.mark.parametrize("nombre", ["Musculación", "Open Box", "Levantamiento Olímpico", "GAP", "Gap"])
 def test_disciplinas_sin_validacion_no_chocan(nombre):
     db = _DB([_horario(time(10), time(11))])
     _validar_solapamiento_horario(
@@ -134,14 +134,41 @@ def test_dos_clases_de_crossfit_con_coach_chocan():
     assert "CrossFit 19:00-20:00" in exc.value.detail
 
 
-def test_dos_disciplinas_con_coach_sin_lo_tambien_chocan():
-    """La regla no depende de la sala: CrossFit + Gap se pisan."""
-    db = _DB([_horario(time(19), time(20), _disc("Gap"))])
+# ── GAP: tiene coach, pero puede solaparse (otra sala, otro coach) ───────────
+def test_gap_se_solapa_con_crossfit():
+    """GAP 19:00-20:00 del martes junto a CrossFit 19:00-20:00: permitido."""
+    gap = _disc("GAP")                          # mayúsculas: se normaliza igual
+    db = _DB([_horario(time(19), time(20), _disc("CrossFit"))])
+    _validar_solapamiento_horario(db, 1, gap, 1, "19:00", "20:00")
+
+    db_gap = _DB([_horario(time(19), time(20), gap)])
+    _validar_solapamiento_horario(
+        db_gap, 1, _disc("CrossFit"), 1, "19:00", "20:00")
+
+
+def test_gap_sigue_sujeto_al_cruce_de_coach():
+    """GAP comparte hora con otra disciplina, pero no con su mismo coach."""
+    db = _DB([_coach_row(207, 7, 1, time(19), time(20), _disc("Gap"))])
+    with pytest.raises(HTTPException) as exc:
+        _validar_cruce_coach(db, 1, 7, _disc("CrossFit"), 1, "19:00", "20:00")
+    assert exc.value.status_code == 409
+    assert "Gap 19:00-20:00" in exc.value.detail
+
+    db_cf = _DB([_coach_row(208, 7, 1, time(19), time(20), _disc("CrossFit"))])
+    with pytest.raises(HTTPException) as exc_cf:
+        _validar_cruce_coach(db_cf, 1, 7, _disc("GAP"), 1, "19:00", "20:00")
+    assert exc_cf.value.status_code == 409
+    assert "CrossFit 19:00-20:00" in exc_cf.value.detail
+
+
+def test_dos_disciplinas_con_coach_sin_excepcion_tambien_chocan():
+    """La regla no depende de la sala: CrossFit + Calistenia (sin excepción) se pisan."""
+    db = _DB([_horario(time(19), time(20), _disc("Calistenia"))])
     with pytest.raises(HTTPException) as exc:
         _validar_solapamiento_horario(
             db, 1, _disc("CrossFit"), 1, "19:00", "20:00")
     assert exc.value.status_code == 409
-    assert "Gap 19:00-20:00" in exc.value.detail
+    assert "Calistenia 19:00-20:00" in exc.value.detail
 
 
 def test_normaliza_nombre_de_coach_y_respeta_demo():

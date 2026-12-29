@@ -21,17 +21,20 @@ from app.utils.db_commit import commit_o_4xx
 router = APIRouter()
 
 # Disciplinas que NO bloquean el solapamiento de horarios: salas libres/sin
-# coach (Musculación, Open Box) y Levantamiento Olímpico. LO tiene coach, pero
-# puede compartir día y hora con cualquier otra clase (regla de negocio).
+# coach (Musculación, Open Box), Levantamiento Olímpico y GAP. LO y GAP tienen
+# coach, pero pueden compartir día y hora con cualquier otra clase (regla de
+# negocio: GAP se dicta en otra sala con otro coach).
 DISCIPLINAS_SIN_SOLAPAMIENTO = {
     "musculacion", "musculación", "open box", "levantamiento olimpico",
-    "levantamiento olímpico",
+    "levantamiento olímpico", "gap",
 }
 
 # Cruce de coach entre disciplinas: el mismo coach no puede dictar dos clases que
 # se pisen, aunque sean de disciplinas distintas. Quedan fuera las salas de
 # acceso libre (sin coach) y Levantamiento Olímpico: tiene coach, pero puede
 # coincidir con cualquier otra clase (crossfit, levantamiento de crossfit, gap).
+# GAP NO está en este set: aunque ya se solape en horario, un mismo coach no
+# puede dictar dos clases a la vez.
 DISCIPLINAS_SIN_CRUCE_COACH = {
     "musculacion", "open box", "levantamiento olimpico",
 }
@@ -51,10 +54,10 @@ def _hora(valor) -> hora_cls:
 def _disciplina_sin_solapamiento(disciplina) -> bool:
     """True si la disciplina NO entra en la regla de solapamiento de horarios.
 
-    Sin coach (Musculación / Open Box, `requiere_coach=False` o `es_open_box`) y
-    Levantamiento Olímpico: tiene coach, pero puede convivir con cualquier otra
-    clase (crossfit, levantamiento de crossfit, gap, etc.). Se compara por nombre
-    normalizado: sin mayúsculas ni tildes.
+    Sin coach (Musculación / Open Box, `requiere_coach=False` o `es_open_box`),
+    Levantamiento Olímpico y GAP: estos dos tienen coach, pero pueden convivir
+    con cualquier otra clase (crossfit, levantamiento de crossfit, gap, etc.).
+    Se compara por nombre normalizado: sin mayúsculas ni tildes.
     """
     if disciplina is None or not disciplina.requiere_coach or disciplina.es_open_box:
         return True
@@ -66,10 +69,11 @@ def _validar_solapamiento_horario(db, tenant_id, disciplina, dia_semana,
     """Rechaza dos horarios de disciplinas CON COACH que se pisen el mismo día.
 
     No se compara por sala (no existen en esta regla): dos clases con coach que
-    comparten día y se solapan chocan. La excepción es Levantamiento Olímpico
-    (ver `_disciplina_sin_solapamiento`): si la disciplina nueva O la existente es
-    LO, el choque se permite. Los huecos entre bloques son válidos: la regla es
-    estricta (`inicio_A < fin_B AND fin_A > inicio_B`), no "tocarse".
+    comparten día y se solapan chocan. Las excepciones son Levantamiento
+    Olímpico y GAP (ver `_disciplina_sin_solapamiento`): si la disciplina nueva
+    O la existente es LO o GAP, el choque se permite. Los huecos entre bloques
+    son válidos: la regla es estricta (`inicio_A < fin_B AND fin_A > inicio_B`),
+    no "tocarse".
     """
     if _disciplina_sin_solapamiento(disciplina):
         return
@@ -89,7 +93,7 @@ def _validar_solapamiento_horario(db, tenant_id, disciplina, dia_semana,
         query = query.filter(HorarioBase.id != excluir_id)
     for otro, otra_disciplina in query.all():
         # La otra clase también tiene que estar sujeta a la regla. Esto es lo
-        # que deja pasar cualquier cruce donde UNA de las dos sea LO.
+        # que deja pasar cualquier cruce donde UNA de las dos sea LO o GAP.
         if _disciplina_sin_solapamiento(otra_disciplina):
             continue
         if inicio < _hora(otro.hora_fin) and fin > _hora(otro.hora_inicio):
