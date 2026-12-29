@@ -168,10 +168,16 @@ def probabilidad_heuristica(dias_inactivo: int, dias_para_vencer) -> float:
 
 
 def nivel_de_riesgo(prob: float) -> str:
-    """CRITICO/ALTO/MEDIO/BAJO: los MISMOS umbrales en el populate y en el recalculo."""
-    if prob >= 70:
+    """CRITICO/ALTO/MEDIO/BAJO: los MISMOS umbrales en el populate y en el recalculo.
+
+    Cortes vigentes: CRITICO >= 80, ALTO >= 60, MEDIO >= 30; el resto BAJO.
+    Antes eran CRITICO >= 70 y ALTO >= 50, pero el modelo agrupa a casi todos
+    los alumnos con riesgo entre 50 y 59 %, así que con el corte en 50 salían
+    muchos ALTO que no eran riesgo real.
+    """
+    if prob >= 80:
         return "CRITICO"
-    if prob >= 50:
+    if prob >= 60:
         return "ALTO"
     if prob >= 30:
         return "MEDIO"

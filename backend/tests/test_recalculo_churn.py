@@ -42,12 +42,15 @@ def test_a1_probabilidad_suma_por_estado_del_plan():
 
 
 def test_a2_nivel_umbrales():
-    assert churn_service.nivel_de_riesgo(70) == "CRITICO"
-    assert churn_service.nivel_de_riesgo(69.99) == "ALTO"
-    assert churn_service.nivel_de_riesgo(50) == "ALTO"
-    assert churn_service.nivel_de_riesgo(49.99) == "MEDIO"
-    assert churn_service.nivel_de_riesgo(30) == "MEDIO"
+    # Cortes vigentes: CRITICO >= 80, ALTO >= 60, MEDIO >= 30, BAJO el resto.
     assert churn_service.nivel_de_riesgo(29.99) == "BAJO"
+    assert churn_service.nivel_de_riesgo(30) == "MEDIO"
+    assert churn_service.nivel_de_riesgo(59.99) == "MEDIO"
+    assert churn_service.nivel_de_riesgo(60) == "ALTO"
+    assert churn_service.nivel_de_riesgo(79.99) == "ALTO"
+    assert churn_service.nivel_de_riesgo(80) == "CRITICO"
+    assert churn_service.nivel_de_riesgo(100) == "CRITICO"
+    assert churn_service.nivel_de_riesgo(0) == "BAJO"
 
 
 def test_a3_la_fila_trae_cuando_se_calculo_el_modelo():
