@@ -1778,6 +1778,8 @@ const FichaAlumnoTabs = ({
             id: data.id, plan_id: data.plan_id, estado: 'activo',
             creditos_totales: data.creditos_totales,
             creditos_disponibles: data.creditos_disponibles,
+            // Un plan nuevo no hereda el extra por mes de la suscripción anterior.
+            clases_extra_mes: 0,
             fecha_inicio: data.fecha_inicio || new Date().toISOString(),
             fecha_expiracion: data.fecha_expiracion,
             precio_pagado_clp: data.precio_final_clp,

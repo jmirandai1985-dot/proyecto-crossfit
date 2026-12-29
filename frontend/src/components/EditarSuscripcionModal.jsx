@@ -3,7 +3,8 @@ import ModalBase from './ModalBase';
 import { useEditarSuscripcion } from '../hooks/queries';
 import { fmtFechaChile, hoyChileStr, toChileFechaStr } from '../utils/fecha';
 import {
-    agruparPlanesPorTipo, precargaEdicionPlan,
+    CLASES_EXTRA_MAX, CLASES_EXTRA_MIN, agruparPlanesPorTipo,
+    precargaEdicionPlan, previsualizarExtraMes, validarClasesExtraMes,
 } from '../utils/planes';
 
 // Textos del modal. Viven acá (exportados) porque la pestaña Planes de la ficha
@@ -33,6 +34,11 @@ const aTextoNumero = (valor) => (
  *    semestral y anual) con `agruparPlanesPorTipo` (`utils/planes.js`);
  *  - al elegir un plan se precargan las clases con `plan.creditos` y, si el
  *    plan es ilimitado, los campos de clases se ocultan;
+ *  - "Clases extra por mes" (0..20) sólo aplica a planes con cupo: al subirlo
+ *    se muestra la previsualización de los disponibles (10 → 14); al bajarlo
+ *    el alumno conserva las clases del ciclo actual (no baja nada);
+ *  - el bloque de resumen muestra: Clases del plan, Extra por mes, Total por
+ *    mes y Disponibles ahora;
  *  - en trimestral / semestral / anual se avisa que se recalculan las recargas;
  *  - antes de guardar se muestra el antes/después de plan, fecha y clases;
  *  - el mensaje de error del servidor (400/409) se muestra tal cual llega.
@@ -58,10 +64,17 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
         aTextoNumero(suscripcion?.creditos_totales));
     const [clasesDisponibles, setClasesDisponibles] = useState(
         aTextoNumero(suscripcion?.creditos_disponibles));
+    // "Clases extra por mes" (migración 112): default 0 si la suscripción no
+    // trae el campo (payload viejo) o la columna está en 0.
+    const [clasesExtra, setClasesExtra] = useState(
+        aTextoNumero(suscripcion?.clases_extra_mes ?? 0));
     const [confirmando, setConfirmando] = useState(false);
     const [error, setError] = useState('');
     const editar = useEditarSuscripcion();
 
+    const extraActualRaw = Number(suscripcion?.clases_extra_mes ?? 0);
+    const extraActual = Number.isInteger(extraActualRaw) && extraActualRaw > 0
+        ? extraActualRaw : 0;
     const planElegido = planes.find((p) => String(p.id) === String(planId)) || null;
     const precarga = precargaEdicionPlan(planElegido);
     const esIlimitado = precarga.esIlimitado;
@@ -89,6 +102,16 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
     };
     const totalesNum = numero(clasesTotales);
     const disponiblesNum = numero(clasesDisponibles);
+    const extraNum = numero(clasesExtra);
+    const extraValido = validarClasesExtraMes(clasesExtra) === '' ? extraNum : 0;
+    // Previsualización del resumen: total del mes y disponibles antes/después.
+    // Subir el extra suma la diferencia a los disponibles; bajarlo no quita nada.
+    const resumenExtra = previsualizarExtraMes({
+        totalesPlan: totalesNum,
+        disponibles: disponiblesNum,
+        extraActual,
+        extraNuevo: extraValido,
+    });
 
     // Sólo viaja lo que REALMENTE cambió: el backend actualiza únicamente los
     // campos presentes en el body. Las clases se mandan explícitas cuando el
@@ -105,6 +128,10 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
             payload.creditos_totales = null;
             payload.creditos_disponibles = null;
         }
+        // Un plan ilimitado no tiene cupo: si venía con extra, se limpia.
+        if (cambioPlan && extraActual > 0) {
+            payload.clases_extra_mes = 0;
+        }
     } else {
         if (totalesNum !== null && totalesNum !== suscripcion?.creditos_totales) {
             payload.creditos_totales = totalesNum;
@@ -112,6 +139,9 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
         if (disponiblesNum !== null
                 && disponiblesNum !== suscripcion?.creditos_disponibles) {
             payload.creditos_disponibles = disponiblesNum;
+        }
+        if (extraNum !== null && extraNum !== extraActual) {
+            payload.clases_extra_mes = extraNum;
         }
     }
     const hayCambios = Object.keys(payload).length > 0;
@@ -131,8 +161,17 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
                     || disponiblesNum < 0) {
                 return 'Las clases disponibles deben ser un número entero.';
             }
-            if (disponiblesNum > totalesNum) {
-                return `Los créditos disponibles no pueden superar los créditos totales (${disponiblesNum} > ${totalesNum}).`;
+            const problemaExtra = validarClasesExtraMes(clasesExtra);
+            if (problemaExtra) return problemaExtra;
+            // El tope es el cupo del mes (plan + extra). Al bajar/quitar el
+            // extra el alumno conserva las clases del ciclo actual, así que se
+            // permite hasta el cupo que tenía antes.
+            const cupoMes = totalesNum + extraValido;
+            const cupoPermitido = extraValido < extraActual
+                ? Math.max(cupoMes, totalesNum + extraActual)
+                : cupoMes;
+            if (disponiblesNum > cupoPermitido) {
+                return `Los créditos disponibles no pueden superar los créditos totales (${disponiblesNum} > ${cupoPermitido}).`;
             }
         }
         if (!hayCambios) return 'No hay cambios para guardar.';
@@ -166,6 +205,13 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
             despues: fmtFechaChile(fecha) || '—',
         });
     }
+    if ('clases_extra_mes' in payload) {
+        lineas.push({
+            campo: 'Clases extra por mes',
+            antes: String(extraActual),
+            despues: String(payload.clases_extra_mes),
+        });
+    }
     if ('creditos_totales' in payload) {
         lineas.push({
             campo: 'Clases totales',
@@ -174,10 +220,19 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
         });
     }
     if ('creditos_disponibles' in payload) {
+        // Al subir el extra el backend suma la diferencia a los disponibles.
+        const sumadas = Math.max(0, resumenExtra.extra - extraActual);
         lineas.push({
             campo: 'Clases disponibles',
             antes: textoClases(suscripcion?.creditos_disponibles),
-            despues: textoClases(payload.creditos_disponibles),
+            despues: textoClases(disponiblesNum === null
+                ? null : disponiblesNum + sumadas),
+        });
+    } else if (resumenExtra.cambiaDisponibles) {
+        lineas.push({
+            campo: 'Clases disponibles',
+            antes: textoClases(suscripcion?.creditos_disponibles),
+            despues: textoClases(resumenExtra.disponiblesDespues),
         });
     }
 
@@ -331,6 +386,74 @@ const EditarSuscripcionModal = ({ suscripcion, planes = [], onCerrar, onGuardado
                                 className={CLASE_INPUT}
                             />
                         </div>
+                        <div className="col-span-2">
+                            <label
+                                htmlFor="editar-suscripcion-clases-extra"
+                                className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1"
+                            >
+                                Clases extra por mes
+                            </label>
+                            <input
+                                id="editar-suscripcion-clases-extra"
+                                type="number"
+                                min={CLASES_EXTRA_MIN}
+                                max={CLASES_EXTRA_MAX}
+                                step="1"
+                                inputMode="numeric"
+                                value={clasesExtra}
+                                disabled={editar.isPending}
+                                onChange={(e) => {
+                                    setClasesExtra(e.target.value);
+                                    setConfirmando(false);
+                                }}
+                                data-testid="editar-suscripcion-clases-extra"
+                                className={CLASE_INPUT}
+                            />
+                            <p className="mt-1 text-xs text-zinc-500">
+                                Se suma cada mes a esta suscripción (0 a {CLASES_EXTRA_MAX}).
+                            </p>
+                        </div>
+                    </div>
+                )}
+
+                {!esIlimitado && (
+                    <div
+                        className="rounded-lg border border-zinc-700 bg-zinc-800/50 p-3"
+                        data-testid="editar-suscripcion-resumen-extra"
+                    >
+                        <p className="text-xs font-bold text-zinc-400 uppercase tracking-wide mb-2">
+                            Resumen de clases por mes
+                        </p>
+                        <dl className="space-y-1 text-sm">
+                            <div className="flex items-baseline justify-between gap-3">
+                                <dt className="text-zinc-400">Clases del plan</dt>
+                                <dd className="text-zinc-100" data-testid="resumen-clases-plan">
+                                    {totalesNum === null ? '—' : totalesNum}
+                                </dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3">
+                                <dt className="text-zinc-400">Extra por mes</dt>
+                                <dd className="text-zinc-100" data-testid="resumen-extra-mes">
+                                    {resumenExtra.extra}
+                                </dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3">
+                                <dt className="text-zinc-400">Total por mes</dt>
+                                <dd className="text-zinc-100" data-testid="resumen-total-mes">
+                                    {resumenExtra.totalMes}
+                                </dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3">
+                                <dt className="text-zinc-400">Disponibles ahora</dt>
+                                <dd className="text-zinc-100" data-testid="resumen-disponibles-ahora">
+                                    {resumenExtra.disponiblesAntes === null
+                                        ? '—'
+                                        : resumenExtra.cambiaDisponibles
+                                            ? `${resumenExtra.disponiblesAntes} → ${resumenExtra.disponiblesDespues}`
+                                            : resumenExtra.disponiblesAntes}
+                                </dd>
+                            </div>
+                        </dl>
                     </div>
                 )}
 

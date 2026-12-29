@@ -792,6 +792,71 @@ export const TIPOS_PLAN_EDITAR = [
 export const esPeriodoExtendido = (plan) => PERIODOS_EXTENDIDOS
     .some((periodo) => periodo.meses === periodoMesesDelPlan(plan));
 
+// ── "Clases extra por mes" (modal "Editar suscripción") ───────────────────────
+// Mismo rango que valida el backend (migración 112): entero de 0 a 20. El extra
+// es de UNA suscripción: al SUBIR de a a b se suma (b - a) a los disponibles de
+// inmediato; al bajarlo/quitarlo el alumno CONSERVA las clases del ciclo actual
+// (sólo la próxima recarga deja de incluirlo).
+export const CLASES_EXTRA_MIN = 0;
+export const CLASES_EXTRA_MAX = 20;
+
+/** Extra normalizado a entero 0..20 (cualquier otro valor cuenta como 0). */
+export const extraMesValido = (valor) => {
+    const n = Number(valor);
+    return Number.isInteger(n) && n >= CLASES_EXTRA_MIN && n <= CLASES_EXTRA_MAX
+        ? n : 0;
+};
+
+/** Mensaje de error del extra, o '' si es válido (entero 0..20, no vacío). */
+export const validarClasesExtraMes = (valor) => {
+    const mensaje = `Las clases extra por mes deben ser un número entero entre ${CLASES_EXTRA_MIN} y ${CLASES_EXTRA_MAX}.`;
+    if (valor === '' || valor === null || valor === undefined) return mensaje;
+    const n = Number(valor);
+    if (!Number.isInteger(n) || n < CLASES_EXTRA_MIN || n > CLASES_EXTRA_MAX) {
+        return mensaje;
+    }
+    return '';
+};
+
+/** Clases que se suman a disponibles al subir el extra (b - a; nunca resta). */
+export const deltaClasesExtra = (extraActual, extraNuevo) => {
+    const actual = extraMesValido(extraActual);
+    const nuevo = extraMesValido(extraNuevo);
+    return Math.max(0, nuevo - actual);
+};
+
+/**
+ * Previsualización del bloque de resumen del modal al cambiar el extra.
+ * Devuelve totales del mes (plan + extra), disponibles antes y después:
+ *   * subir el extra suma la diferencia a los disponibles (10 + 4 = 14);
+ *   * bajarlo o quitarlo NO quita nada (después = antes).
+ */
+export const previsualizarExtraMes = ({
+    totalesPlan, disponibles, extraActual, extraNuevo,
+} = {}) => {
+    const plan = totalesPlan === '' || totalesPlan === null || totalesPlan === undefined
+        ? null : Number(totalesPlan);
+    const totales = plan !== null && Number.isFinite(plan) ? plan : 0;
+    const extra = extraNuevo === '' || extraNuevo === null || extraNuevo === undefined
+        ? 0 : extraMesValido(extraNuevo);
+    const actual = extraMesValido(extraActual);
+    const antesNum = disponibles === '' || disponibles === null || disponibles === undefined
+        ? null : Number(disponibles);
+    const disponiblesAntes = antesNum !== null && Number.isFinite(antesNum) ? antesNum : null;
+    const delta = Math.max(0, extra - actual);
+    const disponiblesDespues = disponiblesAntes === null
+        ? null : disponiblesAntes + delta;
+    return {
+        totalesPlan: totales,
+        extra,
+        totalMes: totales + extra,
+        disponiblesAntes,
+        disponiblesDespues,
+        delta,
+        cambiaDisponibles: disponiblesAntes !== null && delta > 0,
+    };
+};
+
 /**
  * Tipo del plan en el selector de edición: 'mensual' | 'trimestral' |
  * 'semestral' | 'anual' y `null` si trae un `periodo_meses` desconocido (esos

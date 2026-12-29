@@ -703,6 +703,10 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
             fila["pagado_clp"] = monto_cobrado(transacciones.get(suscripcion.id, []))
             fila["medio_pago_etiqueta"] = cobro["medio_pago_etiqueta"]
             fila["cargado_por"] = cobro["cargado_por"]
+            # Clases extra por mes: dato de gestión del box (staff), igual que
+            # los campos de origen; al alumno no le viaja.
+            fila["clases_extra_mes"] = int(
+                getattr(suscripcion, "clases_extra_mes", 0) or 0)
             fila.update(origenes.get(suscripcion.id) or {})
 
     return {

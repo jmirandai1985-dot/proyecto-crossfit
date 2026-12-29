@@ -148,7 +148,22 @@ export function textoEmpiezaEl(plan) {
 }
 
 /**
- * Créditos del plan: "3 de 12", "Ilimitado" o "—".
+ * Total mensual con clases extra: "12" o "12 + 4 extra" cuando la suscripción
+ * trae `clases_extra_mes` > 0. `null`/`undefined` (sin cupo) devuelve "—".
+ *
+ * `creditos_totales` sigue siendo el cupo del PLAN; el extra es de ESA
+ * suscripción y se muestra sumado al lado ("12 + 4 extra"). Un valor raro
+ * (negativo, fracción, texto) no se pinta: se comporta como 0.
+ */
+export function textoTotalConExtra(totales, clasesExtraMes = 0) {
+    if (totales === null || totales === undefined) return '—';
+    const extra = Number(clasesExtraMes);
+    const extraValido = Number.isInteger(extra) && extra > 0 ? extra : 0;
+    return extraValido > 0 ? `${totales} + ${extraValido} extra` : `${totales}`;
+}
+
+/**
+ * Créditos del plan: "3 de 12", "3 de 12 + 4 extra", "Ilimitado" o "—".
  *
  * `esIlimitado` (opcional) es el del catálogo de planes (`GET /planes`); sin
  * catálogo se deduce del cupo: un plan sin total ni disponibles es ilimitado.
@@ -164,7 +179,9 @@ export function textoCreditosPlan(plan, esIlimitado = null) {
         : Boolean(esIlimitado);
     if (ilimitado) return TEXTO_ILIMITADO;
     const cupo = rotuloCreditos(false, disponibles);
-    return sinTotales ? cupo : `${cupo} de ${totales}`;
+    return sinTotales
+        ? cupo
+        : `${cupo} de ${textoTotalConExtra(totales, plan.clases_extra_mes)}`;
 }
 
 // Día chileno 'YYYY-MM-DD' de una fecha sola o de un instante ISO ('' si no hay).

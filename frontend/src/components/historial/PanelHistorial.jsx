@@ -23,6 +23,7 @@ import {
 // helper puro (`utils/fichaPlanes.js`, testeado en `test-ficha-planes.mjs`).
 import {
     tieneDatosOrigen, textoCargadoPor, textoMedioPago, textoMontoCobrado, textoOrigen,
+    textoTotalConExtra,
 } from '../../utils/fichaPlanes';
 // Rótulo ÚNICO del cupo de créditos (mismo que el Dashboard y la ficha del coach).
 import { rotuloCreditos } from '../../utils/rotuloCreditos';
@@ -725,15 +726,17 @@ const textoCuentaComoVigente = (suscripcion, estadoPlan) => {
 };
 
 /**
- * Créditos de una suscripción: "3 de 12". Sin cupo cargado (o un plan ilimitado, cuya
- * fila no trae totales) se pinta "—" con el rótulo compartido: nunca un 0 inventado.
+ * Créditos de una suscripción: "3 de 12" o "3 de 12 + 4 extra" cuando tiene
+ * `clases_extra_mes` (dato del staff). Sin cupo cargado (o un plan ilimitado,
+ * cuya fila no trae totales) se pinta "—" con el rótulo compartido: nunca un 0
+ * inventado.
  */
 const textoCreditos = (suscripcion) => {
     const disponibles = rotuloCreditos(false, suscripcion.creditos_disponibles);
     const totales = suscripcion.creditos_totales;
     return (totales === null || totales === undefined)
         ? disponibles
-        : `${disponibles} de ${totales}`;
+        : `${disponibles} de ${textoTotalConExtra(totales, suscripcion.clases_extra_mes)}`;
 };
 
 /**

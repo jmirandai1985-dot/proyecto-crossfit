@@ -4,7 +4,8 @@ Corre una vez al día en la madrugada de Chile. Para cada suscripción extendida
 vigente con `proxima_recarga <= ahora`, `recargas_pendientes > 0` y
 `fecha_expiracion > ahora`:
 
-  * reinicia `creditos_disponibles` al cupo del ciclo (`creditos_totales`),
+  * reinicia `creditos_disponibles` al cupo EFECTIVO del ciclo
+    (`creditos_totales` del plan + `clases_extra_mes` de la suscripción),
     descontando las reservas YA hechas para el ciclo que empieza (nunca
     negativo);
   * avanza `proxima_recarga` cada 30 días hasta dejarla en el futuro y descuenta

@@ -86,6 +86,14 @@ class Suscripcion(Base):
                     default=EstadoSuscripcion.pendiente)
     creditos_totales = Column(Integer, nullable=True)
     creditos_disponibles = Column(Integer, nullable=True)
+    # ── "Clases extra por mes" (migración 112) ────────────────────────────────
+    # Clases que el admin le regala a ESTA suscripción (p. ej. Gorila 12 + 4
+    # extra = 16 al mes). `creditos_totales` sigue siendo el cupo del PLAN; el
+    # cupo mensual efectivo es `creditos_totales + clases_extra_mes` y la recarga
+    # automática lo aplica en cada ciclo. NO se hereda: toda suscripción nueva
+    # nace en 0. En planes ilimitados (sin cupo) no aplica y queda en 0.
+    clases_extra_mes = Column(Integer, nullable=False,
+                              server_default=text("0"), default=0)
     fecha_inicio = Column(TIMESTAMP(timezone=True),
                           nullable=False, server_default=func.now())
     fecha_expiracion = Column(TIMESTAMP(timezone=True), nullable=False)

@@ -24,9 +24,11 @@ from app.services.historial_alumno_service import pagos_aprobados_por_suscripcio
 from app.services.auditoria_service import registrar_auditoria
 from app.models.plan import Plan
 from app.utils.planes import (PERIODOS_EXTENDIDOS,
+                              aplicar_extra_a_disponibles,
                               calcular_carga_manual_extendida,
-                              creditos_de_plan, datos_suscripcion_plan,
-                              plan_es_ilimitado)
+                              clases_extra_a_sumar, creditos_de_plan,
+                              cupo_efectivo_mes, datos_suscripcion_plan,
+                              plan_es_ilimitado, validar_clases_extra_mes)
 from app.utils.santiago import (hoy_santiago, fecha_chile, fin_de_plan_chile,
                                 fin_del_dia_chile, inicio_del_dia_chile)   # HOY en Chile (la TZ del proceso es UTC)
 
@@ -120,6 +122,10 @@ class SuscripcionUpdate(BaseModel):
     fecha_expiracion: Optional[str] = None
     creditos_totales: Optional[int] = None
     creditos_disponibles: Optional[int] = None
+    # "Clases extra por mes" (migración 112): 0..20, sólo planes con cupo. Al
+    # subir el extra se suma la diferencia a `creditos_disponibles`; al bajarlo
+    # no se le quita nada al ciclo actual (sólo aplica en la próxima recarga).
+    clases_extra_mes: Optional[int] = None
 
 
 def _periodo_extendido(plan) -> Optional[int]:
@@ -1012,7 +1018,14 @@ def editar_suscripcion(
       * `fecha_inicio` (nuevo) se guarda a las 00:00 del día chileno si viene sin
         hora, y el inicio no puede quedar después del vencimiento resultante (400);
       * el estado final de créditos tiene que ser coherente:
-        `creditos_disponibles <= creditos_totales` (salvo plan ilimitado);
+        `creditos_disponibles <= creditos_totales + clases_extra_mes` (salvo
+        plan ilimitado);
+      * `clases_extra_mes` (0..20) sólo existe en suscripciones con cupo (plan
+        ilimitado o `creditos_totales` NULL: 400 si viene distinto de 0 y, si
+        el plan resultante deja de tener cupo, se resetea a 0). Al SUBIR el
+        extra de a a b se suma `b - a` a `creditos_disponibles` en esta misma
+        transacción; al bajarlo o quitarlo NO se le quita nada al ciclo actual
+        (sólo la próxima recarga deja de incluirlo);
       * si el plan resultante es EXTENDIDO (trimestral / semestral / anual) y
         cambió el plan o el vencimiento, se recalculan `proxima_recarga` y
         `recargas_pendientes` con `calcular_carga_manual_extendida` (la misma
@@ -1113,17 +1126,54 @@ def editar_suscripcion(
                     "vencimiento."),
         )
 
-    # ── Coherencia de créditos sobre el estado FINAL (no sólo el campo que vino) ──
+    # ── "Clases extra por mes": rango, sólo planes con cupo y delta inmediato ──
+    extra_anterior = int(getattr(suscripcion, "clases_extra_mes", 0) or 0)
     totales = cambios.get("creditos_totales", suscripcion.creditos_totales)
+    sin_cupo = ((plan is not None and plan_es_ilimitado(plan))
+                or totales is None)
+    if "clases_extra_mes" in cambios:
+        try:
+            extra_nuevo = validar_clases_extra_mes(cambios["clases_extra_mes"])
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
+        if sin_cupo and extra_nuevo != 0:
+            raise HTTPException(
+                status_code=400,
+                detail=("Las clases extra por mes solo aplican a planes con "
+                        "cupo (no a planes ilimitados)."),
+            )
+        cambios["clases_extra_mes"] = extra_nuevo
+    extra_resultante = cambios.get("clases_extra_mes", extra_anterior)
+    if sin_cupo and extra_resultante != 0:
+        # El plan resultante no tiene cupo: el extra no aplica y no se arrastra.
+        cambios["clases_extra_mes"] = 0
+        extra_resultante = 0
+    if extra_resultante > extra_anterior:
+        # Subir el extra de a a b suma (b - a) a los disponibles AHORA MISMO,
+        # en la misma transacción y con la fila bloqueada (`FOR UPDATE`).
+        disponibles_base = cambios.get(
+            "creditos_disponibles", suscripcion.creditos_disponibles)
+        if disponibles_base is not None:
+            cambios["creditos_disponibles"] = aplicar_extra_a_disponibles(
+                disponibles_base, extra_anterior, extra_resultante)
+
+    # ── Coherencia de créditos sobre el estado FINAL (no sólo el campo que vino) ──
+    # El tope es el cupo EFECTIVO: créditos del plan + clases extra por mes. Al
+    # BAJAR/quitar el extra el alumno conserva las clases de su ciclo actual, así
+    # que el tope sigue siendo el cupo que tenía hasta que llegue la próxima
+    # recarga (ahí ya se carga sólo el cupo nuevo, más chico).
     disponibles = cambios.get("creditos_disponibles", suscripcion.creditos_disponibles)
-    if (plan is not None and not plan.es_ilimitado
-            and totales is not None and disponibles is not None
-            and disponibles > totales):
-        raise HTTPException(
-            status_code=400,
-            detail=("Los créditos disponibles no pueden superar los créditos "
-                    f"totales ({disponibles} > {totales})."),
-        )
+    if not sin_cupo and disponibles is not None:
+        cupo_max = cupo_efectivo_mes(totales, extra_resultante)
+        if extra_resultante < extra_anterior:
+            cupo_max = max(cupo_max,
+                           cupo_efectivo_mes(totales, extra_anterior))
+        if disponibles > cupo_max:
+            raise HTTPException(
+                status_code=400,
+                detail=("Los créditos disponibles no pueden superar los créditos "
+                        f"totales ({disponibles} > {cupo_max})."),
+            )
 
     # ── Recarga de ciclos: manda el plan resultante y su vencimiento ──
     # Un plan EXTENDIDO (trimestral / semestral / anual) recarga cada 30 días y
@@ -1176,6 +1226,20 @@ def editar_suscripcion(
         db.refresh(suscripcion)
         return suscripcion
 
+    detalle_auditoria = {
+        "usuario_id": suscripcion.usuario_id,
+        "cambios": cambios_reales,
+    }
+    if "clases_extra_mes" in cambios_reales:
+        # Cambio del extra: quién (auditoria.usuario_id) y cuándo
+        # (auditoria.fecha) ya los guarda la fila; el detalle deja el
+        # antes/después y cuántas clases se sumaron de inmediato.
+        extra_final = cambios_reales["clases_extra_mes"]["despues"]
+        detalle_auditoria["clases_extra_mes_cambio"] = {
+            "antes": extra_anterior,
+            "despues": extra_final,
+            "clases_sumadas": clases_extra_a_sumar(extra_anterior, extra_final),
+        }
     registrar_auditoria(
         db,
         tenant_id=tenant_id,
@@ -1183,10 +1247,7 @@ def editar_suscripcion(
         accion="UPDATE",
         entidad="suscripcion",
         entidad_id=suscripcion.id,
-        detalle={
-            "usuario_id": suscripcion.usuario_id,
-            "cambios": cambios_reales,
-        },
+        detalle=detalle_auditoria,
     )
     # `registrar_auditoria` commitea: suscripción y auditoría quedan juntas.
     db.refresh(suscripcion)

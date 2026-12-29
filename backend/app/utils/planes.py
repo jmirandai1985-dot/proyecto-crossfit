@@ -47,6 +47,68 @@ SUFIJO_PERIODO = {3: "trimestral", 6: "semestral", 12: "anual"}
 CLASES_ESPECIAL_MIN = 1
 CLASES_ESPECIAL_MAX = 30
 
+# ── "Clases extra por mes" de una suscripción (migración 112) ─────────────────
+# Clases que el admin le regala a UNA suscripción (p. ej. Gorila 12 + 4 extra).
+# No cambia el plan (sigue siendo el que pagó) ni se hereda a suscripciones
+# nuevas; se suma al cupo del plan en CADA recarga mensual de esa suscripción.
+CLASES_EXTRA_MIN = 0
+CLASES_EXTRA_MAX = 20
+
+
+def validar_clases_extra_mes(valor) -> int:
+    """Valida el extra mensual de una suscripción (entero entre 0 y 20).
+
+    ValueError (el endpoint lo traduce a 400). No acepta bool, None ni fracciones.
+    """
+    mensaje = ("Las clases extra por mes deben ser un entero entre "
+               f"{CLASES_EXTRA_MIN} y {CLASES_EXTRA_MAX}.")
+    if isinstance(valor, bool) or valor is None:
+        raise ValueError(mensaje)
+    try:
+        numero = int(valor)
+    except (TypeError, ValueError):
+        raise ValueError(mensaje)
+    if isinstance(valor, float) and not valor.is_integer():
+        raise ValueError(mensaje)
+    if numero < CLASES_EXTRA_MIN or numero > CLASES_EXTRA_MAX:
+        raise ValueError(mensaje)
+    return numero
+
+
+def cupo_efectivo_mes(creditos_totales, clases_extra_mes=0) -> int:
+    """Cupo de un ciclo mensual: clases del PLAN + clases extra por mes.
+
+    `creditos_totales` sigue siendo el cupo del plan (12); el extra sólo engorda
+    el cupo de ESA suscripción (12 + 4 = 16). Ambos nunca negativos.
+    """
+    total = max(0, int(creditos_totales or 0))
+    extra = max(0, int(clases_extra_mes or 0))
+    return total + extra
+
+
+def clases_extra_a_sumar(clases_extra_actual, clases_extra_nuevo) -> int:
+    """Clases que se suman a `creditos_disponibles` al SUBIR el extra (delta).
+
+    Subir de a a b suma `b - a` al saldo actual; bajarlo o dejarlo igual no suma
+    ni quita nada (el alumno conserva las clases de su ciclo actual).
+    """
+    actual = max(0, int(clases_extra_actual or 0))
+    nuevo = max(0, int(clases_extra_nuevo or 0))
+    return max(0, nuevo - actual)
+
+
+def aplicar_extra_a_disponibles(creditos_disponibles, clases_extra_actual,
+                                clases_extra_nuevo):
+    """`creditos_disponibles` resultante al cambiar el extra (delta inmediato).
+
+    `None` (plan ilimitado / sin saldo) se queda `None`. Nunca resta: bajar o
+    quitar el extra no le quita clases al ciclo que está corriendo.
+    """
+    if creditos_disponibles is None:
+        return None
+    return (int(creditos_disponibles)
+            + clases_extra_a_sumar(clases_extra_actual, clases_extra_nuevo))
+
 
 def creditos_de_plan(plan) -> Optional[int]:
     """Clases que le corresponden a una suscripción de `plan` (`None` = ilimitado).
@@ -207,6 +269,9 @@ def datos_suscripcion_plan(plan, inicio) -> dict:
             return {
                 "creditos_totales": None,
                 "creditos_disponibles": None,
+                # El extra por mes es de UNA suscripción y NO se hereda: toda
+                # suscripción nueva (renovación u otro plan) nace en 0.
+                "clases_extra_mes": 0,
                 "fecha_expiracion": fin_de_plan_chile(inicio, duracion),
                 "proxima_recarga": None,
                 "recargas_pendientes": None,
@@ -215,6 +280,7 @@ def datos_suscripcion_plan(plan, inicio) -> dict:
         return {
             "creditos_totales": clases,
             "creditos_disponibles": clases,
+            "clases_extra_mes": 0,
             "fecha_expiracion": fin_de_plan_chile(inicio, duracion),
             "proxima_recarga": _inicio_ciclo_siguiente(inicio),
             "recargas_pendientes": max(0, periodo - 1),
@@ -223,6 +289,7 @@ def datos_suscripcion_plan(plan, inicio) -> dict:
     return {
         "creditos_totales": creditos,
         "creditos_disponibles": creditos,
+        "clases_extra_mes": 0,
         "fecha_expiracion": fin_de_plan_chile(
             inicio, getattr(plan, "duracion_dias", DIAS_CICLO)),
         "proxima_recarga": None,
@@ -321,20 +388,24 @@ def calcular_carga_manual_extendida(periodo_meses, fecha_termino, hoy=None,
 
 def calcular_recarga_ciclo(*, proxima_recarga, recargas_pendientes,
                            fecha_expiracion, ahora, creditos_totales,
-                           reservadas_en_ciclo: int = 0) -> dict:
+                           reservadas_en_ciclo: int = 0,
+                           clases_extra_mes: int = 0) -> dict:
     """Calcula el estado de la suscripción tras la recarga automática de un ciclo.
 
     Es una función PURA (sin BD) para poder probar la aritmética de fechas,
-    saltos de ciclo y créditos. El llamador pasa el conteo de reservas YA hechas
-    para el ciclo que empieza (`reservadas_en_ciclo`): esas clases se descuentan
-    del cupo del nuevo ciclo para no duplicar créditos ya usados en reservas
-    futuras, y el resultado nunca queda negativo.
+    saltos de ciclo y créditos. El cupo del ciclo nuevo es el cupo EFECTIVO
+    (`creditos_totales` del plan + `clases_extra_mes` de ESTA suscripción; p. ej.
+    12 + 4 = 16) y NO se acumula con el saldo anterior: cada recarga reinicia el
+    saldo a ese cupo. El llamador pasa el conteo de reservas YA hechas para el
+    ciclo que empieza (`reservadas_en_ciclo`): esas clases se descuentan del cupo
+    del nuevo ciclo para no duplicar créditos ya usados en reservas futuras, y el
+    resultado nunca queda negativo.
 
     Devuelve `recargar=False` si no corresponde (no venció el ciclo, no quedan
     recargas, ya expiró o faltan datos). Si corresponde, `proxima_recarga` y
     `recargas_pendientes` quedan en una una sola pasada con TODOS los ciclos
     vencidos consumidos (cron caído varios días no acumula recargas), y
-    `creditos_disponibles` es el cupo del ciclo nuevo (nunca negativo).
+    `creditos_disponibles` es el cupo efectivo del ciclo nuevo (nunca negativo).
     """
     estado = {
         "recargar": False,
@@ -369,7 +440,7 @@ def calcular_recarga_ciclo(*, proxima_recarga, recargas_pendientes,
     if ciclos == 0:
         return estado
 
-    total = max(0, int(creditos_totales))
+    total = cupo_efectivo_mes(creditos_totales, clases_extra_mes)
     reservadas = max(0, int(reservadas_en_ciclo or 0))
     disponibles = max(0, total - reservadas)
     return {

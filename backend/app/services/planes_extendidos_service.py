@@ -13,10 +13,11 @@ Un extendido ILIMITADO no tiene recargas: su suscripción nace con
 `creditos_totales`/`creditos_disponibles` NULL, `proxima_recarga` NULL y
 `recargas_pendientes` NULL, y el cron lo ignora.
 
-La recarga automática reinicia `creditos_disponibles` al cupo del ciclo nuevo
-(`creditos_totales` de la suscripción) cada 30 días, descuenta del cupo las
-reservas que YA existen para el ciclo que empieza (para no duplicar clases ya
-pagadas con créditos del ciclo anterior) y nunca deja el saldo negativo.
+La recarga automática reinicia `creditos_disponibles` al cupo EFECTIVO del ciclo
+nuevo (`creditos_totales` del plan + `clases_extra_mes` de la suscripción, p. ej.
+12 + 4 = 16) cada 30 días, descuenta del cupo las reservas que YA existen para el
+ciclo que empieza (para no duplicar clases ya pagadas con créditos del ciclo
+anterior) y nunca deja el saldo negativo.
 """
 import logging
 from datetime import datetime, timedelta
@@ -522,6 +523,7 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
                 db.rollback()
                 continue
 
+            extra = int(getattr(sub, "clases_extra_mes", 0) or 0)
             calculo = calcular_recarga_ciclo(
                 proxima_recarga=sub.proxima_recarga,
                 recargas_pendientes=sub.recargas_pendientes,
@@ -529,6 +531,7 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
                 ahora=ahora,
                 creditos_totales=sub.creditos_totales,
                 reservadas_en_ciclo=0,
+                clases_extra_mes=extra,
             )
             if not calculo["recargar"]:
                 db.rollback()
@@ -543,6 +546,7 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
                     ahora=ahora,
                     creditos_totales=sub.creditos_totales,
                     reservadas_en_ciclo=reservadas,
+                    clases_extra_mes=extra,
                 )
 
             antes = {
@@ -573,6 +577,9 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
                     "ciclos_avanzados": calculo["ciclos_avanzados"],
                     "inicio_ciclo": _iso(calculo["inicio_ciclo"]),
                     "reservadas_en_ciclo": reservadas,
+                    # Cupo efectivo aplicado en esta recarga (plan + extra).
+                    "creditos_totales": sub.creditos_totales,
+                    "clases_extra_mes": extra,
                     "antes": antes,
                     "despues": despues,
                 },
@@ -586,6 +593,7 @@ def recargar_planes_extendidos(db, ahora=None) -> dict:
                 "proxima_recarga": despues["proxima_recarga"],
                 "recargas_pendientes": calculo["recargas_pendientes"],
                 "reservadas_en_ciclo": reservadas,
+                "clases_extra_mes": extra,
             })
             logger.info(
                 "Suscripción #%s recargada: %s ciclo(s), %s clases, "
