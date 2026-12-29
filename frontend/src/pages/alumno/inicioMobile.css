@@ -826,6 +826,47 @@
     background: #d64545;                      /* mismo rojo de "pocos cupos" */
 }
 
+/* Clase sin cupos libres: la barra se ve llena en el mismo rojo de "Lleno". */
+.ub-inicio .clase .ocup.llena i {
+    background: #d64545;
+}
+
+/* Contador pegado a la barra: "5 de 20 reservados" a la izquierda y los cupos
+   libres a la derecha. Una sola línea chica: no agrega alto a la tarjeta. */
+.ub-inicio .clase .ocup-bloque {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.ub-inicio .clase .ocup-fila {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    line-height: 1.15;
+    color: var(--ub-muted);
+}
+
+.ub-inicio .clase .ocup-res {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ub-inicio .clase .ocup-libres {
+    flex: none;
+    font-weight: 700;
+    color: var(--ub-orange);
+    white-space: nowrap;
+}
+
+.ub-inicio .clase .ocup-libres.no {
+    color: #d64545;                           /* "Sin cupos": mismo rojo de lleno */
+}
+
 /* ── Asistentes de la clase (fila de la frase + lista desplegable) ── */
 .ub-inicio .clase .casist {
     border-top: 1px solid var(--ub-line);

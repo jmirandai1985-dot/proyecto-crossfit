@@ -139,6 +139,29 @@ export const inicialesNombre = (nombre = '') => {
     return palabras.slice(0, 2).map((p) => p.charAt(0).toUpperCase()).join('');
 };
 
+// ── Contador de cupos de la tarjeta de reserva móvil ─────────────────────────
+// Texto pegado a la barra de ocupación: "5 de 20 reservados" a la izquierda y
+// los cupos libres a la derecha ("15 cupos", "1 cupo" o "Sin cupos").
+// Devuelve null cuando NO hay un cupo total real: cupo NULL (acceso libre de
+// Open Box / Musculación) o cupo 0. Así la tarjeta no pinta "0 de 0" ni NaN.
+export const contadorCupos = (clase) => {
+    const bruto = clase?.cupo_maximo;
+    if (bruto === null || bruto === undefined) return null;
+    const total = Math.floor(Number(bruto));
+    if (!Number.isFinite(total) || total <= 0) return null;
+    const asistentes = Number(clase?.asistentes_confirmados);
+    const reservados = Number.isFinite(asistentes) && asistentes > 0 ? Math.floor(asistentes) : 0;
+    const libres = Math.max(0, total - reservados);
+    return {
+        reservados,
+        total,
+        libres,
+        llena: libres === 0,
+        textoIzquierda: `${reservados} de ${total} reservados`,
+        textoDerecha: libres === 0 ? 'Sin cupos' : `${libres} ${libres === 1 ? 'cupo' : 'cupos'}`,
+    };
+};
+
 // Helper: separa las clases del día en Mañana (<14:00) / Tarde (>=14:00),
 // aplicado DESPUÉS de agrupar las filas repetidas.
 export const separarClasesPorFranja = (clases) => {

@@ -13,7 +13,7 @@ import { CLAVE_FILTRO_INICIO, filtrarPorDisciplina } from '../utils/filtroDiscip
 // (misma fuente que el resto de la app).
 import { franjaActual, filtrarPorFranja, rangoFranja, TODO_EL_DIA, FRANJAS } from '../utils/franjaHoraria';
 import {
-    agruparClasesRepetidas, asistentesDeGrupo, fraseAsistentes, horaCorta,
+    agruparClasesRepetidas, asistentesDeGrupo, contadorCupos, fraseAsistentes, horaCorta,
     inicialesNombre,
 } from '../utils/grillaReserva';
 
@@ -205,6 +205,9 @@ const GrillaReservaClasesMobile = ({
                                     ((clase.asistentes_confirmados || 0) / clase.cupo_maximo) * 100,
                                 ));
                             const ocupacionAlta = ocupacion >= 80;
+                            // Contador pegado a la barra ("5 de 20 reservados" /
+                            // "15 cupos"). null si falta el cupo total: no se pinta.
+                            const contador = contadorCupos(clase);
                             // Asistentes de TODO el grupo de clases repetidas: la grilla
                             // pinta un representante, pero las reservas pueden estar
                             // repartidas entre las clases del grupo (una por coach).
@@ -216,16 +219,19 @@ const GrillaReservaClasesMobile = ({
                             const coachTexto = clase.coach_nombre
                                 ? `Con ${clase.coach_nombre}`
                                 : 'Sin coach asignado';
-                            const cupoTexto = sinTope
-                                ? 'acceso libre'
-                                : `${cupos} ${cupos === 1 ? 'cupo' : 'cupos'}`;
+                            // Con tope, los cupos libres ya se leen en el contador
+                            // bajo la barra; "acceso libre" se conserva solo para las
+                            // clases sin cupo máximo (NULL).
+                            const cupoTexto = sinTope ? 'acceso libre' : '';
                             return (
                                 <div className="clase" key={clase.id} data-testid="ub-clase">
                                     <div className="clase-top">
                                         <div className="ci">
                                             <span className="ch">{horaCorta(clase.hora_inicio)}</span>
                                             <span className="cd">{clase.disciplina_nombre || 'Clase'}</span>
-                                            <span className="cc">{coachTexto} · {cupoTexto}</span>
+                                            <span className="cc">
+                                                {cupoTexto ? `${coachTexto} · ${cupoTexto}` : coachTexto}
+                                            </span>
                                             {clase.wod_id && onVerWod && (
                                                 <button
                                                     type="button"
@@ -255,8 +261,21 @@ const GrillaReservaClasesMobile = ({
                                     </div>
 
                                     {!sinTope && (
-                                        <div className={`ocup${ocupacionAlta ? ' alta' : ''}`} aria-hidden="true">
-                                            <i style={{ width: `${ocupacion}%` }} />
+                                        <div className="ocup-bloque">
+                                            <div
+                                                className={`ocup${ocupacionAlta ? ' alta' : ''}${contador && contador.llena ? ' llena' : ''}`}
+                                                aria-hidden="true"
+                                            >
+                                                <i style={{ width: `${ocupacion}%` }} />
+                                            </div>
+                                            {contador && (
+                                                <div className="ocup-fila" data-testid={`ub-cupos-${clase.id}`}>
+                                                    <span className="ocup-res">{contador.textoIzquierda}</span>
+                                                    <span className={`ocup-libres${contador.llena ? ' no' : ''}`}>
+                                                        {contador.textoDerecha}
+                                                    </span>
+                                                </div>
+                                            )}
                                         </div>
                                     )}
 
