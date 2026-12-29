@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import api from '../../services/api';
 import { DetalleModal } from './DetalleModal';
+import { COLS_INGRESOS_MES } from './columnasDesglose';
+import { agruparFilasPorDia, armarColumnasFila } from './filasDesglose';
 
 /**
  * Modal de DESGLOSE de una tarjeta de plata (Fase 1 §11): la lista paginada de las
@@ -8,10 +11,15 @@ import { DetalleModal } from './DetalleModal';
  * backend ES el número de la tarjeta (misma consulta base, regla §11.4). Se monta
  * sobre `DetalleModal` (mismo marco que el resto de los detalles).
  *
- * MOBILE FIRST: en el celular (<768 px) cada fila es una TARJETA (título = columna
- * `principal`, el resto como campos etiqueta/valor); desde 768 px es la tabla con todas
- * las columnas, con celdas que pueden quebrar línea. Sirve a TODOS los desgloses: los que
- * no traen `principal` usan la primera columna como título.
+ * MOBILE FIRST: en el celular (<768 px) cada fila es una fila EXPANDIBLE compacta
+ * (cerrada: alumno, monto en CLP en negrita, plan/estado y hora; abierta: el resto
+ * de las columnas en lista etiqueta/valor, una por línea). Varias filas pueden
+ * quedar abiertas a la vez. En el desglose del MES (`COLS_INGRESOS_MES`) las filas
+ * se agrupan por día con encabezado sticky ("Lun 28 dic · 2 pagos · $119.000"); el
+ * resto de los desgloses (día, membresía, Bazar…) va sin encabezados por día.
+ * Desde 768 px se mantiene la tabla con todas las columnas (y en el mes, con la
+ * misma agrupación por día). Sirve a TODOS los desgloses: los que no traen
+ * `principal` usan el alumno o la primera columna como título.
  *
  * Props: titulo, subtitulo, nota, endpoint (GET), params (query fijos),
  * columnas [{ key, label, tipo: 'texto'|'clp'|'fecha'|'hora', principal?, testid? }],
@@ -45,34 +53,68 @@ const celda = (valor, tipo) => {
 };
 
 /**
- * Una fila como TARJETA (celular, <768 px): el título es la columna marcada `principal`
- * —o la primera si ninguna lo está— y el resto son campos etiqueta/valor en una grilla de
- * 2 columnas como máximo, en texto normal (nunca gris minúsculo). Los importes
- * (`tipo: 'clp'`) van destacados. Es el mismo dato que la tabla, sin scroll lateral.
+ * Una fila EXPANDIBLE (celular, <768 px). Cerrada: UNA línea compacta con el
+ * campo principal (alumno), el monto en CLP en negrita, plan/estado y la hora.
+ * Toda la fila es un botón (`aria-expanded`) con una flecha chica que gira al
+ * abrir. Abierta: el resto de las columnas en lista etiqueta/valor, una por
+ * línea (sin grilla de 2 columnas en celular).
  */
-const TarjetaFila = ({ fila, columnas }) => {
-    const iTitulo = Math.max(0, columnas.findIndex((c) => c.principal));
-    const titulo = columnas[iTitulo] || { key: '', label: '', tipo: 'texto' };
-    const resto = columnas.filter((_, i) => i !== iTitulo);
+const FilaDesglose = ({ fila, layout, abierta, onToggle }) => {
+    const { detalle, principal, monto, contexto, hora } = layout;
     return (
-        <div className="rounded-lg border border-zinc-700 bg-zinc-800/40 p-3"
+        <div className="rounded-lg border border-zinc-700 bg-zinc-800/40"
             data-testid="desglose-tarjeta">
-            <p className="text-sm font-bold text-zinc-100 break-words">
-                {celda(fila[titulo.key], titulo.tipo)}
-            </p>
-            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {resto.map((c) => (
-                    <div key={c.key} className="min-w-0">
-                        <p className="text-xs font-semibold text-zinc-400">{c.label}</p>
-                        <p className={c.tipo === 'clp'
-                            ? 'mt-0.5 text-base font-bold text-zinc-100 break-words'
-                            : 'mt-0.5 text-sm text-zinc-200 break-words'}
-                            {...(c.testid ? { 'data-testid': c.testid } : {})}>
-                            {celda(fila[c.key], c.tipo)}
-                        </p>
-                    </div>
-                ))}
-            </div>
+            <button
+                type="button"
+                onClick={onToggle}
+                aria-expanded={abierta}
+                data-testid="desglose-fila-toggle"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left"
+            >
+                <ChevronRight
+                    aria-hidden="true"
+                    className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${abierta ? 'rotate-90' : ''}`}
+                />
+                <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="min-w-0 break-words text-sm font-semibold text-zinc-100">
+                        {principal ? celda(fila[principal.key], principal.tipo) : '—'}
+                    </span>
+                    {monto && (
+                        <span
+                            className="shrink-0 text-sm font-bold text-zinc-100"
+                            {...(monto.testid ? { 'data-testid': monto.testid } : {})}
+                        >
+                            {celda(fila[monto.key], monto.tipo)}
+                        </span>
+                    )}
+                    {contexto && (
+                        <span className="min-w-0 break-words text-xs text-zinc-400">
+                            {celda(fila[contexto.key], contexto.tipo)}
+                        </span>
+                    )}
+                    {hora && (
+                        <span className="shrink-0 text-xs text-zinc-400">
+                            {celda(fila[hora.key], hora.tipo)}
+                        </span>
+                    )}
+                </span>
+            </button>
+            {abierta && (
+                <dl className="space-y-1.5 border-t border-zinc-700/70 px-3 py-2"
+                    data-testid="desglose-fila-abierta">
+                    {detalle.map((c) => (
+                        <div key={c.key} className="min-w-0">
+                            <dt className="text-xs font-semibold text-zinc-400">{c.label}</dt>
+                            <dd className={c.tipo === 'clp'
+                                ? 'text-base font-bold text-zinc-100 break-words'
+                                : 'text-sm text-zinc-200 break-words'}
+                                {...(c.testid ? { 'data-testid': c.testid } : {})}>
+                                {celda(fila[c.key], c.tipo)}
+                            </dd>
+                        </div>
+                    ))}
+                </dl>
+            )}
         </div>
     );
 };
@@ -121,6 +163,8 @@ export const KpiDesgloseModal = ({
     const [cargando, setCargando] = useState(true);
     const [error, setError] = useState(null);
     const [data, setData] = useState(null);
+    // Filas abiertas (acordeón libre: varias pueden quedar abiertas a la vez).
+    const [abiertas, setAbiertas] = useState(() => new Set());
 
     const paramsClave = JSON.stringify(params);
     const textoVacio = textoVacioOverride || textoVacioPara(endpoint);
@@ -147,6 +191,40 @@ export const KpiDesgloseModal = ({
     const totalFilas = data?.total_filas ?? 0;
     const totalPaginas = Math.max(1, Math.ceil(totalFilas / POR_PAGINA));
     const u = UNIDADES[data?.unidad] || UNIDAD_DESCONOCIDA;
+
+    // Columnas de la línea cerrada y del detalle abierto (desde `columnasDesglose`).
+    const layout = armarColumnasFila(columnas);
+    // Sólo el desglose del MES agrupa por día; día, membresía y Bazar van planos.
+    const agruparPorDia = columnas === COLS_INGRESOS_MES
+        || (Array.isArray(columnas) && Array.isArray(COLS_INGRESOS_MES)
+            && columnas.length === COLS_INGRESOS_MES.length
+            && columnas.every((c, i) => c?.key === COLS_INGRESOS_MES[i].key));
+    // Total del día calculado en el frontend con las filas de la PÁGINA cargada.
+    const gruposDia = agruparPorDia ? agruparFilasPorDia(filas, columnas, fmtCLP) : [];
+    const claveFila = (fila, indice) => String(
+        fila?.pedido_id ?? fila?.id ?? `${fila?.fecha || ''}|${fila?.hora || ''}|${indice}`);
+    const alternarFila = (clave) => setAbiertas((prev) => {
+        const siguiente = new Set(prev);
+        if (siguiente.has(clave)) siguiente.delete(clave);
+        else siguiente.add(clave);
+        return siguiente;
+    });
+    const cambiarPagina = (nueva) => {
+        setAbiertas(new Set());
+        setPagina(nueva);
+    };
+    const filaTabla = (fila, clave) => (
+        <tr key={clave}
+            data-testid="desglose-fila"
+            className="border-t border-zinc-800 text-zinc-300">
+            {columnas.map((c) => (
+                <td key={c.key} className="px-3 py-1.5 align-top text-sm"
+                    {...(c.testid ? { 'data-testid': `${c.testid}-tabla` } : {})}>
+                    {celda(fila[c.key], c.tipo)}
+                </td>
+            ))}
+        </tr>
+    );
     const contenido = (
         <div className="space-y-3">
             <div className="rounded-lg border border-zinc-700 bg-zinc-800/60 p-4">
@@ -177,17 +255,44 @@ export const KpiDesgloseModal = ({
 
             {!cargando && !error && (
                 <>
-                    {/* CELULAR (<768 px): una TARJETA por fila, con campos etiqueta/valor.
-                        El título es la columna `principal` (o la primera). Sin scroll lateral. */}
+                    {/* CELULAR (<768 px): filas expandibles. En el desglose del MES se
+                        agrupan por día con encabezado sticky (total de la página cargada);
+                        día, membresía y Bazar van sin encabezados por día. */}
                     <div className="space-y-3 md:hidden" data-testid="desglose-tarjetas">
                         {filas.length === 0 ? (
                             <p className="rounded-lg border border-zinc-700 px-3 py-6 text-center text-sm text-zinc-500">
                                 {textoVacio}
                             </p>
-                        ) : filas.map((f, i) => (
-                            <TarjetaFila key={f.pedido_id || `${f.fecha}-${i}`}
-                                fila={f} columnas={columnas} />
-                        ))}
+                        ) : agruparPorDia ? (
+                            gruposDia.map((grupo) => (
+                                <section key={grupo.dia} className="space-y-2"
+                                    data-testid="desglose-grupo-dia">
+                                    <h3
+                                        className="sticky top-0 z-10 rounded-md bg-zinc-900/95 px-1 py-1.5 text-xs font-semibold text-zinc-300 backdrop-blur"
+                                        data-testid="desglose-dia-header"
+                                    >
+                                        {grupo.encabezado}
+                                    </h3>
+                                    {grupo.filas.map((fila, i) => {
+                                        const clave = `${grupo.dia}|${claveFila(fila, i)}`;
+                                        return (
+                                            <FilaDesglose key={clave} fila={fila} layout={layout}
+                                                abierta={abiertas.has(clave)}
+                                                onToggle={() => alternarFila(clave)} />
+                                        );
+                                    })}
+                                </section>
+                            ))
+                        ) : (
+                            filas.map((fila, i) => {
+                                const clave = claveFila(fila, i);
+                                return (
+                                    <FilaDesglose key={clave} fila={fila} layout={layout}
+                                        abierta={abiertas.has(clave)}
+                                        onToggle={() => alternarFila(clave)} />
+                                );
+                            })
+                        )}
                     </div>
                     {/* ESCRITORIO (>=768 px): la tabla con TODAS las columnas. Las celdas
                         pueden quebrar línea (sin `whitespace-nowrap`), así las 9 columnas de
@@ -210,18 +315,20 @@ export const KpiDesgloseModal = ({
                                             {textoVacio}
                                         </td>
                                     </tr>
-                                ) : filas.map((f, i) => (
-                                    <tr key={f.pedido_id || `${f.fecha}-${i}`}
-                                        data-testid="desglose-fila"
-                                        className="border-t border-zinc-800 text-zinc-300">
-                                        {columnas.map((c) => (
-                                            <td key={c.key} className="px-3 py-1.5 align-top text-sm"
-                                                {...(c.testid ? { 'data-testid': `${c.testid}-tabla` } : {})}>
-                                                {celda(f[c.key], c.tipo)}
-                                            </td>
-                                        ))}
-                                    </tr>
-                                ))}
+                                ) : agruparPorDia ? (
+                                    gruposDia.map((grupo) => (
+                                        <React.Fragment key={grupo.dia}>
+                                            <tr data-testid="desglose-dia-fila"
+                                                className="border-t border-zinc-700 bg-zinc-800/80">
+                                                <th scope="colgroup" colSpan={columnas.length}
+                                                    className="sticky top-0 z-10 bg-zinc-800 px-3 py-1.5 text-left text-xs font-semibold text-zinc-300">
+                                                    {grupo.encabezado}
+                                                </th>
+                                            </tr>
+                                            {grupo.filas.map((fila, i) => filaTabla(fila, `${grupo.dia}-${i}`))}
+                                        </React.Fragment>
+                                    ))
+                                ) : filas.map((fila, i) => filaTabla(fila, claveFila(fila, i)))}
                             </tbody>
                         </table>
                     </div>
@@ -230,12 +337,12 @@ export const KpiDesgloseModal = ({
                         <span>Página {pagina} de {totalPaginas}</span>
                         <div className="flex gap-2">
                             <button type="button" disabled={pagina <= 1}
-                                onClick={() => setPagina((p) => Math.max(1, p - 1))}
+                                onClick={() => cambiarPagina(Math.max(1, pagina - 1))}
                                 className="rounded border border-zinc-700 px-3 py-1 disabled:opacity-40 hover:bg-zinc-800">
                                 Anterior
                             </button>
                             <button type="button" disabled={pagina >= totalPaginas}
-                                onClick={() => setPagina((p) => Math.min(totalPaginas, p + 1))}
+                                onClick={() => cambiarPagina(Math.min(totalPaginas, pagina + 1))}
                                 className="rounded border border-zinc-700 px-3 py-1 disabled:opacity-40 hover:bg-zinc-800">
                                 Siguiente
                             </button>

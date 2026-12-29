@@ -9,10 +9,13 @@
 //      además Tipo). "Medio de pago" y "Cargado por" son claves propias con data-testid.
 //   2. Los DEMÁS desgloses (MRR, Bazar, alumnos, clases, actividad, ocupación…) conservan
 //      exactamente sus columnas y ninguna marca `principal` (el modal usa la primera).
-//   3. KpiDesgloseModal: tarjetas en el celular (`md:hidden`, data-testid="desglose-tarjeta"),
-//      tabla desde 768 px (`hidden md:block`, data-testid="desglose-fila"), encabezado en
-//      text-sm (sin text-[11px]) y SIN whitespace-nowrap; conserva el total de cuadre, la
-//      paginación, el estado vacío, `enHojaInferior` y sus data-testid.
+//   3. KpiDesgloseModal: filas EXPANDIBLES en el celular (`md:hidden`, botón con
+//      aria-expanded + flecha que gira, línea cerrada alumno/monto/plan/hora y detalle
+//      etiqueta/valor en una columna), agrupadas por día SOLO en el desglose del mes
+//      (encabezado sticky "Lun 28 dic · 2 pagos · $119.000"); tabla desde 768 px
+//      (`hidden md:block`, data-testid="desglose-fila"), encabezado en text-sm (sin
+//      text-[11px]) y SIN whitespace-nowrap; conserva el total de cuadre, la paginación,
+//      el estado vacío, `enHojaInferior` y sus data-testid.
 //   4. Reportes "Detalle de Movimientos": columnas Alumno, Fecha, Tipo, Categoría, Monto,
 //      Medio de pago, Cargado por, Descripción; tarjetas en el celular; sin emojis; el orden
 //      por Fecha/Monto y los filtros siguen ahí.
@@ -21,6 +24,9 @@ import {
     COLS_ACTIVIDAD, COLS_ALUMNOS, COLS_BAZAR, COLS_CLASES, COLS_INGRESOS_DIA,
     COLS_INGRESOS_MEMBRESIA, COLS_INGRESOS_MES, COLS_MRR, COLS_OCUPACION,
 } from '../src/components/kpis/columnasDesglose.js';
+import {
+    agruparFilasPorDia, armarColumnasFila, diaDeFila, etiquetaDia,
+} from '../src/components/kpis/filasDesglose.js';
 
 let fallos = 0;
 const ok = (valor, msg) => {
@@ -92,16 +98,71 @@ const otros = [COLS_MRR, COLS_BAZAR, COLS_ALUMNOS, COLS_CLASES, COLS_ACTIVIDAD, 
 ok(otros.every((cols) => cols.every((c) => !c.principal && !c.testid)),
     'ninguno de los otros desgloses marca `principal` ni `testid`: el modal usa la primera columna');
 
-// ── 3. El modal: tarjetas en el celular, tabla desde 768 px ──────────────────
+// ── 2b. Filas expandibles y agrupación por día (helpers puros) ───────────────
+console.log('2b. Filas expandibles y agrupación por día');
+const layoutIngresos = armarColumnasFila(COLS_INGRESOS_MES);
+eq(layoutIngresos.cerrada.map((c) => c.key), ['alumno', 'monto', 'plan', 'hora'],
+    'MES: línea cerrada = alumno, monto, plan y hora');
+eq(layoutIngresos.detalle.map((c) => c.label),
+    ['Medio de pago', 'Cargado por', 'Fecha', 'Hora', 'Origen', 'Categoría', 'Tipo'],
+    'MES: detalle abierto = el resto de las columnas (incluye Fecha y Hora)');
+const layoutBazar = armarColumnasFila(COLS_BAZAR);
+eq(layoutBazar.cerrada.map((c) => c.key), ['alumno', 'monto', 'estado', 'hora'],
+    'Bazar: línea cerrada = alumno, monto, estado y hora');
+eq(layoutBazar.detalle.map((c) => c.key), ['fecha', 'hora'],
+    'Bazar: detalle abierto = fecha y el resto');
+const layoutDia = armarColumnasFila(COLS_INGRESOS_DIA);
+eq(layoutDia.cerrada.map((c) => c.key), ['alumno', 'monto', 'plan', 'hora'],
+    'Día: misma línea cerrada que el mes (sin Tipo)');
+ok(!layoutDia.detalle.some((c) => c.key === 'tipo'),
+    'Día: el detalle no agrega Tipo (esa columna es sólo del mes)');
+
+eq(etiquetaDia('2026-12-28'), 'Lun 28 dic', 'rótulo del día: "Lun 28 dic"');
+eq(diaDeFila({ fecha: '2026-12-28', hora: '2026-12-28T15:30:00-03:00' }, COLS_INGRESOS_MES),
+    '2026-12-28', 'día de la fila desde la columna Fecha');
+const fmtPrueba = (n) => `$${Number(n).toLocaleString('es-CL')}`;
+const grupos = agruparFilasPorDia([
+    { alumno: 'Ana', monto: 50000, fecha: '2026-12-28', hora: '2026-12-28T10:00:00-03:00' },
+    { alumno: 'Beto', monto: 69000, fecha: '2026-12-28', hora: '2026-12-28T11:00:00-03:00' },
+    { alumno: 'Carla', monto: 20000, fecha: '2026-12-25', hora: '2026-12-25T09:00:00-03:00' },
+], COLS_INGRESOS_MES, fmtPrueba);
+eq(grupos.map((g) => g.dia), ['2026-12-28', '2026-12-25'],
+    'grupos por día: día más reciente primero');
+eq(grupos[0].encabezado, 'Lun 28 dic · 2 pagos · $119.000',
+    'encabezado: día · cantidad de pagos · total del día');
+eq([grupos[1].cantidad, grupos[1].textoCantidad, grupos[1].textoTotal],
+    [1, '1 pago', '$20.000'], 'un solo pago se escribe "1 pago"');
+const parcial = agruparFilasPorDia([
+    { alumno: 'Ana', monto: 50000, fecha: '2026-12-28' },
+], COLS_INGRESOS_MES, fmtPrueba);
+eq(parcial[0].encabezado, 'Lun 28 dic · 1 pago · $50.000',
+    'página que corta el día: cuenta y suma sólo lo cargado');
+
+// ── 3. El modal: filas expandibles en el celular, tabla desde 768 px ─────────
 console.log('3. KpiDesgloseModal genérico');
-ok(MODAL.includes('const TarjetaFila = ({ fila, columnas }) => {'),
-    'la tarjeta móvil sale de un componente propio (`TarjetaFila`)');
-ok(/const iTitulo = Math\.max\(0, columnas\.findIndex\(\(c\) => c\.principal\)\)/.test(MODAL),
-    'el título de la tarjeta es la columna `principal` (o la primera si no hay)');
-ok(MODAL.includes('const resto = columnas.filter((_, i) => i !== iTitulo)'),
-    'el resto de las columnas son los campos etiqueta/valor de la tarjeta');
-ok(MODAL.includes('sm:grid-cols-2') && /text-base font-bold text-zinc-100/.test(MODAL),
-    'grilla de 2 columnas como máximo y monto destacado');
+ok(MODAL.includes('const FilaDesglose = ({ fila, layout, abierta, onToggle }) => {'),
+    'la fila expandible sale de un componente propio (`FilaDesglose`)');
+ok(MODAL.includes('armarColumnasFila(columnas)'),
+    'lee las columnas de columnasDesglose (principal, monto/tipo clp, plan/estado, hora)');
+ok(MODAL.includes('aria-expanded={abierta}'),
+    'la fila cerrada es un botón con aria-expanded');
+ok(MODAL.includes('ChevronRight') && MODAL.includes("abierta ? 'rotate-90' : ''"),
+    'flecha chica que gira al abrir');
+ok(MODAL.includes('useState(() => new Set())') && MODAL.includes('siguiente.add(clave)'),
+    'varias filas pueden quedar abiertas a la vez (acordeón libre)');
+ok(/text-sm font-bold text-zinc-100/.test(MODAL),
+    'monto en CLP en negrita en la línea cerrada');
+ok(MODAL.includes('data-testid="desglose-fila-abierta"') && MODAL.includes('<dl'),
+    'la fila abierta es una lista etiqueta/valor');
+ok(!MODAL.includes('sm:grid-cols-2'),
+    'sin grilla de 2 columnas en celular');
+ok(MODAL.includes('agruparFilasPorDia(filas, columnas, fmtCLP)'),
+    'el desglose del mes agrupa por día con el total de la página cargada');
+ok(MODAL.includes('agruparPorDia') && MODAL.includes('data-testid="desglose-dia-header"'),
+    'encabezado del día sólo cuando corresponde al desglose del mes');
+ok(MODAL.includes('sticky top-0'), 'encabezado del día sticky');
+ok(MODAL.includes('{grupo.encabezado}'), 'muestra "día · pagos · total del día"');
+ok(!MODAL.includes('TarjetaFila'), 'se fue la tarjeta vieja que apilaba todo');
 ok(!MODAL.includes('text-[11px]'), 'no queda ningún text-[11px] en el modal');
 ok(!/className="[^"]*whitespace-nowrap/.test(MODAL) && !/whitespace-nowrap\s+px-/.test(MODAL),
     'las celdas ya no fuerzan `whitespace-nowrap` (pueden quebrar línea)');
