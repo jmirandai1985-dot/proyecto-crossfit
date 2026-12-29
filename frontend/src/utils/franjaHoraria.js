@@ -3,10 +3,10 @@
  *
  * POR QUÉ EXISTE: con varias clases en el día la lista se hace larga, así que se
  * agrega un segundo filtro (debajo del de disciplina) por franja horaria. El corte
- * es fijo y no depende de los datos:
+ * es fijo y no depende de los datos. Regla vigente (pedido del coach/administrador:
+ * solo dos franjas, se elimina "Noche" y lo que era Noche pasa a Tarde):
  *   · Mañana 06:00–12:00 (inclusive el inicio, exclusivo el fin)
- *   · Tarde  12:00–18:00
- *   · Noche  18:00–23:00
+ *   · Tarde  12:00–23:00 (incluye lo que antes era Noche, 18:00–23:00)
  *
  * La franja se preselecciona según la hora actual de CHILE (`America/Santiago`),
  * reutilizando la MISMA fuente que el resto de la pantalla (`utils/fecha.js`), no
@@ -18,30 +18,26 @@ import { horaChileStr } from './fecha.js';
 export const TODO_EL_DIA = 'todo';
 export const MANANA = 'manana';
 export const TARDE = 'tarde';
-export const NOCHE = 'noche';
 
-// Los 4 chips del mockup, en orden. `label` es lo que se pinta; `id` es lo que se
-// guarda en el estado y lo que devuelven las funciones puras de acá.
+// Los 3 chips, en orden. `label` es lo que se pinta; `id` es lo que se guarda en
+// el estado y lo que devuelven las funciones puras de acá.
 // Sin emojis (criterio del Bloque 1): el chip activo ya se distingue por color.
 // El primero se muestra "Todo" (la fila segmentada no tiene ancho para más).
 export const FRANJAS = [
     { id: TODO_EL_DIA, label: 'Todo' },
     { id: MANANA, label: 'Mañana' },
     { id: TARDE, label: 'Tarde' },
-    { id: NOCHE, label: 'Noche' },
 ];
 
 // Cortes en MINUTOS desde la medianoche (inclusive el inicio, exclusivo el fin).
 const HORA_MANANA_INICIO = 6 * 60;   // 06:00
 const HORA_TARDE_INICIO = 12 * 60;   // 12:00
-const HORA_NOCHE_INICIO = 18 * 60;   // 18:00
-const HORA_NOCHE_FIN = 23 * 60;      // 23:00
+const HORA_TARDE_FIN = 23 * 60;      // 23:00
 
 // Rango "HH:MM–HH:MM" de cada franja, para el texto chico "Mostrando …".
 const RANGOS = {
     [MANANA]: '06:00–12:00',
-    [TARDE]: '12:00–18:00',
-    [NOCHE]: '18:00–23:00',
+    [TARDE]: '12:00–23:00',
 };
 
 /** 'HH:MM' (o 'HH:MM:SS') → minutos desde medianoche. `null` si no se puede leer. */
@@ -57,15 +53,14 @@ export function _minutosDeHora(horaStr) {
 
 /**
  * Franja de una hora "HH:MM" o "HH:MM:SS".
- * Devuelve `'manana' | 'tarde' | 'noche'`, o `null` si la hora no cae en ninguna
+ * Devuelve `'manana' | 'tarde'`, o `null` si la hora no cae en ninguna
  * franja (madrugada 23:00–06:00, o un valor ilegible).
  */
 export function franjaDeHora(horaStr) {
     const mins = _minutosDeHora(horaStr);
     if (mins === null) return null;
     if (mins >= HORA_MANANA_INICIO && mins < HORA_TARDE_INICIO) return MANANA;
-    if (mins >= HORA_TARDE_INICIO && mins < HORA_NOCHE_INICIO) return TARDE;
-    if (mins >= HORA_NOCHE_INICIO && mins < HORA_NOCHE_FIN) return NOCHE;
+    if (mins >= HORA_TARDE_INICIO && mins < HORA_TARDE_FIN) return TARDE;
     return null;
 }
 

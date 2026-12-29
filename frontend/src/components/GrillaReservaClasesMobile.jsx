@@ -153,8 +153,8 @@ const GrillaReservaClasesMobile = ({
                     />
                 )}
 
-                {/* Franja horaria: UNA fila de 4 botones segmentados (Todo,
-                    Mañana, Tarde, Noche). Conserva los ids de `FRANJAS` y la
+                {/* Franja horaria: UNA fila de 3 botones segmentados (Todo,
+                    Mañana, Tarde). Conserva los ids de `FRANJAS` y la
                     preselección por la hora de Chile. */}
                 <div className="franja-seg" data-testid="ub-filtro-franja" role="group" aria-label="Filtrar por franja horaria">
                     {FRANJAS.map((f) => (
