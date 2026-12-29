@@ -39,10 +39,10 @@ import { useAlumnosPrueba } from '../../hooks/useAlumnosPrueba';
 // el KPI "Ingresos de hoy" (no navega).
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
-    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES, COLS_MRR,
+    COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MES,
 } from '../../components/kpis/columnasDesglose';
 // Paneles de las tarjetas de Negocio/Ocupación: los MISMOS componentes del
-// escritorio (ingreso por día, ranking de planes, MRR y ocupación por clase).
+// escritorio (ingreso por día, ranking de planes y ocupación por clase).
 import {
     PanelAlumnosActivos, PanelMembresiasMes,
     PanelOcupacionConDatos,
@@ -620,20 +620,16 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
         : null;
 
     // ── "Requiere atención": sólo las filas con algo que hacer ────────────────
-    // El riesgo sale de `resumenAdmin` (mismo contador de activos); con el modelo sin
-    // reentrenar (`riesgoPendiente`) NO se pinta un 0 que parezca "nadie en riesgo".
-    const alumnosEnRiesgo = (!resumenAdmin.riesgoPendiente && resumenAdmin.alumnosRiesgo > 0)
-        ? resumenAdmin.alumnosRiesgo : 0;
+    // El riesgo de alumnos no se avisa acá: se revisa en Fidelización.
     const hayAtencion = clasesSinCoach > 0
         || (planesPorVencer || 0) > 0
-        || alumnosEnRiesgo > 0
         || totalRevision > 0
         || Boolean(errorRevision)
         || diferidos.requiereAtencion
         || Boolean(vencimientosError);
 
     // ── Paneles de Negocio del mes y Ocupación (mismos del escritorio) ────────
-    // 'ingreso' | 'membresias' | 'mrr' | null; Ocupación tiene su propio estado.
+    // 'ingreso' | 'membresias' | null; Ocupación tiene su propio estado.
     const [panelNegocio, setPanelNegocio] = useState(null);
     const [mostrarOcupacion, setMostrarOcupacion] = useState(false);
     const [mostrarAsistencia, setMostrarAsistencia] = useState(false);
@@ -805,16 +801,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                                     onClick={() => navigate('/admin/fidelizacion?filtro=plan_urgente')}>
                                     <span>
                                         {planesPorVencer} {planesPorVencer === 1 ? 'plan vence' : 'planes vencen'} en los próximos 7 días
-                                    </span>
-                                    <span className="atencion-ir">Revisar</span>
-                                </button>
-                            )}
-                            {alumnosEnRiesgo > 0 && (
-                                <button type="button" className="atencion-fila"
-                                    data-testid="aviso-alumnos-en-riesgo-movil"
-                                    onClick={() => navigate('/admin/fidelizacion?filtro=riesgo_activos')}>
-                                    <span>
-                                        {alumnosEnRiesgo} {alumnosEnRiesgo === 1 ? 'alumno en riesgo' : 'alumnos en riesgo'}
                                     </span>
                                     <span className="atencion-ir">Revisar</span>
                                 </button>
@@ -995,33 +981,6 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                             />
                         </TarjetaMovilConPanel>
                         <TarjetaMovilConPanel
-                            abierto={panelNegocio === 'mrr'}
-                            titulo="MRR de hoy (mensualizado)"
-                            subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
-                            onCerrar={() => setPanelNegocio(null)}
-                            panel={(
-                                <KpiDesgloseModal
-                                    titulo="MRR de hoy (mensualizado)"
-                                    subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
-                                    nota="MRR CONFIRMADO: suscripciones comerciales vigentes hoy con pago o transacción asociada. El MRR estimado (cargas sin cobro a precio de lista) va aparte y no se suma."
-                                    endpoint="/api/v1/kpis/desglose/mrr"
-                                    params={{ fecha: resumenAdmin.hoy || hoyChileStr() }}
-                                    columnas={COLS_MRR}
-                                    onCerrar={() => setPanelNegocio(null)}
-                                    enHojaInferior
-                                />
-                            )}>
-                            <Kpi
-                                clase="k-activos" icono="chart" label="MRR de hoy (mensualizado)" dinero
-                                valor={resumenAdmin.mrr?.total_clp ?? null}
-                                error={resumenAdmin.mrrError}
-                                cargando={resumenAdmin.mrrCargando}
-                                sub={`Confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes`}
-                                chevron
-                                onClick={() => setPanelNegocio((v) => (v === 'mrr' ? null : 'mrr'))}
-                            />
-                        </TarjetaMovilConPanel>
-                        <TarjetaMovilConPanel
                             abierto={panelNegocio === 'membresias'}
                             onCerrar={() => setPanelNegocio(null)}
                             panel={(
@@ -1111,7 +1070,7 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
 
                 {/* ── 4. ALUMNOS: la base del box y el embudo de prueba a plan. La cifra
                     de convertidos vive DENTRO de "Conversión prueba→plan" (ya no hay
-                    tarjeta "Convertidos") y el riesgo está en "Requiere atención". ── */}
+                    tarjeta "Convertidos"); el riesgo se revisa en Fidelización. ── */}
                 <section className="card" aria-labelledby="ub-alumnos" data-testid="admin-alumnos-mock">
                     <div className="card-head">
                         <h2 id="ub-alumnos">Alumnos</h2>

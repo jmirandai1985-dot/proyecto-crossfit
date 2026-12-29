@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Activity, Banknote, Clock, DollarSign, ShoppingCart,
+    Activity, Clock, DollarSign, ShoppingCart,
     Target, TrendingUp, UserPlus, Users,
 } from 'lucide-react';
 import Layout from '../../components/Layout';
@@ -45,7 +45,7 @@ import { TITULO_TARJETA_VENCIDOS, resumenPlanesVencidos } from '../../utils/fide
 import { KpiDesgloseModal } from '../../components/kpis/KpiDesgloseModal';
 import {
     COLS_ALUMNOS, COLS_BAZAR, COLS_INGRESOS_DIA, COLS_INGRESOS_MEMBRESIA,
-    COLS_INGRESOS_MES, COLS_MRR,
+    COLS_INGRESOS_MES,
 } from '../../components/kpis/columnasDesglose';
 // "Asistencia de hoy": próximas 3 clases (no terminadas) con barra de reservas sobre
 // el cupo y, como apoyo, las clases realizadas del día y las asistencias marcadas hoy.
@@ -303,7 +303,7 @@ const AdminDashboard = () => {
     // Año/mes del calendario de Chile para el panel de Ocupación.
     const [anioActual, mesActual] = String(hoyChileStr()).split('-').map(Number);
     // ── Paneles anclados: UNO SOLO abierto a la vez ─────────────────────────
-    // 'pagos' | 'ingreso' | 'mrr' | 'bazar' | 'membresias' | 'alumnos' | 'ocupacion'
+    // 'pagos' | 'ingreso' | 'bazar' | 'membresias' | 'alumnos' | 'ocupacion'
     // | 'asistencia' | 'diferidos' | 'diferidos-vencidos' | null.
     // Abrir otro cierra el anterior (no se superponen) y un segundo clic cierra.
     const [panelActivo, setPanelActivo] = useState(null);
@@ -464,14 +464,10 @@ const AdminDashboard = () => {
     // que abre el aviso, así el número y las filas coinciden.
     const clasesDiaSinCoach = clasesDia.filter(sinCoachPorCubrir).length;
     // "Requiere atención": sólo se pinta la fila que tiene algo que hacer. El riesgo
-    // sale del contador de activos de `useResumenAdmin`; con el modelo sin reentrenar
-    // (`riesgoPendiente`) NO se pinta un 0 que parezca "nadie en riesgo".
-    const alumnosEnRiesgo = (!resumenAdmin.riesgoPendiente && resumenAdmin.alumnosRiesgo > 0)
-        ? resumenAdmin.alumnosRiesgo : 0;
+    // de alumnos no se avisa acá: se revisa en Fidelización.
     const hayPendientesPorRevisar = totalPendientes === null || totalPendientes > 0;
     const hayAtencion = clasesDiaSinCoach > 0
         || (planesPorVencer || 0) > 0
-        || alumnosEnRiesgo > 0
         || hayPendientesPorRevisar
         || diferidos.requiereAtencion
         || Boolean(vencimientosError);
@@ -564,16 +560,6 @@ const AdminDashboard = () => {
                                     onClick={() => navigate('/admin/fidelizacion?filtro=plan_urgente')}
                                 >
                                     {planesPorVencer} {planesPorVencer === 1 ? 'plan vence' : 'planes vencen'} en los próximos 7 días
-                                </FilaAtencion>
-                            )}
-                            {alumnosEnRiesgo > 0 && (
-                                <FilaAtencion
-                                    tono="red"
-                                    testid="aviso-alumnos-en-riesgo"
-                                    etiqueta={`${alumnosEnRiesgo} ${alumnosEnRiesgo === 1 ? 'alumno en riesgo' : 'alumnos en riesgo'}, revisar en Fidelización`}
-                                    onClick={() => navigate('/admin/fidelizacion?filtro=riesgo_activos')}
-                                >
-                                    {alumnosEnRiesgo} {alumnosEnRiesgo === 1 ? 'alumno en riesgo' : 'alumnos en riesgo'}
                                 </FilaAtencion>
                             )}
                             {hayPendientesPorRevisar && (
@@ -735,33 +721,6 @@ const AdminDashboard = () => {
                             />
                         </TarjetaConPanel>
                         <TarjetaConPanel
-                            abierto={panelActivo === 'mrr'}
-                            panel={(
-                                <KpiDesgloseModal
-                                    titulo="MRR de hoy (mensualizado)"
-                                    subtitulo={`Corte ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()}`}
-                                    nota="MRR CONFIRMADO: suscripciones comerciales vigentes hoy con pago o transacción asociada. Los planes extendidos aportan su precio total dividido por los meses del período. El MRR estimado (cargas sin cobro a precio de lista) va aparte y no se suma."
-                                    endpoint="/api/v1/kpis/desglose/mrr"
-                                    params={{ fecha: resumenAdmin.hoy || hoyChileStr() }}
-                                    columnas={COLS_MRR}
-                                    onCerrar={cerrarPanel}
-                                />
-                            )}>
-                            <KpiCard
-                                label="MRR de hoy (mensualizado)"
-                                value={resumenAdmin.mrrCargando ? '…'
-                                    : (resumenAdmin.mrr?.total_clp ?? null)}
-                                unit={resumenAdmin.mrrCargando ? '' : 'CLP'}
-                                icon={Banknote}
-                                color="border-emerald-500"
-                                hint={resumenAdmin.mrrError
-                                    || `Confirmado al ${resumenAdmin.mrr?.fecha || resumenAdmin.hoy || hoyChileStr()} · ${resumenAdmin.mrr?.alumnos ?? 0} planes vigentes`}
-                                onDetalle={() => alternarPanel('mrr')}
-                                chevron
-                                mostrarVerDetalle={false}
-                            />
-                        </TarjetaConPanel>
-                        <TarjetaConPanel
                             abierto={panelActivo === 'membresias'}
                             align="right"
                             panel={(
@@ -860,8 +819,8 @@ const AdminDashboard = () => {
 
                 {/* 4. ALUMNOS: la base del box y el embudo de prueba a plan. La cifra de
                     convertidos vive DENTRO de la tarjeta "Conversión prueba→plan"
-                    (ya no hay tarjeta "Convertidos" aparte). El riesgo está en
-                    "Requiere atención", no se repite acá. */}
+                    (ya no hay tarjeta "Convertidos" aparte). El riesgo de alumnos se
+                    revisa en Fidelización; acá no se repite. */}
                 <section aria-labelledby="dashboard-alumnos" className="space-y-3">
                     <div>
                         <h2 id="dashboard-alumnos" className="text-lg font-bold text-zinc-100">Alumnos</h2>

@@ -93,9 +93,9 @@ ok(bloqueAtencion.includes('testid="aviso-vencimientos"')
     'fila "planes vencen en los próximos 7 días" con su destino');
 ok(bloqueAtencion.includes('Próximos 7 días'),
     'el texto "Próximos 7 días" sigue existiendo en Dashboard.jsx (lo exige la auditoría)');
-ok(bloqueAtencion.includes('testid="aviso-alumnos-en-riesgo"')
-    && bloqueAtencion.includes("navigate('/admin/fidelizacion?filtro=riesgo_activos')"),
-    'fila "alumnos en riesgo" con su destino');
+ok(!dashboard.includes('aviso-alumnos-en-riesgo')
+    && !dashboard.includes('riesgo_activos'),
+    'la fila "alumnos en riesgo" ya no está en el dashboard (el riesgo se revisa en Fidelización)');
 ok(bloqueAtencion.includes('testid="aviso-solicitudes-pendientes"')
     && bloqueAtencion.includes("navigate('/admin/pendientes')"),
     'fila de solicitudes pendientes con destino /admin/pendientes');
@@ -112,10 +112,11 @@ const bloqueAtencionM = entreMovil('{hayAtencion && (', 'aria-label="Resumen de 
 ok(bloqueAtencionM.includes('data-testid="admin-atencion"'),
     'celular: el bloque entero se oculta si no hay nada pendiente');
 for (const testid of ['aviso-clases-sin-coach-movil', 'aviso-vencimientos-movil',
-    'aviso-alumnos-en-riesgo-movil', 'aviso-solicitudes-pendientes-movil',
-    'aviso-diferidos-vencidos-movil']) {
+    'aviso-solicitudes-pendientes-movil', 'aviso-diferidos-vencidos-movil']) {
     ok(bloqueAtencionM.includes(`data-testid="${testid}"`), `celular: fila ${testid}`);
 }
+ok(!movil.includes('aviso-alumnos-en-riesgo') && !movil.includes('riesgo_activos'),
+    'celular: sin la fila "alumnos en riesgo" (el riesgo se revisa en Fidelización)');
 ok(bloqueAtencionM.includes('{totalRevision}')
     && movil.includes('const totalRevision = vouchers.length + pedidosPendientes.length'),
     'celular: la fila de pendientes cuenta lo MISMO que "En revisión"');
@@ -138,7 +139,7 @@ ok(!dashboard.includes('Alumnos nuevos de este mes'),
     'sin la tarjeta "Alumnos nuevos de este mes" (se borró)');
 ok(!dashboard.includes('>Convertidos<'), 'sin la tarjeta "Convertidos"');
 ok(!dashboard.includes('label="Alumnos en riesgo"'),
-    'la cifra de riesgo no se repite: vive en Requiere atención');
+    'la cifra de riesgo no está en el dashboard: se revisa en Fidelización');
 ok(!dashboard.includes('fidelizacionModal'), 'sin el modal "Membresías del Mes"');
 ok(dashboard.includes('alumnos-convertidos?anio=${resumenAdmin.periodoAnio}&mes=${resumenAdmin.periodoMes}'),
     'la tarjeta de Conversión conserva su destino a convertidos');
@@ -168,12 +169,19 @@ ok(tarjetaAsistencia.includes('<BarraReservas') && tarjetaAsistencia.includes('t
 // ── 6. Plata del mes: orden de las tarjetas ──────────────────────────────────
 console.log('6. Plata del mes');
 const bloquePlata = entre('aria-labelledby="dashboard-negocio-mes"', 'aria-labelledby="dashboard-alumnos"');
-const etiquetasPlata = ['label="Ingreso neto del mes"', 'label="MRR de hoy (mensualizado)"',
+const etiquetasPlata = ['label="Ingreso neto del mes"',
     'label="Membresías vendidas"', 'label="Ventas Bazar"', 'label="Pagos diferidos por cobrar"'];
 const idxPlata = etiquetasPlata.map((t) => bloquePlata.indexOf(t));
-ok(idxPlata.every((i) => i >= 0), 'están las cinco tarjetas de Plata del mes');
+ok(idxPlata.every((i) => i >= 0), 'están las cuatro tarjetas de Plata del mes');
 ok(idxPlata.every((i, n) => n === 0 || i > idxPlata[n - 1]),
-    'Ingreso neto → MRR → Membresías vendidas → Ventas Bazar → Pagos diferidos por cobrar');
+    'Ingreso neto → Membresías vendidas → Ventas Bazar → Pagos diferidos por cobrar');
+ok(!bloquePlata.includes('MRR') && !bloquePlata.includes('mrr'),
+    'la tarjeta "MRR de hoy (mensualizado)" se fue de Plata del mes');
+ok(!movil.includes('MRR de hoy') && !movil.includes('COLS_MRR'),
+    'celular: sin la tarjeta "MRR de hoy (mensualizado)"');
+ok(!dashboard.includes('COLS_MRR'), 'escritorio: sin la constante COLS_MRR importada');
+ok(!dashboard.includes('/api/v1/kpis/desglose/mrr') && !movil.includes('/api/v1/kpis/desglose/mrr'),
+    'el dashboard ya no pide el desglose de MRR (el endpoint queda para Kpis)');
 ok(bloquePlata.includes('cargas sin cobro'), 'Membresías vendidas conserva la línea de cargas sin cobro');
 ok(/\{diferidos\.visible && \([\s\S]{0,600}?label="Pagos diferidos por cobrar"/.test(bloquePlata),
     'Pagos diferidos por cobrar se oculta con cantidad 0 (diferidos.visible)');
