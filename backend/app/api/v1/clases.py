@@ -38,6 +38,38 @@ logger = logging.getLogger("uvicorn.clases")
 router = APIRouter(tags=["Clases"])
 
 
+def es_sala_libre(requiere_coach, es_open_box) -> bool:
+    """True si la disciplina es de SALA LIBRE (Open Box / Musculacion).
+
+    Se decide con los flags de `disciplinas` (`requiere_coach=False` O
+    `es_open_box=True`), NO por nombre: misma idea que
+    `horarios._disciplina_sin_solapamiento`. Si no llegan los flags (clase sin
+    disciplina / `disciplina_id` NULL) NO es sala libre. Levantamiento Olimpico
+    y GAP tienen coach y quedan fuera.
+    """
+    return requiere_coach is False or es_open_box is True
+
+
+def resolver_coach_nombre(row, coach_fallback_por_disciplina):
+    """(coach_nombre, sala_libre) de una fila de `GET /clases`.
+
+    - En una sala libre NO se aplica el respaldo por disciplina: sin `coach_id`
+      real el nombre queda en `None` (la tarjeta del alumno muestra "Sala libre").
+    - El resto conserva el respaldo de siempre: si la clase no tiene coach, se
+      usa el UNICO coach activo de esa disciplina (si lo hay).
+    - Si la clase tiene `coach_id` real, su `coach_nombre` no se toca nunca.
+    """
+    sala_libre = es_sala_libre(
+        getattr(row, "disciplina_requiere_coach", None),
+        getattr(row, "disciplina_es_open_box", None),
+    )
+    coach_nombre = row.coach_nombre
+    if (row.coach_id is None and row.disciplina_id is not None
+            and not sala_libre):
+        coach_nombre = coach_fallback_por_disciplina.get(row.disciplina_id, None)
+    return coach_nombre, sala_libre
+
+
 @router.get("/", response_model=List[schemas.ClaseListItem])
 def listar_clases(
     db: Session = Depends(get_db),
@@ -234,6 +266,8 @@ def listar_clases(
                c.horario_base_id, c.tenant_id, c.created_at, c.updated_at,
                d.nombre AS disciplina_nombre,
                d.tipo_formulario AS disciplina_tipo_formulario,
+               d.requiere_coach AS disciplina_requiere_coach,
+               d.es_open_box AS disciplina_es_open_box,
                u.nombre AS coach_nombre,
                -- B2: quién y cómo se asignó el coach (✅ coach / 🟦 admin)
                c.asignacion_origen, c.asignada_por, c.asignada_en,
@@ -264,8 +298,8 @@ def listar_clases(
     # ── Fix N+1: precomputar en UNA sola query el coach unico activo por
     #    disciplina (fallback para clases sin coach_id asignado), evitando
     #    una query dentro del loop por cada clase. ──
+    coach_fallback_por_disciplina = {}
     if rows:
-        coach_fallback_por_disciplina = {}
         filas_fallback = db.execute(
             text("""
                 SELECT cd.disciplina_id, u.nombre
@@ -288,12 +322,12 @@ def listar_clases(
 
     result = []
     for row in rows:
-        coach_nombre = row.coach_nombre
         # Fallback: si la clase NO tiene coach, usar el UNICO coach activo
         # de esa disciplina (visible en el dict precomputado = 1 sola query).
-        if row.coach_id is None and row.disciplina_id is not None:
-            coach_nombre = coach_fallback_por_disciplina.get(
-                row.disciplina_id, None)
+        # Las salas libres (Open Box / Musculacion) NO usan ese respaldo:
+        # `resolver_coach_nombre` devuelve ademas la bandera `sala_libre`.
+        coach_nombre, sala_libre = resolver_coach_nombre(
+            row, coach_fallback_por_disciplina)
         result.append({
             "id": row.id,
             "fecha": row.fecha,
@@ -317,6 +351,9 @@ def listar_clases(
             "disciplina_nombre": row.disciplina_nombre,
             "disciplina_tipo_formulario": row.disciplina_tipo_formulario,
             "coach_nombre": coach_nombre,
+            # Sala libre (sin coach) por flags de la disciplina: la tarjeta del
+            # alumno muestra "Sala libre" en vez de "Con <coach>" o "Sin coach".
+            "sala_libre": sala_libre,
             "cobertura_emergencia": bool(row.cobertura_emergencia),
             # B2: cómo se asignó el coach (marca ✅/🟦 de Supervisión) + si el
             # horario recurrente tiene coach vigente (migración 043).

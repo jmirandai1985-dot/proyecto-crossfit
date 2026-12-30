@@ -14,7 +14,7 @@ import { CLAVE_FILTRO_INICIO, filtrarPorDisciplina } from '../utils/filtroDiscip
 import { franjaActual, filtrarPorFranja, rangoFranja, TODO_EL_DIA, FRANJAS } from '../utils/franjaHoraria';
 import {
     agruparClasesRepetidas, asistentesDeGrupo, contadorCupos, fraseAsistentes, horaCorta,
-    inicialesNombre,
+    inicialesNombre, textoCoachClase,
 } from '../utils/grillaReserva';
 
 // Título con el que la sección se ve en el Inicio del alumno.
@@ -216,13 +216,14 @@ const GrillaReservaClasesMobile = ({
                             );
                             const frase = fraseAsistentes(asistentes, usuarioId);
                             const abierta = Boolean(asistentesAbiertos[clase.id]);
-                            const coachTexto = clase.coach_nombre
-                                ? `Con ${clase.coach_nombre}`
-                                : 'Sin coach asignado';
+                            const coachTexto = textoCoachClase(clase);
                             // Con tope, los cupos libres ya se leen en el contador
                             // bajo la barra; "acceso libre" se conserva solo para las
-                            // clases sin cupo máximo (NULL).
-                            const cupoTexto = sinTope ? 'acceso libre' : '';
+                            // clases sin cupo máximo (NULL) que NO son sala libre
+                            // (en "Sala libre" sería redundante).
+                            const cupoTexto = sinTope && clase.sala_libre !== true
+                                ? 'acceso libre'
+                                : '';
                             return (
                                 <div className="clase" key={clase.id} data-testid="ub-clase">
                                     <div className="clase-top">

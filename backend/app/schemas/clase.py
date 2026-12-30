@@ -69,6 +69,9 @@ class ClaseListItem(BaseModel):
     asistentes_confirmados: int
     cancelada: bool
     coach_nombre: Optional[str] = None
+    # Sala libre (sin coach): Open Box / Musculacion (`requiere_coach=False` o
+    # `es_open_box=True`). La tarjeta del alumno muestra "Sala libre".
+    sala_libre: bool = False
     disciplina_nombre: Optional[str] = None
     # Familia de formulario de la disciplina (migración 085): el ModalPublicarWod
     # la usa para decidir qué formulario mostrar sin pedir la disciplina aparte.

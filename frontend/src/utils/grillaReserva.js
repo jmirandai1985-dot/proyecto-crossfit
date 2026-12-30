@@ -50,6 +50,15 @@ export const horaCorta = (h) => {
     return partes.length >= 2 ? `${partes[0]}:${partes[1]}` : String(h);
 };
 
+// Texto del coach de la tarjeta de reserva móvil:
+//   sala libre (Open Box / Musculación, `sala_libre` true) -> "Sala libre"
+//   con coach -> "Con <nombre>"
+//   sin coach -> "Sin coach asignado"
+export const textoCoachClase = (clase) => {
+    if (clase?.sala_libre === true) return 'Sala libre';
+    return clase?.coach_nombre ? `Con ${clase.coach_nombre}` : 'Sin coach asignado';
+};
+
 // Helper: una fila por (disciplina, hora_inicio, hora_fin) — la grilla muestra
 // el representante de cada grupo, no una fila por clase dictada. También lo usa
 // la grilla móvil para deduplicar las clases del día elegido.

@@ -103,7 +103,8 @@
     "test:pago-diferido-admin": "node scripts/test-pago-diferido-admin.mjs",
     "test:ofertas-plan": "node scripts/test-ofertas-plan.mjs",
     "test:clases-extra": "node scripts/test-clases-extra-mes.mjs",
-    "test:cupos-tarjeta": "node scripts/test-contador-cupos.mjs"
+    "test:cupos-tarjeta": "node scripts/test-contador-cupos.mjs",
+    "test:sala-libre": "node scripts/test-sala-libre-tarjeta.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.1",
