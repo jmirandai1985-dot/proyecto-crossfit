@@ -60,6 +60,8 @@ WORKDIR /app
 #     el engine al importar.
 #   * `pydantic` + `pydantic-settings` + `python-dotenv`: `app/core/config.py`.
 #   * `boto3`: backup_cloud, watchdog_backups y restore_drill (R2 / API de Neon).
+#   * `mercadopago`: el job reconciliar_pagos consulta el estado del pago en MP
+#     (import perezoso en `app/services/mercadopago_cliente.py`).
 # NO se instalan fastapi, uvicorn, pandas, openpyxl, scikit-learn ni requests: ningún
 # job los importa (`kpis_cloud` hace HTTP con `urllib` de la stdlib).
 RUN pip install --no-cache-dir \
@@ -68,7 +70,8 @@ RUN pip install --no-cache-dir \
     pydantic==2.5.3 \
     pydantic-settings==2.1.0 \
     python-dotenv==1.0.0 \
-    boto3==1.43.108
+    boto3==1.43.108 \
+    mercadopago==3.6.0
 
 # ── Código: los tres directorios COMPLETOS (no listas de archivos) ────────────
 # `shared/` lo importa `app/core/estados.py`; `app/` es lo que necesitan los jobs
