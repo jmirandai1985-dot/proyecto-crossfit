@@ -1,0 +1,23 @@
+/* Anillo del check-in del alumno (SVG de `AsistenciaQr.jsx`).
+   UNA sola animación al cargar: el arco naranja se dibuja desde la punta.
+   `--aq-arco` es el largo del arco (lo setea el componente según el radio). */
+.aq-anillo {
+    animation: aq-dibujar 900ms ease-out both;
+}
+
+@keyframes aq-dibujar {
+    from {
+        stroke-dashoffset: var(--aq-arco, 300);
+    }
+
+    to {
+        stroke-dashoffset: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .aq-anillo {
+        animation: none;
+        stroke-dashoffset: 0;
+    }
+}

@@ -104,7 +104,8 @@
     "test:ofertas-plan": "node scripts/test-ofertas-plan.mjs",
     "test:clases-extra": "node scripts/test-clases-extra-mes.mjs",
     "test:cupos-tarjeta": "node scripts/test-contador-cupos.mjs",
-    "test:sala-libre": "node scripts/test-sala-libre-tarjeta.mjs"
+    "test:sala-libre": "node scripts/test-sala-libre-tarjeta.mjs",
+    "test:checkin-qr": "node scripts/test-checkin-qr-tarjeta.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.1",

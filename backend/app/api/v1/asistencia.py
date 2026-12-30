@@ -22,7 +22,7 @@ eliminado en 2026-10) ahora lo dispara APScheduler
 
 Seguridad: tenant_id SIEMPRE del token JWT (patrón del resto de la API).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, update
@@ -44,7 +44,7 @@ from app.models.tenant import Tenant
 from app.models.usuario import Usuario, RolUsuario
 from app.models.disciplina import Disciplina
 from app.models.plan import Plan
-from app.utils.santiago import ahora_santiago, hoy_santiago
+from app.utils.santiago import ahora_santiago, fecha_chile, hoy_santiago
 from app.schemas.asistencia import (ConfirmarAsistenciaRequest,
                                     PresenteSinReservaRequest)
 from app.services import asistencia_service as svc
@@ -1012,6 +1012,34 @@ QR_VENTANA_PREVIA_TEXTO = texto_ventana_previa(QR_VENTANA_PREVIA_MIN)
 RESERVA_ESTADOS_CHECKIN = ("confirmada", "completada")
 
 
+def _datos_tarjeta_checkin(disciplina_nombre, hora_inicio, fecha_expiracion) -> dict:
+    """Campos de la TARJETA del alumno que viajan en `ok` y `ya_marcado`.
+
+    Función PURA (sin BD) para poder probarla aislada
+    (`tests/test_checkin_qr_tarjeta_unit.py`):
+
+      · `disciplina_nombre` — nombre de la disciplina de la clase, o None;
+      · `hora_inicio` — 'HH:MM' de `Clase.hora_inicio`, o None;
+      · `plan_vence` — día CHILENO de término de la suscripción que da acceso
+        ('YYYY-MM-DD'), o None.
+
+    "Sin dato" es `None` (nunca el texto 'None'): el front omite la fila.
+    """
+    vence = (fecha_chile(fecha_expiracion) if isinstance(fecha_expiracion, datetime)
+             else fecha_expiracion)
+    if hora_inicio is None:
+        hora = None
+    elif isinstance(hora_inicio, str):
+        hora = hora_inicio[:5] or None
+    else:
+        hora = hora_inicio.strftime("%H:%M")
+    return {
+        "disciplina_nombre": disciplina_nombre or None,
+        "hora_inicio": hora,
+        "plan_vence": vence.isoformat() if vence else None,
+    }
+
+
 @router.post("/qr/{public_id}/check-in")
 @limiter.limit("30/minute")
 def qr_checkin_alumno(
@@ -1105,6 +1133,15 @@ def qr_checkin_alumno(
         if suscripcion is not None:
             plan = db.query(Plan).filter(Plan.id == suscripcion.plan_id).first()
             ilimitado = bool(plan.es_ilimitado) if plan else False
+        # Tarjeta del alumno (sólo lectura): nombre de la disciplina, hora de la
+        # clase y día de término del plan que le da acceso.
+        disciplina = db.query(Disciplina).filter(
+            Disciplina.id == c.disciplina_id).first()
+        datos_tarjeta = _datos_tarjeta_checkin(
+            disciplina.nombre if disciplina else None,
+            c.hora_inicio,
+            suscripcion.fecha_expiracion if suscripcion is not None else None,
+        )
         if r.asistencia_marcada_at is not None:
             return {
                 "estado": "ya_marcado",
@@ -1113,6 +1150,7 @@ def qr_checkin_alumno(
                 "disciplina": c.disciplina_id,
                 "creditos": creditos,
                 "ilimitado": ilimitado,
+                **datos_tarjeta,
             }
         # Marcar asistencia con la misma auditoría que coach/admin/batch.
         r.asistio = True
@@ -1130,6 +1168,7 @@ def qr_checkin_alumno(
             "disciplina": c.disciplina_id,
             "creditos": creditos,
             "ilimitado": ilimitado,
+            **datos_tarjeta,
         }
 
     return {
