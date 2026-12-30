@@ -235,6 +235,9 @@ def test_la_reconciliacion_de_webhooks_perdidos_incluye_los_iniciado():
         encoding="utf-8")
     assert 'Pago.estado == "iniciado"' in fuente
     assert 'Pago.estado.in_(("iniciado", "pendiente", "en_proceso"))' in fuente
+    # Fase 1: solo pagos de la pasarela y fuera los prefijos no consultables.
+    assert 'Pago.origen == "mercadopago"' in fuente
+    assert "PREFIJOS_REFERENCIA_NO_CONSULTABLES" in fuente
 
 
 

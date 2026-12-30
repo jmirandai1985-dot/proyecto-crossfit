@@ -106,6 +106,27 @@ def test_nocturno_corre_las_6_tareas_en_orden(monkeypatch):
     assert any("fin del grupo: 6 ok" in linea for linea in log)
 
 
+def test_nocturno_reconciliar_pagos_corre_con_aplicar(monkeypatch):
+    """La tarea de reconciliación del nocturno pasa `--aplicar` (rescata abiertos)."""
+    tareas = {t.modulo: t for t in d.GRUPOS["nocturno"]}
+    tarea = tareas["maintenance.reconciliar_pagos"]
+    assert tarea.args == ("--aplicar",)
+    assert tarea.etiqueta == "reconciliar pagos MP"
+
+    visto = {}
+
+    def main_reconciliar():
+        visto["argv"] = list(sys.argv[1:])
+        return 0
+
+    monkeypatch.setattr(
+        d, "_cargar_modulo",
+        _fake_cargar([], {"maintenance.reconciliar_pagos": main_reconciliar}))
+    rc = d.despachar("nocturno", ahora=datetime(2026, 12, 18, 0, 1, tzinfo=CHILE))
+    assert rc == d.EXIT_OK
+    assert visto["argv"] == ["--aplicar"]
+
+
 def test_ops_dia_1_corre_las_4_tareas_en_orden(monkeypatch):
     ejecutadas = []
     monkeypatch.setattr(d, "_cargar_modulo", _fake_cargar(ejecutadas, {}))

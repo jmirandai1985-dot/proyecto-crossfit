@@ -6,7 +6,20 @@ Los webhooks se pierden (deploy justo cuando MP notificaba, timeout, un 503
 nuestro). Si el único camino para aplicar un pago fuera el webhook, un alumno que
 pagó podría quedarse sin plan y nadie se enteraría. Este job hace tres cosas:
 
-1. **Expira** los pagos que nunca se cobraron (`services/pagos.expirar_pendientes`):
+1. **Reconcilia** los pagos ABIERTOS aprobados en Mercado Pago (webhook perdido):
+   mira solo pagos de la pasarela (`origen='mercadopago'`), en estado
+   `iniciado`/`pendiente`/`en_proceso`, con más de 15 min y con una
+   `external_reference` consultable (se excluyen los prefijos de
+   `PREFIJOS_REFERENCIA_NO_CONSULTABLES`: cobros manuales y automáticos `ap:`).
+   Le pregunta a MP por `external_reference` y, si hay un pago real, lo aplica
+   con la MISMA función del webhook (`services/pagos.aplicar_pago`). El evento
+   sintético se registra en `pagos_eventos` (`notificacion_id = reconciliacion-<id>`),
+   así que un webhook que llegue tarde después no duplica nada. Si un evento
+   existente quedó sin procesar (`procesado_en IS NULL`) o en `error`, se
+   reprocesa (mismo reintento que el webhook); un fallo de un pago no frena el
+   resto. El informe separa `aplicados` (solo cuando el resultado es
+   `"aplicado"`) de `otros` (duplicado, monto no coincide, desconocido).
+2. **Expira** los pagos que nunca se cobraron (`services/pagos.expirar_pendientes`):
    a los **30 min** un pedido del Bazar se rechaza y su stock vuelve; la
    membresía tiene DOS umbrales: **10 min** para el intento `iniciado` (el alumno
    nunca hizo nada en MP) y **30 min** para un pago REAL
@@ -14,15 +27,11 @@ pagó podría quedarse sin plan y nadie se enteraría. Este job hace tres cosas:
    abandonado deja stock bloqueado para siempre. El umbral vive en
    `services/pagos.py` (`MINUTOS_BAZAR` / `MINUTOS_MEMBRESIA` /
    `MINUTOS_LINK_MP`): acá NO se repite.
-2. **Reconcilia** los pagos `iniciado`/`pendiente`/`en_proceso` con más de 15 min:
-   le pregunta a MP por `external_reference` y, si hay un pago real, lo aplica
-   con la MISMA función del webhook (`services/pagos.aplicar_pago`). El evento
-   sintético se registra en `pagos_eventos` (`notificacion_id = reconciliacion-<id>`),
-   así que un webhook que llegue tarde después no duplica nada.
-
-   `iniciado` es el caso que más necesita esta red: el checkout existe pero el
-   primer aviso de MP puede haberse perdido. Si MP no tiene ningún pago (el
-   alumno nunca hizo nada), no se aplica nada y el pago sigue invisible.
+   `main()` corre la reconciliación ANTES de expirar: un pago aprobado en MP no
+   puede cerrarse por vencimiento antes de rescatarse. `iniciado` es el caso que
+   más necesita esta red: el checkout existe pero el primer aviso de MP puede
+   haberse perdido. Si MP no tiene ningún pago (el alumno nunca hizo nada), no se
+   aplica nada y el pago sigue invisible.
 3. **Avisa** de los pagos de los últimos 3 días que quedaron CERRADOS y NO
    aprobados localmente (`expirado`, `rechazado`, `cancelado`, `reembolsado`…)
    pero que Mercado Pago ya muestra como `approved`:
@@ -52,7 +61,7 @@ from datetime import timedelta
 from sqlalchemy import or_
 
 from app.db.database import SessionLocal
-from app.models.pago import Pago
+from app.models.pago import Pago, PagoEvento
 from app.services import mercadopago_cliente as mp
 from app.services import notificaciones_panel
 from app.services import pagos as servicio_pagos
@@ -75,6 +84,29 @@ ESTADOS_ABIERTOS_RECONCILIACION = ("iniciado", "pendiente", "en_proceso")
 # Pro (los manuales usan `manual:<uuid>` o un uuid propio; los automáticos
 # tienen su propia conciliación por `authorized_payments`).
 PREFIJOS_REFERENCIA_NO_CONSULTABLES = ("manual:", "ap:")
+
+
+def _debe_reprocesar(evento) -> bool:
+    """True si un `PagoEvento` existente quedó sin procesar o en `error`.
+
+    Mismo criterio que el camino del webhook: un evento con `procesado_en IS
+    NULL` o `resultado == "error"` se puede reintentar; uno ya procesado con
+    otro resultado no se vuelve a tocar.
+    """
+    return evento is not None and (
+        evento.procesado_en is None or evento.resultado == "error")
+
+
+def _contar_resultado(informe: dict, resultado: str) -> None:
+    """Suma el `resultado` de `procesar_notificacion` al informe.
+
+    `aplicados` cuenta SOLO el resultado `"aplicado"`; cualquier otro
+    (duplicado, monto_no_coincide, desconocido, ...) va a `otros`.
+    """
+    if resultado == "aplicado":
+        informe["aplicados"] += 1
+    else:
+        informe["otros"] += 1
 
 
 def expirar(db, aplicar: bool) -> dict:
@@ -104,14 +136,23 @@ def expirar(db, aplicar: bool) -> dict:
 def reconciliar(db, aplicar: bool) -> dict:
     """Busca en MP los pagos que nunca recibieron webhook."""
     corte = ahora_santiago() - timedelta(minutes=MINUTOS_ANTES_DE_RECONCILIAR)
-    pendientes = db.query(Pago).filter(
+    consulta = db.query(Pago).filter(
+        Pago.origen == "mercadopago",
         or_(Pago.estado == "iniciado", Pago.estado == "pendiente",
             Pago.estado == "en_proceso"),
         Pago.created_at <= corte,
-    ).order_by(Pago.created_at).limit(LIMITE_POR_CORRIDA).all()
+        Pago.external_reference.isnot(None),
+    )
+    # Mismos prefijos que la pasada de avisos: manuales y cobros automáticos
+    # (`ap:`) no se consultan con `mp.buscar_pagos(external_reference)`.
+    for prefijo in PREFIJOS_REFERENCIA_NO_CONSULTABLES:
+        consulta = consulta.filter(~Pago.external_reference.like(f"{prefijo}%"))
+    pendientes = (
+        consulta.order_by(Pago.created_at).limit(LIMITE_POR_CORRIDA).all()
+    )
 
     informe = {"revisados": len(pendientes), "encontrados": 0,
-               "aplicados": 0, "sin_pago": 0, "errores": 0}
+               "aplicados": 0, "sin_pago": 0, "errores": 0, "otros": 0}
     for pago in pendientes:
         try:
             resultados = mp.buscar_pagos(pago.external_reference)
@@ -130,17 +171,25 @@ def reconciliar(db, aplicar: bool) -> dict:
         if not aplicar:
             continue
 
+        notificacion_id = f"reconciliacion-{elegido.get('id')}"
         evento = servicio_pagos.registrar_evento(
             db,
-            notificacion_id=f"reconciliacion-{elegido.get('id')}",
+            notificacion_id=notificacion_id,
             tipo="payment", recurso_id=str(elegido.get("id")),
             firma_valida=False,
         )
-        if evento is None:      # ya reconciliado o ya llegó el webhook
-            continue
+        if evento is None:
+            # El evento ya existía (reintento de esta corrida o webhook previo).
+            # Si quedó sin procesar o en `error`, se reprocesa igual que el
+            # camino del webhook (`procesar_aviso_pago`); si ya está procesado,
+            # no se toca.
+            evento = db.query(PagoEvento).filter(
+                PagoEvento.notificacion_id == notificacion_id).first()
+            if not _debe_reprocesar(evento):
+                continue
         try:
-            servicio_pagos.procesar_notificacion(db, evento, elegido)
-            informe["aplicados"] += 1
+            resultado = servicio_pagos.procesar_notificacion(db, evento, elegido)
+            _contar_resultado(informe, resultado)
         except Exception as error:  # noqa: BLE001 - una fila no frena el resto
             db.rollback()
             logger.error("Reconciliación: fallo al aplicar el pago %s: %s",
@@ -291,12 +340,14 @@ def main(argv=None) -> int:
 
     db = SessionLocal()
     try:
-        expirados = expirar(db, aplicar)
+        # Reconciliar ANTES de expirar: un pago aprobado en MP no puede quedar
+        # cerrado por vencimiento antes de rescatarse.
         informe = reconciliar(db, aplicar)
+        expirados = expirar(db, aplicar)
         # Pasada solo-aviso: independiente de `--aplicar`, nunca activa nada.
         avisos = avisar_pagos_aprobados_no_aplicados(db)
-        logger.info("Vencidos: %s", expirados)
         logger.info("Reconciliación: %s", informe)
+        logger.info("Vencidos: %s", expirados)
         logger.info("Avisos de pagos aprobados sin aplicar: %s", avisos)
         return 0
     except Exception as error:  # pragma: no cover - proceso operativo

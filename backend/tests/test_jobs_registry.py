@@ -126,3 +126,14 @@ def test_main_no_exige_argumentos(module):
                     and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD,
                                    p.KEYWORD_ONLY)]
     assert not obligatorios, f"{module}.main() exige argumentos: {obligatorios}"
+
+
+# ── descripción de la reconciliación de pagos MP (Fase 1) ─────────────────────
+def test_reconciliar_pagos_describe_que_reconcilia_abiertos_y_avisa_cerrados():
+    job = next(j for j in registro.JOBS
+               if j.module == "maintenance.reconciliar_pagos")
+    assert "no activa planes" not in job.description
+    assert "Reconcilia" in job.description
+    assert "abiertos" in job.description
+    assert "avisa" in job.description
+    assert "cerrados" in job.description
