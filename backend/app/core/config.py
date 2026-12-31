@@ -139,6 +139,14 @@ class Settings(BaseSettings):
     # el arranque loguea un WARNING (ver guarda al final del modulo).
     N8N_API_KEY: str = ""
 
+    # ── Dueño del sistema (`GET/PUT /api/v1/cobro-sistema/config`, pagos) ────
+    # IDs de `usuarios.id` con el permiso de DUEÑO DEL SISTEMA (la mensualidad
+    # que cada box le paga a Jebbus). No es un rol de la BD: es una lista de
+    # ids separados por coma que se configura en las variables de entorno
+    # (Render). VACÍO = nadie pasa (`get_dueno_sistema` responde 403): es
+    # fail-closed a propósito.
+    SISTEMA_DUENO_USUARIO_IDS: str = ""
+
     # Reactivación (correo "sin plan"): secret para firmar tokens HMAC del opt-out.
     # Generar con: openssl rand -hex 32
     REACTIVACION_OPT_OUT_SECRET: str = ""

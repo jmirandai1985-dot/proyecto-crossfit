@@ -11,7 +11,7 @@
     finanzas, configuracion, alumnos, asistencia, ranking, kpis,
     kpis_populate, ml, segmentacion, historial_alumno, fidelizacion_plantillas,
     beneficios, marketing, referidos, pagos, mp_webhook, matricula,
-    planes_extendidos, pagos_diferidos, ofertas_plan
+    planes_extendidos, pagos_diferidos, ofertas_plan, cobro_sistema
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, status
@@ -397,6 +397,10 @@ app.include_router(configuracion.router,
 # Matrícula configurable del box (panel de Planes + resumen de pago del alumno).
 app.include_router(matricula.router,
                    prefix="/api/v1/matricula", tags=["Matrícula"])
+# Mensualidad del sistema: el box (admin) lee su aviso; sólo el dueño del
+# sistema (SISTEMA_DUENO_USUARIO_IDS) configura el cobro y registra pagos.
+app.include_router(cobro_sistema.router, prefix="/api/v1/cobro-sistema",
+                   tags=["Cobro Sistema"])
 # Historial del alumno: MISMO prefijo y ANTES que `alumnos.router`, para que
 # `/api/v1/alumnos/me/historial` (literal) se resuelva antes que cualquier ruta con
 # `{alumno_id}` y "me" nunca se intente parsear como int.

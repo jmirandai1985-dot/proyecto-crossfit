@@ -47,6 +47,10 @@ from app.models.password_reset_token import PasswordResetToken
 from app.models.token_migracion_boxmagic import TokenMigracionBoxmagic
 from app.models.beneficio import Beneficio, EstadoBeneficio, TipoBeneficio
 from app.models.aviso_marketing import AvisoMarketing
+# Mensualidad del sistema (migración 113): lo que el box le paga al dueño.
+# Se importa aca para que `create_all()` (TEST) y Alembic las conozcan igual
+# que al resto.
+from app.models.cobro_sistema import CobroSistemaConfig, CobroSistemaPago
 from app.models.referidos import (
     CodigoReferido, ConfiguracionReferidos, CreditoReferido,
     EstadoCreditoReferido, EstadoInvitacion, EstadoPromocionDetectada,
@@ -71,6 +75,7 @@ __all__ = ["Tenant", "Usuario", "RolUsuario",
            "Auditoria", "PasswordResetToken", "TokenMigracionBoxmagic",
            "Beneficio", "EstadoBeneficio",
            "TipoBeneficio", "AvisoMarketing",
+           "CobroSistemaConfig", "CobroSistemaPago",
            "Invitacion", "OrigenInvitacion", "EstadoInvitacion",
            "CodigoReferido", "ReferidoAplicado", "EstadoReferido",
            "CreditoReferido", "EstadoCreditoReferido",

@@ -10,6 +10,7 @@ from sqlalchemy import text
 logger = logging.getLogger(__name__)
 
 from app.db.database import get_db
+from app.core.config import settings
 from app.core.security import verify_token
 from app.core.cookies import COOKIE_ACCESS, METODOS_MUTACION, validar_csrf
 from app.core.estados import plan_es_prueba
@@ -147,6 +148,45 @@ async def get_current_admin(
             detail="Se requieren permisos de administrador"
         )
 
+    return current_user
+
+
+# ── Dueño del sistema (mensualidad: el box le paga al dueño) ─────────────────
+def ids_dueno_sistema(valor) -> set:
+    """IDs de dueño del sistema a partir del string de settings (coma-separado).
+
+    Ignora entradas vacías o que no sean números. PURA para poder probarla
+    (`tests/test_cobro_sistema_unit.py`).
+    """
+    ids = set()
+    for parte in str(valor or "").split(","):
+        parte = parte.strip()
+        if parte.isdigit():
+            ids.add(int(parte))
+    return ids
+
+
+def get_dueno_sistema(
+    current_user: dict = Depends(get_current_user)
+) -> dict:
+    """Exige que el usuario autenticado sea el DUEÑO DEL SISTEMA.
+
+    El permiso NO es un rol de la BD: sale de `settings.SISTEMA_DUENO_USUARIO_IDS`
+    (ids de `usuarios.id` separados por coma, configurado en el entorno). Si la
+    lista está vacía nadie pasa (fail-closed). Se usa SÓLO en
+    `/api/v1/cobro-sistema/config` y `/api/v1/cobro-sistema/pagos`.
+    """
+    usuario_id = current_user.get("usuario_id")
+    permitidos = ids_dueno_sistema(settings.SISTEMA_DUENO_USUARIO_IDS)
+    try:
+        es_dueno = usuario_id is not None and int(usuario_id) in permitidos
+    except (TypeError, ValueError):
+        es_dueno = False
+    if not es_dueno:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo el dueño del sistema puede hacer esto",
+        )
     return current_user
 
 
