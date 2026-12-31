@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ChevronRight, Landmark } from 'lucide-react';
 import Layout from '../../components/Layout';
 import { useAuth } from '../../context/AuthContext';
-import { useConfiguracionBancaria, useGuardarConfiguracion } from '../../hooks/queries';
+import {
+    useCobroSistemaConfig, useConfiguracionBancaria, useGuardarConfiguracion,
+} from '../../hooks/queries';
 import { fmtFechaChile, horaChileStr } from '../../utils/fecha';
 
 /**
@@ -49,6 +53,11 @@ const Configuracion = () => {
         refetch: refetchConfig,
     } = useConfiguracionBancaria(tenant_id);
     const guardarConfig = useGuardarConfiguracion();
+    // Entrada a "Cobro del sistema" (/admin/cobro-sistema): SÓLO para el dueño del
+    // sistema. El backend responde 403 al resto de los admins en `GET /config`
+    // (mismo hook con `retry: false`), así que la entrada no se dibuja ni mientras
+    // carga ni cuando hay error: para los demás admins no aparece ni parpadea.
+    const cobroSistema = useCobroSistemaConfig();
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState({ type: '', text: '' });
     // I4/I5: el resultado de la carga se GUARDA en el estado (antes sólo iba a
@@ -132,6 +141,30 @@ const Configuracion = () => {
                         <p className="text-sm text-zinc-400">Datos bancarios para transferencias de los alumnos</p>
                     </div>
                 </div>
+
+                {/* Cobro del sistema (mensualidad del box -> dueño del sistema): la
+                    entrada existe SÓLO si `GET /api/v1/cobro-sistema/config` respondió
+                    200. Para el resto de los admins (403) no se monta nada. */}
+                {cobroSistema.isSuccess && (
+                    <Link
+                        to="/admin/cobro-sistema"
+                        data-testid="config-cobro-sistema"
+                        className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4 transition-colors hover:border-orange-500/50"
+                    >
+                        <span className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-orange-500/10 text-orange-400">
+                                <Landmark className="h-5 w-5" aria-hidden="true" />
+                            </span>
+                            <span className="min-w-0">
+                                <span className="block text-sm font-semibold text-zinc-100">Cobro del sistema</span>
+                                <span className="block text-xs text-zinc-400">
+                                    Mensualidad del sistema y pagos registrados
+                                </span>
+                            </span>
+                        </span>
+                        <ChevronRight className="h-5 w-5 shrink-0 text-zinc-500" aria-hidden="true" />
+                    </Link>
+                )}
 
                 {message.text && (
                     <div className={`p-4 rounded-xl border text-sm font-medium ${message.type === 'success'

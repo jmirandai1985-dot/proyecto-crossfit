@@ -105,6 +105,8 @@
     "test:clases-extra": "node scripts/test-clases-extra-mes.mjs",
     "test:cupos-tarjeta": "node scripts/test-contador-cupos.mjs",
     "test:sala-libre": "node scripts/test-sala-libre-tarjeta.mjs",
+    "test:cobro-sistema-pantalla": "node scripts/test-cobro-sistema-pantalla.mjs",
+    "test:banner-mensualidad": "node scripts/test-banner-mensualidad.mjs",
     "test:checkin-qr": "node scripts/test-checkin-qr-tarjeta.mjs"
   },
   "dependencies": {

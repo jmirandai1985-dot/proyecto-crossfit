@@ -346,6 +346,15 @@ export const claves = {
     // `candidato_id`: no exige que el candidato tenga cuenta real.
     previewPromocionRecuperacion: (candidatoId, tipo, cantidad, venceEn) =>
         ['migracion-boxmagic', 'preview-promocion', candidatoId, tipo, cantidad, venceEn || ''],
+    // ── Mensualidad del sistema (cobro del dueño) ────────────────────────────
+    // Familia propia `['cobro-sistema']`: sus mutaciones invalidan el prefijo y se
+    // refrescan juntos la configuración, la lista de pagos y el estado del aviso
+    // (`useCobroSistemaEstado`, el banner del admin del box). `config` y `pagos`
+    // responden SÓLO al dueño del sistema; al resto de los admins, 403.
+    cobroSistema: ['cobro-sistema'],
+    cobroSistemaConfig: ['cobro-sistema', 'config'],
+    cobroSistemaPagos: ['cobro-sistema', 'pagos'],
+    cobroSistemaEstado: ['cobro-sistema', 'estado'],
 };
 
 // ── Colas de revisión del admin (las miran el Dashboard Y Pendientes de revisión) ──
@@ -3778,5 +3787,76 @@ export function usePreviewPromocionRecuperacion(
         enabled: Boolean(pedido),
         // El correo de una oferta no cambia mientras el formulario está abierto.
         staleTime: 60_000,
+    });
+}
+
+// ── Mensualidad del sistema (cobro del dueño) ────────────────────────────────
+// `/api/v1/cobro-sistema`: `GET /config` y `GET /pagos` responden SÓLO al dueño
+// del sistema (403 al resto de los admins) y `GET /estado` al admin del box.
+// `retry: false` en las tres: reintentar un 403 no lo arregla y sólo demora el
+// "No tienes acceso" de la pantalla (o que la entrada de Configuración no
+// aparezca ni parpadee para los demás admins).
+export function useCobroSistemaConfig() {
+    return useQuery({
+        queryKey: claves.cobroSistemaConfig,
+        queryFn: async () => (await api.get('/api/v1/cobro-sistema/config')).data,
+        retry: false,
+        staleTime: 60_000,
+    });
+}
+
+export function useCobroSistemaEstado() {
+    return useQuery({
+        queryKey: claves.cobroSistemaEstado,
+        queryFn: async () => (await api.get('/api/v1/cobro-sistema/estado')).data,
+        retry: false,
+        staleTime: 60_000,
+    });
+}
+
+export function useCobroSistemaPagos({ enabled = true } = {}) {
+    return useQuery({
+        queryKey: claves.cobroSistemaPagos,
+        queryFn: async () => {
+            const data = (await api.get('/api/v1/cobro-sistema/pagos')).data;
+            return { pagos: Array.isArray(data?.pagos) ? data.pagos : [] };
+        },
+        retry: false,
+        staleTime: 30_000,
+        enabled,
+    });
+}
+
+// Guardar la config (PUT), registrar un pago (POST) y anularlo (DELETE) invalidan
+// TODA la familia `['cobro-sistema']`: config, lista de pagos y el estado del
+// aviso (`useCobroSistemaEstado`) se refrescan juntos, sin claves sueltas.
+export function useGuardarCobroSistema() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (payload) => api.put(
+            '/api/v1/cobro-sistema/config', payload,
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.cobroSistema }),
+    });
+}
+
+export function useRegistrarPagoSistema() {
+    const qc = useQueryClient();
+    return useMutation({
+        // Cuerpo exacto de `POST /pagos` (PagoRegistro): { periodo, monto_clp? }.
+        mutationFn: ({ periodo, monto_clp = null }) => api.post(
+            '/api/v1/cobro-sistema/pagos', { periodo, monto_clp },
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.cobroSistema }),
+    });
+}
+
+export function useAnularPagoSistema() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: (periodo) => api.delete(
+            `/api/v1/cobro-sistema/pagos/${encodeURIComponent(periodo)}`,
+        ).then((r) => r.data),
+        onSuccess: () => qc.invalidateQueries({ queryKey: claves.cobroSistema }),
     });
 }

@@ -41,6 +41,10 @@ const AdminPedidos = lazy(() => import('./pages/admin/Pedidos'));
 const AdminReportes = lazy(() => import('./pages/admin/Reportes'));
 const AdminSupervisionClases = lazy(() => import('./pages/admin/SupervisionClases'));
 const AdminConfiguracion = lazy(() => import('./pages/admin/Configuracion'));
+// Cobro del sistema: la mensualidad del box -> dueño del sistema. Pantalla
+// PRIVADA del dueño (el backend responde 403 al resto de los admins): la ruta
+// existe para todos, pero la pantalla muestra "No tienes acceso" sin romper.
+const AdminCobroSistema = lazy(() => import('./pages/admin/CobroSistema'));
 const AdminNotificaciones = lazy(() => import('./pages/admin/Notificaciones'));
 const AdminFidelizacion = lazy(() => import('./pages/admin/Fidelizacion'));
 const AdminKpis = lazy(() => import('./pages/admin/Kpis'));
@@ -200,6 +204,9 @@ function App() {
             <Route path="pedidos" element={<AdminPedidos />} />
             <Route path="reportes" element={<AdminReportes />} />
             <Route path="configuracion" element={<AdminConfiguracion />} />
+            {/* Cobro del sistema (dueño): privada; la entrada de Configuración
+                sólo aparece si GET /cobro-sistema/config responde 200. */}
+            <Route path="cobro-sistema" element={<AdminCobroSistema />} />
             <Route path="notificaciones" element={<AdminNotificaciones />} />
             <Route path="fidelizacion" element={<AdminFidelizacion />} />
             <Route path="kpis" element={<AdminKpis />} />

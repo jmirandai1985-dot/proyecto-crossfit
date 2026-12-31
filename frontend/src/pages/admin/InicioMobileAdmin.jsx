@@ -32,6 +32,9 @@ import { textoHace } from '../../utils/hace';
 // La pantalla y su fetch viven en componentes/hooks COMPARTIDOS: la usan el Inicio
 // móvil (<768px) y la ruta de escritorio `/admin/alumnos-prueba`.
 import PanelAlumnosPrueba from '../../components/PanelAlumnosPrueba';
+// Aviso de la mensualidad del sistema: sólo se dibuja si GET /cobro-sistema/estado
+// trae un aviso (vence hoy / vencida). Falla en silencio en cualquier otro caso.
+import BannerMensualidad from '../../components/admin/BannerMensualidad';
 import FichaAlumnoTabs from '../../components/FichaAlumnoTabs';
 import { useAlumnosPrueba } from '../../hooks/useAlumnosPrueba';
 // Tarjeta "Pagos del día": el MISMO componente que el Dashboard de escritorio
@@ -764,6 +767,9 @@ const InicioMobileAdmin = ({ resumenAdmin }) => {
                 <p className="note" style={{ marginTop: 0, textAlign: 'left' }}>
                     {fechaCorta()} · resumen del día
                 </p>
+
+                {/* Aviso de la mensualidad del sistema, arriba de las tarjetas. */}
+                <BannerMensualidad />
 
                 {/* ── 1. REQUIERE ATENCIÓN: filas tocables, sólo las que tienen algo que
                     hacer. Si no hay nada pendiente (ni un error que avisar) el bloque NO

@@ -53,6 +53,9 @@ import {
 import TarjetaAsistenciaHoy from '../../components/dashboard/TarjetaAsistenciaHoy';
 // Aviso REUTILIZABLE (secciones + Reintentar) para las tarjetas que pueden fallar.
 import AvisoCarga from '../../components/AvisoCarga';
+// Aviso de la mensualidad del sistema (escritorio): sólo se dibuja si
+// GET /cobro-sistema/estado trae un aviso; en cualquier otro caso no aparece.
+import BannerMensualidad from '../../components/admin/BannerMensualidad';
 import { KpiCard } from '../../components/kpis/KpiCard';
 import { useResumenAdmin } from '../../components/dashboard/useResumenAdmin';
 import { formatPorcentaje, textoOcupacion } from '../../utils/formato';
@@ -513,6 +516,9 @@ const AdminDashboard = () => {
                         {msg}
                     </div>
                 )}
+
+                {/* Aviso de la mensualidad del sistema, arriba de las tarjetas. */}
+                <BannerMensualidad />
 
                 {/* ── BLOQUES DEL DASHBOARD (escritorio) ──────────────────────
                     El MISMO orden que el Inicio móvil, de lo urgente a lo
