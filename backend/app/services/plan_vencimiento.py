@@ -30,7 +30,7 @@ REGLAS
   plan con acceso (también los planes especiales de migración con `es_comercial=false`). La
   Fidelización (criterio 5 de sus plantillas) NO excluye el Pase (`sin_pase=False`).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -119,6 +119,71 @@ def suscripcion_vigente(db: Session, alumno, hoy: date | None = None,
         consulta = consulta.filter(plan_no_es_pase(Plan.nombre))
     return consulta.order_by(
         Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc()).first()
+
+
+def suscripcion_en_curso(db: Session, alumno, hoy: date | None = None,
+                         tenant_id: int | None = None):
+    """`(Suscripcion, Plan)` del plan que **cursa HOY** (activo, ya empezó y no vence), o `None`.
+
+    A diferencia de `suscripcion_vigente` (que sólo mira `fecha_expiracion`), acá el
+    borde de abajo TAMBIÉN cuenta: `estado='activo'` + `fecha_inicio <= hoy <=
+    fecha_expiracion` (días de Chile). Así un **plan en cola** (fecha_inicio futura)
+    no cuenta como "el plan en curso" — no extiende la vigencia de nada. Si hay más
+    de uno, gana el que vence más tarde (mismo desempate que el resto del módulo).
+
+    La usa la vigencia AL LEER del porcentaje informativo del alumno
+    (`descuento_convenio.convenio_vigente`).
+    """
+    hoy = hoy or hoy_santiago()
+    return (
+        db.query(Suscripcion, Plan)
+        .join(Plan, Suscripcion.plan_id == Plan.id)
+        .filter(
+            Suscripcion.tenant_id == (tenant_id if tenant_id is not None
+                                      else alumno.tenant_id),
+            Suscripcion.usuario_id == alumno.id,
+            Suscripcion.estado == ESTADO_SUSCRIPCION_ACTIVO,
+            vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy),
+        )
+        .order_by(Suscripcion.fecha_expiracion.desc(), Suscripcion.id.desc())
+        .first()
+    )
+
+
+def vencimiento_en_curso_lote(db: Session, tenant_id: int, ids: list,
+                              hoy: date | None = None) -> dict:
+    """`{usuario_id: fecha_expiracion (día de Chile)}` del plan EN CURSO de cada alumno.
+
+    Versión en lote de `suscripcion_en_curso` (UNA consulta, sin N+1): sólo los
+    alumnos con plan activo que ya empezó y no venció hoy; los planes en cola no
+    aparecen. Un alumno sin plan en curso NO está en el dict.
+    """
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    hoy = hoy or hoy_santiago()
+    filas = (
+        db.query(Suscripcion.usuario_id, func.max(Suscripcion.fecha_expiracion))
+        .join(Plan, Suscripcion.plan_id == Plan.id)
+        .filter(
+            Suscripcion.tenant_id == tenant_id,
+            Suscripcion.usuario_id.in_(ids),
+            Suscripcion.estado == ESTADO_SUSCRIPCION_ACTIVO,
+            vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy),
+        )
+        .group_by(Suscripcion.usuario_id)
+        .all()
+    )
+    return {usuario_id: _dia_chile(vence) for usuario_id, vence in filas}
+
+
+def _dia_chile(valor):
+    """`date` del día de Chile para un instante de la BD (o el `date` tal cual)."""
+    if valor is None:
+        return None
+    if isinstance(valor, datetime):
+        return fecha_chile(valor)
+    return valor
 
 
 def dias_para_vencer_plan(db: Session, alumno, hoy: date | None = None,

@@ -19,8 +19,12 @@ Una sola pieza para el endpoint `POST /suscripciones/cargar-con-cobro`:
   precio de lista, `registrado_por` y `es_cortesia` en `detalle_json`: asi queda
   QUIEN la cargo. NO crea `TransaccionFinanciera` (no hay ingreso) y el MRR la
   excluye (aporta 0).
-* Si `guardar_descuento` esta marcado y hay descuento > 0, guarda en el alumno
-  el porcentaje EXACTO (4 decimales) que lleva de la lista al valor cobrado.
+* El descuento de un cobro manual (lista -> valor cobrado) queda SOLO en el `Pago`
+  (`precio_lista_clp`, `descuento_clp` y `detalle_json`). El parametro
+  `guardar_descuento` se sigue ACEPTANDO por compatibilidad pero YA NO TIENE
+  EFECTO: no escribe `usuarios.descuento_convenio_pct` (decision 2026-12: ese
+  porcentaje es solo informativo y no se crea al cobrar). El checkbox de la ficha
+  que lo mandaba se elimina en la Parte B.
 * Con el medio `paga_despues` (plan diferido, migracion 106): la suscripcion se
   activa EXACTAMENTE igual que hoy, pero NO se crea `Pago` ni
   `TransaccionFinanciera`: nace un `PagoDiferido` en estado `pendiente` con el
@@ -458,7 +462,11 @@ def cargar_plan_con_cobro(
     avisar_por_correo: bool = False,
     background_tasks=None,
 ) -> dict:
-    """Orquesta la carga con cobro. Ver el docstring del modulo."""
+    """Orquesta la carga con cobro. Ver el docstring del modulo.
+
+    `guardar_descuento` se acepta por compatibilidad y NO tiene efecto: el
+    descuento manual queda solo en el `Pago` (no escribe el porcentaje del alumno).
+    """
     medio = _validar_medio(medio_pago)
     clave = _validar_idempotencia(idempotencia)
     nota_limpia = (str(nota).strip()[:200] or None) if nota is not None else None
@@ -586,8 +594,10 @@ def cargar_plan_con_cobro(
     )
     inicio_dt = inicio_del_dia_chile(inicio["fecha_inicio"])
     datos_plan = datos_suscripcion_plan(plan, inicio_dt)
-    descuento_guardado = bool(
-        guardar_descuento and desglose["descuento_clp"] > 0)
+    # `guardar_descuento` NO tiene efecto (compat): ya no se guarda el porcentaje
+    # en el alumno. `descuento_guardado` queda en False para decir la verdad:
+    # el descuento vive solo en el `Pago` de abajo.
+    descuento_guardado = False
     motivo_inicio = ("al_vencer_plan_actual"
                      if inicio["vigente_hasta"] else "hoy")
 
@@ -704,8 +714,10 @@ def cargar_plan_con_cobro(
         for sp in sus_prueba:
             sp.estado = "vencido"
 
-    if descuento_guardado:
-        alumno.descuento_convenio_pct = desglose["descuento_pct_decimal"]
+    # 🔒 2026-12: el descuento del cobro manual NO se escribe en el alumno
+    # (`usuarios.descuento_convenio_pct` es solo informativo y no se crea al
+    # cobrar). Antes aca se hacia `alumno.descuento_convenio_pct = ...` cuando
+    # `guardar_descuento` venia marcado; se quito a proposito (decision 2026-12).
 
     suscripcion_id = suscripcion.id
     pago_id = pago.id if pago is not None else None
@@ -755,6 +767,8 @@ def cargar_plan_con_cobro(
             "fecha_pago": (fecha_diferida.isoformat()
                            if fecha_diferida else None),
             "es_cortesia": desglose["valor_cobrado_clp"] == 0,
+            # `guardar_descuento` = lo que pidio el cliente (compat, sin efecto);
+            # `descuento_guardado` = si quedo un % en el alumno (siempre False).
             "guardar_descuento": bool(guardar_descuento),
             "descuento_guardado": descuento_guardado,
             "descuento_guardado_pct": (

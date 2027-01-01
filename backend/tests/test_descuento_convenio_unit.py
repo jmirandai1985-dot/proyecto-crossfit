@@ -1,5 +1,11 @@
-"""Unitarios de descuento por convenio y filtros de la carga con cobro (sin BD)."""
+"""Unitarios de descuento por convenio y filtros de la carga con cobro (sin BD).
+
+2026-12: el porcentaje del alumno (`usuarios.descuento_convenio_pct`) es SOLO
+INFORMATIVO: no cambia el precio de ninguna compra y vale hasta la
+`fecha_expiracion` del plan EN CURSO (`convenio_vigente`).
+"""
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -106,33 +112,49 @@ def test_tuvo_suscripcion_real_excluye_pendiente_y_rechazado():
     assert carga_con_cobro.tuvo_suscripcion_real([]) is False
 
 
-def test_precios_con_convenio_mantiene_la_forma_que_espera_el_front():
-    from app.api.v1 import beneficios as beneficios_api
+def test_el_convenio_ya_no_se_aplica_a_precios_en_ningun_consumidor():
+    """2026-12: el porcentaje del alumno es SOLO INFORMATIVO.
 
-    class _Consulta:
-        def __init__(self, planes):
-            self.planes = planes
+    Guard de fuente: ni Mercado Pago (`services/pagos.py`), ni la solicitud por
+    transferencia (`api/v1/solicitudes_planes.py`), ni la vitrina
+    (`api/v1/beneficios.py`) pueden volver a aplicar `descuento_convenio` al
+    precio de una compra. La unica aritmetica que queda es la de mostrarlo.
+    """
+    from pathlib import Path
 
-        def filter(self, *args, **kwargs):
-            return self
+    raiz = Path(__file__).resolve().parents[1]
+    pagos = (raiz / "app" / "services" / "pagos.py").read_text(encoding="utf-8")
+    solicitudes = (raiz / "app" / "api" / "v1" / "solicitudes_planes.py").read_text(
+        encoding="utf-8")
+    beneficios = (raiz / "app" / "api" / "v1" / "beneficios.py").read_text(
+        encoding="utf-8")
+    for nombre, fuente in (("pagos.py", pagos),
+                           ("solicitudes_planes.py", solicitudes),
+                           ("beneficios.py", beneficios)):
+        assert "import descuento_convenio" not in fuente, (
+            f"{nombre} importa el modulo que aplicaba el convenio al precio")
+        assert "descuento_convenio." not in fuente, (
+            f"{nombre} volvio a llamar a los helpers que aplicaban el convenio")
+        assert "_precios_con_convenio" not in fuente
+    for nombre, fuente in (("pagos.py", pagos), ("solicitudes_planes.py", solicitudes)):
+        assert '"convenio"' not in fuente, f"{nombre}: el convenio no es un origen de descuento"
 
-        def all(self):
-            return list(self.planes)
 
-    class _Db:
-        def __init__(self, planes):
-            self.planes = planes
+def test_convenio_vigente_vale_hasta_la_expiracion_del_plan_en_curso():
+    alumno = SimpleNamespace(descuento_convenio_pct=Decimal("21.5686"))
+    vence = date(2027, 1, 15)
 
-        def query(self, *args):
-            return _Consulta(self.planes)
+    assert descuento_convenio.convenio_vigente(alumno, vence, date(2027, 1, 10)) == Decimal("21.5686")
+    # El dia de vencimiento cuenta COMPLETO.
+    assert descuento_convenio.convenio_vigente(alumno, vence, date(2027, 1, 15)) == Decimal("21.5686")
+    # Pasada la fecha ya no esta vigente.
+    assert descuento_convenio.convenio_vigente(alumno, vence, date(2027, 1, 16)) is None
 
-    plan = SimpleNamespace(id=7, precio_clp=60000, tenant_id=1)
-    precios = beneficios_api._precios_con_convenio(
-        _Db([plan]), 1, Decimal("16.6667"), "7,99")
-    assert precios["7"] == {
-        "precio_lista_clp": 60000,
-        "descuento_pct": 17,
-        "descuento_pct_exacto": 16.6667,
-        "descuento_clp": 10000,
-        "precio_final_clp": 50000,
-    }
+
+def test_convenio_vigente_sin_plan_en_curso_o_sin_porcentaje_no_muestra():
+    alumno = SimpleNamespace(descuento_convenio_pct=Decimal("21.5686"))
+    assert descuento_convenio.convenio_vigente(alumno, None, date(2027, 1, 10)) is None
+    sin_pct = SimpleNamespace(descuento_convenio_pct=None)
+    assert descuento_convenio.convenio_vigente(sin_pct, date(2027, 1, 15), date(2027, 1, 10)) is None
+    cero = SimpleNamespace(descuento_convenio_pct=0)
+    assert descuento_convenio.convenio_vigente(cero, date(2027, 1, 15), date(2027, 1, 10)) is None

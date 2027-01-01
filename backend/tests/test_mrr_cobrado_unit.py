@@ -131,7 +131,11 @@ def test_activar_plan_guarda_el_precio_cobrado_en_la_suscripcion():
         encoding="utf-8")
     assert "precio_lista_clp=lista" in fuente_pagos
     assert "descuento_clp=max(0, lista - monto)" in fuente_pagos
-    assert "descuento_convenio.porcentaje_de_alumno" in fuente_pagos
+    # 2026-12: el convenio es SOLO INFORMATIVO (no cambia el precio de la compra):
+    # ni Mercado Pago ni la solicitud por transferencia vuelven a aplicarlo.
+    assert "import descuento_convenio" not in fuente_pagos
+    assert "descuento_convenio." not in fuente_pagos
     fuente_sol = (BACKEND / "app" / "api" / "v1" / "solicitudes_planes.py").read_text(
         encoding="utf-8")
-    assert "descuento_convenio.porcentaje_de_alumno" in fuente_sol
+    assert "import descuento_convenio" not in fuente_sol
+    assert "descuento_convenio." not in fuente_sol

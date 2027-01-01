@@ -1,22 +1,37 @@
-"""Descuento por convenio: UNA sola aritmetica para cobrar y para mostrar.
+"""Descuento por convenio: la aritmetica del porcentaje del alumno.
 
-Reglas
-------
+⚠️ REGLA VIGENTE (2026-12): el porcentaje de `usuarios.descuento_convenio_pct` es
+**SOLO INFORMATIVO**. Se muestra en las pantallas del admin, **NO cambia el precio
+de ninguna compra** (ni Mercado Pago, ni solicitud por transferencia/voucher, ni
+la vitrina de planes) y NO se crea al cargar un plan con cobro (el descuento de
+un cobro manual vive SOLO en su `Pago`). Antes se aplicaba a las compras; eso se
+retiró a proposito (decision de negocio 2026-12, ver `services/descuento_cobro.py`).
+
+Vigencia (se resuelve AL LEER, sin cron ni columna nueva): el porcentaje vale
+mientras dure el plan EN CURSO del alumno y hasta su `fecha_expiracion` (dia de
+Chile, el ultimo dia cuenta completo). Sin plan en curso, o pasada esa fecha, se
+trata como NO vigente (`convenio_vigente`). Un plan en cola (fecha_inicio futura)
+no define la vigencia ni la extiende.
+
+Reglas de la aritmetica (se conservan: las usa `porcentaje_desde_precios`, que es
+como se saca el % exacto de un cobro manual y del objeto uniforme de descuento):
 * El porcentaje se guarda EXACTO en `usuarios.descuento_convenio_pct`
   (NUMERIC(7,4), 0..100). Por ejemplo 60.000 -> 50.000 es 16,6667 %.
 * El precio final se calcula con aritmetica Decimal y redondeo HALF_UP a peso
   entero: `ROUND(precio_lista * (100 - pct) / 100)`. Asi 60.000 con 16,6667 %
   vuelve a dar exactamente 50.000.
 * En pantalla el porcentaje se muestra redondeado al entero mas cercano
-  (16,6667 % -> 17 %). El porcentaje exacto NO se reemplaza por el redondeado:
-  guardar 17 volveria a dejar el precio en 49.800 en vez de 50.000.
+  (16,6667 % -> 17 %). El porcentaje exacto NO se reemplaza por el redondeado.
 
 Los helpers son puros (sin BD) para probarlos aislados. La lectura del alumno
 vive en `porcentaje_de_alumno`, que tolera un objeto sin el atributo (tests con
 dobles) y valores fuera de rango.
 """
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
+
+from app.utils.santiago import fecha_chile, hoy_santiago
 
 CIEN = Decimal("100")
 CUATRO_DECIMALES = Decimal("0.0001")
@@ -53,10 +68,11 @@ def normalizar_porcentaje(pct) -> Decimal:
 
 
 def porcentaje_de_alumno(alumno) -> Optional[Decimal]:
-    """Porcentaje de convenio del alumno (Decimal 0..100) o `None` si no tiene.
+    """Porcentaje GUARDADO en el alumno (Decimal 0..100) o `None` si no tiene.
 
-    Un 0 o NULL significa "sin descuento": se devuelve `None` para que el resto
-    del codigo use el camino de siempre (precio de lista).
+    Un 0 o NULL significa "sin descuento": se devuelve `None`. OJO: esto NO mira
+    la vigencia — para el porcentaje informativo que se muestra usar
+    `convenio_vigente`.
     """
     valor = getattr(alumno, "descuento_convenio_pct", None)
     if valor is None:
@@ -65,6 +81,33 @@ def porcentaje_de_alumno(alumno) -> Optional[Decimal]:
     if numero is None or numero <= 0 or numero > CIEN:
         return None
     return numero
+
+
+def convenio_vigente(alumno, fecha_expiracion, hoy: Optional[date] = None) -> Optional[Decimal]:
+    """Porcentaje INFORMATIVO del alumno SI sigue vigente hoy, o `None`.
+
+    Regla (2026-12): vale mientras dure el plan EN CURSO y hasta su
+    `fecha_expiracion` inclusive (dia de Chile; el ultimo dia cuenta completo,
+    mismo criterio que `vigente_el_dia`). Sin plan en curso (`fecha_expiracion`
+    None) o con la fecha ya pasada, NO esta vigente. Un plan en cola no cuenta:
+    `fecha_expiracion` tiene que ser la del plan en curso
+    (`plan_vencimiento.suscripcion_en_curso` / `vencimiento_en_curso_lote`).
+
+    Es SOLO INFORMATIVO: este porcentaje no cambia el precio de ninguna compra.
+    """
+    porcentaje = porcentaje_de_alumno(alumno)
+    if porcentaje is None or fecha_expiracion is None:
+        return None
+    hoy = hoy or hoy_santiago()
+    if isinstance(fecha_expiracion, datetime):
+        dia = fecha_chile(fecha_expiracion)
+    elif isinstance(fecha_expiracion, date):
+        dia = fecha_expiracion
+    else:
+        return None
+    if dia is None or dia < hoy:
+        return None
+    return porcentaje
 
 
 def porcentaje_desde_precios(precio_lista_clp, valor_cobrado_clp) -> Decimal:
@@ -98,7 +141,11 @@ def porcentaje_mostrado(pct) -> int:
 
 
 def precio_con_descuento(precio_lista_clp, pct) -> int:
-    """Precio final entero CLP con el porcentaje de convenio aplicado.
+    """Precio final entero CLP con el porcentaje aplicado (aritmetica historica).
+
+    ⚠️ Ya NO se usa para cobrar: el convenio es SOLO INFORMATIVO (2026-12). Se
+    conserva porque es la formula documentada de la que sale `porcentaje_desde_precios`
+    (el redondeo HALF_UP a peso entero) y porque la fijan los unitarios.
 
     `ROUND(precio_lista * (100 - pct) / 100)` con HALF_UP. Sin porcentaje (None
     o 0) devuelve el precio de lista tal cual. Nunca devuelve negativo.

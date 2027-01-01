@@ -38,7 +38,6 @@ from app.services import mercadopago_cliente as mp
 # F2: el descuento vigente del alumno se aplica al SOLICITAR un plan. La aritmética (`desglose`)
 # y el ciclo de vida del beneficio (`vigente`/`usar`) viven en su servicio, no acá.
 from app.services import beneficios_service as beneficios
-from app.services import descuento_convenio
 
 # Matrícula configurable: el monto del alumno NUEVO se congela en la solicitud
 # (una sola función decide activa + alumno nuevo; ver `services/matricula_service`).
@@ -227,22 +226,9 @@ def solicitar_plan(
             }
             origen_descuento = "referido"
 
-    # ── Descuento por convenio (sin apilar con F2/referidos) ──
-    # El porcentaje exacto vive en el alumno; la solicitud guarda el % redondeado
-    # para mostrar y el precio final exacto (que es lo que se cobra y luego
-    # registra el ingreso/la suscripción).
-    if not descuento and isinstance(lista, int) and not isinstance(lista, bool) \
-            and lista > 0:
-        alumno_descuento = db.query(Usuario).filter(
-            Usuario.id == data.alumno_id).first()
-        pct_convenio = descuento_convenio.porcentaje_de_alumno(alumno_descuento)
-        if pct_convenio is not None:
-            aritmetica = descuento_convenio.desglose_convenio(lista, pct_convenio)
-            descuento = {
-                "descuento_pct": aritmetica["descuento_pct_mostrado"],
-                "precio_final_clp": aritmetica["precio_final_clp"],
-            }
-            origen_descuento = "convenio"
+    # ── Descuento por convenio: YA NO SE APLICA (decision 2026-12) ──
+    # `usuarios.descuento_convenio_pct` es SOLO INFORMATIVO: no cambia el precio
+    # de la solicitud. La precedencia queda F2 vigente > referido > (sin descuento).
 
     solicitud = SolicitudPlan(
         tenant_id=data.tenant_id,
@@ -325,10 +311,11 @@ def solicitar_plan(
         "descuento_pct": solicitud.descuento_pct,
         "precio_final_clp": solicitud.precio_final_clp,
         "beneficio_id": solicitud.beneficio_id,
-        # Origen informativo del descuento (fidelizacion | referido | convenio | None).
+        # Origen informativo del descuento (fidelizacion | referido | None). El
+        # convenio ya NO participa (es solo informativo: ver descuento_convenio).
         "descuento_origen": origen_descuento,
-        "descuento_convenio_pct": (
-            float(pct_convenio) if origen_descuento == "convenio" else None),
+        # Clave conservada por compatibilidad del contrato: el convenio no descuenta.
+        "descuento_convenio_pct": None,
         # Matrícula congelada en ESTA solicitud (None = no aplica).
         "matricula_clp": solicitud.matricula_clp_snapshot,
     }

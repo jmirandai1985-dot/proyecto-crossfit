@@ -40,7 +40,6 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.usuario import Usuario
 from app.services import aprobacion_planes, pedidos_estado
 from app.services import beneficios_service as beneficios
-from app.services import descuento_convenio
 from app.services import certificado_estudiante
 from app.services import matricula_service
 from app.services import mercadopago_cliente as mp
@@ -723,20 +722,10 @@ def crear_pago_membresia(db: Session, *, current_user: dict, plan_id: int,
                 "precio_final_clp": premio["precio_final_clp"],
             }
 
-    # ── Descuento por convenio (sin apilar con F2/referidos) ──
-    # Se calcula SIEMPRE en el backend y sobre el precio de lista: el monto que
-    # viaja a la preferencia de Mercado Pago es este, nunca uno enviado por el
-    # front. El % exacto queda en el alumno; la solicitud guarda el redondeado y
-    # el precio final exacto.
-    if lista > 0 and not descuento:
-        alumno = db.query(Usuario).filter(Usuario.id == alumno_id).first()
-        pct_convenio = descuento_convenio.porcentaje_de_alumno(alumno)
-        if pct_convenio is not None:
-            aritmetica = descuento_convenio.desglose_convenio(lista, pct_convenio)
-            descuento = {
-                "descuento_pct": aritmetica["descuento_pct_mostrado"],
-                "precio_final_clp": aritmetica["precio_final_clp"],
-            }
+    # ── Descuento por convenio: YA NO SE APLICA (decision 2026-12) ──
+    # `usuarios.descuento_convenio_pct` es SOLO INFORMATIVO: no cambia el precio
+    # de ninguna compra. Aca solo quedan los descuentos de verdad: beneficio F2
+    # vigente y premio de referido (sin apilar, en ese orden).
 
     monto = mp.monto_clp(descuento.get("precio_final_clp") or lista)
     if monto <= 0:

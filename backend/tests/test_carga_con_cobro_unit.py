@@ -164,7 +164,9 @@ def test_carga_con_cobro_crea_suscripcion_pago_y_transaccion_por_el_cobrado(monk
     assert resultado["descuento_pct"] == 16.6667
     assert resultado["descuento_pct_mostrado"] == 17
     assert resultado["es_cortesia"] is False
-    assert resultado["descuento_guardado"] is True
+    # 2026-12: el descuento queda SOLO en el Pago; ya no se guarda el porcentaje
+    # en el alumno (`guardar_descuento` se acepta por compatibilidad, sin efecto).
+    assert resultado["descuento_guardado"] is False
 
     suscripciones = [o for o in db.added if isinstance(o, Suscripcion)]
     pagos = [o for o in db.added if isinstance(o, Pago)]
@@ -193,11 +195,24 @@ def test_carga_con_cobro_crea_suscripcion_pago_y_transaccion_por_el_cobrado(monk
     assert auditorias[-1]["detalle"]["valor_cobrado_clp"] == 50000
 
 
-def test_guardar_descuento_guarda_el_porcentaje_exacto_en_el_alumno(monkeypatch):
+def test_guardar_descuento_ya_no_escribe_el_porcentaje_en_el_alumno(monkeypatch):
+    """2026-12: el descuento del cobro manual queda SOLO en el `Pago`.
+
+    `guardar_descuento=True` se sigue aceptando (compatibilidad del contrato)
+    pero NO tiene efecto: no se escribe `usuarios.descuento_convenio_pct`.
+    """
     alumno = _alumno()
     db, _ = _contexto(monkeypatch, alumno=alumno, plan=_plan(), suscripciones=[])
-    _cargar(db, valor_cobrado_clp=50000, guardar_descuento=True)
-    assert alumno.descuento_convenio_pct == Decimal("16.6667")
+    resultado = _cargar(db, valor_cobrado_clp=50000, guardar_descuento=True)
+    assert alumno.descuento_convenio_pct is None
+    assert resultado["descuento_guardado"] is False
+    # El descuento SI queda en el pago: lista, descuento y detalle_json.
+    pago = next(o for o in db.added if isinstance(o, Pago))
+    assert pago.precio_lista_clp == 60000
+    assert pago.descuento_clp == 10000
+    assert pago.monto_clp == 50000
+    assert pago.detalle_json["descuento_pct"] == 16.6667
+    assert pago.detalle_json["descuento_guardado"] is False
 
     alumno2 = _alumno()
     db2, _ = _contexto(monkeypatch, alumno=alumno2, plan=_plan(), suscripciones=[])
@@ -395,7 +410,12 @@ def test_misma_clave_de_cortesia_con_pago_cero_devuelve_cortesia(monkeypatch):
     assert not db.added
 
 
-def test_compra_con_tarjeta_cobra_en_backend_el_precio_con_convenio(monkeypatch):
+def test_compra_con_tarjeta_no_aplica_el_convenio_informativo(monkeypatch):
+    """2026-12: el porcentaje del alumno es SOLO INFORMATIVO.
+
+    Con un convenio de 16,6667 % guardado en el alumno, la compra online cobra
+    el PRECIO DE LISTA: el convenio ya no cambia el precio de ninguna compra.
+    """
     from app.services import pagos as pagos_svc
     from app.models.solicitud_plan import SolicitudPlan
 
@@ -426,17 +446,17 @@ def test_compra_con_tarjeta_cobra_en_backend_el_precio_con_convenio(monkeypatch)
                           "rol": "alumno"},
         plan_id=50)
 
-    assert resultado["monto_clp"] == 50000
-    assert capturado["pago"].monto_clp == 50000
+    assert resultado["monto_clp"] == 60000
+    assert capturado["pago"].monto_clp == 60000
     solicitud = next(o for o in db.added
                      if isinstance(o, SolicitudPlan))
     pago = next(o for o in db.added if isinstance(o, Pago))
     assert solicitud.precio_clp_snapshot == 60000
-    assert solicitud.precio_final_clp == 50000
-    assert solicitud.descuento_pct == 17
-    assert pago.monto_clp == 50000
+    assert solicitud.precio_final_clp == 60000
+    assert solicitud.descuento_pct is None
+    assert pago.monto_clp == 60000
     assert pago.precio_lista_clp == 60000
-    assert pago.descuento_clp == 10000
+    assert pago.descuento_clp == 0
     assert pago.origen == "mercadopago"
 
 

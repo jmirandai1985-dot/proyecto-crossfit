@@ -42,6 +42,7 @@ from app.services.alertas_email_service import ultimos_envios_invitacion
 # `en_prueba` de este padrón y el campo `en_prueba` que marca `GET /kpis/churn`.
 from app.services.prueba_vigente import condicion_prueba_vigente
 from app.services import descuento_convenio
+from app.services import plan_vencimiento
 from app.services.auditoria_service import registrar_auditoria
 # Campana del panel: el alta de un ALUMNO desde el panel avisa a TODOS los
 # administradores activos del box (incluido el que lo creó).
@@ -67,6 +68,7 @@ from app.services.email_service import send_solicitud_prueba_clase
 from app.services.referidos_service import asignar_codigo_referido
 from app.utils.santiago import (
     ahora_santiago,        # instante actual en Chile (misma ventana que beneficios)
+    fecha_chile,           # día de Chile de un instante de la BD
     hoy_santiago,          # HOY en Chile (la TZ del proceso es UTC)
     dias_para_vencer,      # días que le quedan al plan (día de Chile, 0 = vence hoy)
     vigente_el_dia,        # el día de vencimiento vale COMPLETO
@@ -780,16 +782,29 @@ def _ultima_expiracion_suscripcion(tenant_id: int):
 
 # ── Beneficios vigentes y plan en cola (chips y banderas del padrón) ──────────
 # Las reglas son las MISMAS que usan la pantalla de Beneficios y la ficha:
-#   * convenio: `usuarios.descuento_convenio_pct` > 0 (`porcentaje_de_alumno`);
+#   * convenio: `usuarios.descuento_convenio_pct` > 0 y VIGENTE (solo informativo:
+#     vale mientras haya una suscripción activa EN CURSO, hasta su fecha_expiracion);
 #   * fidelización: beneficio `ofrecido` cuya ventana no pasó (`esta_vivo` de
 #     `beneficios_service`: estado ofrecido + vigente_hasta > ahora);
 #   * plan en cola: `solicitudes_planes.estado = 'en_cola'`.
 # Los EXISTS se correlacionan con `Usuario.id` y el tenant del token.
-def _convenio_activo_existe():
-    """Condición SQL: el alumno tiene un descuento por convenio vigente."""
+def _convenio_activo_existe(hoy: Optional[date] = None):
+    """Condición SQL: el alumno tiene un porcentaje informativo VIGENTE.
+
+    El convenio es SOLO INFORMATIVO (2026-12) y vale mientras dure el plan EN
+    CURSO: `descuento_convenio_pct > 0` + una suscripción activa que ya empezó y
+    no venció hoy (días de Chile; un plan en cola no cuenta).
+    """
+    hoy = hoy or hoy_santiago()
     return and_(
         Usuario.descuento_convenio_pct.isnot(None),
         Usuario.descuento_convenio_pct > 0,
+        exists().where(
+            Suscripcion.tenant_id == Usuario.tenant_id,
+            Suscripcion.usuario_id == Usuario.id,
+            Suscripcion.estado == "activo",
+            vigente_hoy(Suscripcion.fecha_expiracion, Suscripcion.fecha_inicio, hoy),
+        ),
     )
 
 
@@ -804,11 +819,13 @@ def _beneficio_fidelizacion_existe(tenant_id: int, ahora: Optional[datetime] = N
     )
 
 
-def _con_beneficio_existe(tenant_id: int, ahora: Optional[datetime] = None):
-    """EXISTS de "Con beneficio": convenio activo O beneficio de fidelización sin usar."""
+def _con_beneficio_existe(tenant_id: int, ahora: Optional[datetime] = None,
+                          hoy: Optional[date] = None):
+    """EXISTS de "Con beneficio": convenio vigente O beneficio de fidelización sin usar."""
+    momento = ahora or ahora_santiago()
     return or_(
-        _convenio_activo_existe(),
-        _beneficio_fidelizacion_existe(tenant_id, ahora=ahora),
+        _convenio_activo_existe(hoy=hoy or momento.date()),
+        _beneficio_fidelizacion_existe(tenant_id, ahora=momento),
     )
 
 
@@ -821,14 +838,17 @@ def _plan_en_cola_existe(tenant_id: int):
     )
 
 
-def _banderas_beneficios_alumno(usuario, con_beneficio_ids, en_cola_ids) -> dict:
+def _banderas_beneficios_alumno(usuario, con_beneficio_ids, en_cola_ids,
+                                vigencia=None, hoy: Optional[date] = None) -> dict:
     """Banderas de UN alumno a partir de los ids ya resueltos en lote (sin consultas).
 
-    El convenio sale de la fila (`descuento_convenio_pct`, misma regla de
-    `descuento_convenio.porcentaje_de_alumno`) y los otros dos de los conjuntos
+    El convenio sale de la fila (`descuento_convenio_pct`) pero SOLO cuenta si
+    sigue VIGENTE (`descuento_convenio.convenio_vigente`): `vigencia` es la
+    `fecha_expiracion` del plan EN CURSO (None = sin plan en curso -> no vigente;
+    un plan en cola no cuenta). Los otros dos salen de los conjuntos
     `con_beneficio_ids` / `en_cola_ids` que arma `_banderas_beneficios_en_lote`.
     """
-    pct = descuento_convenio.porcentaje_de_alumno(usuario)
+    pct = descuento_convenio.convenio_vigente(usuario, vigencia, hoy)
     return {
         "tiene_convenio": pct is not None,
         "descuento_convenio_pct": float(pct) if pct is not None else None,
@@ -842,13 +862,15 @@ def _banderas_beneficios_alumno(usuario, con_beneficio_ids, en_cola_ids) -> dict
 
 def _banderas_beneficios_en_lote(db: Session, tenant_id: int, usuarios,
                                  ahora: Optional[datetime] = None) -> dict:
-    """`{usuario_id: banderas}` para la página entera: DOS consultas en lote, sin N+1.
+    """`{usuario_id: banderas}` para la página entera: TRES consultas en lote, sin N+1.
 
     Las consultas traen sólo los `alumno_id` distintos de los ids pedidos; el
-    resultado se indexa en un `set` y el armado final es en memoria.
+    resultado se indexa en un `set`/dict y el armado final es en memoria. La
+    tercera consulta es la vigencia del plan EN CURSO (para el convenio
+    informativo: vale hasta su `fecha_expiracion`).
     """
     ids = [u.id for u in usuarios]
-    con_beneficio_ids, en_cola_ids = set(), set()
+    con_beneficio_ids, en_cola_ids, vigencias = set(), set(), {}
     if ids:
         momento = ahora or ahora_santiago()
         con_beneficio_ids = {
@@ -866,8 +888,13 @@ def _banderas_beneficios_en_lote(db: Session, tenant_id: int, usuarios,
                 SolicitudPlan.estado == "en_cola",
             ).distinct().all()
         }
+        vigencias = plan_vencimiento.vencimiento_en_curso_lote(
+            db, tenant_id, ids, hoy=momento.date())
     return {
-        u.id: _banderas_beneficios_alumno(u, con_beneficio_ids, en_cola_ids)
+        u.id: _banderas_beneficios_alumno(
+            u, con_beneficio_ids, en_cola_ids,
+            vigencia=vigencias.get(u.id), hoy=(ahora or ahora_santiago()).date(),
+        )
         for u in usuarios
     }
 
@@ -901,7 +928,8 @@ def _items_con_beneficios(db: Session, tenant_id: int, usuarios) -> List[dict]:
     """Filas del listado + banderas del padrón (solo con `?con_beneficios=true`).
 
     Todo se calcula en lote para la página (sin N+1): `_banderas_beneficios_en_lote`
-    (2 consultas), `_plan_vencido_en_lote` (1) y `ultimos_envios_invitacion` (1).
+    (3 consultas: beneficios, cola y vigencia del plan en curso), `_plan_vencido_en_lote` (1)
+    y `ultimos_envios_invitacion` (1).
     `plan_vencido` usa la MISMA regla del chip "Vencidos" y `ultimo_envio_invitacion`
     es el último correo manual de invitación de prueba (`estado='enviado'`), que el
     padrón pinta como "Enviado hoy HH:MM" / "Último envío: dd/mm".
@@ -996,7 +1024,7 @@ def contar_alumnos_por_plan(
     hoy = hoy_santiago()
     con_plan = _suscripcion_vigente_existe(tenant_id, hoy=hoy)
     vencido = _suscripcion_vencida_existe(tenant_id, hoy)
-    con_beneficio = _con_beneficio_existe(tenant_id)
+    con_beneficio = _con_beneficio_existe(tenant_id, ahora=ahora_santiago(), hoy=hoy)
     en_cola = _plan_en_cola_existe(tenant_id)
     en_prueba = _suscripcion_prueba_vigente_existe(tenant_id, hoy=hoy)
     query = db.query(
@@ -1070,6 +1098,17 @@ def obtener_usuario(
     # consulta y solo cuando `creado_por` tiene valor (usuarios anteriores
     # quedan en None sin consultar nada).
     respuesta = UsuarioResponse.model_validate(usuario)
+    # Porcentaje informativo (SOLO INFORMATIVO: no cambia precios de ninguna compra).
+    # Vigente mientras dure su plan EN CURSO, hasta su `fecha_expiracion`; sin plan
+    # en curso (o vencido ese día) queda en None. Un plan en cola no cuenta.
+    if usuario.descuento_convenio_pct is not None:
+        en_curso = plan_vencimiento.suscripcion_en_curso(
+            db, usuario, tenant_id=tenant_id)
+        vence = en_curso[0].fecha_expiracion if en_curso is not None else None
+        pct_vigente = descuento_convenio.convenio_vigente(usuario, vence)
+        if pct_vigente is not None:
+            respuesta.descuento_convenio_vigente_pct = float(pct_vigente)
+            respuesta.descuento_convenio_vigente_hasta = fecha_chile(vence)
     if usuario.creado_por and puede_ver_creado_por(current_user.get("rol")):
         creador = db.query(Usuario.nombre).filter(
             Usuario.id == usuario.creado_por,
@@ -1093,10 +1132,15 @@ def actualizar_descuento_convenio(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_admin),
 ):
-    """Guarda o quita el descuento por convenio de un alumno (solo admin del box).
+    """Guarda o quita el porcentaje INFORMATIVO del alumno (solo admin del box).
 
     El porcentaje se guarda EXACTO con 4 decimales en `usuarios.descuento_convenio_pct`
     (p. ej. 16,6667) y se muestra redondeado en la respuesta. `null` o 0 lo quita.
+
+    Es SOLO INFORMATIVO (2026-12): se muestra en las pantallas del admin, vale
+    mientras dure el plan EN CURSO del alumno (hasta su `fecha_expiracion`, se
+    resuelve al leer en `descuento_convenio.convenio_vigente`) y NO cambia el
+    precio de ninguna compra.
     """
     tenant_id = current_user["tenant_id"]
     usuario = db.query(Usuario).filter(
@@ -1334,7 +1378,8 @@ def listar_usuarios(
     elif plan == "vencido":
         query = query.filter(_suscripcion_vencida_existe(tenant_id, hoy))
     elif plan == "beneficio":
-        query = query.filter(_con_beneficio_existe(tenant_id))
+        query = query.filter(_con_beneficio_existe(
+            tenant_id, ahora=ahora_santiago(), hoy=hoy))
     elif plan == "en_cola":
         query = query.filter(_plan_en_cola_existe(tenant_id))
     elif plan == "en_prueba":

@@ -47,6 +47,12 @@ class QueryFalsa:
         self.filtros.extend(expr)
         return self
 
+    def join(self, *a, **k):
+        return self
+
+    def outerjoin(self, *a, **k):
+        return self
+
     def distinct(self):
         return self
 
@@ -97,6 +103,7 @@ def test_a1_plan_vencido_en_lote_usa_el_mismo_exists_que_el_filtro(monkeypatch):
         {"filas": [_alumno(11)]},   # el listado
         {"filas": []},              # beneficios
         {"filas": []},              # en cola
+        {"filas": []},              # vigencia del plan en curso (convenio informativo)
         {"filas": []},              # plan vencido
         {"filas": []},              # invitaciones
     ])
@@ -135,14 +142,16 @@ def test_a2_plan_vencido_en_lote_sin_usuarios_no_consulta():
 def test_b1_items_con_beneficios_trae_las_dos_banderas_en_lote():
     usuarios = [_alumno(1), _alumno(2, pct=16.6667), _alumno(3)]
     db = SesionFalsa([
-        {"filas": [(3,)]},           # beneficios vivos
-        {"filas": [(1,)]},           # planes en cola
-        {"filas": [(2,)]},           # plan vencido
-        {"filas": [(1, MOMENTO)]},   # último envío de invitación
+        {"filas": [(3,)]},                      # beneficios vivos
+        {"filas": [(1,)]},                      # planes en cola
+        {"filas": [(2, date(2027, 1, 15))]},    # plan en curso (vigencia del convenio)
+        {"filas": [(2,)]},                      # plan vencido
+        {"filas": [(1, MOMENTO)]},              # último envío de invitación
     ])
     filas = u._items_con_beneficios(db, TENANT, usuarios)
-    assert len(db.queries) == 4, (
-        "2 de banderas de beneficios + 1 de plan vencido + 1 de invitaciones")
+    assert len(db.queries) == 5, (
+        "3 de banderas (beneficios, cola y vigencia) + 1 de plan vencido "
+        "+ 1 de invitaciones")
     por_id = {f["id"]: f for f in filas}
     assert por_id[1]["plan_vencido"] is False
     assert por_id[1]["ultimo_envio_invitacion"] == MOMENTO.isoformat()
@@ -155,11 +164,11 @@ def test_b1_items_con_beneficios_trae_las_dos_banderas_en_lote():
 
 
 def test_b2_el_numero_de_consultas_no_depende_de_la_cantidad_de_filas():
-    chica = SesionFalsa([{}, {}, {}, {}])
-    grande = SesionFalsa([{}, {}, {}, {}])
+    chica = SesionFalsa([{}, {}, {}, {}, {}])
+    grande = SesionFalsa([{}, {}, {}, {}, {}])
     u._items_con_beneficios(chica, TENANT, [_alumno(1)])
     u._items_con_beneficios(grande, TENANT, [_alumno(i) for i in range(1, 26)])
-    assert len(chica.queries) == len(grande.queries) == 4
+    assert len(chica.queries) == len(grande.queries) == 5
 
 
 def test_b3_el_listado_sin_con_beneficios_no_cambia(monkeypatch):

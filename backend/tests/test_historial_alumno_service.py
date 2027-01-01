@@ -352,7 +352,10 @@ COBRADO_VIGENTE = 28000        # la membresía vigente se cobró CON descuento
 DEVOLUCION_VENCIDA = 3000      # a la vencida se le anotó una devolución (egreso)
 COBRADO_VENCIDA = PRECIO_PLAN - DEVOLUCION_VENCIDA
 COBRADO_MEMBRESIAS = COBRADO_VENCIDA + COBRADO_VIGENTE
-DESCUENTOS = (PRECIO_PLAN - COBRADO_VENCIDA) + (PRECIO_PLAN - COBRADO_VIGENTE)
+# 2026-12: `totales.descuentos_clp` suma SOLO los descuentos REALES del objeto
+# uniforme (el `descuento_clp` del Pago de cada membresía). La devolución de la
+# vencida es un egreso, no un descuento; y una membresía SIN Pago no suma nada.
+DESCUENTOS = PRECIO_PLAN - COBRADO_VIGENTE
 BAZAR_VALIDADO = 12500
 BAZAR_PENDIENTE = 9999
 
@@ -448,6 +451,30 @@ def escenario(db):
                 {"t": TENANT_ID, "tp": tipo, "m": monto, "r": suscripciones_ids[indice],
                  "f": hoy - timedelta(days=30)})
 
+        # 2026-12: el objeto de descuento de cada membresía se arma desde su `Pago`
+        # (no desde la resta lista - transacciones). La VENCIDA tiene su Pago al
+        # precio de lista (la devolución NO es un descuento); la VIGENTE, un cobro
+        # manual con descuento; la PENDIENTE no tiene Pago (sin cobro).
+        for indice, monto, lista, descuento in ((0, PRECIO_PLAN, PRECIO_PLAN, 0),
+                                                (1, COBRADO_VIGENTE, PRECIO_PLAN,
+                                                 PRECIO_PLAN - COBRADO_VIGENTE)):
+            db.execute(text("""
+                INSERT INTO pagos (tenant_id, usuario_id, concepto, referencia_tipo,
+                                   referencia_id, monto_clp, estado, proveedor, origen,
+                                   metodo_pago, tipo_pago, estado_detalle,
+                                   external_reference, precio_lista_clp, descuento_clp,
+                                   pagado_en, detalle_json)
+                VALUES (:t, :u, 'membresia', 'suscripcion', :r, :m, 'aprobado',
+                        'manual_admin', 'manual_admin', 'transferencia', 'transferencia',
+                        'manual_admin', :er, :pl, :d, :pe, CAST(:dj AS jsonb))"""),
+                {"t": TENANT_ID, "u": alumno_id, "r": suscripciones_ids[indice],
+                 "m": monto, "er": f"manual:hist-{sufijo}-{indice}",
+                 "pl": lista, "d": descuento,
+                 "pe": datetime.combine(hoy, time(12, 0), tzinfo=SANTIAGO),
+                 "dj": json.dumps({"descuento_pct": round(descuento * 100 / lista, 4)
+                                   if descuento else None,
+                                   "descuento_guardado": False})})
+
         # Bazar: uno validado (cuenta como plata) y uno pendiente (no).
         for estado, total in (("validado", BAZAR_VALIDADO), ("pendiente", BAZAR_PENDIENTE)):
             db.execute(text("""
@@ -483,6 +510,10 @@ def escenario(db):
         try:
             if suscripciones_ids:
                 db.execute(text("DELETE FROM transacciones_financieras "
+                                "WHERE referencia_tipo = 'suscripcion' "
+                                "AND referencia_id = ANY(:ids)"),
+                           {"ids": suscripciones_ids})
+                db.execute(text("DELETE FROM pagos "
                                 "WHERE referencia_tipo = 'suscripcion' "
                                 "AND referencia_id = ANY(:ids)"),
                            {"ids": suscripciones_ids})
@@ -560,17 +591,31 @@ def test_c1_el_dinero_pagado_sale_de_las_transacciones_reales(db, escenario):
     vencida = next(i for i in datos["items"]
                    if i["tipo"] == "membresia" and i["estado"] == "vencido")
     assert (vencida["monto_clp"], vencida["precio_lista_clp"], vencida["descuento_clp"],
-            vencida["transacciones"]) == (COBRADO_VENCIDA, PRECIO_PLAN,
-                                          DEVOLUCION_VENCIDA, 2), \
+            vencida["transacciones"]) == (COBRADO_VENCIDA, PRECIO_PLAN, 0, 2), \
         "la devolución (egreso) tiene que restar y contar como transacción"
+    # Lo cobrado sigue saliendo de las transacciones; el descuento sale del PAGO
+    # (objeto uniforme). El Pago de la vencida es al precio de lista: sin descuento.
+    assert vencida["descuento"] == {
+        "precio_lista_clp": PRECIO_PLAN,
+        "descuento_clp": 0,
+        "descuento_pct": 0.0,
+        "cobrado_clp": PRECIO_PLAN,
+        "origen": "ninguno",
+        "sin_cobro": False,
+    }
     assert (vigente["monto_clp"], vigente["precio_lista_clp"], vigente["descuento_clp"],
             vigente["transacciones"]) == (COBRADO_VIGENTE, PRECIO_PLAN,
                                           PRECIO_PLAN - COBRADO_VIGENTE, 1), \
         "el descuento se ve en precio_lista_clp, pero se cobra lo que dice la transacción"
+    assert vigente["descuento"]["origen"] == "manual"
+    assert vigente["descuento"]["sin_cobro"] is False
+    assert vigente["descuento"]["cobrado_clp"] == COBRADO_VIGENTE
+    assert vigente["descuento"]["descuento_clp"] == PRECIO_PLAN - COBRADO_VIGENTE
     # El Bazar ya viene por su total real: no tiene precio de lista ni descuento.
     bazar = next(i for i in datos["items"] if i["tipo"] == "bazar")
     assert (bazar["monto_clp"], bazar["precio_lista_clp"],
             bazar["descuento_clp"]) == (BAZAR_VALIDADO, None, 0)
+    assert bazar["descuento"] is None
 
     # La suscripción que NUNCA estuvo vigente no aparece como pago (ni con $0).
     cobradas = {i["referencia_id"] for i in datos["items"] if i["tipo"] == "membresia"}
@@ -671,6 +716,16 @@ def test_c4_el_alumno_ve_sus_numeros_sin_la_gestion_del_box(db, escenario):
     assert datos["pagos"]["total_clp"] == COBRADO_MEMBRESIAS + BAZAR_VALIDADO
     assert datos["membresia"]["actual"]["plan"].startswith("Plan Historial TEST")
     assert datos["asistencia"] == de_staff["datos"]["asistencia"]
+    # El objeto UNIFORME de descuento del plan en curso también viaja al alumno
+    # (no es dato de gestión): viene del `Pago` de la suscripción vigente.
+    assert datos["membresia"]["actual"]["descuento"] == {
+        "precio_lista_clp": PRECIO_PLAN,
+        "descuento_clp": PRECIO_PLAN - COBRADO_VIGENTE,
+        "descuento_pct": round((PRECIO_PLAN - COBRADO_VIGENTE) * 100 / PRECIO_PLAN, 4),
+        "cobrado_clp": COBRADO_VIGENTE,
+        "origen": "manual",
+        "sin_cobro": False,
+    }
 
 
 def test_c5_la_racha_del_panel_ignora_el_mes_en_curso(db, alumno_test):
@@ -1067,8 +1122,14 @@ def test_e3_la_membresia_sin_pago_no_trae_nota(db, escenario_cobro_manual):
     assert "nota" not in publico and "medio_pago" not in publico
 
 
-def test_e4_una_sola_consulta_extra_para_tres_membresias(db, escenario_cobro_manual):
-    """La nota y el medio salen de UNA consulta a `pagos` (no una por membresía)."""
+def test_e4_una_sola_consulta_de_pagos_para_tres_membresias(db, escenario_cobro_manual):
+    """Los pagos salen de UNA consulta para las 3 membresías (no una por fila).
+
+    2026-12: el objeto UNIFORME de descuento se arma desde el `Pago`, así que la
+    consulta a `pagos` la hacen TANTO el staff como el alumno (el objeto viaja en
+    los dos payloads). Lo que cambia con `incluir_privado` son sólo las claves
+    privadas (`nota`, `medio_pago`...), no las consultas.
+    """
     alumno = escenario_cobro_manual["alumno_id"]
 
     publicos, consultas_publicas = _contar_consultas(
@@ -1078,11 +1139,13 @@ def test_e4_una_sola_consulta_extra_para_tres_membresias(db, escenario_cobro_man
 
     assert len([i for i in privados if i["tipo"] == "membresia"]) == 3
     assert len([i for i in publicos if i["tipo"] == "membresia"]) == 3
-    extra = len(consultas_privadas) - len(consultas_publicas)
-    assert extra == 1, f"una sola consulta extra para 3 membresías, no {extra}"
+    assert len(consultas_privadas) == len(consultas_publicas), (
+        "los datos privados del cobro no agregan consultas: ya se pidieron para el objeto")
+    assert sum("FROM pagos" in c for c in consultas_publicas) == 1, \
+        "una sola consulta a pagos para las 3 membresías (sin N+1)"
     assert sum("FROM pagos" in c for c in consultas_privadas) == 1
-    assert sum("FROM pagos" in c for c in consultas_publicas) == 0, \
-        "al alumno no se le consultan los pagos"
+    for item in publicos:
+        assert "nota" not in item and "medio_pago" not in item
 
 
 def test_e5_la_nota_se_lee_como_texto_plano_y_acotado():
@@ -1176,12 +1239,14 @@ class _SesionFalsa:
 
 
 def _pago_falso(pago_id, *, origen="manual_admin", medio=None, tipo=None,
-                concepto="membresia"):
-    """Un `Pago` de mentira con lo que lee `medio_y_cargado_por`."""
+                concepto="membresia", monto=35000, lista=40000, descuento=5000):
+    """Un `Pago` de mentira con lo que leen `medio_y_cargado_por` y el objeto
+    uniforme de descuento (`services/descuento_cobro.py`)."""
     return SimpleNamespace(
         id=pago_id, origen=origen, proveedor=origen, metodo_pago=medio,
         tipo_pago=tipo, concepto=concepto, detalle_json=None, estado="aprobado",
-        registrado_por=None,
+        registrado_por=None, monto_clp=monto, precio_lista_clp=lista,
+        descuento_clp=descuento, estado_detalle=None,
     )
 
 
@@ -1324,9 +1389,16 @@ def test_f6_el_alumno_no_recibe_los_datos_del_cobro_de_sus_membresias():
                   "cargado_por_nombre", "cargado_en", "monto_clp", "medio_pago",
                   "origen", "en_cola"):
         assert clave not in fila, f"el alumno no recibe '{clave}': {fila}"
-    # Y ni siquiera se consultan los pagos ni las transacciones del cobro.
-    assert not any("FROM pagos" in sql for sql in sesion.sql)
+    # 2026-12: el objeto UNIFORME de descuento (`descuento`) viaja TAMBIÉN al
+    # alumno y se arma desde el `Pago`: UNA consulta a `pagos` en lote para todas
+    # las suscripciones (la membresía actual reusa ese mismo objeto, sin N+1).
+    # Las transacciones del cobro siguen sin pedirse para el alumno.
+    assert sum("FROM pagos" in sql for sql in sesion.sql) == 1
     assert not any("FROM transacciones_financieras" in sql for sql in sesion.sql)
+    assert fila["descuento"]["origen"] == "manual"
+    assert fila["descuento"]["sin_cobro"] is False
+    assert fila["descuento"]["descuento_clp"] == 5000
+    assert fila["descuento"]["cobrado_clp"] == 35000
 
 
 def test_f7_pagos_del_staff_y_del_alumno_con_medio_y_cargado_por():

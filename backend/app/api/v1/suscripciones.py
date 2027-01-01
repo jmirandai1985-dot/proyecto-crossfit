@@ -18,6 +18,7 @@ from app.services import churn_service
 from app.services import email_service
 from app.services import referidos_service
 from app.services import mercadopago_cliente as mp
+from app.services import descuento_cobro
 from app.services import origen_suscripcion
 from app.services import planes_extendidos_service as planes_ext_service
 from app.services.historial_alumno_service import pagos_aprobados_por_suscripcion
@@ -1443,7 +1444,7 @@ def anular_suscripcion(
 
 def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
                          plan_nombre=None, anulada_por_nombre=None,
-                         origen=None) -> dict:
+                         origen=None, descuento=None) -> dict:
     """Una fila de `suscripciones` + el alumno y el plan (hallazgo #30).
 
     Se emiten TODAS las columnas del modelo (leídas de la tabla, así nunca se
@@ -1476,6 +1477,9 @@ def _suscripcion_publica(suscripcion, *, alumno_nombre=None, alumno_correo=None,
     fila["plan_nombre"] = plan_nombre
     fila["anulada_por_nombre"] = anulada_por_nombre
     fila.update(origen or {})
+    # Objeto UNIFORME de descuento (misma forma que Resumen/Membresías/Pagos):
+    # {precio_lista_clp, descuento_clp, descuento_pct, cobrado_clp, origen, sin_cobro}.
+    fila["descuento"] = descuento
     return fila
 
 
@@ -1507,7 +1511,8 @@ def listar_suscripciones(
     """
     tenant_id = current_user["tenant_id"]
     query = (
-        db.query(Suscripcion, Usuario.nombre, Usuario.correo, Plan.nombre)
+        db.query(Suscripcion, Usuario.nombre, Usuario.correo, Plan.nombre,
+                 Plan.precio_clp)
         .outerjoin(Usuario, Usuario.id == Suscripcion.usuario_id)
         .outerjoin(Plan, Plan.id == Suscripcion.plan_id)
         .filter(Suscripcion.tenant_id == tenant_id)
@@ -1544,11 +1549,19 @@ def listar_suscripciones(
         db, tenant_id, [s.id for s in suscripciones])
     origenes = origen_suscripcion.origenes_por_suscripcion(
         db, tenant_id, suscripciones, pagos)
+    # Objeto UNIFORME de descuento por suscripción, armado desde su `Pago` aprobado
+    # (misma forma que Resumen/Membresías/Pagos). En lote: sin N+1.
+    objetos = descuento_cobro.objetos_descuento(db, tenant_id, [
+        (suscripcion.id, round(plan_precio or 0),
+         pagos.get(suscripcion.id, (None, None))[0])
+        for suscripcion, _nombre, _correo, _plan_nombre, plan_precio in filas
+    ])
     return [
         _suscripcion_publica(
             suscripcion, alumno_nombre=nombre,
             alumno_correo=correo, plan_nombre=plan_nombre,
             anulada_por_nombre=nombres_anulador.get(suscripcion.anulada_por),
-            origen=origenes.get(suscripcion.id))
-        for suscripcion, nombre, correo, plan_nombre in filas
+            origen=origenes.get(suscripcion.id),
+            descuento=objetos.get(suscripcion.id))
+        for suscripcion, nombre, correo, plan_nombre, _plan_precio in filas
     ]

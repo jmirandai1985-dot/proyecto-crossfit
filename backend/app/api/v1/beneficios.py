@@ -46,7 +46,6 @@ from app.models.beneficio import Beneficio, EstadoBeneficio, TipoBeneficio
 from app.models.plan import Plan
 from app.models.usuario import Usuario
 from app.services import beneficios_service as svc
-from app.services import descuento_convenio
 from app.services import fidelizacion_plantillas as plantillas
 from app.services import churn_service
 # F3b: el premio del programa de referidos también cambia el precio de la compra.
@@ -290,34 +289,6 @@ def _precios_con_referido(db: Session, tenant_id: int, usuario_id: int,
     return precios, pct
 
 
-def _precios_con_convenio(db: Session, tenant_id: int, pct, plan_ids) -> dict:
-    """`{plan_id: desglose}` con el descuento por convenio del alumno.
-
-    Misma forma que `_precios_con_descuento` / `_precios_con_referido`: la
-    pantalla muestra el número que calcula el backend (no lo recalcula el front).
-    """
-    if pct is None or not plan_ids:
-        return {}
-    ids = [int(trozo) for trozo in str(plan_ids).split(",")
-           if trozo.strip().isdigit()][:MAX_PLANES]
-    if not ids:
-        return {}
-    precios = {}
-    for plan in db.query(Plan).filter(
-            Plan.id.in_(ids), Plan.tenant_id == tenant_id).all():
-        lista = plan.precio_clp
-        if isinstance(lista, int) and not isinstance(lista, bool) and lista > 0:
-            desglose = descuento_convenio.desglose_convenio(lista, pct)
-            precios[str(plan.id)] = {
-                "precio_lista_clp": desglose["precio_lista_clp"],
-                "descuento_pct": desglose["descuento_pct_mostrado"],
-                "descuento_pct_exacto": desglose["descuento_pct"],
-                "descuento_clp": desglose["descuento_clp"],
-                "precio_final_clp": desglose["precio_final_clp"],
-            }
-    return precios
-
-
 @router.get("/tipos")
 def tipos_disponibles(
     db: Session = Depends(get_db),
@@ -542,29 +513,18 @@ def mis_beneficios(
     precios_referido, pct_referido = _precios_con_referido(
         db, current_user["tenant_id"], current_user["usuario_id"], descuento, plan_ids)
 
-    # ── Descuento por convenio (sin apilar) ──
-    # Sigue la misma precedencia que el cobro: primero el beneficio F2 vigente,
-    # después el premio de referidos y, si no hay ninguno, el convenio del
-    # alumno. El porcentaje exacto viaja aparte (`descuento_convenio_pct`) y el
-    # de pantalla (`descuento_pct`) va redondeado al entero.
-    alumno = db.query(Usuario).filter(
-        Usuario.id == current_user["usuario_id"]).first()
-    pct_convenio = descuento_convenio.porcentaje_de_alumno(alumno)
-    precios_convenio = {}
+    # ── Descuento por convenio: YA NO SE APLICA (decision 2026-12) ──
+    # El porcentaje de `usuarios.descuento_convenio_pct` es SOLO INFORMATIVO y no
+    # cambia el precio de los planes. La vitrina muestra lo mismo que se cobra:
+    # primero el beneficio F2 vigente, después el premio de referidos y, si no
+    # hay ninguno, el precio de lista.
     origen_descuento = None
     if descuento is not None:
         origen_descuento = "fidelizacion"
     elif pct_referido:
         origen_descuento = "referido"
-    elif pct_convenio is not None:
-        origen_descuento = "convenio"
-        precios_convenio = _precios_con_convenio(
-            db, current_user["tenant_id"], pct_convenio, plan_ids)
 
-    if origen_descuento == "convenio":
-        descuento_pct = descuento_convenio.porcentaje_mostrado(pct_convenio)
-    else:
-        descuento_pct = (descuento.valor if descuento is not None else None)
+    descuento_pct = (descuento.valor if descuento is not None else None)
 
     return {
         "vivos": [_item(b) for b in vivos],
@@ -573,9 +533,9 @@ def mis_beneficios(
                             if descuento is not None else None),
         "descuento_referido_pct": pct_referido,
         "descuento_origen": origen_descuento,
-        "descuento_convenio_pct": (
-            float(pct_convenio) if origen_descuento == "convenio" else None),
-        "precios": (precios_referido or precios or precios_convenio),
+        # Clave conservada por compatibilidad del contrato: el convenio no descuenta.
+        "descuento_convenio_pct": None,
+        "precios": (precios_referido or precios),
     }
 
 

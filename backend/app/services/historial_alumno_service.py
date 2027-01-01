@@ -105,8 +105,10 @@ from app.models.solicitud_plan import SolicitudPlan
 from app.models.suscripcion import Suscripcion
 from app.models.transaccion_financiera import TransaccionFinanciera
 from app.models.usuario import Usuario
+from app.services import descuento_cobro
 from app.services import descuento_convenio
 from app.services import origen_suscripcion
+from app.services import plan_vencimiento
 from app.services.beneficios_service import esta_vivo as beneficio_esta_vivo
 from app.services.beneficios_service import etiqueta as beneficio_etiqueta
 from app.services.beneficios_service import vivos as beneficios_vivos
@@ -594,8 +596,27 @@ def _primer_mes(alumno, suscripciones: list):
     return min(candidatos) if candidatos else None
 
 
-def _membresia_actual(db: Session, alumno_id: int, tenant_id: int, hoy: date):
-    """Plan vigente HOY, o None. Regla 5: lo deciden las fechas (hora de Chile) y el estado."""
+def _objeto_descuento_suscripcion(db: Session, tenant_id: int, suscripcion, plan) -> dict:
+    """Objeto UNIFORME de descuento de UNA suscripción, armado desde su `Pago` aprobado.
+
+    Misma forma y reglas que el resto de las pantallas (`services/descuento_cobro.py`):
+    sin `Pago` -> `origen='ninguno'` + `sin_cobro=True` (nunca un descuento inventado).
+    """
+    pagos = _pagos_aprobados_por_suscripcion(db, tenant_id, [suscripcion.id])
+    return descuento_cobro.objetos_descuento(db, tenant_id, [(
+        suscripcion.id, round(getattr(plan, "precio_clp", 0) or 0),
+        pagos.get(suscripcion.id, (None, None))[0],
+    )])[suscripcion.id]
+
+
+def _membresia_actual(db: Session, alumno_id: int, tenant_id: int, hoy: date,
+                      objetos=None):
+    """Plan vigente HOY, o None. Regla 5: lo deciden las fechas (hora de Chile) y el estado.
+
+    Incluye el objeto UNIFORME de descuento (`descuento`) del plan en curso. Si
+    quien llama ya lo trae armado en `objetos` (`{suscripcion_id: objeto}`), se
+    reusa y no se vuelve a consultar `pagos`.
+    """
     fila = (
         db.query(Suscripcion, Plan)
         .join(Plan, Suscripcion.plan_id == Plan.id)
@@ -623,6 +644,11 @@ def _membresia_actual(db: Session, alumno_id: int, tenant_id: int, hoy: date):
         "fecha_inicio": fecha_chile(suscripcion.fecha_inicio),
         "fecha_expiracion": vence,
         "dias_restantes": (vence - hoy).days,
+        "descuento": (
+            objetos[suscripcion.id]
+            if objetos is not None and suscripcion.id in objetos
+            else _objeto_descuento_suscripcion(db, tenant_id, suscripcion, plan)
+        ),
     }
 
 
@@ -648,6 +674,17 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
     suscripciones = _suscripciones(db, alumno.id, tenant_id)
     planes = _planes_por_id(db, tenant_id, {s.plan_id for s in suscripciones})
 
+    # Objeto UNIFORME de descuento de cada suscripción (desde su `Pago` aprobado):
+    # viaja SIEMPRE (staff y alumno), igual que en el Resumen y Detalle de pagos.
+    ids = [s.id for s in suscripciones]
+    pagos = _pagos_aprobados_por_suscripcion(db, tenant_id, ids)
+    objetos = descuento_cobro.objetos_descuento(db, tenant_id, [
+        (s.id,
+         round(getattr(planes.get(s.plan_id), "precio_clp", 0) or 0),
+         pagos.get(s.id, (None, None))[0])
+        for s in suscripciones
+    ])
+
     primer_mes = _primer_mes(alumno, suscripciones)
     meses = _meses_entre(primer_mes, (hoy.year, hoy.month)) if primer_mes else []
 
@@ -664,6 +701,7 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
             "precio_clp": plan.precio_clp if plan else 0,
             "estado": _valor(suscripcion.estado) if suscripcion else None,
             "suscripcion_id": suscripcion.id if suscripcion else None,
+            "descuento": (objetos.get(suscripcion.id) if suscripcion else None),
         })
 
     con_plan = sum(1 for i in items if i["con_plan"])
@@ -682,15 +720,16 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
             "creditos_disponibles": s.creditos_disponibles,
             "es_compra_emergencia": bool(s.es_compra_emergencia),
             "cuenta_como_vigente": s.estado not in ESTADOS_SUSCRIPCION_NUNCA_VIGENTES,
+            # Objeto UNIFORME de descuento (misma forma que el Resumen y Pagos).
+            "descuento": objetos.get(s.id),
         }
         for s in suscripciones
     ]
     if incluir_privado:
         # Datos del cobro de cada membresía: SÓLO staff (dos consultas para todas, nada
-        # de N+1). Si no se piden, ni se consultan.
-        ids = [s.id for s in suscripciones]
+        # de N+1: transacciones + origen). Los `pagos` ya se pidieron para el objeto
+        # de descuento, que sí viaja al alumno.
         transacciones = _transacciones_por_suscripcion(db, tenant_id, ids)
-        pagos = _pagos_aprobados_por_suscripcion(db, tenant_id, ids)
         # Cómo se cargó cada plan (quién, monto, medio y origen): UNA definición
         # compartida con el Resumen de la ficha (`GET /suscripciones`), en dos
         # consultas por lote (auditoría del alta y nombres).
@@ -717,7 +756,8 @@ def _seccion_membresias(db, alumno, tenant_id, pagina, por_pagina,
             "primer_mes": ({"anio": primer_mes[0], "mes": primer_mes[1]}
                            if primer_mes else None),
         },
-        "membresia_actual": _membresia_actual(db, alumno.id, tenant_id, hoy),
+        "membresia_actual": _membresia_actual(db, alumno.id, tenant_id, hoy,
+                                              objetos=objetos),
         "suscripciones": lista,
         "paginado": {k: v for k, v in paginado.items() if k != "items"},
         "items": paginado["items"],
@@ -937,24 +977,32 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int,
                 if s.estado not in ESTADOS_SUSCRIPCION_NUNCA_VIGENTES]
     transacciones = _transacciones_por_suscripcion(
         db, tenant_id, [s.id for s, _ in contaron])
-    # Nota y medio de pago del cobro: SÓLO para el staff. Si no se piden, ni se consultan.
-    pagos = (_pagos_aprobados_por_suscripcion(db, tenant_id, [s.id for s, _ in contaron])
-             if incluir_privado else {})
+    # El `Pago` aprobado de cada membresía: base del objeto UNIFORME de descuento
+    # (para staff Y alumno) y de los datos privados del cobro (sólo staff).
+    pagos = _pagos_aprobados_por_suscripcion(db, tenant_id, [s.id for s, _ in contaron])
+    objetos = descuento_cobro.objetos_descuento(db, tenant_id, [
+        (s.id, round(plan.precio_clp or 0), pagos.get(s.id, (None, None))[0])
+        for s, plan in contaron
+    ])
 
     for suscripcion, plan in contaron:
         # Nunca contó (pendiente/rechazado) => no es un pago ni un mes con plan.
         txs = transacciones.get(suscripcion.id, [])
         cobrado = monto_cobrado(txs)
-        lista = round(plan.precio_clp or 0)
+        objeto = objetos[suscripcion.id]
         item = {
             "tipo": "membresia",
             "referencia_id": suscripcion.id,
             "fecha": _como_fecha(_fecha_inicio_suscripcion(suscripcion)),
             "detalle": plan.nombre,
+            # Lo cobrado sigue saliendo de las TRANSACCIONES (regla 4: es la caja).
             "monto_clp": cobrado,
-            # Lo que VALE el plan, para que el descuento se vea sin inventar un número.
-            "precio_lista_clp": lista,
-            "descuento_clp": max(0, lista - cobrado),
+            # Lista y descuento salen del PAGO (objeto uniforme), NO de la resta
+            # "lista - transacciones": un plan sin Pago da 0 (sin_cobro), no un
+            # 100 % de descuento inventado (caso suscripción sin cobro).
+            "precio_lista_clp": objeto["precio_lista_clp"],
+            "descuento_clp": objeto["descuento_clp"],
+            "descuento": objeto,
             "transacciones": len(txs),
             "estado": _valor(suscripcion.estado),
         }
@@ -981,8 +1029,10 @@ def _items_pagos(db: Session, alumno_id: int, tenant_id: int,
             "detalle": f"{pedido.cantidad or 1}x {producto or 'producto'}",
             "monto_clp": round(pedido.total or 0),
             # El Bazar ya se cobra por su total real: no tiene precio de lista ni descuento.
+            # (`descuento` en None: el objeto uniforme es de planes/cobros de membresía.)
             "precio_lista_clp": None,
             "descuento_clp": 0,
+            "descuento": None,
             "transacciones": None,
             "estado": pedido.estado,
         })
@@ -1003,7 +1053,10 @@ def _seccion_pagos(db, alumno, tenant_id, pagina, por_pagina,
 
     membresias = sum(i["monto_clp"] for i in items if i["tipo"] == "membresia")
     bazar = sum(i["monto_clp"] for i in items if i["tipo"] == "bazar")
-    descuentos = sum(i["descuento_clp"] for i in items)
+    # Sólo los descuentos REALES (objeto uniforme armado desde el `Pago`): un
+    # plan sin cobro no suma nada (antes inventaba un 100 % de descuento).
+    descuentos = sum((i.get("descuento") or {}).get("descuento_clp", 0)
+                     for i in items)
 
     por_anio = {}
     for item in items:
@@ -1187,9 +1240,25 @@ def _seccion_beneficios(db, alumno, tenant_id, pagina, por_pagina, **_kw) -> dic
     por_estado = {estado: sum(1 for i in items if i["estado"] == estado)
                   for estado in ("vigente", "usado", "vencido", "anulado")}
     paginado = _paginado(items, pagina, por_pagina)
+    # Porcentaje informativo vigente (misma regla que el Resumen): vale hasta la
+    # `fecha_expiracion` del plan EN CURSO. No es un regalo de `beneficios` y NO
+    # cambia el precio de ninguna compra; viaja con `origen='porcentaje_vigente'`.
+    en_curso = plan_vencimiento.suscripcion_en_curso(
+        db, alumno, tenant_id=tenant_id)
+    vence_plan = en_curso[0].fecha_expiracion if en_curso is not None else None
+    pct_convenio = descuento_convenio.convenio_vigente(alumno, vence_plan)
+    convenio = None
+    if pct_convenio is not None:
+        convenio = {
+            "descuento_convenio_pct": float(pct_convenio),
+            "descuento_pct_mostrado": descuento_convenio.porcentaje_mostrado(pct_convenio),
+            "vigente_hasta": fecha_chile(vence_plan),
+            "origen": descuento_cobro.ORIGEN_PORCENTAJE_VIGENTE,
+        }
     return {
         "disponible": True,
         "motivo": None,
+        "convenio": convenio,
         "totales": {
             "total": len(items),
             "vigentes": por_estado["vigente"],
@@ -1288,22 +1357,32 @@ def _plan_en_cola(db: Session, alumno_id: int, tenant_id: int):
     }
 
 
-def _beneficios_vigentes(db: Session, alumno, tenant_id: int) -> dict:
+def _beneficios_vigentes(db: Session, alumno, tenant_id: int, hoy: date | None = None) -> dict:
     """Bloque "Beneficios vigentes" del Resumen, con las MISMAS reglas del panel.
 
-    * Convenio: `descuento_convenio.porcentaje_de_alumno` (pct > 0) y el mostrado
-      redondeado (`porcentaje_mostrado`).
+    * Convenio: **SOLO INFORMATIVO** (no cambia precios de ninguna compra). Se
+      muestra mientras dure el plan EN CURSO (`plan_vencimiento.suscripcion_en_curso`)
+      y hasta su `fecha_expiracion`, con `descuento_convenio.convenio_vigente`.
+      Sin plan en curso, o pasado ese día, no se muestra; un plan en cola no
+      extiende la vigencia.
     * Fidelización: `beneficios_service.vivos` (estado `ofrecido` + ventana vigente:
       la única definición de "se puede usar hoy").
     * Referidos: créditos `pendiente` de `creditos_referido` (los que se consumen en
       la próxima compra del alumno).
     """
-    pct = descuento_convenio.porcentaje_de_alumno(alumno)
+    hoy = hoy or hoy_santiago()
+    en_curso = plan_vencimiento.suscripcion_en_curso(
+        db, alumno, hoy, tenant_id=tenant_id)
+    vence_plan = en_curso[0].fecha_expiracion if en_curso is not None else None
+    pct = descuento_convenio.convenio_vigente(alumno, vence_plan, hoy)
     convenio = None
     if pct is not None:
         convenio = {
             "descuento_convenio_pct": float(pct),
             "descuento_pct_mostrado": descuento_convenio.porcentaje_mostrado(pct),
+            "vigente_hasta": fecha_chile(vence_plan),
+            # El convenio es un porcentaje vigente SOLO INFORMATIVO (no descuenta).
+            "origen": descuento_cobro.ORIGEN_PORCENTAJE_VIGENTE,
         }
     fidelizacion = [
         {

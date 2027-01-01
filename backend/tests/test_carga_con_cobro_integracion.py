@@ -156,7 +156,11 @@ def test_carga_con_cobro_punta_a_punta_y_todas_las_superficies(
         assert pago.metodo_pago == "transferencia"
         assert pago.tipo_pago == "transferencia"
         db.refresh(alumno)
-        assert alumno.descuento_convenio_pct == Decimal("16.6667")
+        # 2026-12: el descuento del cobro manual queda SOLO en el Pago; ya no se
+        # escribe el porcentaje en el alumno aunque `guardar_descuento` venga true.
+        assert alumno.descuento_convenio_pct is None
+        assert pago.detalle_json["descuento_guardado"] is False
+        assert pago.detalle_json["descuento_pct"] == 16.6667
 
         hoy, anio, mes = _hoy_sql()
         r = cliente.get("/api/v1/kpis/desglose/ingresos",
@@ -181,6 +185,15 @@ def test_carga_con_cobro_punta_a_punta_y_todas_las_superficies(
         assert item["monto_clp"] == 50000
         assert item["precio_lista_clp"] == 60000
         assert item["descuento_clp"] == 10000
+        # Objeto UNIFORME de descuento armado desde el Pago del cobro manual.
+        assert item["descuento"] == {
+            "precio_lista_clp": 60000,
+            "descuento_clp": 10000,
+            "descuento_pct": 16.6667,
+            "cobrado_clp": 50000,
+            "origen": "manual",
+            "sin_cobro": False,
+        }
         r = cliente.get("/api/v1/admin/pagos-del-dia", headers=headers_admin)
         assert r.status_code == 200, r.text
         p = next(x for x in r.json()["pagos"] if x["pago_id"] == pago.id)
@@ -307,8 +320,13 @@ def test_inicio_al_vencer_plan_actual_y_doble_envio_idempotente(cliente, db):
         _borrar_tenant(db, tenant)
 
 
-def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
+def test_compra_con_tarjeta_no_aplica_el_convenio_informativo(
         cliente, db, monkeypatch):
+    """2026-12: el convenio guardado en el alumno es SOLO INFORMATIVO.
+
+    Con 16,6667 % guardado, la vitrina y la compra por Mercado Pago cobran el
+    PRECIO DE LISTA (no 50.000) y el porcentaje no viaja como origen de descuento.
+    """
     from app.services import mercadopago_cliente as mp
     tenant = _crear_tenant(db, "tarjeta")
     try:
@@ -328,10 +346,10 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
                         params={"plan_ids": plan.id}, headers=headers_alumna)
         assert r.status_code == 200, r.text
         precios = r.json()
-        assert precios["descuento_origen"] == "convenio"
-        assert precios["descuento_pct"] == 17
-        assert precios["descuento_convenio_pct"] == 16.6667
-        assert precios["precios"][str(plan.id)]["precio_final_clp"] == 50000
+        assert precios["descuento_origen"] is None, "el convenio ya no es origen de descuento"
+        assert precios["descuento_pct"] is None
+        assert precios["descuento_convenio_pct"] is None
+        assert precios["precios"] == {}, "sin F2 ni referido no hay precios con descuento"
 
         monkeypatch.setattr(mp, "configuracion", lambda: {
             "access_token": "test", "modo": "test", "sandbox": True,
@@ -345,23 +363,23 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
         r = cliente.post("/api/v1/pagos/membresia", headers=headers_alumna,
                          json={"plan_id": plan.id})
         assert r.status_code == 200, r.text
-        assert r.json()["monto_clp"] == 50000
+        assert r.json()["monto_clp"] == 60000, "se cobra el precio de lista"
 
         solicitud = db.query(SolicitudPlan).filter(
             SolicitudPlan.alumno_id == alumna.id).one()
         pago = db.query(Pago).filter(Pago.usuario_id == alumna.id).one()
         assert pago.preference_id == preference_id
-        assert solicitud.precio_final_clp == 50000
-        assert pago.monto_clp == 50000
+        assert solicitud.precio_final_clp == 60000
+        assert pago.monto_clp == 60000
         assert pago.precio_lista_clp == 60000
-        assert pago.descuento_clp == 10000
+        assert pago.descuento_clp == 0
 
         solicitud.estado = "pending"
         db.commit()
         payment_id = f"mp-test-{uuid.uuid4().hex}"
         detalle = {
             "id": payment_id, "status": "approved",
-            "transaction_amount": 50000, "payment_method_id": "visa",
+            "transaction_amount": 60000, "payment_method_id": "visa",
             "payment_type_id": "credit_card",
             "date_approved": datetime.now(timezone.utc).isoformat(),
         }
@@ -370,12 +388,15 @@ def test_compra_con_tarjeta_con_convenio_cobra_el_monto_del_backend(
         db.expire_all()
         sus = db.query(Suscripcion).filter(
             Suscripcion.usuario_id == alumna.id).one()
-        assert sus.precio_pagado_clp == 50000
+        assert sus.precio_pagado_clp == 60000
         pago = db.query(Pago).filter(Pago.id == pago.id).one()
         assert pago.payment_id == payment_id
         assert pago.estado == "aprobado"
         assert pago.precio_lista_clp == 60000
-        assert pago.descuento_clp == 10000
+        assert pago.descuento_clp == 0
+        # El porcentaje guardado SIGUE en el alumno (es informativo, no se borra).
+        db.refresh(alumna)
+        assert alumna.descuento_convenio_pct == Decimal("16.6667")
     finally:
         _borrar_tenant(db, tenant)
 

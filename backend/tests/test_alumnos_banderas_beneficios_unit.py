@@ -3,22 +3,27 @@
 Qué fija este archivo
 ---------------------
   A. La lógica PURA de las banderas (`_banderas_beneficios_alumno`):
-     * convenio = `descuento_convenio_pct` > 0, con el % mostrado redondeado
-       (`descuento_pct_mostrado`, 16,6667 -> 17);
+     * convenio = `descuento_convenio_pct` > 0 Y VIGENTE: vale hasta la
+       `fecha_expiracion` del plan EN CURSO (`convenio_vigente`; sin plan en
+       curso, vencido o con un plan en cola no cuenta), con el % mostrado
+       redondeado (`descuento_pct_mostrado`, 16,6667 -> 17);
      * `tiene_beneficio` / `en_cola` salen de los ids resueltos en lote.
-  B. `_banderas_beneficios_en_lote` hace DOS consultas para toda la página (sin
+  B. `_banderas_beneficios_en_lote` hace TRES consultas para toda la página (sin
      N+1): sólo `alumno_id` distintos, filtrados por tenant, ventana vigente del
-     beneficio (`ofrecido` + `vigente_hasta > ahora`) y `estado='en_cola'`.
+     beneficio (`ofrecido` + `vigente_hasta > ahora`), `estado='en_cola'` y la
+     vigencia del plan EN CURSO (convenio informativo).
   C. El filtro `plan=beneficio|en_cola` de `GET /usuarios/` usa EXISTS
      correlacionados al usuario y al tenant; `?con_beneficios=true` devuelve la
      fila enriquecida (aditiva, validada contra `UsuarioListItem`), incluida la
      bandera `plan_vencido` y el `ultimo_envio_invitacion` (lotes, sin N+1).
+     El convenio del filtro EXIGE además una suscripción activa en curso.
   D. Los conteos (`GET /usuarios/conteo-plan`) agregan `con_beneficio` y `en_cola`
      en la MISMA consulta con agregados condicionales.
   E. El Resumen de la ficha (`historial_alumno_service`):
      * `_plan_en_cola` arma nombre del plan, medio de pago (regla de `mis_pagos`)
        y fecha de aprobación (`updated_at`);
-     * `_beneficios_vigentes` usa las MISMAS reglas: convenio (`porcentaje_mostrado`),
+     * `_beneficios_vigentes` usa las MISMAS reglas: convenio informativo
+       (`convenio_vigente` + `vigente_hasta` del plan en curso),
        fidelización (`beneficios_service.vivos`) y créditos de referidos pendientes.
 
 Correr (aislado, desde backend):
@@ -78,6 +83,9 @@ class QueryFalsa:
     def outerjoin(self, *a, **k):
         return self
 
+    def join(self, *a, **k):
+        return self
+
     def distinct(self):
         self.distinct_llamado = True
         return self
@@ -131,17 +139,49 @@ def _filtros_sql(query):
 
 
 # ── A. Banderas puras ─────────────────────────────────────────────────────────
+HOY = date(2026, 12, 18)
+VIGENCIA = date(2027, 1, 15)      # fecha_expiracion del plan EN CURSO
+
+
 def test_a1_convenio_activo_redondea_el_porcentaje_mostrado():
-    flags = _banderas_beneficios_alumno(_alumno(pct=16.6667), set(), set())
+    flags = _banderas_beneficios_alumno(
+        _alumno(pct=16.6667), set(), set(), vigencia=VIGENCIA, hoy=HOY)
     assert flags["tiene_convenio"] is True
     assert flags["descuento_pct_mostrado"] == 17
     assert abs(flags["descuento_convenio_pct"] - 16.6667) < 0.0001
     assert flags["tiene_beneficio"] is False and flags["en_cola"] is False
 
 
+def test_a1b_convenio_informativo_solo_cuenta_si_sigue_vigente():
+    """Vale hasta la fecha_expiracion del plan EN CURSO; sin plan o vencido, no."""
+    vigente = _banderas_beneficios_alumno(
+        _alumno(pct=16.6667), set(), set(), vigencia=VIGENCIA, hoy=HOY)
+    assert vigente["tiene_convenio"] is True
+
+    # El dia de vencimiento cuenta completo.
+    ultimo_dia = _banderas_beneficios_alumno(
+        _alumno(pct=16.6667), set(), set(),
+        vigencia=date(2026, 12, 18), hoy=HOY)
+    assert ultimo_dia["tiene_convenio"] is True
+
+    # Pasada la fecha del plan en curso -> no vigente.
+    vencido = _banderas_beneficios_alumno(
+        _alumno(pct=16.6667), set(), set(),
+        vigencia=date(2026, 12, 17), hoy=HOY)
+    assert vencido["tiene_convenio"] is False
+    assert vencido["descuento_convenio_pct"] is None
+
+    # Sin plan en curso (None: p. ej. solo tiene un plan EN COLA) -> no vigente.
+    sin_plan = _banderas_beneficios_alumno(
+        _alumno(pct=16.6667), set(), set(), vigencia=None, hoy=HOY)
+    assert sin_plan["tiene_convenio"] is False
+    assert sin_plan["descuento_pct_mostrado"] is None
+
+
 def test_a2_sin_convenio_cero_o_nulo_queda_no_activo():
     for pct in (None, 0, 0.0):
-        flags = _banderas_beneficios_alumno(_alumno(pct=pct), set(), set())
+        flags = _banderas_beneficios_alumno(
+            _alumno(pct=pct), set(), set(), vigencia=VIGENCIA, hoy=HOY)
         assert flags["tiene_convenio"] is False
         assert flags["descuento_convenio_pct"] is None
         assert flags["descuento_pct_mostrado"] is None
@@ -157,18 +197,22 @@ def test_a3_beneficio_y_cola_salen_de_los_ids_en_lote():
 
 
 # ── B. Cálculo en lote (sin N+1) ──────────────────────────────────────────────
-def test_b1_dos_consultas_para_toda_la_pagina():
+def test_b1_tres_consultas_para_toda_la_pagina():
     db = SesionFalsa([
-        {"filas": [(1,), (2,)]},   # beneficios vigentes
-        {"filas": [(2,)]},          # planes en cola
+        {"filas": [(1,), (2,)]},            # beneficios vigentes
+        {"filas": [(2,)]},                   # planes en cola
+        {"filas": [(3, date(2027, 1, 15))]},  # plan EN CURSO (vigencia del convenio)
     ])
-    usuarios = [_alumno(1), _alumno(2), _alumno(3)]
+    usuarios = [_alumno(1, pct=16.6667), _alumno(2), _alumno(3, pct=10)]
     res = _banderas_beneficios_en_lote(db, TENANT, usuarios, ahora=AHORA)
 
-    assert len(db.queries) == 2, "una consulta de beneficios y una de cola (no N+1)"
+    assert len(db.queries) == 3, "beneficios, cola y vigencia del plan en curso (no N+1)"
     assert res[1]["tiene_beneficio"] is True and res[1]["en_cola"] is False
+    # Alumno 1 tiene porcentaje pero SIN plan en curso -> no vigente.
+    assert res[1]["tiene_convenio"] is False
     assert res[2]["tiene_beneficio"] is True and res[2]["en_cola"] is True
-    assert res[3]["tiene_beneficio"] is False and res[3]["en_cola"] is False
+    # Alumno 3 tiene porcentaje y plan en curso vigente -> convenio informativo visible.
+    assert res[3]["tiene_convenio"] is True and res[3]["descuento_pct_mostrado"] == 10
 
     sql_beneficios = _filtros_sql(db.queries[0])
     assert db.queries[0].distinct_llamado is True
@@ -183,6 +227,14 @@ def test_b1_dos_consultas_para_toda_la_pagina():
     assert "solicitudes_planes.alumno_id IN (1, 2, 3)" in sql_cola
     assert "solicitudes_planes.estado = 'en_cola'" in sql_cola
 
+    # La vigencia sale del plan activo que YA EMPEZÓ y no venció (un plan en cola no cuenta).
+    sql_vigencia = _filtros_sql(db.queries[2])
+    assert "suscripciones.tenant_id = 1" in sql_vigencia
+    assert "suscripciones.usuario_id IN (1, 2, 3)" in sql_vigencia
+    assert "suscripciones.estado = 'activo'" in sql_vigencia
+    assert "suscripciones.fecha_inicio" in sql_vigencia
+    assert "suscripciones.fecha_expiracion" in sql_vigencia
+
 
 def test_b2_pagina_vacia_no_consulta():
     db = SesionFalsa([])
@@ -192,13 +244,14 @@ def test_b2_pagina_vacia_no_consulta():
 
 def test_b3_items_con_beneficios_arma_filas_sin_n_plus_1():
     db = SesionFalsa([
-        {"filas": [(2,)]},   # beneficios vivos
-        {"filas": [(3,)]},   # planes en cola
-        {"filas": []},       # plan vencido
-        {"filas": []},       # invitaciones manuales
+        {"filas": [(2,)]},                      # beneficios vivos
+        {"filas": [(3,)]},                      # planes en cola
+        {"filas": [(1, date(2027, 1, 15))]},    # plan en curso (vigencia)
+        {"filas": []},                          # plan vencido
+        {"filas": []},                          # invitaciones manuales
     ])
     filas = _items_con_beneficios(db, TENANT, [_alumno(1, pct=16.6667), _alumno(2)])
-    assert len(db.queries) == 4
+    assert len(db.queries) == 5
     assert filas[0]["id"] == 1 and filas[0]["descuento_pct_mostrado"] == 17
     assert filas[0]["tiene_convenio"] is True
     assert filas[1]["tiene_beneficio"] is True and filas[1]["en_cola"] is False
@@ -227,6 +280,13 @@ def test_c1_exists_de_con_beneficio_y_en_cola():
     sql_beneficio = _sql(_con_beneficio_existe(TENANT, ahora=AHORA))
     assert "usuarios.descuento_convenio_pct IS NOT NULL" in sql_beneficio
     assert "usuarios.descuento_convenio_pct > 0" in sql_beneficio
+    # El convenio SOLO cuenta si hay un plan EN CURSO vigente hoy (solo informativo).
+    assert "EXISTS (SELECT *" in sql_beneficio
+    assert "suscripciones.tenant_id = usuarios.tenant_id" in sql_beneficio
+    assert "suscripciones.usuario_id = usuarios.id" in sql_beneficio
+    assert "suscripciones.estado = 'activo'" in sql_beneficio
+    assert "suscripciones.fecha_inicio" in sql_beneficio
+    assert "suscripciones.fecha_expiracion" in sql_beneficio
     assert "beneficios.tenant_id = 1" in sql_beneficio
     assert "beneficios.alumno_id = usuarios.id" in sql_beneficio
     assert "beneficios.estado = 'ofrecido'" in sql_beneficio
@@ -269,12 +329,14 @@ def test_c4_con_beneficios_enriquece_la_pagina_con_banderas():
         {"filas": [_alumno(1), _alumno(2, pct=16.6667), _alumno(3)]},
         {"filas": [(3,)]},   # beneficios vivos
         {"filas": [(1,)]},   # planes en cola
+        {"filas": [(2, date(2027, 1, 15))]},  # plan en curso (vigencia del convenio)
         {"filas": [(2,)]},   # plan vencido (misma regla del chip "Vencidos")
         {"filas": [(1, AHORA)]},   # último correo manual de invitación de prueba
     ])
     filas = _listar(None, db, con_beneficios=True)
-    assert len(db.queries) == 5, (
-        "1 listado + 2 lotes de banderas + 1 de plan vencido + 1 de invitaciones"
+    assert len(db.queries) == 6, (
+        "1 listado + 3 lotes de banderas (beneficios, cola, vigencia) "
+        "+ 1 de plan vencido + 1 de invitaciones"
     )
     assert filas[0]["en_cola"] is True and filas[0]["tiene_beneficio"] is False
     assert filas[0]["plan_vencido"] is False
@@ -340,27 +402,50 @@ def test_e3_beneficios_vigentes_usa_las_reglas_compartidas(monkeypatch):
     )
     monkeypatch.setattr(
         svc, "beneficios_vivos", lambda db, alumno_id: [beneficio_pct, beneficio_clases])
-    db = SesionFalsa([{"resultado": 2}])   # créditos de referido pendientes
+    # 1ª consulta: el plan EN CURSO (fecha_expiracion -> vigencia del convenio).
+    # 2ª consulta: créditos de referido pendientes.
+    plan_en_curso = SimpleNamespace(
+        fecha_expiracion=datetime(2027, 1, 15, 23, 59, tzinfo=SANTIAGO))
+    db = SesionFalsa([
+        {"filas": [(plan_en_curso, SimpleNamespace())]},
+        {"resultado": 2},
+    ])
     alumno = SimpleNamespace(id=1, descuento_convenio_pct=16.6667)
 
-    res = svc._beneficios_vigentes(db, alumno, TENANT)
+    res = svc._beneficios_vigentes(db, alumno, TENANT, hoy=date(2026, 12, 18))
     assert res["convenio"]["descuento_pct_mostrado"] == 17
+    assert res["convenio"]["vigente_hasta"] == date(2027, 1, 15)
+    assert res["convenio"]["origen"] == "porcentaje_vigente"
     assert len(res["fidelizacion"]) == 2
     assert res["fidelizacion"][0]["unidad"] == "pct"
     assert res["fidelizacion"][1]["unidad"] == "clases"
     assert res["fidelizacion"][0]["vigente_hasta"] == date(2026, 12, 18)
     assert res["referidos"]["descuentos_disponibles"] == 2
-    sql = _filtros_sql(db.queries[0])
+    sql = _filtros_sql(db.queries[1])
     assert "creditos_referido.estado = 'pendiente'" in sql
     assert "creditos_referido.tenant_id = 1" in sql
     assert "creditos_referido.usuario_id = 1" in sql
 
 
+def test_e3b_convenio_informativo_vencido_no_se_muestra(monkeypatch):
+    """Sin plan EN CURSO vigente hoy el convenio informativo no viaja (2026-12)."""
+    monkeypatch.setattr(svc, "beneficios_vivos", lambda db, alumno_id: [])
+    plan_vencido = SimpleNamespace(
+        fecha_expiracion=datetime(2026, 12, 17, 23, 59, tzinfo=SANTIAGO))
+    db = SesionFalsa([
+        {"filas": [(plan_vencido, SimpleNamespace())]},
+        {"resultado": 0},
+    ])
+    alumno = SimpleNamespace(id=1, descuento_convenio_pct=16.6667)
+    res = svc._beneficios_vigentes(db, alumno, TENANT, hoy=date(2026, 12, 18))
+    assert res["convenio"] is None
+
+
 def test_e4_sin_beneficios_ninguno_devuelve_bloque_vacio(monkeypatch):
     monkeypatch.setattr(svc, "beneficios_vivos", lambda db, alumno_id: [])
-    db = SesionFalsa([{"resultado": 0}])
+    db = SesionFalsa([{"filas": []}, {"resultado": 0}])
     alumno = SimpleNamespace(id=1, descuento_convenio_pct=None)
-    res = svc._beneficios_vigentes(db, alumno, TENANT)
+    res = svc._beneficios_vigentes(db, alumno, TENANT, hoy=date(2026, 12, 18))
     assert res["convenio"] is None
     assert res["fidelizacion"] == []
     assert res["referidos"]["descuentos_disponibles"] == 0

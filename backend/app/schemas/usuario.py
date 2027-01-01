@@ -167,7 +167,14 @@ class UsuarioResponse(UsuarioBase):
     estatura_cm: Optional[int] = None
     genero: Optional[str] = None
     # Descuento por convenio (migración 102): porcentaje exacto 0..100 o NULL.
+    # Es SOLO INFORMATIVO (2026-12): no cambia el precio de ninguna compra. Este
+    # campo es el valor GUARDADO (lo que el admin edita); para saber si sigue
+    # vigente ver `descuento_convenio_vigente_pct` / `_hasta`.
     descuento_convenio_pct: Optional[float] = None
+    # Porcentaje informativo VIGENTE hoy (hasta la fecha_expiracion del plan EN
+    # CURSO; None si no hay plan en curso o ya venció) y hasta cuándo vale.
+    descuento_convenio_vigente_pct: Optional[float] = None
+    descuento_convenio_vigente_hasta: Optional[date] = None
     fecha_nacimiento: Optional[date] = Field(
         None, description="Fecha de nacimiento YYYY-MM-DD")
     # Consentimientos del alta (T&C + declaración de salud): fecha y versión.
