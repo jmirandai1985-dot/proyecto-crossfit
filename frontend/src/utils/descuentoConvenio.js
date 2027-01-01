@@ -1,10 +1,14 @@
 /**
- * Reglas PURAS de descuento por convenio y de la carga "Con cobro".
+ * Reglas PURAS de la carga "Con cobro" (previsualizacion del valor a cobrar).
  *
- * Espejo de `backend/app/services/descuento_convenio.py` y
- * `backend/app/services/carga_con_cobro.py` para que el formulario muestre el
- * mismo numero que va a guardar/cobrar el backend. Todo se prueba sin navegador
- * en `scripts/test-carga-con-cobro.mjs`.
+ * 2026-12: el descuento de un cobro manual vale SOLO para ese cobro y queda en
+ * el `Pago` (el backend ya NO lo guarda en la ficha del alumno y el porcentaje
+ * de la ficha es solo informativo, sin efecto en los precios). Este modulo se
+ * mantiene para previsualizar el descuento/valor a cobrar en el formulario de
+ * la ficha; NO persiste nada. La aritmetica espeja
+ * `backend/app/services/descuento_convenio.py` (`porcentaje_desde_precios`) para
+ * que el formulario muestre el mismo numero que registra el backend.
+ * Se prueba sin navegador en `scripts/test-carga-con-cobro.mjs`.
  *
  * * El porcentaje exacto lleva 4 decimales (60.000 -> 50.000 = 16,6667 %).
  * * En pantalla se redondea al entero (17 %).

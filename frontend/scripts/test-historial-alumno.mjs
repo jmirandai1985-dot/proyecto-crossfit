@@ -175,9 +175,11 @@ eq(PANEL.includes('data-testid="historial-pagos-tarjetas"')
 eq(PANEL.includes("{nota || '—'}"), true, 'sin nota se pinta "—" en la Nota (no una línea vacía)');
 eq(/pagado > 0 \? clp\(pagado\) : '—'/.test(PANEL), true,
     'Membresías: sin cobro (cortesía/prueba) el Pagado es "—", no "$0"');
-eq(PANEL.includes('data-testid="historial-pago-descuento"')
-    && PANEL.includes('data-testid="historial-pago-tabla-descuento"'), true,
-    'el descuento conserva su data-testid en la tarjeta y en la tabla');
+eq(PANEL.includes('testid="historial-pago-descuento"')
+    && PANEL.includes('testid="historial-pago-tabla-descuento"'), true,
+    'el descuento (LineaDescuento) conserva su data-testid en la tarjeta y en la tabla');
+eq(PANEL.includes("from '../LineaDescuento'"), true,
+    'Detalle de pagos usa el componente unico LineaDescuento (formato en utils/lineaDescuento)');
 eq(PANEL.includes('data-testid="historial-pago"'), true,
     'la fila de la tabla de Pagos conserva su data-testid');
 eq(/testid=\{`membresia-tarjeta-\$\{s\.id\}`\}/.test(PANEL)

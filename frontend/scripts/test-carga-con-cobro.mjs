@@ -114,9 +114,13 @@ coincide(fichaSrc, /precioLista\.toLocaleString/, 'muestra el precio de lista');
 coincide(fichaSrc, /data-testid="cargar-cobro-valor"/, 'input valor cobrado');
 coincide(fichaSrc, /Descuento: \$\{calc\.descuentoClp\.toLocaleString\('es-CL'\)\} \(\{calc\.porcentajeMostrado\} %\)/,
     'descuento en vivo: Descuento: $X (Y %)');
-coincide(fichaSrc, /cargar-cobro-guardar-descuento/, 'casilla guardar descuento');
-coincide(fichaSrc, /Guardar este descuento para sus próximas compras \(\{calc\.porcentajeMostrado\} %\)/,
-    'texto de la casilla con el % redondeado');
+coincide(fichaSrc, /El descuento vale solo para este cobro\./,
+    'el descuento de la carga con cobro vale SOLO para ese cobro');
+coincide(fichaSrc, /cargar-cobro-descuento-nota/, 'la nota del descuento tiene testid');
+ok(!/cargar-cobro-guardar-descuento/.test(fichaSrc),
+    'ya no existe la casilla "Guardar este descuento"');
+ok(!/guardar_descuento|guardarDescuento/.test(fichaSrc),
+    'la carga con cobro ya no envia guardar_descuento al backend');
 coincide(fichaSrc, /data-testid="cargar-cobro-medio"/, 'selector medio de pago');
 coincide(fichaSrc, />Transferencia</, 'medio Transferencia');
 coincide(fichaSrc, />Efectivo</, 'medio Efectivo');
@@ -149,8 +153,8 @@ coincide(fichaSrc, /data-testid="cargar-cobro-cortesia"/, 'casilla Cortesía');
 coincide(fichaSrc, /Cortesía \(no se cobra\)/, 'texto de la casilla de cortesía');
 coincide(fichaSrc, /El plan se carga con valor \$0 y no se registra ingreso\./,
     'ayuda de la casilla de cortesía');
-coincide(fichaSrc, /const guardarVisible = descuentoVisible && !cortesia;/,
-    'cortesía oculta Guardar este descuento');
+coincide(fichaSrc, /const descuentoVisible = calc\.ok && calc\.descuentoClp > 0;/,
+    'el descuento en vivo se calcula con `calcularDescuento`');
 coincide(fichaSrc, /disabled=\{confirmando \|\| cortesia\}/,
     'cortesía deshabilita valor cobrado y medio de pago');
 coincide(fichaSrc, /setValorCobrado\('0'\);/, 'cortesía fija el valor cobrado en 0');
@@ -165,9 +169,19 @@ coincide(fichaSrc, /Descuento por convenio/, 'título de la sección');
 coincide(fichaSrc, /data-testid="descuento-convenio-guardar"/, 'botón Guardar');
 coincide(fichaSrc, /data-testid="descuento-convenio-quitar"/, 'botón Quitar');
 coincide(fichaSrc, /useActualizarDescuentoConvenio/, 'usa la mutación de convenio');
+// 2026-12: el % es solo informativo y se muestra con su vigencia (backend).
+coincide(fichaSrc, /Porcentaje informativo/, 'la sección dice que el porcentaje es informativo');
+coincide(fichaSrc, /no cambia el precio de las compras/,
+    'la sección aclara que no cambia el precio de las compras');
+coincide(fichaSrc, /descuento_convenio_vigente_pct/,
+    'la línea de vigencia sale de descuento_convenio_vigente_pct');
+coincide(fichaSrc, /descuento_convenio_vigente_hasta/,
+    'la línea de vigencia muestra hasta cuándo vale');
+ok(!/Descuento vigente:/.test(fichaSrc),
+    'se fue la línea vieja "Descuento vigente" con el % guardado crudo');
 const idxConv = fichaSrc.indexOf('DescuentoConvenioSection');
-const idxBenef = fichaSrc.indexOf('<SeccionBeneficios datos={panel?.datos', idxConv);
-ok(idxConv >= 0 && idxBenef > idxConv, 'la sección de convenio va ARRIBA de los regalos');
+const idxBenef = fichaSrc.slice(idxConv).search(/<SeccionBeneficios\s+datos=\{panel\?\.datos/);
+ok(idxConv >= 0 && idxBenef > 0, 'la sección de convenio va ARRIBA de los regalos');
 
 console.log('\n== 4b. Planes con disciplina: inicio y selectores ==');
 const planesDisciplina = [

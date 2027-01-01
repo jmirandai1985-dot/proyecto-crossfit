@@ -16,6 +16,8 @@
  */
 import { fmtFechaChile, hoyChileStr, toChileFechaStr } from './fecha.js';
 import { planEsIlimitado } from './alumnos.js';
+// Formato de la fecha de vigencia del convenio informativo (una sola regla).
+import { formatearFechaVigencia } from './lineaDescuento.js';
 
 /**
  * ¿La suscripción está vigente HOY? `hoyStr` se inyecta (default: Chile) para
@@ -211,7 +213,10 @@ export function textoBeneficioFidelizacion(beneficio) {
 
 /**
  * Filas del recuadro "Beneficios vigentes": sólo las categorías que aplican.
- * * Convenio: "17% de descuento" (usa `descuento_pct_mostrado`).
+ * * Convenio: "17% de descuento" (usa `descuento_pct_mostrado`) y, si el backend
+ *   manda `vigente_hasta`, el detalle "Vigente hasta el DD/MM/AAAA". Es SOLO
+ *   INFORMATIVO: el backend ya no lo manda cuando el plan en curso venció y no
+ *   cambia el precio de ninguna compra.
  * * Fidelización: cantidad de beneficios sin usar y qué son.
  * * Referidos: cantidad de descuentos disponibles.
  */
@@ -222,11 +227,12 @@ export function filasBeneficiosVigentes(beneficios) {
     const convenio = beneficios.convenio;
     const pct = convenio?.descuento_pct_mostrado;
     if (convenio && pct !== null && pct !== undefined && pct !== '') {
+        const hasta = formatearFechaVigencia(convenio.vigente_hasta);
         filas.push({
             clave: 'convenio',
             etiqueta: 'Convenio',
             valor: `${pct}% de descuento`,
-            detalle: '',
+            detalle: hasta ? `Vigente hasta el ${hasta}` : '',
         });
     }
 

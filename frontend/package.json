@@ -107,7 +107,8 @@
     "test:sala-libre": "node scripts/test-sala-libre-tarjeta.mjs",
     "test:cobro-sistema-pantalla": "node scripts/test-cobro-sistema-pantalla.mjs",
     "test:banner-mensualidad": "node scripts/test-banner-mensualidad.mjs",
-    "test:checkin-qr": "node scripts/test-checkin-qr-tarjeta.mjs"
+    "test:checkin-qr": "node scripts/test-checkin-qr-tarjeta.mjs",
+    "test:linea-descuento": "node scripts/test-linea-descuento.mjs"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.1",

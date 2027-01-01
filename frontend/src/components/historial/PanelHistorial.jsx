@@ -30,6 +30,10 @@ import { rotuloCreditos } from '../../utils/rotuloCreditos';
 // Plan diferido: la marca del detalle de una suscripción viene SÓLO desde la
 // ficha del admin (`marcaDiferida`); el alumno ve su deuda en su propio inicio.
 import { esSuscripcionDiferida } from '../../utils/pagoDiferidoAdmin';
+// Bloque ÚNICO de descuento (Lista / Descuento / Cobrado / origen) que usan
+// Resumen, Membresías, Beneficios y Detalle de pagos. El formato vive en
+// `utils/lineaDescuento.js` (probado en `scripts/test-linea-descuento.mjs`).
+import LineaDescuento from '../LineaDescuento';
 
 /**
  * Panel del Historial del alumno: la MISMA pantalla para el box y para el alumno.
@@ -237,29 +241,38 @@ export const SeccionResumen = ({ datos }) => {
                 {!actual ? (
                     <p className="text-sm text-zinc-500">Sin plan vigente hoy</p>
                 ) : (
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                        <div>
-                            <p className="text-xs text-zinc-500">Plan</p>
-                            <p className="text-zinc-100 font-semibold">{actual.plan}</p>
+                    <>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                            <div>
+                                <p className="text-xs text-zinc-500">Plan</p>
+                                <p className="text-zinc-100 font-semibold">{actual.plan}</p>
+                            </div>
+                            <div>
+                                <p className="text-xs text-zinc-500">Créditos disponibles</p>
+                                <p className="text-zinc-100 font-semibold">
+                                    {actual.es_ilimitado ? '∞'
+                                        : (actual.creditos_disponibles ?? '—')}
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-xs text-zinc-500">Vence el</p>
+                                <p className="text-zinc-100 font-semibold">
+                                    {fechaCorta(actual.fecha_expiracion)}
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-xs text-zinc-500">Días restantes</p>
+                                <p className="text-zinc-100 font-semibold">{num(actual.dias_restantes)}</p>
+                            </div>
                         </div>
-                        <div>
-                            <p className="text-xs text-zinc-500">Créditos disponibles</p>
-                            <p className="text-zinc-100 font-semibold">
-                                {actual.es_ilimitado ? '∞'
-                                    : (actual.creditos_disponibles ?? '—')}
-                            </p>
-                        </div>
-                        <div>
-                            <p className="text-xs text-zinc-500">Vence el</p>
-                            <p className="text-zinc-100 font-semibold">
-                                {fechaCorta(actual.fecha_expiracion)}
-                            </p>
-                        </div>
-                        <div>
-                            <p className="text-xs text-zinc-500">Días restantes</p>
-                            <p className="text-zinc-100 font-semibold">{num(actual.dias_restantes)}</p>
-                        </div>
-                    </div>
+                        {/* Descuento del plan en curso (desde su Pago): Lista /
+                            Descuento / Cobrado / origen, o "Sin cobro registrado". */}
+                        <LineaDescuento
+                            descuento={actual.descuento}
+                            testid="resumen-membresia-descuento"
+                            className="mt-3"
+                        />
+                    </>
                 )}
             </Card>
 
@@ -504,9 +517,9 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
             <HistorialCompras misPagos={misPagos} error={misPagosError} />
 
             <p className="text-xs text-zinc-500">
-                Las membresías muestran lo que se cobró DE VERDAD (las transacciones del box: el
-                descuento a la vista y las devoluciones ya restadas), no el precio de lista del
-                plan; del Bazar solo cuentan los pedidos validados o entregados.
+                En cada membresía se ve el precio de lista, el descuento y lo cobrado según el pago
+                registrado del plan (si no hay pago, no se inventa un descuento); del Bazar
+                solo cuentan los pedidos validados o entregados.
             </p>
             {t.descuentos_clp > 0 && (
                 <p className="text-xs text-emerald-400" data-testid="historial-descuentos">
@@ -558,18 +571,19 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
                                         {tipo.label}
                                     </span>
                                 </div>
-                                <p className="mt-1 text-sm font-bold text-zinc-100">
-                                    {clp(i.monto_clp)}
-                                </p>
-                                {i.descuento_clp > 0 && (
-                                    <p className="text-sm font-normal text-emerald-400"
-                                        data-testid="historial-pago-descuento">
-                                        lista {clp(i.precio_lista_clp)} · −{clp(i.descuento_clp)}
-                                    </p>
-                                )}
-                                {i.transacciones === 0 && (
-                                    <p className="text-sm font-normal text-zinc-400">
-                                        sin pago registrado
+                                {/* Descuento del plan armado desde su Pago (objeto uniforme):
+                                    Lista / Descuento / Cobrado / origen, o "Sin cobro
+                                    registrado". El Bazar no tiene precio de lista: va su
+                                    monto tal cual. Sin objeto (payload viejo), el monto. */}
+                                {i.tipo === 'membresia' && i.descuento ? (
+                                    <LineaDescuento
+                                        descuento={i.descuento}
+                                        testid="historial-pago-descuento"
+                                        className="mt-1"
+                                    />
+                                ) : (
+                                    <p className="mt-1 text-sm font-bold text-zinc-100">
+                                        {clp(i.monto_clp)}
                                     </p>
                                 )}
                                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -617,17 +631,13 @@ export const SeccionPagos = ({ datos, onPagina, misPagos, misPagosError }) => {
                                         {i.detalle}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 font-semibold text-zinc-100">
-                                        {clp(i.monto_clp)}
-                                        {i.descuento_clp > 0 && (
-                                            <span className="block text-sm font-normal text-emerald-400"
-                                                data-testid="historial-pago-tabla-descuento">
-                                                lista {clp(i.precio_lista_clp)} · −{clp(i.descuento_clp)}
-                                            </span>
-                                        )}
-                                        {i.transacciones === 0 && (
-                                            <span className="block text-sm font-normal text-zinc-400">
-                                                sin pago registrado
-                                            </span>
+                                        {i.tipo === 'membresia' && i.descuento ? (
+                                            <LineaDescuento
+                                                descuento={i.descuento}
+                                                testid="historial-pago-tabla-descuento"
+                                            />
+                                        ) : (
+                                            clp(i.monto_clp)
                                         )}
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
@@ -792,6 +802,12 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                             {' · '}vence el {fechaCorta(actual.fecha_expiracion)}
                             {' '}({num(actual.dias_restantes)} días)
                         </p>
+                        {/* Descuento del plan en curso, desde su Pago (objeto uniforme). */}
+                        <LineaDescuento
+                            descuento={actual.descuento}
+                            testid="membresia-actual-descuento"
+                            className="mt-2"
+                        />
                         {/* Plan diferido de ESTA suscripción (sólo ficha del admin). */}
                         {esSuscripcionDiferida(marcaDiferida, actual.suscripcion_id) && (
                             <MarcaDiferida marca={marcaDiferida} testid="membresia-actual-diferida" />
@@ -858,6 +874,11 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                                 </div>
                                 {/* Celular: campos en grilla de 2 columnas. "Cargado por"
                                     ocupa el ancho completo (es el texto más largo). */}
+                                <LineaDescuento
+                                    descuento={s.descuento}
+                                    testid={`membresia-descuento-${s.id}`}
+                                    className="mt-2"
+                                />
                                 <div className="mt-2 grid grid-cols-2 gap-2">
                                     <CampoDato etiqueta="Desde">{fechaCorta(s.fecha_inicio)}</CampoDato>
                                     <CampoDato etiqueta="Hasta">{fechaCorta(s.fecha_expiracion)}</CampoDato>
@@ -921,6 +942,12 @@ export const SeccionMembresias = ({ datos, onPagina, misPagos, marcaDiferida = n
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100">
                                         {textoMontoCobrado(s) ?? pagadoDe(s)}
+                                        {/* Descuento del plan (desde su Pago), igual que en la tarjeta. */}
+                                        <LineaDescuento
+                                            descuento={s.descuento}
+                                            testid={`membresia-descuento-tabla-${s.id}`}
+                                            className="mt-1"
+                                        />
                                     </td>
                                     <td className="py-2 px-3 border border-zinc-500 text-sm text-zinc-100"
                                         data-testid="historial-membresia-tabla-medio-pago">
@@ -1075,9 +1102,13 @@ const ESTADO_BENEFICIO = {
     anulado: 'bg-red-500/10 text-red-300',
 };
 
-export const SeccionBeneficios = ({ datos, onPagina }) => {
+export const SeccionBeneficios = ({ datos, onPagina, ocultarConvenio = false }) => {
     const t = datos.totales || {};
     const items = datos.items || [];
+    // Convenio INFORMATIVO del alumno: el backend lo manda SÓLO mientras su plan
+    // en curso sigue vigente (origen `porcentaje_vigente` + `vigente_hasta`). No
+    // es un cobro, así que no lleva montos de lista/cobrado.
+    const convenio = datos.convenio || null;
 
     return (
         <div className="space-y-5" data-testid="historial-beneficios">
@@ -1087,6 +1118,16 @@ export const SeccionBeneficios = ({ datos, onPagina }) => {
                 <Dato label="Vencidos" valor={num(t.vencidos)} />
                 <Dato label="Anulados" valor={num(t.anulados)} />
             </div>
+
+            {!ocultarConvenio && convenio && (
+                <Card titulo="Convenio" testid="historial-beneficios-convenio">
+                    <LineaDescuento convenio={datos.convenio} testid="historial-convenio" />
+                    <p className="mt-1 text-xs text-zinc-500">
+                        Solo informativo: no cambia el precio de las compras. El descuento de un
+                        cobro se define al cargar el plan con cobro.
+                    </p>
+                </Card>
+            )}
 
             <Card titulo="Regalos del box">
                 <Tabla columnas={['Beneficio', 'Estado', 'Dado', 'Vale hasta', 'Uso', 'Nota']}>

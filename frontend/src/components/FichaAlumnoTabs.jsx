@@ -92,6 +92,9 @@ import {
     SeccionPagos,
     SeccionRms,
 } from './historial/PanelHistorial';
+// Bloque ÚNICO de descuento (Lista / Descuento / Cobrado / origen) y del
+// convenio informativo. El formato vive en `utils/lineaDescuento.js`.
+import LineaDescuento from './LineaDescuento';
 
 const TABS = [
     { key: 'resumen', label: 'Resumen' },
@@ -747,7 +750,6 @@ const CargarPlanConCobroForm = ({
     const hoyISO = hoyChileStr();
     const [fechaPago, setFechaPago] = useState(() => fechaPagoPorDefecto(hoyISO));
     const [nota, setNota] = useState('');
-    const [guardarDescuento, setGuardarDescuento] = useState(true);
     const [avisar, setAvisar] = useState(false);
     const [errores, setErrores] = useState({});
     const [confirmando, setConfirmando] = useState(false);
@@ -901,7 +903,6 @@ const CargarPlanConCobroForm = ({
         setPeriodoSel('');
         setValorCobrado('');
         setCortesia(false);
-        setGuardarDescuento(true);
         setErrores({});
     };
 
@@ -920,7 +921,6 @@ const CargarPlanConCobroForm = ({
     };
 
     const descuentoVisible = calc.ok && calc.descuentoClp > 0;
-    const guardarVisible = descuentoVisible && !cortesia;
 
     const validar = () => {
         const e = {};
@@ -966,7 +966,9 @@ const CargarPlanConCobroForm = ({
                 // Chile). Con otro medio el backend la ignora.
                 ...(esPagaDespues ? { fecha_pago: fechaPago } : {}),
                 nota: nota.trim() ? nota.trim() : null,
-                guardar_descuento: Boolean(guardarDescuento && guardarVisible),
+                // El descuento de la carga con cobro vale SOLO para este cobro y queda
+                // en el Pago: no se guarda nada en la ficha del alumno (el backend ya
+                // no escribe `usuarios.descuento_convenio_pct`).
                 idempotencia: clave,
                 avisar_por_correo: avisar,
             });
@@ -1214,9 +1216,14 @@ const CargarPlanConCobroForm = ({
                     className="w-full px-3 py-2 border border-zinc-700 bg-zinc-800 text-zinc-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
                 {descuentoVisible && (
-                    <p className="text-xs font-semibold text-emerald-400 mt-1" data-testid="cargar-cobro-descuento">
-                        Descuento: ${calc.descuentoClp.toLocaleString('es-CL')} ({calc.porcentajeMostrado} %)
-                    </p>
+                    <>
+                        <p className="text-xs font-semibold text-emerald-400 mt-1" data-testid="cargar-cobro-descuento">
+                            Descuento: ${calc.descuentoClp.toLocaleString('es-CL')} ({calc.porcentajeMostrado} %)
+                        </p>
+                        <p className="mt-0.5 text-xs text-zinc-500" data-testid="cargar-cobro-descuento-nota">
+                            El descuento vale solo para este cobro.
+                        </p>
+                    </>
                 )}
                 {planElegido && valorCobrado !== '' && !calc.ok && calc.error === 'cobrado_mayor_que_lista' && (
                     <p className="text-xs text-red-400 mt-1">El valor cobrado no puede superar el precio de lista.</p>
@@ -1242,21 +1249,6 @@ const CargarPlanConCobroForm = ({
                 </label>
             </div>
 
-            {guardarVisible && (
-                <label className="flex items-start gap-2 cursor-pointer text-sm text-zinc-300">
-                    <input
-                        type="checkbox"
-                        checked={guardarDescuento}
-                        disabled={confirmando}
-                        onChange={(e) => { setIdempotencia(null); setGuardarDescuento(e.target.checked); }}
-                        data-testid="cargar-cobro-guardar-descuento"
-                        className="mt-0.5"
-                    />
-                    <span>
-                        Guardar este descuento para sus próximas compras ({calc.porcentajeMostrado} %)
-                    </span>
-                </label>
-            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                     <label className="block text-xs font-bold text-zinc-400 uppercase tracking-wide mb-1">Medio de pago</label>
@@ -1468,7 +1460,15 @@ const CargarPlanPanel = (props) => {
 // Sección propia ARRIBA de los regalos de fidelización. Solo el admin del box
 // puede editarla (la ficha es una vista de admin). El porcentaje se guarda
 // exacto (4 decimales) y se muestra redondeado; "Quitar" lo deja sin convenio.
-const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
+//
+// 2026-12: el porcentaje es SOLO INFORMATIVO. No cambia el precio de ninguna
+// compra (el descuento de un cobro se define al cargar el plan con cobro y queda
+// en su Pago) y se muestra mientras el plan del alumno siga vigente: la línea
+// sale de `descuento_convenio_vigente_pct` / `descuento_convenio_vigente_hasta`
+// (vigencia resuelta por el backend), nunca del porcentaje guardado crudo.
+const DescuentoConvenioSection = ({
+    alumnoId, pctActual, vigentePct, vigenteHasta, onActualizado,
+}) => {
     const inicial = pctActual !== null && pctActual !== undefined ? String(Number(pctActual)) : '';
     const [valor, setValor] = useState(inicial);
     const [error, setError] = useState('');
@@ -1492,10 +1492,10 @@ const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
             });
             onActualizado?.(resp?.descuento_convenio_pct ?? null);
             setMensaje(resp?.descuento_convenio_pct
-                ? `Descuento guardado: ${resp.descuento_pct_mostrado} % (${resp.descuento_convenio_pct} % exacto).`
-                : 'Descuento por convenio quitado.');
+                ? `Porcentaje guardado: ${resp.descuento_pct_mostrado} % (${resp.descuento_convenio_pct} % exacto).`
+                : 'Porcentaje quitado.');
         } catch (e) {
-            setError(e?.response?.data?.detail || 'No se pudo guardar el descuento.');
+            setError(e?.response?.data?.detail || 'No se pudo guardar el porcentaje.');
         }
     };
 
@@ -1505,9 +1505,9 @@ const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
         try {
             const resp = await actualizar.mutateAsync({ alumnoId, pct: null });
             onActualizado?.(resp?.descuento_convenio_pct ?? null);
-            setMensaje('Descuento por convenio quitado.');
+            setMensaje('Porcentaje quitado.');
         } catch (e) {
-            setError(e?.response?.data?.detail || 'No se pudo quitar el descuento.');
+            setError(e?.response?.data?.detail || 'No se pudo quitar el porcentaje.');
         }
     };
 
@@ -1518,8 +1518,9 @@ const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
                 Descuento por convenio
             </h3>
             <p className="text-xs text-zinc-500 mb-3">
-                Aplica al precio de lista de los planes que compre el alumno en la app.
-                Se guarda exacto y se muestra redondeado.
+                Porcentaje informativo: se muestra mientras el plan del alumno siga vigente y
+                no cambia el precio de las compras. El descuento de un cobro se define al cargar
+                el plan con cobro. Se guarda exacto y se muestra redondeado.
             </p>
             <div className="flex flex-wrap items-end gap-3">
                 <div>
@@ -1559,10 +1560,15 @@ const DescuentoConvenioSection = ({ alumnoId, pctActual, onActualizado }) => {
                     Quitar
                 </button>
             </div>
-            {pctActual !== null && pctActual !== undefined && (
-                <p className="mt-3 text-sm text-emerald-300" data-testid="descuento-convenio-actual">
-                    Descuento vigente: {Math.round(Number(pctActual))} % ({Number(pctActual)} % exacto)
-                </p>
+            {/* Vigencia del porcentaje informativo: sale de `descuento_convenio_vigente_pct`
+                / `_hasta` (el backend la resuelve con el plan EN CURSO). Sin plan vigente no
+                se pinta la línea; el % guardado sigue en el campo editable de arriba. */}
+            {vigentePct !== null && vigentePct !== undefined && (
+                <LineaDescuento
+                    convenio={{ pct: vigentePct, hasta: vigenteHasta }}
+                    testid="descuento-convenio-vigente"
+                    className="mt-3"
+                />
             )}
             {error && <p className="mt-2 text-sm text-red-400" data-testid="descuento-convenio-error">{error}</p>}
             {mensaje && <p className="mt-2 text-sm text-emerald-300" data-testid="descuento-convenio-mensaje">{mensaje}</p>}
@@ -1774,6 +1780,21 @@ const FichaAlumnoTabs = ({
     // Si el nuevo plan empieza al vencer el actual, no se reemplaza la membresía
     // vigente que muestra el Resumen.
     const onCargarExito = (data, avisar) => {
+        const cobrado = Number(data.precio_final_clp) || 0;
+        const descuentoClp = Number(data.descuento_clp) || 0;
+        // Mismo objeto UNIFORME que devuelve el backend al recargar (sólo se
+        // renombran sus campos): con "Paga después" todavía no hay Pago -> sin cobro.
+        // Una carga SIN cobro (traspaso) tampoco tiene Pago -> sin cobro.
+        const objetoDescuento = data.precio_lista_clp !== undefined && data.precio_lista_clp !== null
+            ? {
+                precio_lista_clp: data.precio_lista_clp,
+                descuento_clp: descuentoClp,
+                descuento_pct: data.descuento_pct,
+                cobrado_clp: cobrado,
+                origen: data.es_cortesia ? 'cortesia' : (descuentoClp > 0 ? 'manual' : 'ninguno'),
+                sin_cobro: Boolean(data.pago_diferido_id),
+            }
+            : { sin_cobro: true, origen: 'ninguno' };
         const nueva = {
             id: data.id, plan_id: data.plan_id, estado: 'activo',
             creditos_totales: data.creditos_totales,
@@ -1783,6 +1804,7 @@ const FichaAlumnoTabs = ({
             fecha_inicio: data.fecha_inicio || new Date().toISOString(),
             fecha_expiracion: data.fecha_expiracion,
             precio_pagado_clp: data.precio_final_clp,
+            descuento: objetoDescuento,
         };
         setSuscripciones((prev) => [...prev, nueva]);
         // "Paga después": el plan rige igual, pero el pago queda agendado como
@@ -2137,6 +2159,14 @@ const FichaAlumnoTabs = ({
                                                         {empiezaEl}
                                                     </p>
                                                 )}
+                                                {/* Descuento del plan (desde su Pago): Lista /
+                                                    Descuento / Cobrado / origen, o "Sin cobro
+                                                    registrado". */}
+                                                <LineaDescuento
+                                                    descuento={sus.descuento}
+                                                    testid={`resumen-plan-descuento-${sus.id}`}
+                                                    className="mt-1.5"
+                                                />
                                                 <div className="mt-2 grid grid-cols-2 gap-3 text-sm">
                                                     <div><p className="text-xs text-zinc-500">Desde</p><p className="text-zinc-200">{fmtFecha(sus.fecha_inicio)}</p></div>
                                                     <div><p className="text-xs text-zinc-500">Hasta</p><p className="text-zinc-200">{fmtFecha(sus.fecha_expiracion)}</p></div>
@@ -2351,6 +2381,14 @@ const FichaAlumnoTabs = ({
                                                     {parteEl}
                                                 </p>
                                             )}
+                                            {/* Descuento del plan (lista de suscripciones = GET
+                                                /suscripciones): Lista / Descuento / Cobrado /
+                                                origen, o "Sin cobro registrado". */}
+                                            <LineaDescuento
+                                                descuento={s.descuento}
+                                                testid={`plan-descuento-${s.id}`}
+                                                className="mt-1"
+                                            />
                                             {/* Plan diferido: fecha de pago y monto por pagar
                                                 (mismos textos que la franja y el Resumen). */}
                                             {diferida && (
@@ -2493,11 +2531,30 @@ const FichaAlumnoTabs = ({
                             key={`${alumnoId}-${data?.descuento_convenio_pct ?? ''}`}
                             alumnoId={alumnoId}
                             pctActual={data?.descuento_convenio_pct ?? null}
-                            onActualizado={(pct) => setData((prev) => (
-                                prev ? { ...prev, descuento_convenio_pct: pct } : prev))}
+                            vigentePct={data?.descuento_convenio_vigente_pct ?? null}
+                            vigenteHasta={data?.descuento_convenio_vigente_hasta ?? null}
+                            onActualizado={(pct) => setData((prev) => {
+                                if (!prev) return prev;
+                                // El % vigente sigue al guardado SOLO si hay plan en curso:
+                                // la fecha de vigencia la decide el backend y no cambia al
+                                // editar el porcentaje.
+                                const hayPlanEnCurso = prev.descuento_convenio_vigente_hasta != null;
+                                return {
+                                    ...prev,
+                                    descuento_convenio_pct: pct,
+                                    descuento_convenio_vigente_pct:
+                                        (pct != null && hayPlanEnCurso) ? pct : null,
+                                };
+                            })}
                         />
                         <SeccionPanel cargando={cargandoPanel} error={errorPanelMsg} onReintentar={reintentarPanel}>
-                            <SeccionBeneficios datos={panel?.datos || {}} onPagina={setPagina} />
+                            {/* La sección de arriba ya muestra el convenio vigente (y su
+                                vigencia): acá no se repite. */}
+                            <SeccionBeneficios
+                                datos={panel?.datos || {}}
+                                onPagina={setPagina}
+                                ocultarConvenio
+                            />
                         </SeccionPanel>
                     </div>
                 ) : tab === 'referidos' ? (
