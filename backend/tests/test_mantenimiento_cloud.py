@@ -1869,6 +1869,79 @@ def test_co_sin_recorte_el_texto_de_la_integridad_es_el_de_antes(monkeypatch, ma
     assert "mostrando" not in html
 
 
+# ── RUT duplicados: los usuarios SIN RUT no son duplicados ────────────────────
+def test_cp_la_consulta_de_rut_duplicados_excluye_los_vacios():
+    """Guard de texto: el filtro de RUT vacíos va ANTES del GROUP BY.
+
+    Sin él, los `rut` NULL (en PROD hay usuarios sin RUT) formaban un grupo con
+    count > 1 y el run quedaba en rojo cada día 1 y 15. Con el filtro adelante, el
+    total de `sql_con_total()` (el "(mostrando N de M)") cuenta los mismos grupos.
+    """
+    sql = men.SQL_DUP_RUT
+    assert "WHERE rut IS NOT NULL AND btrim(rut) <> ''" in sql
+    assert sql.index("WHERE rut IS NOT NULL") < sql.index("GROUP BY rut")
+    assert "HAVING count(*) > 1" in sql
+    assert f"LIMIT {men.LIMITE_DUP}" in sql
+    # El chequeo de correos duplicados NO cambia (es otro chequeo).
+    assert "GROUP BY correo" in men.SQL_DUP_CORREO
+    assert "btrim(correo)" not in men.SQL_DUP_CORREO
+    assert "IS NOT NULL" not in men.SQL_DUP_CORREO
+
+
+def _doble_integridad_rut(monkeypatch, ruts):
+    """Doble de `psql_leer`/`psql_entero` para `men.integridad()` (sin base ni psql).
+
+    `ruts` es la columna `usuarios.rut` de una base imaginaria (None = NULL). El
+    doble imita a PostgreSQL: aplica el filtro que traiga la consulta, así que si
+    alguien saca el `WHERE rut IS NOT NULL AND btrim(rut) <> ''`, los NULL vuelven
+    a contar como un grupo duplicado y el test falla.
+    """
+    consultas = []
+
+    def leer(url, sql):
+        consultas.append(sql)
+        if "GROUP BY rut" in sql:
+            hay_filtro = "rut IS NOT NULL" in sql and "btrim(rut) <> ''" in sql
+            grupos = {}
+            for rut in ruts:
+                if hay_filtro and (rut is None or str(rut).strip() == ""):
+                    continue
+                grupos[rut] = grupos.get(rut, 0) + 1
+            dups = {r: n for r, n in grupos.items() if n > 1}
+            total = len(dups)
+            return [[str(total), r, str(n)] for r, n in list(dups.items())[:men.LIMITE_DUP]]
+        return []                       # correos duplicados: ninguno
+
+    monkeypatch.setattr(men, "psql_leer", leer)
+    monkeypatch.setattr(men, "psql_entero", lambda url, sql: 0)
+    return consultas
+
+
+def test_cq_usuarios_sin_rut_no_generan_el_hallazgo(monkeypatch):
+    """(b) 20 NULL, un vacío y uno de espacios: ningún hallazgo de RUT duplicados."""
+    consultas = _doble_integridad_rut(monkeypatch, [None] * 20 + ["", "   "])
+
+    assert men.integridad(URL) == []
+    assert any("WHERE rut IS NOT NULL AND btrim(rut) <> ''" in c for c in consultas), \
+        "el filtro de vacíos tiene que viajar en la consulta"
+
+
+def test_cr_rut_real_duplicado_sigue_detectandose(monkeypatch):
+    """(a) un RUT real repetido sigue apareciendo (y los vacíos no ensucian el detalle)."""
+    _doble_integridad_rut(monkeypatch, ["12345678-9", "12345678-9", None, None, "", "   "])
+
+    assert men.integridad(URL) == ["RUT duplicados (1): 12345678-9 x2"]
+
+
+def test_cs_rut_duplicado_con_vacios_conserva_el_mensaje_y_el_exit(monkeypatch, mails):
+    """El formato del hallazgo y el exit 4 no cambian cuando hay un RUT real duplicado."""
+    _psql_falso(monkeypatch, _ctx(dup_rut=[["12345678-9", "2"]]))
+
+    assert men.main() == men.EXIT_INTEGRIDAD
+    assert "RUT duplicados (1): 12345678-9 x2" in mails[0][1]
+    assert "mostrando" not in mails[0][1]
+
+
 def test_cm_a3_informa_las_revisadas_reales_y_las_que_se_evaluaron(monkeypatch):
     """A.3 evalúa hasta `LIMITE_A3` (200) vigentes: con 250 el informe dice 250 revisadas y que se
     evaluaron 5. Antes `revisadas` ERA el tope (200) y las 50 de más no existían para el correo."""

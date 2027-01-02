@@ -702,8 +702,15 @@ def consultas_lista(dias_pendiente: int) -> list:
 # ── Consultas de integridad (las mismas de verificar_integridad.py, en SQL) ──
 # Las dos primeras terminan en `LIMITE_DUP`: ese tope NO es el conteo (2026-09-27). Se leen con
 # `sql_con_total()` y el hallazgo dice el total real + "(mostrando N de M)" si el tope recortó.
+# RUT duplicados: un `rut` NULL o en blanco NO es un duplicado (en PROD hay usuarios sin RUT;
+# varios NULL no son "el mismo RUT"). El filtro va ANTES del GROUP BY, así que
+# `sql_con_total()` (el "(mostrando N de M)") cuenta exactamente los mismos grupos. Los
+# usuarios sin RUT quedan fuera de este hallazgo; más adelante se les va a pedir completarlo
+# (eso no es parte de este chequeo).
 SQL_DUP_RUT = (
-    "SELECT rut, count(*)::text FROM usuarios GROUP BY rut "
+    "SELECT rut, count(*)::text FROM usuarios "
+    "WHERE rut IS NOT NULL AND btrim(rut) <> '' "
+    "GROUP BY rut "
     f"HAVING count(*) > 1 ORDER BY count(*) DESC LIMIT {LIMITE_DUP}"
 )
 SQL_DUP_CORREO = (

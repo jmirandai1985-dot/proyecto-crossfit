@@ -15,8 +15,12 @@ def verificar():
         issues = []
 
         # 1. RUT duplicados (tabla real: usuarios)
+        # Los usuarios SIN RUT (`rut` NULL o en blanco) NO son duplicados: quedan fuera del
+        # hallazgo (en PROD hay varios sin RUT; más adelante se les va a pedir completarlo).
+        # El filtro va antes del GROUP BY, igual que en `mantenimiento_cloud.SQL_DUP_RUT`.
         dup_ruts = db.execute(text(
             "SELECT rut, COUNT(*) AS cnt FROM usuarios "
+            "WHERE rut IS NOT NULL AND btrim(rut) <> '' "
             "GROUP BY rut HAVING COUNT(*) > 1"
         )).fetchall()
         if dup_ruts:
