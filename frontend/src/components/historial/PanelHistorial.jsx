@@ -1102,13 +1102,18 @@ const ESTADO_BENEFICIO = {
     anulado: 'bg-red-500/10 text-red-300',
 };
 
-export const SeccionBeneficios = ({ datos, onPagina, ocultarConvenio = false }) => {
+export const SeccionBeneficios = ({ datos, onPagina, descuentosAplicados }) => {
     const t = datos.totales || {};
     const items = datos.items || [];
-    // Convenio INFORMATIVO del alumno: el backend lo manda SÓLO mientras su plan
-    // en curso sigue vigente (origen `porcentaje_vigente` + `vigente_hasta`). No
-    // es un cobro, así que no lleva montos de lista/cobrado.
+    // Convenio registrado del alumno: el backend lo manda SOLO mientras su plan en
+    // curso sigue vigente (origen `porcentaje_vigente` + `vigente_hasta`). Con el
+    // porcentaje en NULL (`convenio = null`) la tarjeta no se pinta. No es un
+    // cobro, asi que no lleva montos de lista/cobrado.
     const convenio = datos.convenio || null;
+    // "Descuentos aplicados" lo arma quien conoce las suscripciones del alumno
+    // (la ficha del admin, con `utils/lineaDescuento.filasDescuentosAplicados`).
+    // Si no se pasa la lista, la tarjeta no existe (vista del alumno).
+    const tieneLista = Array.isArray(descuentosAplicados);
 
     return (
         <div className="space-y-5" data-testid="historial-beneficios">
@@ -1119,13 +1124,66 @@ export const SeccionBeneficios = ({ datos, onPagina, ocultarConvenio = false }) 
                 <Dato label="Anulados" valor={num(t.anulados)} />
             </div>
 
-            {!ocultarConvenio && convenio && (
+            {convenio && (
                 <Card titulo="Convenio" testid="historial-beneficios-convenio">
                     <LineaDescuento convenio={datos.convenio} testid="historial-convenio" />
                     <p className="mt-1 text-xs text-zinc-500">
-                        Solo informativo: no cambia el precio de las compras. El descuento de un
-                        cobro se define al cargar el plan con cobro.
+                        Porcentaje registrado en la ficha del alumno; se muestra mientras el plan
+                        siga vigente. Los descuentos se definen al cargar el plan y valen solo
+                        para ese cobro.
                     </p>
+                </Card>
+            )}
+
+            {tieneLista && (
+                <Card titulo="Descuentos aplicados" testid="beneficios-descuentos-aplicados">
+                    {descuentosAplicados.length === 0 ? (
+                        <p className="text-sm text-zinc-500" data-testid="descuentos-aplicados-vacio">
+                            Todavía no tiene descuentos aplicados.
+                        </p>
+                    ) : (
+                        <div className="space-y-3" data-testid="descuentos-aplicados-lista">
+                            {descuentosAplicados.map((fila, indice) => {
+                                const clave = fila.id ?? indice;
+                                return (
+                                    <div
+                                        key={`descuento-aplicado-${clave}`}
+                                        className="rounded-lg border border-zinc-700 bg-zinc-900/60 p-3"
+                                        data-testid={`descuento-aplicado-${clave}`}
+                                    >
+                                        <div className="flex items-start justify-between gap-2">
+                                            <p className="min-w-0 text-sm font-semibold text-zinc-100 break-words">
+                                                {fila.plan}
+                                            </p>
+                                            {fila.vigente !== null && fila.vigente !== undefined && (
+                                                <span
+                                                    className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${fila.vigente
+                                                        ? 'bg-emerald-500/15 text-emerald-300'
+                                                        : 'bg-zinc-700 text-zinc-300'}`}
+                                                    data-testid={`descuento-aplicado-estado-${clave}`}
+                                                >
+                                                    {fila.vigente ? 'Vigente' : 'Vencido'}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <LineaDescuento
+                                            descuento={fila.descuento}
+                                            testid={`descuento-aplicado-linea-${clave}`}
+                                            className="mt-2"
+                                        />
+                                        {fila.vence && (
+                                            <p
+                                                className="mt-1 text-xs text-zinc-400"
+                                                data-testid={`descuento-aplicado-vence-${clave}`}
+                                            >
+                                                Vale hasta {fila.vence}
+                                            </p>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </Card>
             )}
 

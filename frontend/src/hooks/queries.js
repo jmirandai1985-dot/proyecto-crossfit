@@ -3217,22 +3217,6 @@ export function useCargarPlanConCobro() {
     });
 }
 
-// Descuento por convenio del alumno (`PUT /usuarios/{id}/descuento-convenio`).
-// `pct = null` (o 0) lo quita. La ficha actualiza su estado local con la
-// respuesta; se invalida `['usuarios']` para que el padrón no quede viejo.
-export function useActualizarDescuentoConvenio() {
-    const qc = useQueryClient();
-    return useMutation({
-        mutationFn: ({ alumnoId, pct }) => api.put(
-            `/api/v1/usuarios/${alumnoId}/descuento-convenio`, { pct },
-        ).then((r) => r.data),
-        onSuccess: () => {
-            qc.invalidateQueries({ queryKey: ['usuarios'] });
-            qc.invalidateQueries({ queryKey: ['beneficios'] });
-        },
-    });
-}
-
 // CANCELAR el COBRO AUTOMÁTICO de una suscripción
 // (`POST /suscripciones/{id}/cancelar-recurrente`). Sólo le pide a Mercado Pago que
 // deje de cobrar: NO da de baja al alumno ni le quita el acceso (conserva el periodo

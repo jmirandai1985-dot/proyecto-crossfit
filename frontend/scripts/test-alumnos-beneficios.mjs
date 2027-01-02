@@ -108,6 +108,22 @@ eq(filas[2].valor, '2 descuentos disponibles', 'Referidos muestra la cantidad');
 eq(filasBeneficiosVigentes({ convenio: null, fidelizacion: [],
     referidos: { descuentos_disponibles: 1 } }).map((f) => f.clave), ['referidos'],
     'una sola categoría aplica -> una sola fila');
+// 2026-12: el porcentaje guardado en la ficha quedó en NULL. Con el convenio en
+// null (o con porcentaje null) el recuadro NO muestra la fila Convenio y no rompe.
+eq(filasBeneficiosVigentes({
+    convenio: null,
+    fidelizacion: [{ unidad: 'clases', valor: 2 }],
+    referidos: { descuentos_disponibles: 2 },
+}).map((f) => f.clave), ['fidelizacion', 'referidos'],
+    'convenio null -> recuadro sin fila Convenio, el resto sigue');
+eq(filasBeneficiosVigentes({
+    convenio: { descuento_convenio_pct: null, descuento_pct_mostrado: null, vigente_hasta: null },
+    fidelizacion: [], referidos: { descuentos_disponibles: 0 },
+}), [], 'convenio con porcentaje null -> sin filas (no se pinta el recuadro)');
+eq(filasBeneficiosVigentes({
+    convenio: { descuento_pct_mostrado: 17, vigente_hasta: '2027-02-15' },
+    fidelizacion: [], referidos: { descuentos_disponibles: 0 },
+})[0].detalle, 'Vigente hasta el 15/02/2027', 'con vigencia: detalle "Vigente hasta el ..."');
 
 console.log('\n== 4. Pantalla: divisoria, íconos y ficha ==');
 const filtrosSrc = leer('../src/components/FiltrosPlanAlumnos.jsx');

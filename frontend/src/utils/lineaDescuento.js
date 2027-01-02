@@ -20,9 +20,14 @@
  *  - `origen = 'ninguno'` nunca muestra etiqueta de origen.
  *  - Tolera campos null/ausentes: sin nada que mostrar devuelve `mostrar: false`.
  *
+ * Ademas arma la lista "Descuentos aplicados" de la ficha
+ * (`filasDescuentosAplicados`): una fila por plan con descuento REAL (excluye
+ * `origen = 'ninguno'` y `sin_cobro`), mas reciente primero y con la marca
+ * Vigente / Vencido segun la fecha de vencimiento del plan (dia de Chile).
+ *
  * Se prueba aislado en `scripts/test-linea-descuento.mjs` (sin React ni red).
  */
-import { toChileFechaStr } from './fecha.js';
+import { hoyChileStr, toChileFechaStr } from './fecha.js';
 
 export const TEXTO_SIN_COBRO = 'Sin cobro registrado';
 
@@ -154,4 +159,87 @@ export function textoConvenioInformativo(convenio) {
     return hasta
         ? `Convenio vigente: ${redondeado} % hasta ${hasta}`
         : `Convenio vigente: ${redondeado} %`;
+}
+
+// ── "Descuentos aplicados" (pestaña Beneficios de la ficha) ───────────────────
+
+const textoPlano = (valor) => (typeof valor === 'string' ? valor.trim() : '');
+
+/** Día 'YYYY-MM-DD' en Chile de una fecha sola o de un instante ISO. "" si no hay. */
+const diaChile = (valor) => {
+    const texto = String(valor ?? '').trim();
+    if (!texto) return '';
+    // Una fecha SOLA ya es un día: convertirla como instante la correría un día
+    // en Chile (00:00 UTC todavía es el día anterior).
+    if (/^\d{4}-\d{2}-\d{2}$/.test(texto)) return texto;
+    if (/^\d{4}-\d{2}-\d{2}T/.test(texto)) return toChileFechaStr(texto);
+    return '';
+};
+
+/** Instante en ms para ordenar (0 si no hay fecha válida). */
+const instante = (valor) => {
+    if (!valor) return 0;
+    const ms = Date.parse(String(valor));
+    return Number.isFinite(ms) ? ms : 0;
+};
+
+/**
+ * ¿El objeto de descuento de un plan es un descuento REAL que se aplicó?
+ *
+ * Sólo si trae descuento (`descuento_clp > 0`) o es una cortesía, y NUNCA con
+ * `origen = 'ninguno'` ni `sin_cobro = true` (plan sin pago registrado).
+ */
+export function esDescuentoAplicado(descuento) {
+    if (!descuento || typeof descuento !== 'object') return false;
+    if (descuento.sin_cobro === true) return false;
+    const origen = String(descuento.origen ?? '').trim().toLowerCase();
+    if (!origen || origen === 'ninguno') return false;
+    const descuentoClp = numero(descuento.descuento_clp) || 0;
+    return descuentoClp > 0 || origen === 'cortesia';
+}
+
+/**
+ * Filas de "Descuentos aplicados": una por plan con descuento real, de la más
+ * reciente a la más antigua.
+ *
+ * `suscripciones` es la lista que ya carga la ficha (`GET /suscripciones`, o las
+ * `suscripciones[]` del historial): cada fila trae `descuento` (objeto uniforme),
+ * `plan_id`, `plan_nombre` y `fecha_expiracion`. `planes` (catálogo de la ficha)
+ * es el respaldo del nombre si el payload no lo trae. `hoy` se inyecta (día de
+ * Chile) para la marca Vigente / Vencido, igual que `vigente_el_dia`.
+ *
+ * El orden es por cuándo se cargó el plan (`cargado_en`, la fecha del cobro que
+ * manda el staff) y, si no viene, por `fecha_inicio`. Devuelve
+ * `[{ id, plan, descuento, vence, vigente }]`:
+ *   - `vence`: 'DD/MM/AAAA' o '' si el plan no tiene fecha de vencimiento;
+ *   - `vigente`: true/false por la fecha, o null si no hay fecha.
+ */
+export function filasDescuentosAplicados(suscripciones, { planes = [], hoy = hoyChileStr() } = {}) {
+    const catalogo = Array.isArray(planes) ? planes : [];
+    const porId = new Map(
+        catalogo
+            .filter((p) => p && p.id !== null && p.id !== undefined)
+            .map((p) => [String(p.id), p]),
+    );
+    const filas = [];
+    for (const s of (Array.isArray(suscripciones) ? suscripciones : [])) {
+        if (!s || typeof s !== 'object' || !esDescuentoAplicado(s.descuento)) continue;
+        const plan = porId.get(String(s.plan_id));
+        const nombre = textoPlano(s.plan_nombre) || textoPlano(s.plan)
+            || textoPlano(plan?.nombre)
+            || (s.plan_id !== null && s.plan_id !== undefined ? `Plan ${s.plan_id}` : 'Plan');
+        const dia = diaChile(s.fecha_expiracion);
+        filas.push({
+            id: s.id ?? null,
+            plan: nombre,
+            descuento: s.descuento,
+            vence: formatearFechaVigencia(s.fecha_expiracion),
+            vigente: dia ? dia >= hoy : null,
+            orden: instante(s.cargado_en) || instante(s.fecha_inicio)
+                || instante(s.fecha_expiracion) || instante(s.created_at),
+        });
+    }
+    return filas
+        .sort((a, b) => b.orden - a.orden)
+        .map(({ orden: _orden, ...fila }) => fila);
 }

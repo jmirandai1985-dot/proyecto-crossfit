@@ -103,7 +103,7 @@ eq((fichaSrc.match(/data-testid="modo-cargar-extendido"/g) || []).length, 1,
 eq((fichaSrc.match(/data-testid="modo-cargar-con-cobro"/g) || []).length, 1,
     'alumno sin plan previo mantiene la opción Con cobro');
 const inicioPanel = fichaSrc.indexOf('const CargarPlanPanel');
-const finPanel = fichaSrc.indexOf('// ── Descuento por convenio', inicioPanel);
+const finPanel = fichaSrc.indexOf('const FichaAlumnoTabs', inicioPanel);
 const bloquePanel = fichaSrc.slice(inicioPanel, finPanel);
 coincide(bloquePanel, /modo === 'normal'[\s\S]{0,300}CargarPlanForm[\s\S]{0,300}modo === 'extendido'[\s\S]{0,300}CargarPlanExtendidoForm[\s\S]{0,300}CargarPlanConCobroForm/,
     'alumno sin plan previo sigue viendo las tres opciones');
@@ -163,25 +163,20 @@ coincide(fichaSrc, /Cargar plan como cortesía/, 'botón principal de cortesía'
 coincide(fichaSrc, /const alternarCortesia = \(marcada\) => \{[\s\S]{0,320}?setValorCobrado\(planElegido[\s\S]{0,120}?precio_clp/,
     'al desmarcar cortesía vuelve el precio de lista del plan elegido');
 
-console.log('\n== 4. Beneficios: sección Descuento por convenio ==');
-coincide(fichaSrc, /DescuentoConvenioSection/, 'componente DescuentoConvenioSection');
-coincide(fichaSrc, /Descuento por convenio/, 'título de la sección');
-coincide(fichaSrc, /data-testid="descuento-convenio-guardar"/, 'botón Guardar');
-coincide(fichaSrc, /data-testid="descuento-convenio-quitar"/, 'botón Quitar');
-coincide(fichaSrc, /useActualizarDescuentoConvenio/, 'usa la mutación de convenio');
-// 2026-12: el % es solo informativo y se muestra con su vigencia (backend).
-coincide(fichaSrc, /Porcentaje informativo/, 'la sección dice que el porcentaje es informativo');
-coincide(fichaSrc, /no cambia el precio de las compras/,
-    'la sección aclara que no cambia el precio de las compras');
-coincide(fichaSrc, /descuento_convenio_vigente_pct/,
-    'la línea de vigencia sale de descuento_convenio_vigente_pct');
-coincide(fichaSrc, /descuento_convenio_vigente_hasta/,
-    'la línea de vigencia muestra hasta cuándo vale');
-ok(!/Descuento vigente:/.test(fichaSrc),
-    'se fue la línea vieja "Descuento vigente" con el % guardado crudo');
-const idxConv = fichaSrc.indexOf('DescuentoConvenioSection');
-const idxBenef = fichaSrc.slice(idxConv).search(/<SeccionBeneficios\s+datos=\{panel\?\.datos/);
-ok(idxConv >= 0 && idxBenef > 0, 'la sección de convenio va ARRIBA de los regalos');
+console.log('\n== 4. Beneficios: sin campo de porcentaje; "Descuentos aplicados" ==');
+// 2026-12: el porcentaje de convenio ya no se edita en la ficha (el descuento
+// se define al cargar el plan y queda en su Pago).
+ok(!fichaSrc.includes('DescuentoConvenioSection'), 'se fue la seccion DescuentoConvenioSection');
+ok(!fichaSrc.includes('descuento-convenio'), 'sin testids del bloque de porcentaje (input/Guardar/Quitar)');
+ok(!fichaSrc.includes('Porcentaje (0 a 100)'), 'sin campo "Porcentaje (0 a 100)"');
+ok(!fichaSrc.includes('useActualizarDescuentoConvenio'), 'la ficha ya no usa la mutacion de convenio');
+ok(!fichaSrc.includes('descuento_convenio_pct'), 'la ficha ya no lee ni edita descuento_convenio_pct');
+ok(!fichaSrc.includes('no cambia el precio'), 'sin el copy viejo del convenio en la ficha');
+coincide(fichaSrc,
+    /<SeccionBeneficios\s+datos=\{panel\?\.datos \|\| \{\}\}\s+onPagina=\{setPagina\}\s+descuentosAplicados=\{descuentosAplicados\}/,
+    'la pestaña Beneficios monta SeccionBeneficios con "Descuentos aplicados"');
+coincide(fichaSrc, /filasDescuentosAplicados\(suscripciones, \{ planes, hoy: hoyISO \}\)/,
+    '"Descuentos aplicados" sale de filasDescuentosAplicados (helper puro)');
 
 console.log('\n== 4b. Planes con disciplina: inicio y selectores ==');
 const planesDisciplina = [
@@ -221,9 +216,10 @@ coincide(solicitarSrc, /line-through/, 'precio de lista tachado');
 coincide(solicitarSrc, /precio_final_clp/, 'usa el precio final calculado en backend');
 coincide(queriesSrc, /export function useCargarPlanConCobro\(\)/, 'hook useCargarPlanConCobro');
 coincide(queriesSrc, /\/api\/v1\/suscripciones\/cargar-con-cobro/, 'POST cargar-con-cobro');
-coincide(queriesSrc, /export function useActualizarDescuentoConvenio\(\)/,
-    'hook useActualizarDescuentoConvenio');
-coincide(queriesSrc, /\/descuento-convenio/, 'PUT descuento-convenio');
+ok(!/export function useActualizarDescuentoConvenio\(/.test(queriesSrc),
+    'se fue el hook useActualizarDescuentoConvenio (solo lo usaba el bloque quitado)');
+ok(!queriesSrc.includes('/descuento-convenio'),
+    'sin llamada a PUT /usuarios/{id}/descuento-convenio en el front');
 
 if (fallos > 0) {
     console.log(`\n${fallos} fallo(s)`);

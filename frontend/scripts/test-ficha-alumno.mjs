@@ -147,7 +147,7 @@ ok(panelHistSrc.includes('data-testid="membresias-tarjetas"')
 
 console.log('\n== Cargar plan: alumno con plan previo y cortesía ==');
 const inicioPanelCarga = fichaSrc.indexOf('const CargarPlanPanel');
-const finPanelCarga = fichaSrc.indexOf('// ── Descuento por convenio', inicioPanelCarga);
+const finPanelCarga = fichaSrc.indexOf('const FichaAlumnoTabs', inicioPanelCarga);
 const bloquePanelCarga = inicioPanelCarga >= 0 && finPanelCarga > inicioPanelCarga
     ? fichaSrc.slice(inicioPanelCarga, finPanelCarga) : '';
 ok(/if \(tuvoPlanReal\) return <CargarPlanConCobroForm \{\.\.\.props\} \/>;/.test(bloquePanelCarga),

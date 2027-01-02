@@ -486,7 +486,7 @@ coincide(QUERIES, /export function useAprobarPagoDiferido[\s\S]{0,500}?queryKey:
     'aprobar invalida la familia pagos-diferidos (lista + resumen)');
 coincide(QUERIES, /export function useRechazarPagoDiferido[\s\S]{0,600}?queryKey: \['pagos-diferidos'\]/,
     'rechazar invalida la familia pagos-diferidos');
-coincide(QUERIES, /queryKey: \['pagos-diferidos'\] \}\);\s*\}\s*,?\s*\}\s*\);\s*\}\s*\n\s*\/\/ Descuento por convenio/,
+coincide(QUERIES, /queryKey: \['pagos-diferidos'\] \}\);\s*\}\s*,?\s*\}\s*\);\s*\}\s*\n\s*\/\/ CANCELAR el COBRO AUTOMÁTICO/,
     'cargar un plan con cobro refresca "Pagos diferidos"');
 coincide(DESTINOS, /pago_diferido_cargado: 'Plan diferido cargado'/, 'etiqueta del correo de carga');
 coincide(DESTINOS, /pago_diferido_pagado: 'Plan diferido pagado'/, 'etiqueta del correo de pago');
